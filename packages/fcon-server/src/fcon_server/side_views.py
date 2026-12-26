@@ -43,6 +43,11 @@ def _slug(way: Way) -> str:
     return way.way
 
 
+def _needs_refresh_token(way: OAuth2) -> bool:
+    """Whether the way signs in with a refresh token, whose field the kit makes sure it names."""
+    return way.grant == "refresh_token"
+
+
 def way_label(way: Way) -> str:
     """A way as an operator reads it: "API key"."""
     return _WAYS[_slug(way)][0]
@@ -115,8 +120,8 @@ def _rows(shown: ShownSide, way: Way) -> tuple[CardRow, ...]:
             rows.append(CardRow("State", sign_in_words(shown.sign_in, when), is_problem=has_failed))
         rows += [_row(shown, "Token address", way.token_url), _row(shown, "Client id", way.client_id)]
         rows.append(_row(shown, "Client secret", way.client_secret))
-        if way.grant == "refresh_token" and way.refresh_token is not None:
-            rows.append(_row(shown, "Refresh token", way.refresh_token))
+        if _needs_refresh_token(way):
+            rows.append(_row(shown, "Refresh token", str(way.refresh_token)))
     return tuple(rows)
 
 
@@ -245,7 +250,7 @@ def _fields(opening: _Opening, option: str, way: Way) -> tuple[tuple[FormField, 
 
 def _oauth2_fields(opening: _Opening, option: str, way: OAuth2) -> tuple[tuple[FormField, ...], ...]:
     """The fields of an OAuth2 kind: its token address, client details, refresh token, scope, and how the details are sent."""
-    has_refresh = way.grant == "refresh_token" and way.refresh_token is not None
+    has_refresh = _needs_refresh_token(way)
     goes = "the client details and the refresh token" if has_refresh else "the client details"
     rows = [
         (opening.field(option, way.token_url, "Token address", f"Where the hub gets a token. Only {goes} go there."),),
@@ -254,8 +259,8 @@ def _oauth2_fields(opening: _Opening, option: str, way: OAuth2) -> tuple[tuple[F
             opening.field(option, way.client_secret, "Client secret"),
         ),
     ]
-    if has_refresh and way.refresh_token is not None:
-        rows.append((opening.field(option, way.refresh_token, "Refresh token", _REFRESH_HINT),))
+    if has_refresh:
+        rows.append((opening.field(option, str(way.refresh_token), "Refresh token", _REFRESH_HINT),))
     last: list[FormField] = []
     if way.scope is not None:
         last.append(opening.field(option, way.scope, "Scope (optional)"))
