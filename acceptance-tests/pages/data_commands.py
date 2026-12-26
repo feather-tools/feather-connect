@@ -8,6 +8,14 @@ Each command runs against the database of the product the scenario talks to
 (the run's), with only that address as its setting. The scenario's dataset is
 put into that database's catalog directly (support/catalog.py): the one thing
 the product cannot yet be made to do from outside.
+
+The product refuses `fcon data read` for a dataset a flow reads ("run the flow
+instead", newest-version-wins design decision 6). So only the datasets the
+stored-data scenarios give themselves (`give_dataset`) are read with the
+command; a project's dataset, which its flows read, is read in as setup through
+support/setup_read.py, which calls the same functions without the command's
+check and prints what the command prints (the owner, 26-Dec-2026: a test way
+in, never a flag of the product).
 """
 
 import json
@@ -16,8 +24,13 @@ import re
 import tempfile
 from datetime import datetime
 
+import psycopg
+
 from pages.database_commands import TRACEBACK, Result
 from support import catalog, stack
+
+SETUP_READ = stack.ACCEPTANCE / "support" / "setup_read.py"
+LEAVE_KILLED_FLAG = "--leave-killed"
 
 DATA = "data"
 READ = "read"
@@ -66,6 +79,12 @@ FIELD_LINE = re.compile(r"^  ([^:\s]+): (.*)$")
 REMOVED = "removed"
 ERROR_PREFIX = "error:"
 WOULD_EMPTY = "empt"  # the refusal says the slice would be emptied (empty, emptied)
+# The refusal of a read into a dataset a flow reads names the flow and says to run it instead (newest-version-wins,
+# design decision 6: "a flow reads orders: run the flow instead").
+RUN_THE_FLOW = "run the flow instead"
+KILLED_READ = re.compile(r"read (\S+) left open")  # what support/setup_read.py says of a read it left killed
+# The states of a read's versions: a killed read's are cleaned up once another read takes its slice over.
+_READ_STATES = "SELECT state FROM fcon.version WHERE read_id = %(read_id)s"
 
 
 def day_of(text):
@@ -150,17 +169,23 @@ class DataCommands:
         self.result = None
         self.followed = None  # the record followed last
         self.results = []
+        self.by_command = set()  # the datasets read with `fcon data read` itself: those no project's flow reads
+        self.killed_read = None  # the id of a read left as a killed command leaves it
+        self.killed_file = []  # the orders of that read's file
 
     # -- the dataset -----------------------------------------------------
 
-    def give_dataset(self, allows_empty=False, personal=()):
+    def give_dataset(self, allows_empty=False, personal=(), read_by=None):
         """As setup: a dataset of orders of the scenario's own, in the catalog of a database of its own, which
-        the scenario's dashboard is started on (pages/connection_pages.py); its fields `personal` marked so."""
+        the scenario's dashboard is started on (pages/connection_pages.py); its fields `personal` marked so; read
+        by a flow of that local name when `read_by` names one. `fcon data read` itself reads into it."""
         if self.world.scenario_database is None:
             self.world.own_database(upgraded=True)
-        self.dataset = catalog.add_dataset(self.world.scenario_database, personal)
+        self.dataset = catalog.add_dataset(self.world.scenario_database, personal, read_by)
+        self.by_command.add(self.dataset)
         self.allows_empty = allows_empty
-        self.world.screen.note("a dataset %s in the catalog (as setup)" % self.dataset)
+        self.world.screen.note("a dataset %s in the catalog (as setup)%s" % (
+            self.dataset, ", read by the flow %s" % read_by if read_by else ""))  # fmt: skip
 
     def use_dataset(self, name):
         """The scenario's dataset is one its project declares, recorded in the catalog (the deliveries scenarios)."""
@@ -186,14 +211,32 @@ class DataCommands:
         self.result = result
         return result
 
+    def _read(self, dataset, path, flags):
+        """`fcon data read <dataset> <path> <flags>`: the command itself for a dataset of the scenario's own; for a
+        project's, which a flow reads, the same read done as setup through support/setup_read.py."""
+        if dataset in self.by_command:
+            return self._run([READ, dataset, path, *flags])
+        return self._setup_read([dataset, path, *flags])
+
+    def _setup_read(self, arguments):
+        """support/setup_read.py with those arguments: its answer, read as the command's."""
+        settings = {DATABASE_SETTING: self.world.product_database_url(), **PIPE_ENCODING}
+        code, out, err, timed_out = stack.finish_fcon(stack.start_workspace_python(SETUP_READ, arguments, settings))
+        result = Result(" ".join([DATA, READ, *arguments]), code, out, err, timed_out)
+        self.world.screen.command("fcon %s (as setup, past the check of a dataset a flow reads)" % result.command,
+                                  out + err, code)  # fmt: skip
+        self.results.append(result)
+        self.result = result
+        return result
+
     def _read_file(self, orders, extra=()):
         """`fcon data read` of a JSON-lines file holding `orders`, in order."""
         handle, path = tempfile.mkstemp(prefix="fcon-orders-", suffix=".jsonl")
         try:
             with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as file:
                 file.writelines(order.json_line() + "\n" for order in orders)
-            arguments = [READ, self._dataset(), path, KEY_FLAG, KEY, BY_FLAG, SCHEME, TIME_ZONE_FLAG, TIME_ZONE]
-            result = self._run([*arguments, *extra])
+            arguments = [KEY_FLAG, KEY, BY_FLAG, SCHEME, TIME_ZONE_FLAG, TIME_ZONE]
+            result = self._read(self._dataset(), path, [*arguments, *extra])
         finally:
             os.remove(path)
         if result.ended_well():
@@ -262,7 +305,7 @@ class DataCommands:
         try:
             with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as file:
                 file.write('{"%s": %d, "order_id": %d, "quantity": 1}\n' % (LINE_KEY, line_id, order_id))
-            result = self._run([READ, dataset, path, KEY_FLAG, LINE_KEY])
+            result = self._read(dataset, path, [KEY_FLAG, LINE_KEY])
         finally:
             os.remove(path)
         return self._as_setup(result) if setup else result
@@ -291,9 +334,66 @@ class DataCommands:
         try:
             with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as file:
                 file.writelines(line + "\n" for line in lines)
-            return self._run([READ, dataset, path, *flags])
+            return self._read(dataset, path, flags)
         finally:
             os.remove(path)
+
+    def leave_killed_read(self, ids, shop, day, stored):
+        """As setup: a read of a file of those orders into the scenario's dataset, killed once it had stored the
+        first `stored` of them: left as a killed command leaves it, never sealed, its lease run out more than five
+        minutes ago (support/setup_read.py). The file is kept for the read again."""
+        self.read_slice = (shop, day)
+        self.killed_file = [Order(order_id, shop, day) for order_id in ids]
+        handle, path = tempfile.mkstemp(prefix="fcon-killed-", suffix=".jsonl")
+        try:
+            with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as file:
+                file.writelines(order.json_line() + "\n" for order in self.killed_file[:stored])
+            flags = [KEY_FLAG, KEY, BY_FLAG, SCHEME, TIME_ZONE_FLAG, TIME_ZONE, LEAVE_KILLED_FLAG]
+            result = self._setup_read([self._dataset(), path, *flags])
+        finally:
+            os.remove(path)
+        self._as_setup(result)
+        found = KILLED_READ.search(result.output)
+        if found is None:
+            raise AssertionError("the killed read was not left open; %r" % result)
+        self.killed_read = found.group(1)
+
+    def read_file_again(self):
+        """The developer reads the killed read's file into the dataset again, with the command."""
+        return self._read_file(self.killed_file)
+
+    def read_succeeded(self):
+        """Why the last read did not end well, sealing a version, if it did not."""
+        result = self.result
+        if result is not None and result.ended_well() and self.sealed_numbers(result):
+            return None
+        return "expected the read to end well, sealing a version; %r" % result
+
+    def nothing_kept_of_killed(self):
+        """Why the killed read left a version open or sealed, or the slice has other than the one version of the
+        read again, holding the whole file, if it does."""
+        with psycopg.connect(self.world.product_database_url(), autocommit=True) as connection:
+            states = [row[0] for row in connection.execute(_READ_STATES, {"read_id": self.killed_read}).fetchall()]
+        found, result = self.versions()
+        held = sorted(key for version in found for key in version.record_keys())
+        wanted = sorted(str(order.order_id) for order in self.killed_file)
+        if set(states) & {"open", "sealed"} or len(found) != 1 or held != wanted:
+            return "the killed read's versions are %r; the slice's versions %r; %r" % (states, found, result)
+        return None
+
+    def refused_for_flow(self, flow):
+        """Why the last read was not refused, naming the flow that reads the dataset and saying to run it, if not."""
+        result = self.result
+        text = result.output + result.errors if result is not None else ""
+        if (result is not None and not result.timed_out and result.exit_code != 0 and TRACEBACK not in text
+                and flow in text and RUN_THE_FLOW in text.lower()):  # fmt: skip
+            return None
+        return "expected a refusal naming the flow %r and saying %r; %r" % (flow, RUN_THE_FLOW, result)
+
+    def nothing_kept(self):
+        """Why the dataset holds a version of the slice of the last read, if it does."""
+        found, result = self.versions()
+        return None if not found else "the slice has versions %r; %r" % (found, result)
 
     @staticmethod
     def sealed_numbers(result):

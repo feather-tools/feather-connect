@@ -2,7 +2,7 @@
 
 - [ ] 1.1 The events project: the listing shop also fetches an order by its key; its list can be held part way and let go; a listing shop without `fetch`; the shop system counts each ask
 - [ ] 1.2 The running-work project: a source read in full that can fetch, whose list can leave orders out; one that can't fetch
-- [ ] 1.3 Test setup that used `fcon data read` on a dataset a flow uses gets another way in, in test code only, never an exception in the product (the owner, 26-Dec-2026)
+- [x] 1.3 Test setup that used `fcon data read` on a dataset a flow uses gets another way in, in test code only, never an exception in the product (the owner, 26-Dec-2026)
 
 ## 2. Step definitions — one task per group of pending steps; each = fails for the right reason → implement → passes → commit
 
