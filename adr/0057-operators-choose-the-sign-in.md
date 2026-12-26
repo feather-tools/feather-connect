@@ -1,6 +1,6 @@
 # 0057. The operator chooses a connection's sign-in, among the kinds its connector package offers
 
-- Status: proposed
+- Status: accepted (the owner, 26-Dec-2026)
 - Date: 2026-12-26
 - Decision-makers: the project owner
 - Decided in: issue #210 (`openspec/changes/http-connector`)
