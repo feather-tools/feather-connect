@@ -136,7 +136,6 @@ Read and written through the connector for JSON web APIs, by its stream and oper
 """
 
 import json
-from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -185,15 +184,14 @@ def noting(source):
 
 def orders_by_number(answer):
     """The orders of an answer that holds each under its number."""
-    return list(answer["orders"].values())
+    return list(answer.body["orders"].values())
 
 
 def following(request, answer):
     """The next call for orders, from after the last one given, while the answer says there are more."""
-    if not answer["%(more)s"]:
+    if not answer.body["%(more)s"]:
         return None
-    last = answer["data"]["orders"][-1]["id"]
-    return replace(request, params={**request.params, "%(after)s": str(last)})
+    return request.with_params(%(after)s=answer.body["data"]["orders"][-1]["id"])
 
 
 class FileSource(MemorySource):

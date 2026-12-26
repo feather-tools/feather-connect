@@ -1,8 +1,8 @@
 ## 1. First-time setup: `acceptance-tests/` exists; only what this change adds
 
-- [ ] 1.1 A stub JSON shop in support/: orders and prices, the five page ways, changed since, one by id, writes with each repeat way, each sign-in kind, and its faults (a lost answer, a redirect, a stuck cursor, an echoed key)
-- [ ] 1.2 A project page object that installs `fcon-connector-http` into "shop-flows" and binds "orders", "prices-to-shop" and "orders-to-shop"
-- [ ] 1.3 The connection page object: a side's card, its form, the kinds
+- [x] 1.1 A stub JSON shop in support/: orders and prices, the five page ways, changed since, one by id, writes with each repeat way, each sign-in kind, and its faults (a lost answer, a redirect, a stuck cursor, an echoed key)
+- [x] 1.2 A project page object that installs `fcon-connector-http` into "shop-flows" and binds "orders", "prices-to-shop" and "orders-to-shop"
+- [x] 1.3 The connection page object: a side's card, its form, the kinds
 
 ## 2. Step definitions: each fails for the right reason, then passes, then a commit
 
