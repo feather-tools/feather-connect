@@ -3,7 +3,9 @@
 `choose_sign_in` takes a side's kind, address, values and the versions the page read, and saves
 them in one transaction under the side's lock, each changed value with its own version and audit
 record and the one reason, through the same changes the command line makes one at a time
-(`changing`). A refusal rolls everything back and is audited, naming what to give:
+(`changing`). The side is judged as it will be, once, never half written. The kind and its plain
+values are kept even where the code gives the same, so a later version's other default changes
+nothing of a choice an operator saved. A refusal rolls everything back and is audited, naming what to give:
 
 - no kind, no address, one that isn't https for a side that signs in, a value the kind needs left
   empty, no reason;
@@ -23,27 +25,28 @@ from fcon_server.connections.changing import (
     Changed,
     Target,
     check_reason,
-    clear_in,
+    erase_setting,
     named_in,
     run_change,
-    set_in,
     set_secret_in,
+    write_setting,
 )
-from fcon_server.connections.named import side_name
+from fcon_server.connections.choice_edits import HeldChoice
+from fcon_server.connections.named import NamedConnection, side_name
 from fcon_server.connections.refusals import CannotSignInError, ChangedSinceReadError
 from fcon_server.connections.sealing import EncryptionKey
 from fcon_server.connections.sign_in_choices import (
     GIVE_THE_ADDRESS,
     ChoiceSide,
     ChoiceValues,
-    FieldValues,
     addresses_for,
     choice_side,
     option_of,
     problem_with,
     read_choice,
+    unmet,
 )
-from fcon_server.connections.sign_in_edits import lock_side
+from fcon_server.connections.sign_in_edits import SideRow, lock_side
 from fcon_server.connections.sign_in_values import listed
 from fcon_server.store.context import Context
 from fcon_server.store.transaction import Store, Transaction
@@ -69,9 +72,14 @@ class SideChoice:
 
 @dataclass(frozen=True)
 class _Saving:
-    """A Save under way, checked against what the side holds: `typed` is by the connection's field, the chosen kind's alone."""
+    """A Save under way, checked against what the side holds: `typed` is by the connection's field, the chosen kind's alone.
 
+    `row` is the side's token row, locked.
+    """
+
+    connection: NamedConnection
     side: ChoiceSide
+    row: SideRow
     chosen: SideChoice
     held: ChoiceValues
     typed: Mapping[str, str]
@@ -92,7 +100,7 @@ def _saving(tx: Transaction, chosen: SideChoice) -> _Saving:
     side = None if connection.sign_in is None else choice_side(connection.sign_in, chosen.side)
     if side is None:
         raise CannotSignInError(f"{chosen.connection} offers no choice of how a side signs in")
-    lock_side(tx, side.connection, side.side)
+    row = lock_side(tx, side.connection, side.side)
     held = read_choice(tx, side)
     for name in side.fields():
         if held.versions.get(side.stored(name), 0) != chosen.versions.get(side.own_name(name), 0):
@@ -104,7 +112,8 @@ def _saving(tx: Transaction, chosen: SideChoice) -> _Saving:
     names = way.named_fields() if isinstance(way, OAuth2) else way.fields().values()
     given = {name: chosen.values.get(side.own_name(name), "") for name in names}
     typed = {name: value if side.is_secret(name) else value.strip() for name, value in given.items()}
-    return _Saving(side, chosen, held, {**typed, choice.kind: chosen.option, choice.base_url: chosen.base_url})
+    typed |= {choice.kind: chosen.option, choice.base_url: chosen.base_url}
+    return _Saving(connection, side, row, chosen, held, typed)
 
 
 def _refuse_incomplete(saving: _Saving, *, allow_http: bool) -> None:
@@ -115,42 +124,49 @@ def _refuse_incomplete(saving: _Saving, *, allow_http: bool) -> None:
     if (problem := problem_with(side.choice, settings, allow_http=allow_http)) is not None:
         raise CannotSignInError(problem)
     is_same_kind = option_of(side.choice, held.settings) == saving.chosen.option
-    lacks: list[str] = []
-    again: list[str] = []
-    for name, words in side.choice.needed(saving.chosen.option).items():
-        if saving.typed[name] or settings.get(name):
-            continue
-        kept = held.secrets.get(name) if is_same_kind else None
-        if kept is None:
-            lacks.append(words)
-        elif kept.addresses_fingerprint != addresses_for(side, settings, name):
-            again.append(words)
+    typed = {name for name, value in saving.typed.items() if value and side.is_secret(name)}
+    saved_for = dict(held.saved_for) if is_same_kind else {}
+    saved_for |= {name: addresses_for(side, settings, name) for name in typed}
+    found = unmet(side, settings, saved_for)
+    lacks = [each.words for each in found if not each.is_for_another_address]
+    again = [each.words for each in found if each.is_for_another_address]
     if lacks:
         raise CannotSignInError(f"give the {', the '.join([*lacks, *again])}")
     if again:
         raise CannotSignInError(f"a new address needs the {listed(again)} again")
 
 
-def _write(tx: Transaction, saving: _Saving, context: Context, key: EncryptionKey | None) -> Changed:
-    """Makes each change of the choice in `tx`: the address, the kind and the settings that differ, then the secrets typed.
+def _write_settings(tx: Transaction, saving: _Saving) -> dict[str, Changed]:
+    """Writes the choice's plain values in `tx`, the address and the kind first; gives what changed, by field.
 
-    The settings were checked together, so none is refused half way for one still to be written.
+    Each that differs from what an operator set, or that none set, even where the code gives the same.
     """
     side, held, choice = saving.side, saving.held, saving.side.choice
-    kind = Changed(side.connection, side.stored(choice.kind), held.versions.get(side.stored(choice.kind), 0))
-    order = sorted(saving.typed, key=lambda name: (name != choice.base_url, name != choice.kind, name))
-    settings: FieldValues = saving.settings()
-    for name in [each for each in order if not side.is_secret(each) and settings[each] != held.settings[each]]:
-        target = Target(side.connection, side.stored(name))
-        if saving.typed[name]:
-            changed = set_in(tx, target, saving.typed[name], allow_http=True)
-        else:
-            changed = clear_in(tx, target, allow_http=True)
-        kind = changed if name == choice.kind else kind
-    for name in [each for each in order if side.is_secret(each) and saving.typed[each]]:
+    settings = saving.settings()
+    plain = [name for name in saving.typed if not side.is_secret(name)]
+    changed: dict[str, Changed] = {}
+    for name in sorted(plain, key=lambda name: (name != choice.base_url, name != choice.kind, name)):
+        target, value = Target(side.connection, side.stored(name)), settings[name]
+        if value and (name not in held.set_by_operator or value != held.settings[name]):
+            changed[name] = write_setting(tx, saving.connection, target, value)
+        elif not value and (erased := erase_setting(tx, target)) is not None:
+            changed[name] = erased
+    return changed
+
+
+def _write(
+    tx: Transaction, saving: _Saving, context: Context, key: EncryptionKey | None, *, allow_http: bool
+) -> Changed:
+    """Makes each change of the choice in `tx`: its settings, then what they leave behind removed, then the secrets typed."""
+    side, held, kind = saving.side, saving.held, saving.side.choice.kind
+    changed = _write_settings(tx, saving)
+    if changed:
+        HeldChoice(side, kind, saving.row, held).setting_edited(tx, allow_http=allow_http)
+    for name in sorted(name for name, value in saving.typed.items() if value and side.is_secret(name)):
         target = Target(side.connection, side.stored(name))
         set_secret_in(tx, target, saving.typed[name], tenant_id=context.tenant_id, key=key)
-    return kind
+    stored = side.stored(kind)
+    return changed.get(kind, Changed(side.connection, stored, held.versions.get(stored, 0)))
 
 
 def choose_sign_in(
@@ -170,6 +186,6 @@ def choose_sign_in(
         if not (context.reason or "").strip():
             raise CannotSignInError("every change to a connection needs a reason")
         check_reason(context)
-        return _write(tx, saving, context, key)
+        return _write(tx, saving, context, key, allow_http=allow_http)
 
     return run_change(store, caller, Target(chosen.connection, side_name(chosen.side, "sign_in")), SET, work)

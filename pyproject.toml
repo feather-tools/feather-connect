@@ -147,6 +147,7 @@ ignore_names = [
     "reload_fields",
     "nothing_yet",
     "is_chosen",
+    "is_focused",
     "one_line",
     "facts",
     "keys_note",
@@ -222,6 +223,10 @@ ignore_names = [
     # opening handler's `http_open` and `https_open`; uvicorn reads a test server's `should_exit`; FastAPI reads
     # the API's answers' fields as it writes them as JSON.
     "redirect_request",
+    "http_error_301",
+    "http_error_303",
+    "http_error_307",
+    "http_error_308",
     "http_open",
     "https_open",
     "should_exit",

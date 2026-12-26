@@ -22,12 +22,15 @@ from fcon_server.connections.sign_in_choices import (
     GIVE_THE_ADDRESS,
     ChoiceSide,
     ChoiceValues,
+    Unmet,
     addresses_for,
     choice_side,
     missing,
     option_of,
     problem_with,
     read_choice,
+    unmet,
+    unmet_words,
 )
 from fcon_server.connections.sign_in_values import addresses_fingerprint, side_sign_in
 from fcon_server.store.context import Context
@@ -133,6 +136,50 @@ def test_the_kind_in_force_is_one_the_package_offers(chosen: str | None, in_forc
 )
 def test_a_kind_lacks_only_what_it_needs(option: str, lacks: list[str]):
     assert missing(CHOICE, option, lambda _name: False) == lacks
+
+
+# -- whether a side is ready ---------------------------------------------------------------------------
+
+BY_KEY = {"sign_in": "api_key", "base_url": ADDRESS, "header": "X-Api-Key"}
+FOR_ADDRESS = addresses_fingerprint("", ADDRESS)
+
+
+@pytest.mark.parametrize(
+    ("settings", "saved_for", "found"),
+    [
+        (BY_KEY, {"api_key": FOR_ADDRESS}, ()),
+        ({}, {}, (Unmet("sign_in", "kind of sign-in"),)),
+        ({"sign_in": "a_kind_gone"}, {}, (Unmet("sign_in", "kind of sign-in"),)),
+        (BY_KEY, {}, (Unmet("api_key", "API key"),)),
+        (BY_KEY | {"header": ""}, {"api_key": FOR_ADDRESS}, (Unmet("header", "header"),)),
+        (BY_KEY, {"api_key": "another"}, (Unmet("api_key", "API key", is_for_another_address=True),)),
+        (BY_KEY, {"api_key": None}, (Unmet("api_key", "API key", is_for_another_address=True),)),
+    ],
+    ids=["ready", "nothing-chosen", "kind-gone", "no-key", "no-header", "another-address", "address-unknown"],
+)
+def test_a_side_is_ready_once_it_holds_what_its_kind_needs(
+    settings: dict[str, str | None], saved_for: dict[str, str | None], found: tuple[Unmet, ...]
+):
+    assert unmet(reading_side(), settings, saved_for) == found
+
+
+@pytest.mark.parametrize(
+    ("found", "said"),
+    [
+        ([Unmet("api_key", "API key")], "the API key isn't set"),
+        ([Unmet("user", "user"), Unmet("password", "password")], "the user and password aren't set"),
+        (
+            [Unmet("base_url", "address"), Unmet("api_key", "API key", is_for_another_address=True)],
+            "the address isn't set",
+        ),
+        (
+            [Unmet("api_key", "API key", is_for_another_address=True)],
+            "the API key must be set again: its address changed",
+        ),
+    ],
+)
+def test_why_a_side_is_not_ready_is_said_what_is_not_set_first(found: list[Unmet], said: str):
+    assert unmet_words(found) == said
 
 
 # -- where a secret goes -----------------------------------------------------------------------------

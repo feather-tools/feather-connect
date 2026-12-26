@@ -9,6 +9,7 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
+import psycopg
 import pytest
 from choice_kit import ADDRESS, SHOP_API, SHOP_KEY, shop_api
 from connections_kit import KEY_TEXT
@@ -57,6 +58,19 @@ def test_show_says_where_each_side_stands_as_its_values_are_set(fcon: Fcon, monk
         ["Sign-in (read side): the API key isn't set", "Sign-in (write side): not chosen yet"],
         ["Sign-in (read side): ready", "Sign-in (write side): not chosen yet"],
     )
+
+
+def test_show_says_a_key_set_for_another_address_must_be_set_again(
+    fcon: Fcon, monkeypatch: pytest.MonkeyPatch, empty_database_url: str
+):
+    fcon("connections", "set", SHOP_API, "read.sign_in", "api_key", *REASON)
+    fcon("connections", "set", SHOP_API, "read.base_url", ADDRESS, *REASON)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(f"{SHOP_KEY}\n"))
+    fcon("connections", "set-secret", SHOP_API, "read.api-key", *REASON)
+    with psycopg.connect(empty_database_url) as connection:  # past the edits, which clear the key
+        connection.execute("UPDATE fcon.connection_secret SET addresses_fingerprint = 'another'")
+
+    assert sign_in_lines(fcon)[0] == "Sign-in (read side): the API key must be set again: its address changed"
 
 
 def test_a_plain_http_address_is_a_problem_for_a_side_that_signs_in(fcon: Fcon):

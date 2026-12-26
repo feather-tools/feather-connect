@@ -3,6 +3,7 @@
 from datetime import UTC, datetime
 from typing import Literal
 
+import pytest
 from choice_kit import connector
 
 import fcon_sdk as fc
@@ -10,7 +11,7 @@ from fcon_sdk.kit import OAuth2, SignInChoice
 from fcon_server.connections.named import merged
 from fcon_server.connections.shown_values import ShownSecret, ShownSetting, Source
 from fcon_server.connections.sides_shown import ShownSide, shown_sides
-from fcon_server.side_views import SideAsked, sides_part
+from fcon_server.side_views import SideAsked, Typed, sides_part
 
 AT = datetime(2026, 12, 26, 9, 12, 40, tzinfo=UTC)
 
@@ -65,6 +66,19 @@ def test_a_kind_with_no_scope_and_one_way_to_send_its_details_asks_for_neither()
     [kind] = form.kinds
     labels = [each.label for row in kind.rows for each in row]
     assert labels == ["Token address", "Client id", "Client secret"]
+
+
+@pytest.mark.parametrize(
+    ("is_changed", "posted"), [(False, 3), (True, 1)], ids=["refused-for-its-values", "changed-by-someone-else"]
+)
+def test_a_form_opened_again_posts_the_versions_first_read_until_a_change_is_shown(*, is_changed: bool, posted: int):
+    """A change made since the page was read is refused at the next Save too, unless this answer shows it."""
+    typed = Typed("client_details", {"version.client_id": "3"})
+
+    form = sides_part(sides(client_id="feather"), "/x", SideAsked("read", typed, is_changed=is_changed)).form
+    assert form is not None
+
+    assert dict(form.versions)["version.client_id"] == posted
 
 
 def test_an_oauth2_side_that_lacks_a_value_is_not_ready_and_names_no_state():

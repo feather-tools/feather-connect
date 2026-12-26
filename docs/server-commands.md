@@ -210,7 +210,8 @@ fcon packages --env production
   before anything changes: it is installed and not withdrawn; a version older than the one
   switched on has served here before; each connection its flows, datasets and routes use has
   every secret and every required setting (for a side whose operator chooses how it signs in,
-  the choice itself, `read.sign_in`, and what the chosen kind needs); no flow that is on waits for the data of a flow that
+  the choice itself, `read.sign_in`, among the kinds the version offers, and what the chosen kind
+  needs, each secret set for the side's address); no flow that is on waits for the data of a flow that
   would be off or gone, in either direction across packages. The version switched on serves
   until a worker has started the new one, then the first worker that has switches it on. Runs
   started keep their version; each flow keeps its on or off switch, a new flow starts off, and

@@ -14,7 +14,7 @@ from typing import Any, LiteralString
 from uuid import UUID
 
 from fcon_server.catalog.waiting import flows_in_code, flows_of_version, unready
-from fcon_server.registry.switch_checks import missing_values, needed_values, never_served
+from fcon_server.registry.switch_checks import missing_values, needed_values, never_served, sides_not_ready
 from fcon_server.store.transaction import Transaction
 
 
@@ -63,11 +63,11 @@ class _Named:
 
 @dataclass(frozen=True)
 class _Pair:
-    """A connection and one of its settings or secrets that has a value; a setting's comes with it, a secret's is never read."""
+    """A connection and one of its settings that has a value, with it; or a secret, with the addresses it was saved for."""
 
     connection: str
     name: str
-    value: str
+    value: str | None
 
 
 ASKED_VERSION: LiteralString = """
@@ -90,17 +90,16 @@ _CONNECTED = """
     ORDER BY d.name
 """
 _SETTINGS = "SELECT connection, setting AS name, value FROM fcon.connection_setting WHERE tenant_id = %(tenant_id)s AND value IS NOT NULL"
-_SECRETS = "SELECT connection, secret AS name, '' AS value FROM fcon.connection_secret WHERE tenant_id = %(tenant_id)s"
+_SECRETS = "SELECT connection, secret AS name, addresses_fingerprint AS value FROM fcon.connection_secret WHERE tenant_id = %(tenant_id)s"
 
 
 def _value_problems(tx: Transaction, version_id: UUID) -> list[Problem]:
-    """A problem for each setting or secret the version's connections need with no value in the environment."""
-    named = tx.fetch_all(_Named, _CONNECTED, {"version_id": version_id})
-    settings = {(each.connection, each.name): each.value for each in tx.fetch_all(_Pair, _SETTINGS)}
-    secrets = {(each.connection, each.name) for each in tx.fetch_all(_Pair, _SECRETS)}
-    missing = missing_values(
-        needed_values(((each.name, each.definition) for each in named), settings), settings=settings, secrets=secrets
-    )
+    """A problem for each setting or secret the version's connections need with no value in the environment, or none they can use."""
+    entries = [(each.name, each.definition) for each in tx.fetch_all(_Named, _CONNECTED, {"version_id": version_id})]
+    settings = {(each.connection, each.name): each.value or "" for each in tx.fetch_all(_Pair, _SETTINGS)}
+    secrets = {(each.connection, each.name): each.value for each in tx.fetch_all(_Pair, _SECRETS)}
+    missing = missing_values(needed_values(entries), settings=settings, secrets=secrets)
+    missing += sides_not_ready(entries, settings=settings, secrets=secrets)
     return [
         Problem(
             each.problem(),

@@ -18,7 +18,7 @@
   saved under (`sign_in_edits`; oauth2-tokens decision 9). Where the operator chooses how a side
   signs in, another kind removes the old one's secrets too, and a setting it can't sign in with is
   refused (`choice_edits`). `choosing` saves a whole choice in one transaction through
-  `run_change`, `set_in`, `clear_in` and `set_secret_in`.
+  `run_change`, `write_setting`, `erase_setting` and `set_secret_in`.
 """
 
 import logging
@@ -236,13 +236,11 @@ def _held_sign_in(tx: Transaction, connection: NamedConnection | None, name: str
     return hold_choice(tx, connection, name) if edited is None else hold(tx, edited)
 
 
-def set_in(tx: Transaction, target: Target, value: str, *, allow_http: bool) -> Changed:
-    """Sets the setting in `tx`, in the environment's spelling; raises a refusal when it cannot be taken.
+def write_setting(tx: Transaction, connection: NamedConnection, target: Target, value: str) -> Changed:
+    """Writes the setting of `connection` in `tx`, in the environment's spelling; raises a refusal when it cannot be taken.
 
-    A sign-in setting starts its side afresh; `allow_http`, the development setting, lets a side
-    whose operator chose how it signs in do so at a plain http address.
+    What a sign-in setting means for its side is the caller's to settle.
     """
-    connection = named_in(tx, target.connection)
     if target.name in connection.secrets or target.name in connection.secrets.values():
         raise IsASecretError(target.connection, target.name)
     schema = connection.settings.get(target.name)
@@ -252,10 +250,19 @@ def set_in(tx: Transaction, target: Target, value: str, *, allow_http: bool) -> 
         typed = environment_value(target.name, schema, value)
     except FlowCodeError as wrong:
         raise BadValueError(target.connection, f"{wrong.message}. {wrong.fix}") from wrong
-    held = _held_sign_in(tx, connection, target.name)
-    changed = _write(tx, SET, target, {"value": as_text(typed)})
-    _settle(tx, held, allow_http=allow_http)
-    return changed
+    return _write(tx, SET, target, {"value": as_text(typed)})
+
+
+def erase_setting(tx: Transaction, target: Target) -> Changed | None:
+    """Clears the operator's value of the setting in `tx`; None, writing nothing, when there is none.
+
+    What a sign-in setting means for its side is the caller's to settle.
+    """
+    row = _held_row(tx, _CLEARED, target)
+    if row is None or row.value is None:
+        return None
+    version = tx.update(CONNECTION_SETTING, {"id": row.id}, {"value": None}, row.row_version)
+    return Changed(target.connection, target.name, version)
 
 
 def _settle(tx: Transaction, held: HeldSide | HeldChoice | None, *, allow_http: bool) -> None:
@@ -278,25 +285,29 @@ def set_setting(store: Store, caller: Caller, target: Target, value: str, *, all
     def work(tx: Transaction) -> Changed:
         """The change, its reason checked first."""
         check_reason(caller.context)
-        return set_in(tx, target, value, allow_http=allow_http)
+        connection = named_in(tx, target.connection)
+        held = _held_sign_in(tx, connection, target.name)
+        changed = write_setting(tx, connection, target, value)
+        _settle(tx, held, allow_http=allow_http)
+        return changed
 
     return run_change(store, caller, target, SET, work)
 
 
-def clear_in(tx: Transaction, target: Target, *, allow_http: bool) -> Changed:
+def _clear_in(tx: Transaction, target: Target, *, allow_http: bool) -> Changed:
     """Clears the setting in `tx`; with no operator's value, checks the name and writes nothing.
 
-    A sign-in setting cleared starts its side afresh, as one set does (`set_in`).
+    A sign-in setting cleared starts its side afresh, as one set does.
     """
     held = _held_sign_in(tx, settable_connections(tx).get(target.connection), target.name)
-    row = _held_row(tx, _CLEARED, target)
-    if row is not None and row.value is not None:
-        version = tx.update(CONNECTION_SETTING, {"id": row.id}, {"value": None}, row.row_version)
+    erased = erase_setting(tx, target)
+    if erased is not None:
         _settle(tx, held, allow_http=allow_http)
-        return Changed(target.connection, target.name, version)
+        return erased
     connection = named_in(tx, target.connection)
     if target.name not in connection.settings:
         raise UnknownSettingError(target.connection, target.name, connection.settings)
+    row = _held_row(tx, _CLEARED, target)
     return Changed(target.connection, target.name, 0 if row is None else row.row_version)
 
 
@@ -309,7 +320,7 @@ def clear_setting(store: Store, caller: Caller, target: Target, *, allow_http: b
     def work(tx: Transaction) -> Changed:
         """The change, its reason checked first."""
         check_reason(caller.context)
-        return clear_in(tx, target, allow_http=allow_http)
+        return _clear_in(tx, target, allow_http=allow_http)
 
     return run_change(store, caller, target, _CLEARED, work)
 

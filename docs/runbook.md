@@ -219,7 +219,8 @@ not build the feature. A change that adds an alert adds its entry here (`change-
 
 - **What it means:** the side's card says "Not chosen yet" or "Not ready", and its work fails before
   any call to the other system: "how the <side> side of <connection> signs in isn't chosen", or
-  "the API key of the <side> side of <connection> isn't set", naming what is missing. With no value
+  "the API key of the <side> side of <connection> isn't set", naming what is missing. A kind the
+  package's version no longer offers counts as not chosen. With no value
   at all the side is "not configured" (above). The command line sets one value at a time, so a side
   set half way is in this state; the page saves a side whole or not at all.
 - **First checks:** `fcon connections show <name>` gives a line for each side: "ready", what isn't
@@ -237,7 +238,9 @@ not build the feature. A change that adds an alert adds its entry here (`change-
   "A new address needs the API key again. Nothing was saved." The command line makes the change and
   removes the secret, so the side's next task fails with "isn't set". Choosing another kind of
   sign-in removes the old kind's secrets too. "Must be set again: its address changed" means the
-  secret is still kept, for an address the side no longer uses.
+  secret is still kept, for an address the side no longer uses, such as when a new version gives the
+  side another address: its card then says "Set for another address", and a version that needs it
+  can't be switched on until it is set again.
 - **First checks:** the audit log has the secret's removal, with the reason "the address changed" or
   "another kind of sign-in was chosen", beside the change that caused it. No value is in it.
 - **What to do:** make sure the new address is the right one, then set the secret again, on the

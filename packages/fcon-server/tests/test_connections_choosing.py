@@ -6,7 +6,7 @@ version and audit record; a refusal keeps nothing, is audited, and says what to 
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from choice_kit import (
@@ -18,6 +18,7 @@ from choice_kit import (
     SHOP_KEY,
     SHOP_PASSWORD,
     TOKEN_ADDRESS,
+    HttpSettings,
     shop_api,
 )
 from connections_kit import ERP, KEY_TEXT, operator, recorder, shop, viewer
@@ -173,6 +174,27 @@ def test_an_oauth2_side_is_saved_with_how_its_client_details_are_sent(shop_: Sho
     assert (held["read.client_auth"], held["read.scope"], held["read.client-secret"]) == ("body", "orders", "set")
 
 
+def test_the_values_a_save_leaves_as_the_code_gives_them_are_kept_too(shop_: Shop):
+    """A later version's other default changes nothing of a choice an operator saved."""
+    shop_.saves("client_details", {"token_url": TOKEN_ADDRESS, "client_id": "feather", "client-secret": CLIENT_SECRET})
+
+    assert shop_.holds()["read.client_auth"] == "basic"
+
+
+def test_the_kind_is_kept_though_the_code_gives_it(store: Store, tenant: Context):
+    class OpenByDefault(HttpSettings):
+        """A side whose code gives it no sign-in until an operator chooses."""
+
+        sign_in: Literal["none", "api_key", "password", "client_details", "refresh_token"] = "none"
+
+    record(store, recorder(tenant), shop_api(OpenByDefault))
+    shop = Shop(store, tenant)
+
+    shop.saves("none", {})
+
+    assert shop.holds()["read.sign_in"] == "none"
+
+
 def test_an_optional_value_left_empty_is_cleared(shop_: Shop):
     shop_.saves("client_details", {**BY_CLIENT, "scope": "orders"})
 
@@ -215,6 +237,15 @@ def test_a_new_address_with_the_key_typed_again_is_saved(shop_: Shop):
     shop_.saves("api_key", BY_KEY, base_url=OTHER_ADDRESS)
 
     assert (shop_.holds()["read.base_url"], shop_.holds()["read.api-key"]) == (OTHER_ADDRESS, "set")
+
+
+def test_a_new_key_alone_changes_only_the_key(shop_: Shop):
+    shop_.saves("api_key", BY_KEY)
+    before = shop_.versions()
+
+    shop_.saves("api_key", {**BY_KEY, "api-key": "another-k3y"})
+
+    assert shop_.versions() == before | {"api-key": 2}
 
 
 def test_another_kind_removes_the_old_kinds_secret(shop_: Shop):
@@ -260,7 +291,16 @@ def test_a_choice_that_lacks_a_value_is_refused_saying_what_to_give(
 def test_a_header_left_empty_takes_the_usual_one(shop_: Shop):
     shop_.saves("api_key", {"header": "", "api-key": SHOP_KEY})
 
-    assert "read.header" not in shop_.holds()
+    assert shop_.holds()["read.header"] == "X-Api-Key"
+
+
+def test_a_value_the_kind_could_not_use_is_replaced_by_the_one_typed(shop_: Shop):
+    """The kind is written before its values: the side half written is not what is judged."""
+    set_setting(shop_.store, operator(shop_.tenant), Target(SHOP_API, "read.user"), "fea:ther")
+
+    shop_.saves("password", BY_PASSWORD)
+
+    assert (shop_.holds()["read.sign_in"], shop_.holds()["read.user"]) == ("password", "feather")
 
 
 @pytest.mark.parametrize(

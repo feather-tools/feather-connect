@@ -4,13 +4,15 @@ A connector bound from a package whose connection offers a `SignInChoice` names 
 every kind (`choice_side`). `read_choice` reads all that is stored for the side in one statement,
 an unset setting taking the definition's default: the kind chosen, each field's value, and each
 secret still sealed, with the addresses it was saved for (`ChoiceValues`). From those values
-plain rules say which way is in force, what it still lacks (`missing`), the addresses a secret
-goes to (`addresses_for`), and what is wrong with an address, a header or a user
+plain rules say which way is in force, what the side can't sign in without yet (`unmet`), the
+addresses a secret goes to (`addresses_for`), and what is wrong with an address, a header or a user
 (`problem_with`). The worker's sign-in (`signing_in`), an operator's edits (`choice_edits`,
-`choosing`) and the pages (`sides_shown`) all ask here. Never writes, never opens a secret.
+`choosing`), the pages and `fcon connections show` (`sides_shown`) and the switch-on checks
+(`registry.switch_checks`) all ask here, so what one calls ready is ready to all. Never writes,
+never opens a secret.
 """
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field
 from typing import Any, cast
 from urllib.parse import urlsplit
@@ -27,7 +29,7 @@ from fcon_sdk.kit.sign_in_choice import (
     sign_in_from_json,
 )
 from fcon_server.connections.named import as_text, side_name, side_of
-from fcon_server.connections.sign_in_values import addresses_fingerprint
+from fcon_server.connections.sign_in_values import addresses_fingerprint, listed
 from fcon_server.store.transaction import Transaction
 
 type Schema = Mapping[str, Any]
@@ -107,6 +109,7 @@ class KeptSecret:
 class ChoiceValues:
     """What a side holds: its settings and secrets by field, each stored name's version, and whether it has any value at all.
 
+    `set_by_operator` are the settings an operator gave a value; the others have the definition's.
     `has_values` counts every value stored for the side, its settings that are no part of the
     sign-in too: a side with none is not configured.
     """
@@ -115,6 +118,12 @@ class ChoiceValues:
     secrets: Mapping[str, KeptSecret]
     versions: Mapping[str, int]
     has_values: bool
+    set_by_operator: frozenset[str]
+
+    @property
+    def saved_for(self) -> Mapping[str, str | None]:
+        """Each secret the side holds, by field, with the fingerprint of the addresses it was saved for."""
+        return {name: kept.addresses_fingerprint for name, kept in self.secrets.items()}
 
 
 @dataclass(frozen=True)
@@ -146,16 +155,20 @@ def read_choice(tx: Transaction, side: ChoiceSide) -> ChoiceValues:
     query = {"connection": side.connection, "prefix": side_name(side.side, "")}
     rows = {row.name: row for row in tx.fetch_all(_Row, _SNAPSHOT, query)}
     settings: dict[str, str | None] = {}
+    by_operator: set[str] = set()
     secrets: dict[str, KeptSecret] = {}
     for name in side.fields():
         row = rows.get(side.stored(name))
         if not side.is_secret(name):
-            settings[name] = side.default(name) if row is None or row.value is None else row.value
+            settings[name] = side.default(name)
+            if row is not None and row.value is not None:
+                settings[name] = row.value
+                by_operator.add(name)
         elif row is not None:
             secrets[name] = KeptSecret(cast(bytes, row.sealed), cast(str, row.key_id), row.addresses_fingerprint)
     versions = {name: row.row_version for name, row in rows.items()}
     has_values = any(row.value is not None or row.sealed is not None for row in rows.values())
-    return ChoiceValues(settings, secrets, versions, has_values)
+    return ChoiceValues(settings, secrets, versions, has_values, frozenset(by_operator))
 
 
 def option_of(choice: SignInChoice, settings: FieldValues) -> str | None:
@@ -179,6 +192,46 @@ def addresses_for(side: ChoiceSide, settings: FieldValues, secret: str) -> str:
     way = next(each for each in ways if each is not None and secret in each.fields().values())
     token_url = settings.get(way.token_url) if isinstance(way, OAuth2) else None
     return addresses_fingerprint(token_url or "", settings.get(side.choice.base_url) or "")
+
+
+@dataclass(frozen=True)
+class Unmet:
+    """A field a side can't sign in without: its name, what people call it, and whether it is a secret set for another address."""
+
+    name: str
+    words: str
+    is_for_another_address: bool = False
+
+
+def unmet(side: ChoiceSide, settings: FieldValues, saved_for: Mapping[str, str | None]) -> tuple[Unmet, ...]:
+    """What keeps the side from signing in by its `settings` and its secrets; none when it is ready.
+
+    The kind itself while none is chosen, one no longer offered included; else each value the kind
+    needs that isn't set, and each secret that was saved for other addresses than it would go to.
+    `saved_for` are the secrets set, by field, with the fingerprint of the addresses each was saved for.
+    """
+    option = option_of(side.choice, settings)
+    if option is None:
+        return (Unmet(side.choice.kind, "kind of sign-in"),)
+    found: list[Unmet] = []
+    for name, words in side.choice.needed(option).items():
+        if name in saved_for:
+            if saved_for[name] != addresses_for(side, settings, name):
+                found.append(Unmet(name, words, is_for_another_address=True))
+        elif not settings.get(name):
+            found.append(Unmet(name, words))
+    return tuple(found)
+
+
+def unmet_words(found: Collection[Unmet], whose: str = "") -> str:
+    """Why a side with a kind chosen isn't ready, `whose` after the values: "the API key of the read side of shop-api isn't set".
+
+    What isn't set comes first: a secret set again for its address needs the address.
+    """
+    lacks = [each.words for each in found if not each.is_for_another_address]
+    if lacks:
+        return f"the {listed(lacks)}{whose} {'isn' if len(lacks) == 1 else 'aren'}'t set"
+    return f"the {listed([each.words for each in found])}{whose} must be set again: its address changed"
 
 
 def _web_scheme(url: str) -> str | None:

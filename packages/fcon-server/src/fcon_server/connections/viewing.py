@@ -126,6 +126,7 @@ class _SecretRow:
     updated_by: str
     updated_at: datetime
     row_version: int
+    addresses_fingerprint: str | None
 
 
 @dataclass(frozen=True)
@@ -166,7 +167,7 @@ _SETTINGS = """
 """
 
 _SECRETS = """
-    SELECT connection, secret, updated_by, updated_at, row_version FROM fcon.connection_secret
+    SELECT connection, secret, updated_by, updated_at, row_version, addresses_fingerprint FROM fcon.connection_secret
     WHERE tenant_id = %(tenant_id)s AND (%(connection)s::text IS NULL OR connection = %(connection)s)
 """
 
@@ -205,7 +206,7 @@ def _secret(name: str, row: _SecretRow | None) -> ShownSecret:
     """One secret, set when it has a row."""
     if row is None:
         return ShownSecret(name, False, None, None, 0)
-    return ShownSecret(name, True, row.updated_by, row.updated_at, row.row_version)
+    return ShownSecret(name, True, row.updated_by, row.updated_at, row.row_version, row.addresses_fingerprint)
 
 
 def _to_set(settable: NamedConnection | None, coming: frozenset[str]) -> NamedConnection | None:

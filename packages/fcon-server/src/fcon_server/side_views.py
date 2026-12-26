@@ -5,7 +5,9 @@ with, its address and its values, a secret only as Set, with who set it and when
 nothing chosen says what can't run until it is. `?sign_in=<side>` opens the side's form in its
 card's place: every kind the package offers with its own fields, of which the stylesheet shows
 the chosen kind's, so it needs no script. `sides_part` gives both; the template only prints them.
-A refused Save opens the form again with what was typed (`Typed`), its secrets' fields empty.
+A refused Save opens the form again with what was typed (`Typed`), its secrets' fields empty, at the
+versions first read, so a change by someone else since is still refused; one refused for such a
+change opens at the versions now, its card beside it as it is.
 """
 
 from collections.abc import Mapping
@@ -33,6 +35,8 @@ _WAYS = {
 }
 _KEY_HINT = "Sent exactly as typed. If the API wants a word before the key, type that too."
 _REFRESH_HINT = "One refresh token serves one side only."
+_FOR_ANOTHER_ADDRESS = "Set for another address"
+_ARE_SENT = "Client details are sent"
 _CLIENT_AUTHS = {"basic": "In a header (usual)", "body": "In the form"}
 
 
@@ -98,10 +102,18 @@ def _set_by(secret: ShownSecret) -> str:
     return "" if secret.changed_at is None else f"{secret.changed_by}, {when(secret.changed_at)}"
 
 
+def _is_for_another_address(shown: ShownSide, name: str) -> bool:
+    """Whether the side's secret field `name` is set, but for another address than it would go to."""
+    return any(each.name == name and each.is_for_another_address for each in shown.unmet)
+
+
 def _row(shown: ShownSide, label: str, name: str) -> CardRow:
     """The card's line of the connection's field `name`."""
     if name in shown.secrets:
         secret = shown.secrets[name]
+        if _is_for_another_address(shown, name):
+            detail = "The address changed since, so it must be set again."
+            return CardRow(label, badge=_FOR_ANOTHER_ADDRESS, is_set=False, detail=detail)
         return CardRow(label, badge="Set" if secret.is_set else "Not set", is_set=secret.is_set, detail=_set_by(secret))
     value = shown.values[name]
     return CardRow(label, value=value) if value else CardRow(label, badge="Not set", is_set=False)
@@ -122,7 +134,19 @@ def _rows(shown: ShownSide, way: Way) -> tuple[CardRow, ...]:
         rows.append(_row(shown, "Client secret", way.client_secret))
         if _needs_refresh_token(way):
             rows.append(_row(shown, "Refresh token", str(way.refresh_token)))
+        rows += _unusual(shown, way)
     return tuple(rows)
+
+
+def _unusual(shown: ShownSide, way: OAuth2) -> list[CardRow]:
+    """The lines of an OAuth2 side's scope and how its client details are sent, each only when not as the code gives it."""
+    default, values = shown.offered.default, shown.values
+    rows: list[CardRow] = []
+    if way.scope is not None and (scope := values[way.scope]) and scope != default(way.scope):
+        rows.append(CardRow("Scope", scope))
+    if (name := way.client_auth_from) is not None and (sent := values[name]) and sent != default(name):
+        rows.append(CardRow(_ARE_SENT, _CLIENT_AUTHS[sent]))
+    return rows
 
 
 def _waiting(shown: ShownSide) -> str:
@@ -137,7 +161,7 @@ def _badge(shown: ShownSide) -> tuple[str, str]:
     """The card's badge and its style."""
     if shown.option is None:
         return "Not chosen yet", "waits"
-    if shown.lacks:
+    if shown.unmet:
         return "Not ready", "waits"
     if shown.sign_in is not None and shown.sign_in.state in ("failed", "paused"):
         return "Failed", "state-failed"
@@ -182,13 +206,17 @@ class FormField:
 
 @dataclass(frozen=True)
 class KindFields:
-    """One kind of the form: the value its radio posts, its style's name, its words, its fields in rows, what Save removes."""
+    """One kind of the form: the value its radio posts, its style's name, its words, its fields in rows, what Save removes.
+
+    `is_focused` is the one the page puts the focus on as it opens: the chosen one, else the first.
+    """
 
     option: str
     slug: str
     label: str
     detail: str
     is_chosen: bool
+    is_focused: bool
     rows: tuple[tuple[FormField, ...], ...]
     removes: str
 
@@ -209,10 +237,14 @@ class SideForm:
 
 @dataclass(frozen=True)
 class _Opening:
-    """The form being opened: the side as it is, and what a refused Save had typed, if any."""
+    """The form being opened: the side as it is, and what a refused Save had typed, if any.
+
+    `is_changed` says that Save was refused for a change by someone else, which the page now shows.
+    """
 
     shown: ShownSide
     typed: Typed | None
+    is_changed: bool = False
 
     @property
     def chosen(self) -> str | None:
@@ -225,7 +257,9 @@ class _Opening:
         posted = f"{option}.{offered.own_name(name)}"
         if offered.is_secret(name):
             secret = self.shown.secrets[name]
-            if secret.is_set and self.shown.option == option:
+            if _is_for_another_address(self.shown, name) and self.shown.option == option:
+                hint = "It was set for another address: type it again."
+            elif secret.is_set and self.shown.option == option:
                 hint = f"Set by {_set_by(secret)}. Leave empty to keep it; a new address needs it again."
             return FormField(posted, label, is_secret=True, hint=hint)
         return FormField(posted, label, self.value(posted, name), hint=hint)
@@ -234,6 +268,17 @@ class _Opening:
         """What a plain field opens with."""
         in_force = self.shown.values[name] or ""
         return in_force if self.typed is None else self.typed.values.get(posted, in_force)
+
+    def versions(self) -> tuple[tuple[str, int], ...]:
+        """The version the form posts for each of the side's values: as first read, or as shown now."""
+        shown = self.shown
+        now = {
+            f"{VERSION_PREFIX}{shown.offered.own_name(name)}": each.version
+            for name, each in {**shown.settings, **shown.secrets}.items()
+        }
+        if self.typed is None or self.is_changed:
+            return tuple(sorted(now.items()))
+        return tuple((posted, int(self.typed.values.get(posted, "0"))) for posted in sorted(now))
 
 
 def _fields(opening: _Opening, option: str, way: Way) -> tuple[tuple[FormField, ...], ...]:
@@ -267,7 +312,7 @@ def _oauth2_fields(opening: _Opening, option: str, way: OAuth2) -> tuple[tuple[F
     if way.client_auth_from is not None:
         posted = f"{option}.{way.client_auth_from}"
         value = opening.value(posted, way.client_auth_from) or way.client_auth
-        last.append(FormField(posted, "Client details are sent", value, options=tuple(_CLIENT_AUTHS.items())))
+        last.append(FormField(posted, _ARE_SENT, value, options=tuple(_CLIENT_AUTHS.items())))
     return (*rows, tuple(last)) if last else tuple(rows)
 
 
@@ -285,6 +330,8 @@ def _form(opening: _Opening, path: str, alert: str | None) -> SideForm:
     shown = opening.shown
     offered = shown.offered
     choice = offered.choice
+    options = offered.options()
+    focused = opening.chosen if opening.chosen in options else options[0]
     kinds = tuple(
         KindFields(
             option=option,
@@ -292,14 +339,14 @@ def _form(opening: _Opening, path: str, alert: str | None) -> SideForm:
             label=_WAYS[_slug(way)][0],
             detail=_WAYS[_slug(way)][1],
             is_chosen=opening.chosen == option,
+            is_focused=focused == option,
             rows=_fields(opening, option, way),
             removes=_removes(shown, option),
         )
-        for option, way in ((each, choice.kinds[each]) for each in offered.options())
+        for option, way in ((each, choice.kinds[each]) for each in options)
     )
     hint = "Calls go only here, and a redirect to another address stops the call."
     typed_reason = "" if opening.typed is None else opening.typed.values.get(REASON_FIELD, "")
-    read = {offered.own_name(name): each.version for name, each in {**shown.settings, **shown.secrets}.items()}
     return SideForm(
         side=shown.side,
         action=sign_in_path(path, shown.side),
@@ -308,7 +355,7 @@ def _form(opening: _Opening, path: str, alert: str | None) -> SideForm:
             ADDRESS_FIELD, "Address of the API", opening.value(ADDRESS_FIELD, choice.base_url), hint=hint
         ),
         reason=FormField(REASON_FIELD, "Reason", typed_reason, hint="Kept in the audit log with the change."),
-        versions=tuple((f"{VERSION_PREFIX}{name}", version) for name, version in sorted(read.items())),
+        versions=opening.versions(),
         cancel_href=path,
         alert=alert,
     )
@@ -347,7 +394,7 @@ class SideAsked:
 def sides_part(sides: tuple[ShownSide, ...], path: str, asked: SideAsked) -> SidesPart:
     """The Sign-in part of the connection's page at `path`, opened as `asked`."""
     opened = next((each for each in sides if each.side == asked.side), None)
-    form = None if opened is None else _form(_Opening(opened, asked.typed), path, asked.alert)
+    form = None if opened is None else _form(_Opening(opened, asked.typed, asked.is_changed), path, asked.alert)
     shown = [each for each in sides if each is not opened or asked.is_changed]
     return SidesPart(form, tuple(_card(each, path) for each in shown))
 
@@ -355,3 +402,11 @@ def sides_part(sides: tuple[ShownSide, ...], path: str, asked: SideAsked) -> Sid
 def saved_notice(sides: tuple[ShownSide, ...], saved: str) -> str | None:
     """The one line after a Save, naming the side; only a side of the connection's own is repeated."""
     return f"Saved how the {saved} side signs in." if saved in {each.side for each in sides} else None
+
+
+def changed_meanwhile(side: str) -> str:
+    """What a Save says when someone else changed the side since its form was opened."""
+    return (
+        f"Someone else changed how the {side} side signs in since you opened it. "
+        "It is shown as it is now: check it, then save again."
+    )

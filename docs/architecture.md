@@ -409,8 +409,9 @@ different and without touching the others:
    or by refresh token), and an operator chooses one for each side (ADR 0057). The kind is a
    setting of the side, `read.sign_in`, versioned and audited as any other. The connection's page
    saves the kind, the address and the values in one transaction; the command line sets them one at
-   a time. A side whose kind lacks a value fails its work before any call. Another kind, or another
-   address, removes the secrets kept for the old one.
+   a time. A side whose kind lacks a value, or whose secret was set for another address, fails its
+   work before any call; the page, `fcon connections show` and the switch-on checks call it not
+   ready by the same rule. Another kind, or another address, removes the secrets kept for the old one.
 4. **A binding**: a flow uses a stream or an operation by name
    (`till.stream("invoices", connection="shop-till")`) and gets today's `Source` or
    `Destination`, carrying which package, version, stream or operation and side it is. Any

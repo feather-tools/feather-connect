@@ -24,13 +24,13 @@ from fcon_server.connections.sealing import EncryptionKey, Place
 from fcon_server.connections.sign_in_choices import (
     ChoiceSide,
     ChoiceValues,
-    addresses_for,
     choice_side,
-    missing,
     option_of,
     read_choice,
+    unmet,
+    unmet_words,
 )
-from fcon_server.connections.sign_in_values import SideSignIn, listed, opened, read_side_values, side_sign_in
+from fcon_server.connections.sign_in_values import SideSignIn, opened, read_side_values, side_sign_in
 from fcon_server.connections.tokens import HandedToken, SignInFailed, SignInKit, Token, WaitForSignIn, get_side_token
 from fcon_server.store.context import Context
 from fcon_server.store.transaction import Store
@@ -83,28 +83,18 @@ def _with_token(store: Store, context: Context, side: SideSignIn, kit: SignInKit
     return HostSignIn(sign_in, {ACCESS_TOKEN: token.access_token}, handed)
 
 
-def not_ready(side: ChoiceSide, held: ChoiceValues) -> str | None:
+def _not_ready(side: ChoiceSide, held: ChoiceValues) -> str | None:
     """Why a side can't sign in by what it holds: nothing chosen, a value not set, a secret saved for another address; None when it can."""
-    of_the_side = f"of the {side.side} side of {side.connection}"
-    option = option_of(side.choice, held.settings)
-    if option is None:
+    if option_of(side.choice, held.settings) is None:
         return f"how the {side.side} side of {side.connection} signs in isn't chosen"
-    lacks = missing(side.choice, option, lambda name: bool(held.settings.get(name)) or name in held.secrets)
-    if lacks:
-        return f"the {listed(lacks)} {of_the_side} {'isn' if len(lacks) == 1 else 'aren'}'t set"
-    needed = side.choice.needed(option)
-    elsewhere = [
-        words
-        for name, words in needed.items()
-        if name in held.secrets and held.secrets[name].addresses_fingerprint != addresses_for(side, held.settings, name)
-    ]
-    return f"the {listed(elsewhere)} {of_the_side} must be set again: its address changed" if elsewhere else None
+    found = unmet(side, held.settings, held.saved_for)
+    return unmet_words(found, f" of the {side.side} side of {side.connection}") if found else None
 
 
 def _by_choice(store: Store, context: Context, chosen: tuple[ChoiceSide, ChoiceValues], kit: SignInKit) -> SignedIn:
     """The side signed in by the kind its operator chose; or why it can't be."""
     side, held = chosen
-    if (why := not_ready(side, held)) is not None:
+    if (why := _not_ready(side, held)) is not None:
         return SignInFailed(why)
     way = side.choice.in_force(held.settings)
     if isinstance(way, OAuth2):
