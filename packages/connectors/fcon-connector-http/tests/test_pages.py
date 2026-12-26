@@ -77,6 +77,15 @@ def test_the_link_headers_next_link_is_followed():
     )
 
 
+@pytest.mark.parametrize("relation", ['rel = "next"', "REL=next", 'rel="next prev"'])
+def test_a_next_link_is_found_however_its_relation_is_spaced_or_written(relation: str):
+    header = f"</orders?page=2>; {relation}"
+
+    assert NextLink().next(ORDERS, page(1, headers={"link": header})) == Request(
+        "https://shop.example.test/orders?page=2", {}
+    )
+
+
 @pytest.mark.parametrize("headers", [{}, {"link": '<https://shop.example.test/orders?page=1>; rel="prev"'}])
 def test_an_answer_with_no_next_link_is_the_last(headers: dict[str, str]):
     assert NextLink().next(ORDERS, page(1, headers=headers)) is None

@@ -26,7 +26,7 @@ _MORE_FIELDS = ("next", "next_page", "nextPage", "next_url", "nextLink", "@odata
                 "next_cursor", "nextCursor", "next_page_token", "nextPageToken", "has_more", "hasMore")  # fmt: skip
 _ABOUT_PAGES = ("links", "_links", "meta", "paging", "pagination")
 _LINK = re.compile(r"<([^<>]*)>([^<]*)")  # each address a `Link` header gives, and what it says of it
-_RELATION = re.compile(r'\brel="?([^";,]*)', re.IGNORECASE)
+_RELATION = re.compile(r'\brel\s*=\s*"?([^";,]*)', re.IGNORECASE)  # spaces may be around "=" (RFC 8288)
 
 
 class _Missing:
