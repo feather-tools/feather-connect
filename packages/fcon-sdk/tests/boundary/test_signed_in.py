@@ -3,7 +3,7 @@
 A signed-in call carries the side's access token as `Authorization: <scheme> <token>`, goes
 only to the side's base address's origin over https (plain http only with the development
 setting), follows no redirect to another origin, and turns a 401 into `TokenRejected`. The
-tests call two local web APIs: the side's, and another one that must never be sent anything.
+other ways an operator may choose are tested in test_signed_in_by_choice.py. The tests call two local web APIs: the side's, and another one that must never be sent anything.
 """
 
 import threading
@@ -14,7 +14,8 @@ from typing import cast
 
 import pytest
 
-from fcon_sdk.boundary.web import CallMeter, SignIn, TokenRejected, WebClient, origin_of
+from fcon_sdk.boundary.signing_in import SignIn, TokenRejected, sign_in_of_task
+from fcon_sdk.boundary.web import CallMeter, WebClient, origin_of
 from fcon_sdk.changes import Fail, Retry
 from fcon_sdk.errors import FlowCodeError
 
@@ -220,8 +221,8 @@ def test_a_sign_in_never_prints_its_token():
 def test_a_task_handed_a_sign_in_has_one_with_its_access_token():
     spelled = {"scheme": "Bearer", "origin": "https://pos.example.test", "allow_http": False}
 
-    assert SignIn.of_task(spelled, {"access_token": TOKEN}) == SignIn(TOKEN, "Bearer", "https://pos.example.test")
+    assert sign_in_of_task(spelled, {"access_token": TOKEN}) == SignIn(TOKEN, "Bearer", "https://pos.example.test")
 
 
 def test_a_task_handed_no_sign_in_has_none():
-    assert SignIn.of_task(None, {"access_token": TOKEN}) is None
+    assert sign_in_of_task(None, {"access_token": TOKEN}) is None

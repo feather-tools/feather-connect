@@ -16,7 +16,7 @@ from typing import cast
 import pytest
 
 import fcon_sdk as fc
-from fcon_sdk.boundary.web import SignIn
+from fcon_sdk.boundary.signing_in import SignIn
 from fcon_sdk.changes import Record
 from fcon_sdk.engine import ControlledClock, EngineSettings, MemoryEngine
 from fcon_sdk.engine.context import RunContext, context_for

@@ -55,7 +55,8 @@ from fcon_sdk.boundary.frames import BLOCK_CAP, Frame, ProtocolError, read_frame
 from fcon_sdk.boundary.judging import ShapedBlock, encode_current, encode_shaped
 from fcon_sdk.boundary.secrets import Redactor
 from fcon_sdk.boundary.self_check import CheckTask, run_check
-from fcon_sdk.boundary.web import BudgetStop, SignIn
+from fcon_sdk.boundary.signing_in import hidden_values, sign_in_of_task
+from fcon_sdk.boundary.web import BudgetStop
 from fcon_sdk.changes import (
     Block,
     BlockKind,
@@ -101,7 +102,7 @@ class ReadTask:
     fetch: tuple[str, ...] | None = None  # an event seal's keys to fetch
     fetch_batch_size: int = 1
     list_all: bool = False  # a pushed dataset's scheduled comparison: every record listed, the slice's kept
-    sign_in: JsonValue = None  # a connection that signs in: its scheme and base origin (`web.SignIn`)
+    sign_in: JsonValue = None  # a connection that signs in: how, and its base origin (`signing_in`)
     budget: str | None = None  # the budget its dataset reads through, when it names one
 
     @classmethod
@@ -162,7 +163,7 @@ class DeliverTask:
     reverse: bool
     ready: bool = False
     preconditions: tuple[str, ...] = ()
-    sign_in: JsonValue = None  # a connection that signs in: its scheme and base origin (`web.SignIn`)
+    sign_in: JsonValue = None  # a connection that signs in: how, and its base origin (`signing_in`)
     budget: str | None = None  # the budget its route writes through, when it names one
 
     @classmethod
@@ -353,7 +354,7 @@ def _run_read(task: ReadTask, wire: Wire) -> dict[str, object] | None:
 
     Raises `ProtocolError` when the supervisor breaks the protocol, and `MemoryError`.
     """
-    http = web_client(wire, SignIn.of_task(task.sign_in, task.secrets), task.budget)
+    http = web_client(wire, sign_in_of_task(task.sign_in, task.secrets), task.budget)
     try:
         dataset = _dataset(task)
         settings = _settings(task, dataset.source_of(task.partition))
@@ -476,7 +477,7 @@ def _on_the_route(
     Raises `ProtocolError` and `MemoryError`, which end the host; any other error is the
     package's, or a budget's stop, classed as `ended` says.
     """
-    http = web_client(wire, SignIn.of_task(task.sign_in, task.secrets), task.budget)
+    http = web_client(wire, sign_in_of_task(task.sign_in, task.secrets), task.budget)
     fields: dict[str, object] = {}
     try:
         route, shaping = _route(task)
@@ -577,12 +578,12 @@ def _run(frame: Frame, wire: Wire) -> _Answer | None:
     """
     if frame.type == "read":
         task = ReadTask.from_header(frame.header, frame.body)
-        wire.body_cap, wire.redactor = task.block_cap, Redactor(task.secrets.values())
+        wire.body_cap, wire.redactor = task.block_cap, Redactor(hidden_values(task.sign_in, task.secrets))
         ending = _run_read(task, wire)
         return None if ending is None else ("end", b"", ending)
     if frame.type in _ON_A_BLOCK:
         task = DeliverTask.from_header(frame.header)
-        wire.body_cap, wire.redactor = task.block_cap, Redactor(task.secrets.values())
+        wire.body_cap, wire.redactor = task.block_cap, Redactor(hidden_values(task.sign_in, task.secrets))
         return _ON_A_BLOCK[frame.type](task, frame.body, wire)
     if frame.type == "test":
         task = TestTask.from_header(frame.header)
@@ -590,7 +591,7 @@ def _run(frame: Frame, wire: Wire) -> _Answer | None:
         return "end", b"", _run_test(task, wire)
     if frame.type == "check":
         check = CheckTask.from_header(frame.header)
-        wire.redactor = Redactor(check.secrets())
+        wire.redactor = Redactor(check.hidden_values())
         return "end", b"", run_check(check, wire)
     raise ProtocolError(f"the host was asked for {frame.type}, not a task")
 

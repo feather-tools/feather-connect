@@ -259,7 +259,7 @@ def sign_in_from_json(spelled: object, where: str) -> OAuth2 | SignInChoice:
 
     Raises `FlowCodeError` (`bad-sign-in`) for one the kit would not write.
     """
-    given = cast(Schema, spelled) if isinstance(spelled, Mapping) else {}
+    given: Schema = cast(Schema, spelled) if isinstance(spelled, Mapping) else {}
     return SignInChoice.from_json(given, where) if "kinds" in given else OAuth2.from_json(given, where)
 
 

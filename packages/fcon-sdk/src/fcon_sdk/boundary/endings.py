@@ -6,7 +6,8 @@ Shared by the host's tasks (`host.py`) and an event seal's failing fetch batches
 import traceback
 
 from fcon_sdk.boundary.crossing import RecordFailed
-from fcon_sdk.boundary.web import BudgetStop, BudgetWait, TokenRejected
+from fcon_sdk.boundary.signing_in import TokenRejected
+from fcon_sdk.boundary.web import BudgetStop, BudgetWait
 from fcon_sdk.changes import Fail, Retry
 from fcon_sdk.engine.delivering import PROGRAMMING_ERRORS
 from fcon_sdk.errors import FlowCodeError
