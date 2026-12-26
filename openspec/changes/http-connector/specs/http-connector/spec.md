@@ -45,10 +45,10 @@ Then the dataset "orders" holds the orders 1001 and 1002
 #### Scenario: A wrong place fails the read
 
 ```gherkin
-Given the dataset "orders" looks for its records at "data.items"
+Given the dataset "orders" holds the orders 1001 and 1002, and now looks for its records at "data.items"
 When the flow reads it
 Then the read fails, saying the answer of "/orders" has no list at "data.items"
-And the dataset "orders" is unchanged
+And the dataset "orders" still holds the orders 1001 and 1002
 ```
 
 ### Requirement: Pages follow in the way the flow names
@@ -77,10 +77,10 @@ The system SHALL fail a read whose flow names no way pages follow, when the answ
 
 ```gherkin
 Given the shop's API holds 250 orders, gives 100 at a time and names the next page in its answer's "Link" header
-And the dataset "orders" names no way its pages follow
+And the dataset "orders" holds the orders 1001 and 1002, and names no way its pages follow
 When the flow reads it
 Then the read fails, saying the answer has more pages and the flow names no way they follow
-And the dataset "orders" is unchanged
+And the dataset "orders" still holds the orders 1001 and 1002
 ```
 
 ### Requirement: A page that can't be read fails the read
@@ -122,7 +122,7 @@ And the new version of "orders" changes order 1002 only
 ```
 
 ### Requirement: Only the API's "not found" means a record is gone
-The system SHALL fetch one record by its id from the path the flow gives, and take only the API's own "not found" as the record being gone, never an error or an answer it can't read.
+The system SHALL fetch one record by its id from the path the flow gives, and take only the API's own "not found" as the record being gone, never an error, an answer it can't read, or a path that finds no record at all.
 
 #### Scenario: Order 1002 is not found and is deleted
 
@@ -140,6 +140,15 @@ Given the dataset "orders" holds order 1002, is told of changes by events that o
 And the shop's API answers order 1002 with an error
 When an event names order 1002, and its fetch has failed
 Then the event waits to be tried again
+And the dataset "orders" still holds order 1002
+```
+
+#### Scenario: A mistyped path is not taken for a delete
+
+```gherkin
+Given the dataset "orders" holds the orders 1001 and 1002, is told of changes by events that only name the order, and fetches one at a path the shop's API doesn't have
+When an event names order 1002, and its fetch has failed
+Then the fetch says that the path for one order finds none
 And the dataset "orders" still holds order 1002
 ```
 

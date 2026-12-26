@@ -120,13 +120,17 @@ option the general operation needs, so leaving it out is refused at load; the ki
 the package's own words for why. `set=` is one call that creates or updates by id, and goes with
 `SetById()`; `create=`, with or without `update=`, needs one of the other three. A record goes to
 `update=` when the hub knows the API's id for it, else to `create=`. Without `delete=` the
-operation's deletes are `skip`. Rejected: an operation
+operation's deletes are `skip`. In a path `{key}` is always the hub's key and `{id}` the id the API
+gave when it created the record; a change that needs an id nobody knows is set aside, never sent
+under another. (Review round 1.) Rejected: an operation
 for each way: four names for one thing, and none to refuse.
 
 ### 7. A deleted record by its mark
 
 A record with the mark is given as `Deleted(key)` in the block that read it, and by `fetch` too, so
-the check #206 adds gets the same answer.
+the check #206 adds gets the same answer. A "not found" for one record counts only when the API
+finds another record by the same path: a mistyped path would otherwise delete every record an
+event names. (Review round 1.)
 
 ### 8. Tests
 
