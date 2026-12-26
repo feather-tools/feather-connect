@@ -6,18 +6,18 @@
 
 ## 2. Step definitions: each fails for the right reason, then passes, then a commit
 
-- [ ] 2.1 sign-in-choice: the read side signs in with an API key; the form asks only for what the kind needs
-- [ ] 2.2 sign-in-choice: the orders are read by each kind
-- [ ] 2.3 sign-in-choice: a choice without its key; only the header changes; a new address, on the page and by command; another kind
-- [ ] 2.4 sign-in-choice: a redirect elsewhere; a plain http address; the password found nowhere; a refusal that repeats the key
-- [ ] 2.5 sign-in-choice: a key not set; a wrong key; the command line; a key kept as a plain setting
-- [ ] 2.6 http-connector: the records' place; every page way; more pages than the flow names
-- [ ] 2.7 http-connector: a broken page; a page seen before
-- [ ] 2.8 http-connector: only what changed; one by id; an error is no delete; the deleted mark
-- [ ] 2.9 http-connector: a missing record kept, and the check's warning
-- [ ] 2.10 http-connector: set, create, update, delete; every repeat way; a route that says none, or one that can't make a create safe
-- [ ] 2.11 http-connector: a record set aside; a busy shop; testing the connection
-- [ ] 2.12 connections: the orders read never holds the shop's key
+- [x] 2.1 sign-in-choice: the read side signs in with an API key; the form asks only for what the kind needs
+- [x] 2.2 sign-in-choice: the orders are read by each kind
+- [x] 2.3 sign-in-choice: a choice without its key; only the header changes; a new address, on the page and by command; another kind
+- [x] 2.4 sign-in-choice: a redirect elsewhere; a plain http address; the password found nowhere; a refusal that repeats the key
+- [x] 2.5 sign-in-choice: a key not set; a wrong key; the command line; a key kept as a plain setting
+- [x] 2.6 http-connector: the records' place; every page way; more pages than the flow names
+- [x] 2.7 http-connector: a broken page; a page seen before
+- [x] 2.8 http-connector: only what changed; one by id; an error is no delete; the deleted mark
+- [x] 2.9 http-connector: a missing record kept, and the check's warning
+- [x] 2.10 http-connector: set, create, update, delete; every repeat way; a route that says none, or one that can't make a create safe
+- [x] 2.11 http-connector: a record set aside; a busy shop; testing the connection
+- [x] 2.12 connections: the orders read never holds the shop's key
 
 ## 3. What no scenario drives: each arrives with the inner test that needs it
 
