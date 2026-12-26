@@ -1,0 +1,791 @@
+"""The fault tests' harness (newest-version-wins, design § "The fault tests that prove it"), imported by name.
+
+Against the real Postgres, the product runs through its own entry points: a worker's read, seal and
+event seal (`run_read`, `run_seal`, `run_event_seal`, `run_plan`), the sweeper's backstops, and
+events stored as a webhook stores them. What the harness adds is control of everything around them:
+
+- `Shop`: the source system, as files beside the package's code, which the package's sources read in
+  a real host. Each question (a list, a fetch of some keys, a page of a poll) is numbered and noted
+  with its keys; a kind of question the test holds waits, the shop's answer already read, until the
+  test lets that one go. So a comparison, an event seal and a check are made to overlap in the order
+  the test chooses.
+- `Worker`: one worker, with a store of its own, so its clock can be skewed (`SkewedClock`,
+  `BackwardsClock`) and it can be killed after any of its transactions (`kill_after`): from then on
+  it writes nothing, as a killed process, and its claims wait for their lease to run out.
+- `Hub`: the test's tenant with the package recorded and its flows on, and what a test does to it:
+  push events, start a comparison or a poll, run the next task or all work until nothing is left
+  (waits run out only when nothing else can run), take over what a killed worker held, record
+  another version, set the budget and move to its next window, and read what the hub keeps
+  (`kept`, `history`, `questions`, `set_aside`, `errors`).
+- `Background`: a step run on a thread of its own, joined with a time limit.
+- `seeds`: the seeds of the random orderings, printed by the test that uses them.
+
+The package's code (`CODE`) holds the datasets the tests share. `orders` is pushed, its source lists
+every order and fetches by key, and its flow has a schedule: its comparison runs beside its events.
+`stock` is the same behind a web API whose calls count against the budget "shop-api". `pages` is
+polled, a page a question, for a poll sealed in parts. `notes` is read by no flow: a command's. A record the shop holds may be a
+word instead of the record, for what the shop says when asked for it (`Shop.has`).
+"""
+
+import json
+import os
+import secrets
+import sys
+import threading
+import time
+from collections import Counter
+from collections.abc import Callable, Generator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, LiteralString
+from uuid import UUID
+
+import psycopg
+
+from fcon_sdk import import_declarations
+from fcon_sdk.catalog import catalog_definitions
+from fcon_server import budgets
+from fcon_server.api.environment import Environment
+from fcon_server.budgets import NewLimits, set_limits
+from fcon_server.catalog.definitions import read_definitions
+from fcon_server.catalog.recording import record
+from fcon_server.data.partitions import parse_scheme
+from fcon_server.data.snapshot import last_commit, records_as_of
+from fcon_server.data.versions import Dataset
+from fcon_server.engine.claims import ClaimedTask, claim
+from fcon_server.engine.runs import NewRun, add_run
+from fcon_server.engine.settings import default_settings
+from fcon_server.engine.sweeper import add_missing_seal_tasks, reclaim_expired_leases
+from fcon_server.engine.tasks import NewTask, add_task
+from fcon_server.events.inbox import Event, pushed_dataset, store_events
+from fcon_server.store.clock import Clock, SystemClock
+from fcon_server.store.context import Context
+from fcon_server.store.errors import StoreError
+from fcon_server.store.ids import new_id
+from fcon_server.store.tables import OPERATOR_SETTING
+from fcon_server.store.transaction import ConnectionSource, Store
+from fcon_server.users.rights import Caller, Role
+from fcon_server.worker.event_seals import run_event_seal
+from fcon_server.worker.heartbeats import Hosted
+from fcon_server.worker.hosts import Host, HostedCode, start_host
+from fcon_server.worker.plans import run_plan
+from fcon_server.worker.reads import RunningTask, run_read
+from fcon_server.worker.seals import run_seal
+
+SETTINGS = default_settings()
+TIME_LIMIT_S = 60.0  # a plan's, a seal's and an event seal's: none of the tests comes near it
+WAIT_S = 20.0  # the longest the test waits for a question to be asked, or a step to end
+STEPS = 60  # the most tasks `Hub.run_until_quiet` runs: work that goes on past it never ends (convention 19)
+KINDS = ("plan", "read", "seal")  # the work a fault test runs; deliveries are the gate's tests' (`gate_kit`)
+
+CODE = """
+import json
+import os
+import pathlib
+import time
+
+import fcon_sdk as fc
+from fcon_sdk.testing import MemoryDestination, MemorySource
+
+HERE = pathlib.Path(__file__).parent  # where the shop's files are: beside version 1.0's code, which others name
+HERE = pathlib.Path((HERE / "shop.path").read_text()) if (HERE / "shop.path").exists() else HERE
+HELD_FOR_S = 30  # the longest a held question waits for the test to let it go
+
+
+def _number(kind):
+    # The next number of a question of this kind, taken once across hosts.
+    number = 1
+    while True:
+        try:
+            os.close(os.open(HERE / f"{kind}-{number}.number", os.O_CREAT | os.O_EXCL))
+            return number
+        except FileExistsError:
+            number += 1
+
+
+def _read():
+    return json.loads((HERE / "shop.json").read_text())
+
+
+def ask(kind, keys=None):
+    # One question to the shop: numbered, its keys noted, then held while the test holds its kind.
+    # It gives what the shop held when asked, or when let go if the test said so.
+    number = _number(kind)
+    (HERE / f"{kind}-{number}.keys").write_text(json.dumps(keys))
+    has = _read()
+    (HERE / f"{kind}-{number}.asked").touch()
+    held = HERE / f"{kind}.held"
+    if held.exists():
+        deadline = time.monotonic() + HELD_FOR_S
+        while not (HERE / f"{kind}-{number}.go").exists() and not (HERE / "all.go").exists():
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"{kind} {number} was never let go")
+            time.sleep(0.01)
+        if held.read_text() == "when-let-go":
+            has = _read()
+    return number, has
+
+
+WORDS = {  # what the shop's system says for a record shop.json holds as one of these words
+    "busy": fc.Retry(reason="the shop's system is busy"),
+    "refused": fc.Fail("the shop refuses to say"),
+}
+
+
+def _answer(key, held, number):
+    if held == "changing":  # a record that is different at every question
+        return {"id": int(key), "status": f"turn-{number}"}
+    if held == "slow":
+        time.sleep(5)
+    if isinstance(held, str):
+        raise WORDS[held]
+    return {name: value for name, value in held.items() if name != "unlisted"}
+
+
+class Shop(fc.Source):
+    # The shop's orders: pushed as events, listed whole for the comparison, fetched by key.
+
+    def list_all(self, ctx):
+        number, has = ask("list")
+        listed = [_answer(key, held, number) for key, held in sorted(has.items())
+                  if isinstance(held, dict) and not held.get("unlisted")]
+        yield fc.Block(listed, last=True)
+
+    def fetch(self, ctx, keys):
+        number, has = ask("fetch", list(keys))
+        found = {key: _answer(key, has[key], number) for key in keys if key in has and has[key] != "silent"}
+        gone = [fc.Deleted(key) for key in keys if key not in has]
+        yield fc.Block(list(found.values()), deletes=gone, last=True)
+
+
+class Counted(Shop):
+    # The same shop behind a web API that counts against the budget "shop-api": a call for the list,
+    # and for a fetch a call for each batch and one for each key.
+
+    def _call(self, ctx, path):
+        ctx.http.request("GET", (HERE / "api.txt").read_text() + path)
+
+    def list_all(self, ctx):
+        self._call(ctx, "/orders")
+        yield from super().list_all(ctx)
+
+    def fetch(self, ctx, keys):
+        self._call(ctx, "/orders/batch")
+        for key in keys:
+            self._call(ctx, "/orders/" + key)
+        yield from super().fetch(ctx, keys)
+
+
+class Pages(fc.Source):
+    # A poll of the shop's orders, a page a question, each page one order.
+
+    def read(self, ctx, pos, partition=None):
+        keys = sorted(_read())
+        for at, key in enumerate(keys[pos or 0:], start=(pos or 0) + 1):
+            number, has = ask("page", [key])
+            yield fc.Block([_answer(key, has[key], number)], cursor=at, last=at == len(keys))
+
+
+class Till(MemoryDestination):
+    # The shop's till, which can say what it holds of an order.
+
+    def current(self, ctx, changes):
+        return {}
+
+
+orders = fc.Dataset("orders", source=Shop(), key="id", change=fc.Events(), partition=fc.ByKeyHash(1))
+
+
+@orders.transform
+def usable(change, ctx):
+    # An order whose status is "skipped" is left out by the dataset's transform.
+    if change.record.get("status") == "skipped":
+        return fc.Skip
+    return change
+
+
+prices = fc.Approval(rules={"price-moves": "amount moves over 30%"})
+orders_flow = fc.Flow("orders-copy", orders, to=[fc.Route(Till("till"), approval=prices)], schedule="0 2 * * *")
+stock = fc.Dataset("stock", source=Counted(), key="id", change=fc.Events(), partition=fc.ByKeyHash(1),
+                   budget="shop-api")
+stock_flow = fc.Flow("stock-copy", stock, to=[MemoryDestination("stock-out")], schedule="0 3 * * *")
+notes = fc.Dataset("notes", source=MemorySource([], key="id"), key="id", change=fc.Full())  # read by no flow
+pages = fc.Dataset("pages", source=Pages(), key="id", change=fc.Cursor("id"))
+pages_flow = fc.Flow("pages-copy", pages, to=[MemoryDestination("pages-out")])
+"""
+
+
+class WorkerKilled(BaseException):  # a kill, not an error: nothing in the product catches it
+    """A worker's process killed: raised in its thread, it writes nothing more."""
+
+
+def order(order_id: int, status: str, **more: object) -> dict[str, object]:
+    """Order `order_id` as the shop holds it, with its status and any other fields."""
+    return {"id": order_id, "status": status, **more}
+
+
+class Shop:
+    """The source system, as the files the package's sources read, and the questions they were asked."""
+
+    def __init__(self, folder: Path) -> None:
+        self.folder = folder
+        self.has({})
+
+    def has(self, records: Mapping[str, object]) -> None:
+        """The shop holds these records, by key, from now on: a record, or a word for what it says of it.
+
+        The words: "busy" (an error for now), "refused" (an error for good), "silent" (no word about
+        it), "slow" (past a fetch's time limit), "changing" (different at every question). A record
+        with `"unlisted": True` is left out of the list, and fetched.
+        """
+        (self.folder / "shop.json").write_text(json.dumps(records), encoding="utf-8")
+
+    def holds(self) -> dict[str, Any]:
+        """What the shop holds now, by key."""
+        return json.loads((self.folder / "shop.json").read_text(encoding="utf-8"))
+
+    def hold(self, kind: str, *, read_when_let_go: bool = False) -> None:
+        """Questions of this kind ("list", "fetch", "page") wait from now on until the test lets each go.
+
+        A held question has read the shop when it was asked, or reads it when let go if `read_when_let_go`.
+        """
+        (self.folder / f"{kind}.held").write_text("when-let-go" if read_when_let_go else "when-asked")
+
+    def wait_asked(self, kind: str, number: int = 1) -> None:
+        """Waits until question `number` of this kind was asked."""
+        wait_for(lambda: (self.folder / f"{kind}-{number}.asked").exists(), f"{kind} {number} to be asked")
+
+    def let_go(self, kind: str, number: int = 1) -> None:
+        """Lets question `number` of this kind answer."""
+        (self.folder / f"{kind}-{number}.go").touch()
+
+    def let_all_go(self) -> None:
+        """Lets every question answer, held now or later: what a test leaves held never waits."""
+        (self.folder / "all.go").touch()
+
+    def asked(self, kind: str) -> list[list[str] | None]:
+        """The keys of each question of this kind, in order: None for a question of no keys (a list)."""
+        found: list[list[str] | None] = []
+        while (self.folder / f"{kind}-{len(found) + 1}.asked").exists():
+            found.append(json.loads((self.folder / f"{kind}-{len(found) + 1}.keys").read_text(encoding="utf-8")))
+        return found
+
+
+def wait_for(condition: Callable[[], bool], what: str, timeout_s: float = WAIT_S) -> None:
+    """Waits until `condition` holds, failing with `what` past `timeout_s`."""
+    deadline = time.monotonic() + timeout_s
+    while not condition():
+        if time.monotonic() > deadline:
+            raise AssertionError(f"waited {timeout_s:.0f} s for {what}")
+        time.sleep(0.01)
+
+
+class Background:
+    """A step run on a thread of its own; `join` waits for it and raises what it raised."""
+
+    def __init__(self, step: Callable[[], object]) -> None:
+        self._raised: list[BaseException] = []
+        self._thread = threading.Thread(target=self._run, args=(step,), daemon=True)
+        self._thread.start()
+
+    def _run(self, step: Callable[[], object]) -> None:
+        try:
+            step()
+        except BaseException as err:  # noqa: BLE001  # handed to the test's thread by `join`
+            self._raised.append(err)
+
+    def is_running(self) -> bool:
+        """Whether the step is still running."""
+        return self._thread.is_alive()
+
+    def wait(self) -> None:
+        """Waits for the step to end, at most `WAIT_S`."""
+        self._thread.join(WAIT_S)
+
+    def join(self) -> None:
+        """Waits for the step to end, and raises what it raised."""
+        self.wait()
+        assert not self._thread.is_alive(), f"a step still runs after {WAIT_S:.0f} s"
+        if self._raised:
+            raise self._raised[0]
+
+
+class SkewedClock:
+    """A worker's clock set `by` away from the real time."""
+
+    def __init__(self, by: timedelta) -> None:
+        self.by = by
+
+    def now(self) -> datetime:
+        """The real time, moved by the skew."""
+        return datetime.now(UTC) + self.by
+
+
+class BackwardsClock:
+    """A worker's clock that runs backwards: each time asked, a second earlier than the last."""
+
+    def __init__(self) -> None:
+        self._at = datetime.now(UTC)
+
+    def now(self) -> datetime:
+        """A second before the time it gave last."""
+        self._at -= timedelta(seconds=1)
+        return self._at
+
+
+class _Killable:
+    """A worker's connections, which die after its `kill_after`-th transaction: from then on it writes nothing."""
+
+    def __init__(self, source: ConnectionSource) -> None:
+        self._source = source
+        self.kill_after: int | None = None
+        self.done = 0  # transactions ended so far
+
+    @contextmanager
+    def connection(self) -> Generator[psycopg.Connection[tuple[object, ...]]]:
+        """A connection of the source; none once killed, and the kill raised once the fatal transaction ended."""
+        if self.kill_after is not None and self.done >= self.kill_after:
+            raise WorkerKilled
+        with self._source.connection() as connection:
+            yield connection
+        self.done += 1
+        if self.done == self.kill_after:
+            raise WorkerKilled
+
+
+@dataclass(frozen=True)
+class _Id:
+    id: UUID
+
+
+@dataclass(frozen=True)
+class _Count:
+    count: int
+
+
+@dataclass(frozen=True)
+class _Seconds:
+    seconds: float
+
+
+@dataclass(frozen=True)
+class _State:
+    state: str
+
+
+_ENTRY = "SELECT id FROM fcon.catalog_entry WHERE tenant_id = %(tenant_id)s AND name = %(name)s"
+_READY = (
+    "UPDATE fcon.task SET not_before = now() - interval '1 second' WHERE tenant_id = %(tenant_id)s AND state = 'queued'",
+    "UPDATE fcon.inbox_event SET not_before = NULL, claim_expires_at = now() - interval '1 second'"  # noqa: ISC004
+    " WHERE tenant_id = %(tenant_id)s AND state = 'waiting'",
+)
+_EXPIRE = (
+    "UPDATE fcon.task SET lease_ends_at = now() - interval '1 second'"  # noqa: ISC004
+    " WHERE tenant_id = %(tenant_id)s AND state = 'claimed'",
+    "UPDATE fcon.version SET lease_expires_at = now() - interval '1 second'"  # noqa: ISC004
+    " WHERE tenant_id = %(tenant_id)s AND state = 'open' AND lease_expires_at IS NOT NULL",
+)
+_EVENTS_OF_KEY = """
+    SELECT count(*) AS count FROM fcon.inbox_event
+    WHERE tenant_id = %(tenant_id)s AND dataset_id = %(dataset_id)s AND key = %(key)s
+"""
+
+
+def record_code(store: Store, tenant: Context, folder: Path, package: str, version: str, code: str) -> HostedCode:
+    """Writes a package version's code under `folder`, records it in the tenant's catalog, and gives where it is."""
+    module = package.replace("-", "_")
+    (folder / module).mkdir(parents=True)
+    (folder / module / "__init__.py").write_text('"""A test package."""\n', encoding="utf-8")
+    (folder / module / "datasets.py").write_text(code, encoding="utf-8")
+    sys.path.insert(0, str(folder))
+    try:
+        definitions = catalog_definitions(import_declarations(module), package=package, version=version)
+    finally:
+        sys.path.remove(str(folder))
+        for name in [each for each in sys.modules if each.startswith(module)]:
+            del sys.modules[name]
+    record(store, Caller(tenant, Role.OPERATOR), read_definitions(definitions))
+    return HostedCode(Hosted(package, version), folder, module)
+
+
+class Worker:
+    """One worker of the hub: its own store, so its clock and its death are its own, and its own host."""
+
+    def __init__(self, hub: Hub, clock: Clock) -> None:
+        self.hub = hub
+        self._connections = _Killable(hub.source)
+        self.store = Store(self._connections, clock, new_id)
+        self._hosts: dict[str, Host] = {}  # by package version
+        self.killed = False
+
+    @property
+    def transactions(self) -> int:
+        """How many transactions the worker has ended."""
+        return self._connections.done
+
+    def kill_after(self, transactions: int) -> None:
+        """Kills the worker once it has ended this many transactions in all; 0 kills it before its next one."""
+        self._connections.kill_after = transactions
+
+    def host(self, version: str) -> Host:
+        """The worker's host of the package version, started again once spent."""
+        if version not in self._hosts or self._hosts[version].is_spent:
+            self._hosts[version] = start_host(self.hub.codes[version])
+        return self._hosts[version]
+
+    def close(self) -> None:
+        """Stops the worker's hosts."""
+        for host in self._hosts.values():
+            host.close()
+
+    def run(self, claimed: ClaimedTask) -> None:
+        """Runs the claimed task through the worker's entry point for its kind, as the supervisor does.
+
+        A store error gives the task up, as the supervisor's does; a kill ends the step, its claim held.
+        """
+        task = RunningTask(claimed, SETTINGS)
+        context, version = self.hub.tenant, claimed.package_version
+        try:
+            if claimed.is_hosted:
+                run_event_seal(self.store, context, task, self.host(version), self.hub.codes[version], TIME_LIMIT_S)
+            elif claimed.kind == "read":
+                run_read(self.store, context, task, self.host(version), self.hub.codes[version])
+            elif claimed.kind == "seal":
+                run_seal(self.store, context, task, TIME_LIMIT_S)
+            else:
+                run_plan(self.store, context, task, TIME_LIMIT_S)
+        except StoreError:
+            pass  # given up, as the supervisor gives it up: the sweeper returns it
+        except WorkerKilled:
+            self.killed = True
+            for host in self._hosts.values():
+                host.stop("lease_lost")  # a killed worker's hosts die with it
+
+
+@dataclass
+class Hub:
+    """The test's tenant, the package recorded with its flows on, its versions' code, and its workers."""
+
+    store: Store
+    source: ConnectionSource
+    tenant: Context
+    database_url: str
+    package: str
+    codes: dict[str, HostedCode]  # by version: 1.0, and any the test records after
+    shop: Shop
+    workers: list[Worker] = field(default_factory=list[Worker])
+    steps: list[Background] = field(default_factory=list["Background"])
+    pushed: Counter[int] = field(default_factory=Counter[int])  # the events the test pushed, by key
+
+    def record(self, version: str, code: str) -> None:
+        """Records another version of the package from `code`, beside the first, as `fcon catalog record` does."""
+        folder = self.shop.folder.parent.parent / version
+        self.codes[version] = record_code(self.store, self.tenant, folder, self.package, version, code)
+        (folder / self.codes[version].module / "shop.path").write_text(str(self.shop.folder), encoding="utf-8")
+
+    def entry(self, name: str) -> UUID:
+        """The id of the package's catalog entry `name`."""
+        with self.store.transaction(self.tenant) as tx:
+            found = tx.fetch_one(_Id, _ENTRY, {"name": f"{self.package}.{name}"})
+        assert found is not None
+        return found.id
+
+    def set(self, entry: str, setting: str, value: str) -> None:
+        """Gives the entry the operator's value of the setting."""
+        with self.store.transaction(self.tenant) as tx:
+            tx.insert(OPERATOR_SETTING, {"entry_id": self.entry(entry), "setting": setting, "value": value})
+
+    def worker(self, clock: Clock | None = None) -> Worker:
+        """A new worker of the hub, with the real clock unless given one."""
+        made = Worker(self, clock or SystemClock())
+        self.workers.append(made)
+        return made
+
+    def execute(self, *statements: LiteralString) -> None:
+        """Runs statements on the tenant's rows, as a person at the database would: for times no move can set."""
+        with psycopg.connect(self.database_url) as connection:
+            for statement in statements:
+                connection.execute(statement, {"tenant_id": self.tenant.tenant_id})
+
+    def background(self, step: Callable[[], object]) -> Background:
+        """Runs `step` on a thread of its own; the hub waits for it at its end, should the test not."""
+        started = Background(step)
+        self.steps.append(started)
+        return started
+
+    def ready_now(self) -> None:
+        """Every queued task and waiting event of the tenant may be claimed now: the tests never wait out a wait."""
+        self.execute(*_READY)
+
+    def push(self, *keys: int, dataset: str = "orders") -> None:
+        """Stores an event naming each order, as a webhook stores it."""
+        events = [Event(f"evt-{secrets.token_hex(4)}", key=str(key)) for key in keys]
+        with self.store.transaction(self.tenant) as tx:
+            store_events(tx, pushed_dataset(tx, f"{self.package}.{dataset}"), events)
+        self.pushed.update(keys)
+
+    def start_comparison(self, flow: str = "orders-copy") -> None:
+        """Starts a run of a pushed dataset's flow on its schedule: its plan, which plans the comparison's read and seal."""
+        flow_id = self.entry(flow)
+        with self.store.transaction(self.tenant) as tx:
+            run_id = add_run(tx, NewRun(flow_id, "schedule", scheduled_at=datetime.now(UTC)))
+            assert run_id is not None
+            add_task(tx, NewTask("plan", flow_id, "1.0", run_id=run_id, trigger="comparison"))
+
+    def start_poll(self) -> None:
+        """Starts a run of the pages flow, as its poll would: its plan, which plans its read and seal."""
+        flow_id = self.entry("pages-copy")
+        with self.store.transaction(self.tenant) as tx:
+            run_id = add_run(tx, NewRun(flow_id, "backfill"))
+            assert run_id is not None
+            add_task(tx, NewTask("plan", flow_id, "1.0", run_id=run_id))
+
+    def limit(self, calls_a_day: int) -> None:
+        """The operator limits the budget "shop-api" to `calls_a_day`, which the stock dataset's source spends."""
+        caller = Caller(replace(self.tenant, reason="the shop's plan"), Role.OPERATOR)
+        set_limits(self.store, caller, Environment("test"), "shop-api", NewLimits(per_day=calls_a_day))
+
+    def next_window(self) -> None:
+        """Today's calls of "shop-api" become yesterday's, and its waiters are woken, as the leader's tick at midnight."""
+        with self.store.transaction(self.tenant) as tx:
+            tx.execute(
+                "UPDATE fcon.budget_window SET window_start = window_start - interval '1 day'"
+                " WHERE tenant_id = %(tenant_id)s AND budget = 'shop-api'",
+                {},
+            )
+            budgets.wake(tx, "shop-api")
+
+    def claimed(self, kinds: Sequence[str] = KINDS) -> ClaimedTask | None:
+        """The tenant's next task of these kinds, claimed; None when there is none.
+
+        What can be claimed now goes first; only when nothing can, the waits run out at once (`ready_now`),
+        as time passing would, so a task tried again later never starves the others.
+        """
+        found = self._claim(kinds)
+        if found is None:
+            self.ready_now()
+            found = self._claim(kinds)
+        return found
+
+    def _claim(self, kinds: Sequence[str]) -> ClaimedTask | None:
+        """Claims the next task of these kinds; another tenant's, which an earlier test left behind, is cancelled."""
+        while True:
+            with self.store.transaction(self.tenant) as tx:
+                hosted = [(self.package, version) for version in self.codes]
+                found = claim(tx, SETTINGS, hosted, kinds, self.tenant.tenant_id)
+            if found is None or found.tenant_id == self.tenant.tenant_id:
+                return found
+            with psycopg.connect(self.database_url) as connection:  # as `empty_queue` does: no test looks at it again
+                connection.execute(
+                    "UPDATE fcon.task SET state = 'cancelled' WHERE tenant_id = %(tenant_id)s AND id = %(id)s",
+                    {"tenant_id": found.tenant_id, "id": found.id},
+                )
+
+    def run_next(self, worker: Worker, kind: str) -> ClaimedTask:
+        """Claims the next task of `kind` and runs it with `worker`: "plan", "read", "seal", or "event-seal"."""
+        claimed = self.claimed(["seal"] if kind == "event-seal" else [kind])
+        assert claimed is not None, f"no {kind} task to run"
+        assert claimed.is_hosted == (kind == "event-seal"), f"the next {claimed.kind} task is not an {kind}"
+        worker.run(claimed)
+        return claimed
+
+    def run_until_quiet(self, worker: Worker) -> None:
+        """Runs the tenant's work with `worker` until none is left; work that never ends fails the test."""
+        for _ in range(STEPS):
+            claimed = self.claimed()
+            if claimed is None:
+                return
+            worker.run(claimed)
+        raise AssertionError(f"work still left after {STEPS} tasks: it never ends")
+
+    def take_over(self) -> None:
+        """What a dead worker held is freed, as once its leases ran out: the sweeper returns its tasks and adds missing seals."""
+        self.execute(*_EXPIRE)
+        sweeper = Context(tenant_id=self.tenant.tenant_id, actor="system:sweeper", request_id="fault-sweep")
+        reclaim_expired_leases(self.store, sweeper)
+        add_missing_seal_tasks(self.store, sweeper)
+
+    def _dataset(self, name: str) -> Dataset:
+        return Dataset(self.entry(name), "id", parse_scheme("bucket:1" if name in ("orders", "stock") else ""))
+
+    def kept(self, key: int, dataset: str = "orders") -> dict[str, Any] | None:
+        """The record the hub holds now of order `key`, None when it holds none."""
+        history = self.history(key, dataset)
+        return history[-1] if history else None
+
+    def history(self, key: int, dataset: str = "orders") -> list[dict[str, Any] | None]:
+        """Every copy of order `key` the hub has held, one per commit that changed it, oldest first; None while it held none."""
+        found: list[dict[str, Any] | None] = []
+        with self.store.transaction(self.tenant) as tx:
+            data = self._dataset(dataset)
+            for commit in range(1, last_commit(tx, data) + 1):
+                held = records_as_of(tx, data, [str(key)], commit).get(str(key))
+                if not found or held != found[-1]:
+                    found.append(held)
+        return found if any(each is not None for each in found) else []
+
+    def questions(self, key: int, dataset: str = "orders") -> int:
+        """How many events of order `key` the hub stored itself, to ask for it again: those no test pushed."""
+        with self.store.transaction(self.tenant) as tx:
+            stored = tx.fetch_one(_Count, _EVENTS_OF_KEY, {"dataset_id": self.entry(dataset), "key": str(key)})
+        assert stored is not None
+        return stored.count - self.pushed[key]
+
+    def partition(self, dataset: str) -> UUID:
+        """The id of the dataset's one slice: "All", or bucket 0 of a dataset split by its key's hash."""
+        with self.store.transaction(self.tenant) as tx:
+            found = tx.fetch_one(
+                _Id,
+                "SELECT id FROM fcon.partition WHERE tenant_id = %(tenant_id)s AND dataset_id = %(dataset_id)s",
+                {"dataset_id": self.entry(dataset)},
+            )
+        assert found is not None
+        return found.id
+
+    def open_versions(self, dataset: str) -> int:
+        """How many versions of the dataset are open: reads under way."""
+        with self.store.transaction(self.tenant) as tx:
+            found = tx.fetch_one(
+                _Count,
+                "SELECT count(*) AS count FROM fcon.version"
+                " WHERE tenant_id = %(tenant_id)s AND dataset_id = %(dataset_id)s AND state = 'open'",
+                {"dataset_id": self.entry(dataset)},
+            )
+        assert found is not None
+        return found.count
+
+    def errors(self, kind: str) -> list[str]:
+        """What the attempts of the tenant's tasks of `kind` ended with, oldest first: those that said anything."""
+        with self.store.transaction(self.tenant) as tx:
+            rows = tx.fetch_all(
+                _State,
+                "SELECT attempt.error_message AS state FROM fcon.task_attempt AS attempt"
+                " JOIN fcon.task AS task ON task.tenant_id = attempt.tenant_id AND task.id = attempt.task_id"
+                " WHERE attempt.tenant_id = %(tenant_id)s AND task.tenant_id = %(tenant_id)s AND task.kind = %(kind)s"
+                " AND attempt.error_message IS NOT NULL ORDER BY attempt.created_at, attempt.id",
+                {"kind": kind},
+            )
+        return [row.state for row in rows]
+
+    def held(self, keys: Sequence[int], dataset: str = "orders") -> int:
+        """How many of these orders the hub holds now."""
+        with self.store.transaction(self.tenant) as tx:
+            data = self._dataset(dataset)
+            return len(records_as_of(tx, data, [str(key) for key in keys], last_commit(tx, data)))
+
+    def deleted_by_version(self, dataset: str) -> list[int]:
+        """How many records each sealed version of the dataset deleted, those that deleted any, oldest first."""
+        with self.store.transaction(self.tenant) as tx:
+            rows = tx.fetch_all(
+                _Count,
+                "SELECT deleted AS count FROM fcon.version WHERE tenant_id = %(tenant_id)s"
+                " AND dataset_id = %(dataset_id)s AND state = 'sealed' AND deleted > 0 ORDER BY commit_number",
+                {"dataset_id": self.entry(dataset)},
+            )
+        return [row.count for row in rows]
+
+    def run_states(self, flow: str) -> list[str]:
+        """The states of the runs of the package's flow `flow`, oldest first."""
+        with self.store.transaction(self.tenant) as tx:
+            rows = tx.fetch_all(
+                _State,
+                "SELECT state FROM fcon.run WHERE tenant_id = %(tenant_id)s AND flow_id = %(flow_id)s"
+                " ORDER BY created_at, id",
+                {"flow_id": self.entry(flow)},
+            )
+        return [row.state for row in rows]
+
+    def task_states(self, kind: str) -> list[str]:
+        """The states of the tenant's tasks of `kind`, oldest first."""
+        with self.store.transaction(self.tenant) as tx:
+            rows = tx.fetch_all(
+                _State,
+                "SELECT state FROM fcon.task WHERE tenant_id = %(tenant_id)s AND kind = %(kind)s ORDER BY created_at, id",
+                {"kind": kind},
+            )
+        return [row.state for row in rows]
+
+    def set_aside(self, key: int) -> list[str]:
+        """The reasons order `key` was set aside for, as said, oldest first."""
+        with self.store.transaction(self.tenant) as tx:
+            rows = tx.fetch_all(
+                _State,
+                "SELECT reason AS state FROM fcon.set_aside_record WHERE tenant_id = %(tenant_id)s"
+                " AND key = %(key)s ORDER BY created_at, id",
+                {"key": str(key)},
+            )
+        return [row.state for row in rows]
+
+    def event_wait_s(self, key: int) -> float:
+        """How long order `key`'s waiting event waits for its next try, from its last move, in seconds."""
+        with self.store.transaction(self.tenant) as tx:
+            found = tx.fetch_one(
+                _Seconds,
+                "SELECT extract(epoch FROM not_before - updated_at)::float AS seconds FROM fcon.inbox_event"
+                " WHERE tenant_id = %(tenant_id)s AND key = %(key)s AND state = 'waiting'",
+                {"key": str(key)},
+            )
+        assert found is not None, f"no event of order {key} waits"
+        return found.seconds
+
+    def seal_order(self, key: int, status: str, **more: object) -> None:
+        """The hub comes to hold order `key` as the shop has it now: an event, its seal, all work done."""
+        holds = self.shop.holds()
+        self.shop.has({**holds, str(key): order(key, status, **more)})
+        self.push(key)
+        self.run_until_quiet(self.worker())
+
+
+class _Answering(BaseHTTPRequestHandler):
+    """The shop's web API: answers every call 200."""
+
+    def do_GET(self) -> None:
+        self.send_response(200)
+        self.end_headers()
+
+    def log_message(self, format: str, *args: object) -> None:
+        """Keeps the test's output quiet."""
+
+
+@contextmanager
+def _web_api(folder: Path) -> Generator[None]:
+    """The shop's web API running while the block runs, its address where the package's code reads it."""
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Answering)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    (folder / "api.txt").write_text(f"http://127.0.0.1:{server.server_address[1]}", encoding="utf-8")
+    try:
+        yield
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@contextmanager
+def open_hub(  # the store's parts, the tenant, where the code goes, and the code
+    store: Store, source: ConnectionSource, tenant: Context, database_url: str, folder: Path, code: str = CODE
+) -> Generator[Hub]:
+    """The package recorded from `code` under `folder`, its flows on, a hub on it; its hosts stopped after."""
+    package = f"shop-{secrets.token_hex(3)}"
+    first = record_code(store, tenant, folder / "1.0", package, "1.0", code)
+    hub = Hub(store, source, tenant, database_url, package, {"1.0": first}, Shop(folder / "1.0" / first.module))
+    for flow in ("orders-copy", "pages-copy", "stock-copy"):
+        hub.set(flow, "on", "on")
+    try:
+        with _web_api(hub.shop.folder):
+            yield hub
+    finally:
+        hub.shop.let_all_go()
+        for step in hub.steps:
+            step.wait()
+        for worker in hub.workers:
+            worker.close()
+
+
+def seeds(default: int = 3) -> list[int]:
+    """The seeds of the random orderings: FCON_FAULT_SEED alone when set, else FCON_FAULT_SEEDS of them, else `default`."""
+    if one := os.environ.get("FCON_FAULT_SEED"):
+        return [int(one)]
+    return list(range(int(os.environ.get("FCON_FAULT_SEEDS", default))))
