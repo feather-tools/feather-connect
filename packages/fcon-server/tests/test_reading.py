@@ -640,3 +640,18 @@ def test_a_read_sealed_in_parts_writes_its_next_part_into_its_held_slice(store: 
     read.add_block([an_order(1002)])
 
     assert [result.counts.added for result in read.seal()] == [1, 1, 0]
+
+
+def test_a_read_of_the_whole_source_says_the_delete_of_a_record_it_lacks(store: Store, tenant: Context):
+    """Newest-version-wins, design decision 7: `fcon data read` in full reads a file that is the whole source."""
+    dataset = orders()
+    first = start_read(store, tenant, dataset, [SHOP_12_ON_18_OCT])
+    first.add([an_order(1001), an_order(1002)])
+    first.seal()
+    read = start_read(store, tenant, dataset, [SHOP_12_ON_18_OCT])
+    read.add([an_order(1001)])
+
+    read.delete_missing()
+
+    (sealed,) = read.seal()
+    assert (sealed.counts.records_read, sealed.counts.deleted) == (1, 1)  # the delete is the reader's, not read

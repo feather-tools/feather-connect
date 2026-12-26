@@ -361,42 +361,38 @@ class Read:
             missing = missing_keys(tx, self._dataset, self.read_id, draw_ticket(tx))
         self.add_deletes(missing, counted=False)
 
-    def end_list(self, fence: Callable[[Transaction], object] | None = None) -> None:
+    def end_list(self, fence: Callable[[Transaction], object]) -> None:
         """Keeps the list's asked ticket on the read's versions: its list has ended, and its checks start.
 
         A version with one is not cleaned up when an attempt ends; the next attempt takes it over
         and lists nothing again (newest-version-wins, design decision 7). `fence` is as for `add_block`.
         """
         with self._transaction() as tx:
-            if fence is not None:
-                fence(tx)
+            fence(tx)
             for version in self._still_held(tx):
                 tx.update(VERSION, {"id": version.id}, {"list_asked": self.asked}, version.row_version)
         self.list_asked = self.asked
 
-    def note_unanswered(self, keys: Sequence[str], fence: Callable[[Transaction], object] | None = None) -> None:
+    def note_unanswered(self, keys: Sequence[str], fence: Callable[[Transaction], object]) -> None:
         """Notes keys a check asked about that the source gave no answer for, for good: listed with no tickets.
 
         Each goes into the key list of the read's version of the slice its record is in, set aside
         (no fingerprint), so it is not asked again, and its kept tickets stay (decision 7). `fence`
         is as for `add_block`.
         """
-        if not keys:
-            return
         self._blocks += 1
         with self._transaction() as tx:
-            if fence is not None:
-                fence(tx)
-            slices = {each.partition_id: _SliceOfBlock(each) for each in self._still_held(tx)}
-            for state in self._states_of(tx, keys):
-                if state.partition_id in slices:
-                    slices[state.partition_id].keys.append((state.key, _NO_FINGERPRINT))
-            for part in slices.values():
-                if part.keys:
-                    data = encode_keys(part.keys)
-                    part.blocks = [NewBlock(part.version.id, self._blocks, "keys", len(part.keys), data)]
-            write_blocks(tx, [block for part in slices.values() for block in part.blocks])
-            self._renew(tx, slices.values(), None, None, None)
+            fence(tx)
+            slices = [_SliceOfBlock(each) for each in self._still_held(tx)]
+            states = self._states_of(tx, keys)
+            for part in slices:
+                part.keys = [
+                    (each.key, _NO_FINGERPRINT) for each in states if each.partition_id == part.version.partition_id
+                ]
+                listed = NewBlock(part.version.id, self._blocks, "keys", len(part.keys), encode_keys(part.keys))
+                part.blocks = [listed] if part.keys else []
+            write_blocks(tx, [block for part in slices for block in part.blocks])
+            self._renew(tx, slices, None, None, None)
 
     def _still_held(self, tx: Transaction) -> list[VersionRow]:
         """The read's open versions; raises `SliceTakenOverError` when one it opened was cleaned up by another read."""

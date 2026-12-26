@@ -260,20 +260,18 @@ def _end_kept(  # noqa: PLR0913  # where it runs, the task, its read, how it end
 
     Spending no try when its checks `got_on`; cleaned up once the task has failed or was
     cancelled, so nothing of it is kept (newest-version-wins, design decision 7). In one
-    transaction fenced by the task's claim: a lost claim writes nothing.
+    transaction fenced by the task's claim: a lost claim writes nothing, and raises `LeaseLostError`.
     """
     ending, handed = ended
     if ending.outcome == "passing":
         ending = replace(ending, spends_try=ending.spends_try and not got_on)
-    try:
-        with store.transaction(context) as tx:
-            park_read(tx, read.read_id)
-            end_attempt(tx, task, ending, handed, got_on=got_on)
-            found = tx.fetch_one(_TaskState, _TASK_STATE, {"id": task.claimed.id})
-            if found is None or found.state in ("failed", "cancelled"):
-                clean_up_in(tx, read.read_id)
-    except LeaseLostError:
-        log.warning("task %s: given up, its lease is lost; nothing more written", task.claimed.id)
+    with store.transaction(context) as tx:
+        park_read(tx, read.read_id)
+        end_attempt(tx, task, ending, handed, got_on=got_on)
+        found = tx.fetch_one(_TaskState, _TASK_STATE, {"id": task.claimed.id})
+        assert found is not None  # noqa: S101 - the task it just ended
+        if found.state in ("failed", "cancelled"):
+            clean_up_in(tx, read.read_id)
 
 
 def _got_on(tx: Transaction, claimed: ClaimedTask, read: Read, started_at: JsonValue) -> bool:

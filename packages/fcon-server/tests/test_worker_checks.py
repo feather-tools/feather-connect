@@ -10,11 +10,14 @@ The fault tests (`test_faults_checks`) cover the checks across tries, budgets an
 import json
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
+from typing import cast
 from uuid import UUID
 
 import pytest
 
+from fcon_server.connections.tokens import WaitForSignIn
 from fcon_server.data.blocks import decode_fingerprints
 from fcon_server.data.partitions import ensure_partition, parse_scheme
 from fcon_server.data.reading import start_read
@@ -23,8 +26,12 @@ from fcon_server.engine.claims import ClaimedTask, claim
 from fcon_server.engine.runs import NewRun, add_run, start_run
 from fcon_server.engine.settings import default_settings
 from fcon_server.engine.tasks import NewTask, add_task
+from fcon_server.hosting import session
 from fcon_server.store.context import Context
+from fcon_server.store.errors import StoreError
+from fcon_server.store.tables import OPERATOR_SETTING
 from fcon_server.store.transaction import Store
+from fcon_server.worker import checks
 from fcon_server.worker.hosts import Host, HostedCode, start_host
 from fcon_server.worker.reads import RunningTask, run_read
 
@@ -52,11 +59,16 @@ class Listing(fc.Source):
 
 
 class Fetching(Listing):
-    # And fetches a record by its key: gone when the file holds none.
+    # And fetches a record by its key: gone when the file holds none; nothing said of one marked silent;
+    # one marked busy fails for now. Each key asked is noted in asked.json.
 
     def fetch(self, ctx, keys):
+        asked = HELD.with_name("asked.json")
+        asked.write_text(json.dumps([*(json.loads(asked.read_text()) if asked.exists() else []), *keys]))
         held = _held()
-        found = [{"id": held[key]["id"]} for key in keys if key in held]
+        if any(held.get(key, {}).get("busy") for key in keys):
+            raise fc.Retry(reason="the shop is busy")
+        found = [{"id": held[key]["id"]} for key in keys if key in held and not held[key].get("silent")]
         yield fc.Block(found, deletes=[fc.Deleted(key) for key in keys if key not in held], last=True)
 
 
@@ -85,6 +97,11 @@ class Data:
 _ENTRY = "SELECT id FROM fcon.catalog_entry WHERE tenant_id = %(tenant_id)s AND name = %(name)s"
 _LINES = "SELECT message AS text FROM fcon.task_log_line WHERE tenant_id = %(tenant_id)s AND task_id = %(id)s"
 _STATE = "SELECT state AS text FROM fcon.task WHERE tenant_id = %(tenant_id)s AND id = %(id)s"
+_READY = "UPDATE fcon.task SET not_before = statement_timestamp() WHERE tenant_id = %(tenant_id)s AND id = %(id)s"
+_LIST_ENDED = """
+    SELECT count(*)::text AS text FROM fcon.version
+    WHERE tenant_id = %(tenant_id)s AND read_id = %(id)s AND state = 'open' AND list_asked IS NOT NULL
+"""
 _OPEN_RECORDS = """
     SELECT block.data FROM fcon.record_block AS block
     JOIN fcon.version AS version ON version.tenant_id = block.tenant_id AND version.id = block.version_id
@@ -114,13 +131,13 @@ def holds(code: HostedCode, records: dict[str, dict[str, object]]) -> None:
     (Path(code.source) / code.module / "held.json").write_text(json.dumps(records), encoding="utf-8")
 
 
-def held_before(store: Store, tenant: Context, code: HostedCode, dataset: str) -> None:
-    """The dataset holds records 1 and 2, sealed by a read of its own."""
+def held_before(store: Store, tenant: Context, code: HostedCode, dataset: str, keys: tuple[int, ...] = (1, 2)) -> None:
+    """The dataset holds these records, 1 and 2 unless told, sealed by a read of its own."""
     with store.transaction(tenant) as tx:
         found = tx.fetch_one(Id, _ENTRY, {"name": f"{code.hosted.package}.{dataset}"})
     assert found is not None
     read = start_read(store, tenant, Dataset(found.id, "id", parse_scheme("")), [{}])
-    read.add([{"id": 1}, {"id": 2}])
+    read.add([{"id": key} for key in keys])
     read.seal()
 
 
@@ -209,3 +226,78 @@ def test_an_empty_list_checks_nothing_leaving_the_seal_to_refuse_it(
     claimed = read_once(store, tenant, recorded, host, "fetched")
 
     assert (state(store, tenant, claimed), deleted(store, tenant, claimed)) == ("done", [])
+
+
+def test_a_complete_read_that_lacked_nothing_logs_nothing_of_it(
+    store: Store, tenant: Context, recorded: HostedCode, host: Host
+):
+    claimed = read_once(store, tenant, recorded, host, "listed")
+
+    assert [each for each in lines(store, tenant, claimed) if "missing" in each] == []
+
+
+def asked(code: HostedCode) -> list[str]:
+    """The keys the source was asked to fetch, in order."""
+    path = Path(code.source) / code.module / "asked.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+
+
+def test_the_next_try_asks_again_only_what_has_no_answer(
+    store: Store, tenant: Context, recorded: HostedCode, host: Host
+):
+    held_before(store, tenant, recorded, "fetched", (1, 2, 3))
+    unlisted: dict[str, object] = {"unlisted": True}
+    holds(
+        recorded, {"1": {"id": 1}, "2": {"id": 2, "silent": True} | unlisted, "3": {"id": 3, "busy": True} | unlisted}
+    )
+    with store.transaction(tenant) as tx:  # one key a batch: the busy one fails alone
+        entry = tx.fetch_one(Id, _ENTRY, {"name": f"{recorded.hosted.package}.fetched"})
+        assert entry is not None
+        tx.insert(OPERATOR_SETTING, {"entry_id": entry.id, "setting": "fetch-batch-size", "value": "1"})
+    first = claimed_read(store, tenant, recorded, "fetched")
+    run_read(store, tenant, RunningTask(first, default_settings()), host, recorded)
+    with store.transaction(tenant) as tx:
+        tx.execute(_READY, {"id": first.id})
+        again = claim(tx, default_settings(), kinds=["read"])
+    assert again is not None
+
+    run_read(store, tenant, RunningTask(again, default_settings()), host, recorded)
+
+    assert sorted(asked(recorded)) == ["2", "3", "3"]  # 2 said nothing, noted; 3 failed for now, asked again
+
+
+def test_a_check_whose_connection_gives_no_token_keeps_its_read_for_the_next_try(
+    store: Store, tenant: Context, recorded: HostedCode, host: Host, monkeypatch: pytest.MonkeyPatch
+):
+    """The sign-in goes away between the list and the checks: the read waits for it, its list kept."""
+
+    def signed_out(*_: object) -> WaitForSignIn:
+        return WaitForSignIn(timedelta(minutes=1))
+
+    monkeypatch.setattr(checks, "connection_values", signed_out)
+    holds(recorded, {"1": {"id": 1}})
+
+    claimed = read_once(store, tenant, recorded, host, "fetched")
+
+    with store.transaction(tenant) as tx:
+        kept = tx.fetch_one(Text, _LIST_ENDED, {"id": claimed.id})
+    assert (state(store, tenant, claimed), kept) == ("queued", Text("1"))
+
+
+def test_a_check_whose_write_raises_stops_its_host(
+    store: Store, tenant: Context, recorded: HostedCode, host: Host, monkeypatch: pytest.MonkeyPatch
+):
+    listing = session.run_read
+
+    def raising(*args: object) -> object:
+        if cast(session.ReadRequest, args[4]).fetch is not None:
+            raise StoreError("the database went away")
+        return listing(*args)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(session, "run_read", raising)
+    holds(recorded, {"1": {"id": 1}})
+
+    with pytest.raises(StoreError):
+        read_once(store, tenant, recorded, host, "fetched")
+
+    assert host.is_spent

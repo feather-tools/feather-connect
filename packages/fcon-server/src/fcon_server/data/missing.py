@@ -110,7 +110,7 @@ def answers_since(tx: Transaction, dataset: Dataset, read_id: UUID, asked: int) 
         listed, deleted = _keys_of(block, dataset)
         if block.asked is None:
             found.unanswered.update(listed)
-        elif block.asked >= asked:
+        else:
             found.found.update(listed)
             found.gone.update(deleted)
     return found
