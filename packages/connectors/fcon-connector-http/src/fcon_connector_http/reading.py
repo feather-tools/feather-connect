@@ -3,7 +3,8 @@
 `RecordSource` reads a list a flow describes: its path and parameters, where its records are, their
 key, how pages follow, how to ask for what changed and the mark of a deleted one. Only the last
 block gives the read's position, since the pages come in the API's order and a read the hub keeps
-part way must start again where it began. Deletes come only from the mark, in the last block too.
+part way must start again where it began. Deletes come only from the mark, in the last blocks too,
+since a later page may still give the record again.
 A record the list no longer gives is never deleted: `list_all` waits for the hub to ask before it
 deletes (#206). `FetchingSource` also fetches by key, for a flow that gives `one=`: only the API's
 "not found" for the record's own path says it is gone. No key, parameter or record is logged.
@@ -29,6 +30,7 @@ from fcon_sdk.values import Deleted, Partition, Position
 type FindRecords = Callable[[Answer], Iterable[Record]]
 
 BLOCK_RECORDS = 500  # records a block holds at most, however many an answer gives
+BLOCK_DELETES = 100  # deletes a block holds at most: the hub takes 32 KiB of their keys at once
 UNAUTHORIZED = 401  # reaches a connector only from a side with no sign-in: the kit raises for the others
 NOT_FOUND = (404, 410)  # the answers that say a record is not there: "not found" and "gone"
 
@@ -42,6 +44,7 @@ class _Seen:
     latest: Moment | None = None
     records: int = 0
     pages: int = 0
+    given_deleted_at: Moment | None = None  # the earliest change that deleted a record given before it
     says_when: bool = False  # whether any record had the field its changes are asked by
 
 
@@ -105,7 +108,10 @@ class RecordSource(Source):
                 "check field= of its ChangedSince"
             )
         ctx.log.info("read %d records of %s in %d pages", seen.records, self.path, seen.pages)
-        yield Block(held, self._position(seen, since, began, of), [Deleted(key) for key in seen.deleted], last=True)
+        held = tuple(record for record in held if _key_in(record, self.key) not in seen.deleted)
+        *earlier, last = [*batched(map(Deleted, seen.deleted), BLOCK_DELETES, strict=False)] or [()]
+        yield from (Block(deletes=deletes) for deletes in earlier)
+        yield Block(held, self._position(seen, since, began, of), last, last=True)
 
     def _asked(self, since: Moment | None) -> Mapping[str, object]:
         """The list's parameters, with the one that asks for what changed since a time."""
@@ -114,10 +120,15 @@ class RecordSource(Source):
         return {**self.params, self.changed.param: spelled(since)}
 
     def _position(self, seen: _Seen, since: Moment | None, began: datetime, of: str) -> Position:
-        """Where the read got to; None, which leaves the position, when it saw no change later than it asked for."""
-        if seen.latest is None or is_older(seen.latest, since):
+        """Where the read got to; None, which leaves the position, when it saw no change later than it asked for.
+
+        Not past the mark of a record it had given before: the hub deletes only one it held when
+        the read began, so the next read must find that mark again.
+        """
+        reached = seen.latest if seen.given_deleted_at is None else seen.given_deleted_at
+        if reached is None or is_older(reached, since):
             return None
-        return position_at(seen.latest, began, of)
+        return position_at(reached, began, of)
 
     def _kept(self, records: Iterable[Record], seen: _Seen) -> Iterator[Record]:
         """The records to give, `seen` told of each: not one deleted, nor a copy older than one already given."""
@@ -131,11 +142,14 @@ class RecordSource(Source):
                 continue
             if is_older(moment, seen.changed_at.get(key)):
                 continue
+            was_given = key in seen.changed_at and key not in seen.deleted
             seen.changed_at[key] = moment
             if moment is not None and (seen.latest is None or is_older(seen.latest, moment)):
                 seen.latest = moment
             if self.deleted is not None and self.deleted.is_on(record):
                 seen.deleted[key] = None
+                if was_given and (seen.given_deleted_at is None or is_older(moment, seen.given_deleted_at)):
+                    seen.given_deleted_at = moment
             else:
                 seen.deleted.pop(key, None)
                 yield record

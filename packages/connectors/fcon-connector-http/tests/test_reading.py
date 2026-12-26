@@ -339,6 +339,44 @@ def test_a_record_back_after_its_mark_is_not_deleted(context: MakeContext):
     assert (ids_of(blocks), blocks[-1].deletes) == ([2, 1], ())
 
 
+def test_a_record_marked_after_it_was_given_is_only_deleted_in_its_block(context: MakeContext):
+    way, answer = pages(
+        [changed(1, "10:00"), changed(2, "10:00")], [changed(1, "11:00", gone=True), changed(3, "11:00")]
+    )
+
+    blocks = blocks_of(orders(changed=SINCE, deleted=Marked("gone", True), pages=way), context(answer))
+
+    assert [(ids_of([block]), block.deletes) for block in blocks] == [([1, 2], ()), ([3], (Deleted("1"),))]
+
+
+def test_a_record_marked_on_the_page_that_gave_it_is_not_given(context: MakeContext):
+    ctx = context(lambda _: answer_of([changed(1, "10:00"), changed(2, "10:00"), changed(1, "11:00", gone=True)]))
+
+    [block] = blocks_of(orders(changed=SINCE, deleted=Marked("gone", True)), ctx)
+
+    assert (ids_of([block]), block.deletes) == ([2], (Deleted("1"),))
+
+
+def test_a_record_marked_after_it_was_given_is_read_again_by_the_next_read(context: MakeContext):
+    """The hub may not hold the record yet, so it has nothing to delete: the next read must still find the mark."""
+    way, answer = pages(
+        [changed(1, "08:00"), changed(2, "08:00")],
+        [changed(1, "10:00", gone=True), changed(2, "09:00", gone=True), changed(3, "11:00")],
+    )
+
+    blocks = blocks_of(orders(changed=SINCE, deleted=Marked("gone", True), pages=way), context(answer))
+
+    assert blocks[-1].cursor == {"at": "2026-12-26T09:00:00+00:00", "of": "/orders"}
+
+
+def test_many_deletes_come_in_several_blocks(context: MakeContext):
+    ctx = context(lambda _: answer_of([{"id": 1000 + n, "gone": True} for n in range(250)]))
+
+    blocks = blocks_of(orders(deleted=Marked("gone", True)), ctx)
+
+    assert [(len(block.deletes), block.last) for block in blocks] == [(100, False), (100, False), (50, True)]
+
+
 def test_a_marked_record_without_its_key_is_given_to_be_set_aside(context: MakeContext):
     [block] = blocks_of(orders(deleted=Marked("gone", True)), context(lambda _: answer_of([{"gone": True}])))
 
