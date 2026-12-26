@@ -12,7 +12,6 @@ from fcon_server.connections.shown_values import ShownSecret, ShownSetting, Sour
 from fcon_server.connections.sides_shown import ShownSide, shown_sides
 from fcon_server.side_views import SideAsked, sides_part
 
-
 AT = datetime(2026, 12, 26, 9, 12, 40, tzinfo=UTC)
 
 
