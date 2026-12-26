@@ -22,14 +22,14 @@
 
 ## 3. What no scenario drives — each arrives with the inner test that needs it
 
-- [ ] 3.1 The kit: `WebAnswer` keeps repeated headers, `set-cookie` joined by a line break, others by `, ` (design 6), with its inner test in fcon-sdk
-- [ ] 3.2 ERP 1: `ReferenceDocument` (16) on a goods movement; `to_PricingElement` on a sales order item, kept and served by `$expand`; `$filter` by `PurchaseOrderByCustomer` and `ReferenceDocument` through the write iFlow; the session cookie on a token fetch; the scenarios `answer-lost` and `csrf-token-expired-once`, each switching itself off; version 1.1.0; the OpenAPI description (design 9)
-- [ ] 3.3 The allow-list file: iFlow version 1.1.0, the write calls (GET and POST of `A_SalesOrder` and `A_MaterialDocumentHeader`) (design 7)
-- [ ] 3.4 The OData client's write half: `send` of a POST with a JSON body through the write entry point, the allow-list checked first, the token fetch keeping the token and the cookies (design 2), a refused token fetched again once
-- [ ] 3.5 The operations `sales_orders` and `goods_movements`: the record's shape check, the reference set from `change_id` and its length, a known destination id refused, a never-posted delete `already_current`, SAP's 400/404/409/422 refusing the change, every other refusal failing the block, the outcome's destination id (design 1, 3, 4, 5); `repeat_safe="search_first"` with `find()` (design 3); the package's capabilities
-- [ ] 3.6 The self-check's write side: `_info`, then a token fetch on each operation's entity set (design 8)
-- [ ] 3.7 The iFlow source: the write entry point's sender and receiver headers, the parameter `S4_WRITE_CREDENTIAL` (`FCON_S4_WRITE`) on its receiver, and the build's defaults (design 7)
-- [ ] 3.8 Logs: a block's start with its correlation id; no token, cookie, secret or record value in a log line or a reason
+- [x] 3.1 The kit: `WebAnswer` keeps repeated headers, `set-cookie` joined by a line break, others by `, ` (design 6), with its inner test in fcon-sdk
+- [x] 3.2 ERP 1: `ReferenceDocument` (16) on a goods movement; `to_PricingElement` on a sales order item, kept and served by `$expand`; `$filter` by `PurchaseOrderByCustomer` and `ReferenceDocument` through the write iFlow; the session cookie on a token fetch; the scenarios `answer-lost` and `csrf-token-expired-once`, each switching itself off; version 1.1.0; the OpenAPI description (design 9)
+- [x] 3.3 The allow-list file: iFlow version 1.1.0, the write calls (GET and POST of `A_SalesOrder` and `A_MaterialDocumentHeader`) (design 7)
+- [x] 3.4 The OData client's write half: `send` of a POST with a JSON body through the write entry point, the allow-list checked first, the token fetch keeping the token and the cookies (design 2), a refused token fetched again once
+- [x] 3.5 The operations `sales_orders` and `goods_movements`: the record's shape check, the reference set from `change_id` and its length, a known destination id refused, a never-posted delete `already_current`, SAP's 400/404/409/422 refusing the change, every other refusal failing the block, the outcome's destination id (design 1, 3, 4, 5); `repeat_safe="search_first"` with `find()` (design 3); the package's capabilities
+- [x] 3.6 The self-check's write side: `_info`, then a token fetch on each operation's entity set (design 8)
+- [x] 3.7 The iFlow source: the write entry point's sender and receiver headers, the parameter `S4_WRITE_CREDENTIAL` (`FCON_S4_WRITE`) on its receiver, and the build's defaults (design 7)
+- [x] 3.8 Logs: a block's start with its correlation id; no token, cookie, secret or record value in a log line or a reason
 - [ ] 3.9 Docs: the package's README (the two operations and their records, repeat safety, what is refused, the CPI setup of role `fcon.write` and the write SAP user's rights), `docs/runbook.md` (a refused security token, a sale refused by SAP, a posted sale that changed, two documents for one sale), `docs/requirements.md` § 7 (R13.8, R13.20, R13.21)
 - [ ] 3.10 At sync, the main sap-s4-cpi-connector spec's Purpose: the connector posts sales; the write entry point lets the postings through
 
