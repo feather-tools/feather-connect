@@ -597,6 +597,12 @@ class Workers:
             os.killpg(self.process.pid, signal.SIGTERM)
         self.world.screen.note("the worker asked to stop")
 
+    def stop(self):
+        """The latest worker stopped, its process ended: the next one started takes its place."""
+        self.ask_to_stop()
+        if self._ended(stack.COMMAND_TIMEOUT_S) is None:
+            raise AssertionError("the worker did not stop when asked to:\n%s" % self.output())
+
     def close(self):
         """Every worker of the scenario stopped, its package folders removed."""
         for process in self._processes:

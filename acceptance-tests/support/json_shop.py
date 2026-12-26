@@ -9,11 +9,13 @@ What it serves:
   `updated_since`; 100 at a time once a way pages follow is named (`pages_by`, one of WAYS).
 - `GET /orders/<id>`: one order as an object of its own, or "not found" (404).
 - `PUT`, `POST`, `PATCH`, `DELETE` of an order, and `PUT` and `DELETE` of `/prices/<sku>`. An order
-  created with `POST` gets an id of the shop's own ("S-1"), given back as "id". The shop never makes
-  a second one for an `Idempotency-Key` it has seen or an `external_id` it holds; without either,
-  the same order posted twice is there twice. It refuses a key it has seen sent with another order,
-  as real APIs do, and answers to its own id for an order it created, never to the number posted. `GET /orders/by-reference/<number>` searches for the
-  order posted under that number: the order, or "not found".
+  created with `POST` gets an id of the shop's own ("S-1"), given back as "id", and answers to that
+  id, never to the number posted ("number" on it from then on). The shop never makes a second one for
+  an `Idempotency-Key` it has seen, which it answers as the first time, nor for an `external_id` it
+  holds, which it refuses as a conflict (409); without either, the same order posted twice is there
+  twice. It refuses a key it has seen sent with another order, as real APIs do.
+- `GET /orders?number=<number>` searches for the order posted under a number: a list, empty when
+  there is none. `/orders/ref:<external id>` is the order sent with that external id.
 
 It signs a program in as `takes` says: not at all, by a key in a header, by a user and password
 (HTTP Basic), or by an access token its token address gave (support/token_address.py). A call that
@@ -45,6 +47,7 @@ ID, TOTAL, STATUS, UPDATED_AT = "id", "total", "status", "updated_at"
 PAID, WAITING_FOR_PAYMENT, ARCHIVED = "paid", "waiting", "archived"
 SKU, PRICE = "sku", "price"
 NUMBER = "number"  # the order's number as the hub knows it, on an order the shop gave an id of its own
+NUMBER_PARAM = "number"  # searches the orders for the one of that number
 
 # How pages follow, and the parameters and places that say so.
 PAGE_SIZE = 100
@@ -56,10 +59,11 @@ STUCK_CURSOR = "c-stuck"
 
 # What a call sends.
 CHANGED_PARAM, STATUS_PARAM = "updated_since", "status"
-SEARCH_PATH = ORDERS_PATH + "/by-reference/"  # the search: the order posted under a number, or "not found"
+REFERENCE = "ref:"
+BY_REFERENCE = ORDERS_PATH + "/" + REFERENCE  # an order by the external id it was sent with
 IDEMPOTENCY_KEY, EXTERNAL_ID = "idempotency-key", "external_id"  # a header (names in lower case), a field
 
-BUSY_STATUS, BROKEN_STATUS, REFUSED_STATUS = 503, 500, 422
+BUSY_STATUS, BROKEN_STATUS, REFUSED_STATUS, CONFLICT_STATUS = 503, 500, 422, 409
 
 
 @dataclass(frozen=True)
@@ -203,6 +207,8 @@ class JsonShop:
         found = sorted(self.orders.values(), key=lambda each: str(each[ID]))
         if STATUS_PARAM in params:
             found = [each for each in found if each[STATUS] == params[STATUS_PARAM]]
+        if NUMBER_PARAM in params:
+            found = [each for each in found if str(each.get(NUMBER, each[ID])) == params[NUMBER_PARAM]]
         if CHANGED_PARAM in params:
             since = datetime.fromisoformat(params[CHANGED_PARAM])
             found = [each for each in found if datetime.fromisoformat(each[UPDATED_AT]) >= since]
@@ -248,13 +254,12 @@ class JsonShop:
         return Answer(200, found) if found else Answer(404, {"message": "no such order"})
 
     def _held(self, key):
-        """The order whose id here is `key`, or None: an order the shop created has an id of its own, not our number."""
+        """The order whose id here is `key`, or None: an order the shop created has an id of its own, not our number,
+        and is found by its external id only when the path says it is one ("ref:1003")."""
+        if key.startswith(REFERENCE):
+            external = key.removeprefix(REFERENCE)
+            return next((each for each in self.orders.values() if str(each.get(EXTERNAL_ID)) == external), None)
         return next((each for each in self.orders.values() if str(each[ID]) == key), None)
-
-    def _search(self, number):
-        """The answer to a search for the order posted under a number."""
-        found = next((each for each in self.orders.values() if str(each.get(NUMBER, each[ID])) == number), None)
-        return Answer(200, found) if found else Answer(404, {"message": "no such order"})
 
     # -- answering: writes --------------------------------------------------------------------
 
@@ -264,8 +269,8 @@ class JsonShop:
         known, posted = self._created.get(key, (None, body)) if key else (None, body)
         if posted != body:
             return Answer(REFUSED_STATUS, {"message": "this idempotency key was sent with another order"})
-        if known is None and external is not None:
-            known = next((each[ID] for each in self.orders.values() if each.get(EXTERNAL_ID) == external), None)
+        if external is not None and any(each.get(EXTERNAL_ID) == external for each in self.orders.values()):
+            return Answer(CONFLICT_STATUS, {"message": "an order with this external id is here already"})
         if known is not None:
             return Answer(200, self.orders[known])
         own_id = "S-%d" % next(self._own_ids)
@@ -324,8 +329,6 @@ class JsonShop:
             return self._write(method, path, headers, body)
         if path == ORDERS_PATH:
             return self._list(params)
-        if path.startswith(SEARCH_PATH):
-            return self._search(unquote(path.removeprefix(SEARCH_PATH)))
         if path.startswith(ORDERS_PATH + "/"):
             return self._one(unquote(path.removeprefix(ORDERS_PATH + "/")))
         if path in ("", "/"):

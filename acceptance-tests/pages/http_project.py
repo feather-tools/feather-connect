@@ -44,6 +44,7 @@ from support.token_address import TokenAddress
 HTTP_PACKAGE = "fcon-connector-http"
 HTTP_FOLDER = stack.REPO_ROOT / "packages" / "connectors" / HTTP_PACKAGE
 CONNECTION = "shop-api"
+SECOND_VERSION = "1.1"  # the flow package's, once the developer changed its code
 
 # -- how a side signs in: the kinds by the words, and what the shop accepts of each ------------------
 
@@ -64,6 +65,8 @@ SHOP_REFRESH_TOKEN = "r3fresh-t0ken-0f-the-trial"
 # -- the flow package --------------------------------------------------------------------------------
 
 ORDERS, ORDERS_IN = "orders", "orders-in"
+ORDER_COPIES = "order-copies"  # the route of the flow "orders-in", into memory
+ONE_ORDER, MISTYPED_ONE = "/orders/{key}", "/order/{key}"  # one order's path, and one the shop's API doesn't have
 PRICES_ROUTE, PRICES_OUT = "prices-to-shop", "prices-out"
 ORDERS_ROUTE, ORDERS_OUT = "orders-to-shop", "orders-out"
 CHANGED_PARAM, CHANGED_FIELD = shop_api.CHANGED_PARAM, shop_api.UPDATED_AT
@@ -86,14 +89,18 @@ WAYS = {
 # The calls that write an order or a price, as the flow's code gives them.
 SET_PRICE, DELETE_PRICE = 'http.Call("PUT", "/prices/{key}")', 'http.Call("DELETE", "/prices/{key}")'
 SET_ORDER, CREATE_ORDER = 'http.Call("PUT", "/orders/{key}")', 'http.Call("POST", "/orders")'
-UPDATE_ORDER = 'http.Call("PATCH", "/orders/{key}")'
+UPDATE_ORDER = 'http.Call("PATCH", "/orders/{id}")'  # by the shop's own id for an order it created, never the hub's
+UPDATE_BY_OUR_ID = 'http.Call("PATCH", "%s{key}")' % shop_api.BY_REFERENCE  # by the number the hub knows it as
 SET_BY_ID, SAME_KEY = "http.SetById()", "http.IdempotencyKey()"
 # How a repeat does no harm, by the words of the outline: the flow's code for the calls and the way.
 REPEATS = {
     "setting it by its id": {"set": SET_ORDER, "repeat": SET_BY_ID},
     "sending the same idempotency key": {"create": CREATE_ORDER, "repeat": SAME_KEY},
-    "naming it by an external id": {"create": CREATE_ORDER, "repeat": 'http.ExternalId("%s")' % shop_api.EXTERNAL_ID},
-    "searching for it first": {"create": CREATE_ORDER, "repeat": 'http.SearchFirst("%s{key}")' % shop_api.SEARCH_PATH},
+    "naming it by an external id": {"create": CREATE_ORDER, "update": UPDATE_BY_OUR_ID,
+                                    "repeat": 'http.ExternalId("%s")' % shop_api.EXTERNAL_ID},
+    "searching for it first": {"create": CREATE_ORDER, "update": UPDATE_ORDER,
+                               "repeat": 'http.SearchFirst("%s?%s={key}", records=%s, key="%s")' % (
+                                   shop_api.ORDERS_PATH, shop_api.NUMBER_PARAM, NESTED, shop_api.NUMBER)},
 }
 
 # -- what the hub says (the messages agreed with the product, design decisions 2 to 6) -----------------
@@ -103,6 +110,7 @@ REFUSED = "%s's system refused the API key of the %s side: check the connection'
 ELSEWHERE = "a signed-in call may go only to the side's base address, not %s"
 NO_LIST = 'the answer of %s has no list at "%s"'
 MORE_PAGES = "the answer of %s has more pages, and the flow names no way they follow"
+PATH_FINDS_NONE = "the path for one record, %s, finds none"
 PAGE_ANSWERED = "page %d of %s answered %d"
 CURSOR_TWICE = "the cursor came back a second time"
 KEY_NOT_SECRET = "the API key of the sign-in must be a secret"
@@ -223,7 +231,7 @@ orders = fc.Dataset(
     "%(dataset)s",
     source=noting(http.package.stream("records", connection="%(connection)s", %(options)s)),%(change)s
 )
-orders_in = fc.Flow("%(flow)s", orders, to=[MemoryDestination("order-copies")])
+orders_in = fc.Flow("%(flow)s", orders, to=[MemoryDestination("%(copies)s")])
 '''
 _NAMED_BY_EVENTS = "\n    change=fc.Events(),"  # the dataset is told of changes by events, and fetches each
 _ROUTE = '''
@@ -325,6 +333,7 @@ class HttpProject(FlowRuns):
         self.orders_options = {"path": '"/orders"', "records": NESTED, "key": '"id"'}  # the stream's, in code
         self.orders_change = ""  # the dataset's own way of finding changes, in the code's words
         self.sides_chosen = set()  # the sides the operator has chosen a kind for
+        self.latest_order_named = None  # by an event whose fetch failed
         self.versions_before = 0  # how many versions the dataset had before the latest run
 
     def close(self):
@@ -392,7 +401,8 @@ class HttpProject(FlowRuns):
         self.orders_options.update(options)
         self.orders_change = _NAMED_BY_EVENTS if by_events else self.orders_change
         self.declared[ORDERS] = _ORDERS % {"dataset": ORDERS, "connection": CONNECTION, "flow": ORDERS_IN,
-                                           "options": _options(self.orders_options), "change": self.orders_change}  # fmt: skip
+                                           "options": _options(self.orders_options), "change": self.orders_change,
+                                           "copies": ORDER_COPIES}  # fmt: skip
         self.latest_dataset, self.flow = ORDERS, ORDERS_IN
 
     def declare_changed_since(self, minutes):
@@ -429,6 +439,13 @@ class HttpProject(FlowRuns):
             self.declare_orders()
         if not self.recorded:
             self.write_catalog("%s %s" % (PACKAGE, FIRST_VERSION))
+
+    def record_new_version(self):
+        """The flow package as declared now recorded as its next version, which the worker started next runs: the one
+        running the version before it is stopped."""
+        if self.workers.is_running():
+            self.workers.stop()
+        self.write_catalog("%s %s" % (PACKAGE, SECOND_VERSION))
 
     def try_to_record(self, version=FIRST_VERSION):
         """The flow library writes that version's definitions: its answer, a refusal kept (`library_answer`)."""
@@ -531,6 +548,14 @@ class HttpProject(FlowRuns):
         self.run_to_end()
         return self.workers.run_succeeded(self.runs_of_flow[-1])
 
+    def read_while_shop_holds(self, *numbers):
+        """The flow run well while the shop holds those orders alone: the dataset holds them; then the shop holds again
+        what it held."""
+        held, self.shop.orders = self.shop.orders, {}
+        self.shop.holds_orders(*(shop_api.order(number) for number in numbers))
+        self.run()
+        self.shop.orders = held or self.shop.orders
+
     def deliver(self, *records):
         """The route's flow run with these records, and no other, to its deliveries' end, each applied."""
         lines = "".join(self._line(record) + "\n" for record in records)
@@ -624,11 +649,17 @@ class HttpProject(FlowRuns):
         return [json.loads(line) for line in lines]
 
     def set_aside(self):
-        """The records set aside on the scenario's route (`fcon data set-aside <route> --json`)."""
-        result = self._fcon([dc.DATA, SET_ASIDE_FLAG, self.full_name(self.route), JSON_FLAG])
+        """The records set aside on the scenario's route, the copies in memory when it declares none
+        (`fcon data set-aside <route> --json`)."""
+        result = self._fcon([dc.DATA, SET_ASIDE_FLAG, self.full_name(self.route or ORDER_COPIES), JSON_FLAG])
         if not result.ended_well():
             raise AssertionError("the records set aside could not be listed: %r" % result)
         return json.loads(result.output)
+
+    def none_set_aside(self):
+        """Which records are set aside on the route, if any."""
+        held = self.set_aside()
+        return "set aside: %r" % held if held else None
 
     def set_aside_saying(self, key, *texts):
         """Why the record of that key is not set aside on the route, saying every one of `texts`, if it is not."""

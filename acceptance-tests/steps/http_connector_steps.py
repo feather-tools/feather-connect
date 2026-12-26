@@ -159,11 +159,15 @@ def step_reads_with_function(context, dataset):
     context.http_project.run_to_end()
 
 
-@given('the dataset "{dataset:HText}" looks for its records at "{place:HText}"')
-def step_wrong_place(context, dataset, place):
+@given('the dataset "{dataset:HText}" holds the orders {first:d} and {second:d}, and now looks for its records at '
+       '"{place:HText}"')  # fmt: skip
+def step_wrong_place(context, dataset, first, second, place):
     _orders(dataset)
-    _shop_holds(context, 1001, 1002)
-    context.http_project.declare_orders(records='"%s"' % place)
+    project = context.http_project
+    project.declare_orders()
+    project.read_while_shop_holds(first, second)
+    project.declare_orders(records='"%s"' % place)
+    project.record_new_version()
 
 
 @when("the flow reads it")
@@ -174,13 +178,6 @@ def step_flow_reads_it(context):
 @then('the read fails, saying the answer of "{path:HText}" has no list at "{place:HText}"')
 def step_fails_no_list(context, path, place):
     _ok(context.http_project.read_failed_saying(hp.NO_LIST % (path, place)))
-
-
-@then('the dataset "{dataset:HText}" is unchanged')
-def step_dataset_unchanged(context, dataset):
-    _orders(dataset)
-    new = context.http_project.new_versions()
-    assert not new, "the read changed the dataset: %r" % new
 
 
 # -- pages ---------------------------------------------------------------------------------------
@@ -212,10 +209,11 @@ def step_names_next_in_header(context, count, size, header):
     _many_orders(context, count, shop_api.BY_LINK)
 
 
-@given('the dataset "{dataset:HText}" names no way its pages follow')
-def step_names_no_way(context, dataset):
+@given('the dataset "{dataset:HText}" holds the orders {first:d} and {second:d}, and names no way its pages follow')
+def step_names_no_way(context, dataset, first, second):
     _orders(dataset)
     context.http_project.declare_orders()
+    context.http_project.read_while_shop_holds(first, second)
 
 
 @then("the read fails, saying the answer has more pages and the flow names no way they follow")
@@ -322,6 +320,20 @@ def step_holds_and_fetches(context, dataset, number, path):
     _ok(project.comes_to_hold(number))
 
 
+@given('the dataset "{dataset:HText}" holds the orders {first:d} and {second:d}, is told of changes by events that only '
+       "name the order, and fetches one at a path the shop's API doesn't have")  # fmt: skip
+def step_holds_and_fetches_wrongly(context, dataset, first, second):
+    _orders(dataset)
+    project = context.http_project
+    _shop_holds(context, first, second)
+    project.declare_orders(by_events=True, one='"%s"' % hp.ONE_ORDER)
+    for number in (first, second):
+        project.tell_of(number)
+        _ok(project.comes_to_hold(number))
+    project.declare_orders(one='"%s"' % hp.MISTYPED_ONE)
+    project.record_new_version()
+
+
 @given("the shop's API answers order {number:d} with \"not found\"")
 def step_order_not_found(context, number):
     del context.http_project.shop.orders[number]
@@ -334,8 +346,19 @@ def step_order_unreadable(context, number):
 
 @when("an event names order {number:d}, and its fetch has failed")
 def step_event_fetch_failed(context, number):
-    context.http_project.tell_of(number)
-    _ok(context.http_project.fetch_has_failed())
+    project = context.http_project
+    project.latest_order_named = number
+    project.tell_of(number)
+    _ok(project.fetch_has_failed())
+
+
+@then("the fetch says that the path for one order finds none")
+def step_fetch_finds_none(context):
+    project = context.http_project
+    named = project.latest_order_named
+    _ok(project.set_aside_saying(str(named), hp.PATH_FINDS_NONE % hp.MISTYPED_ONE))
+    asked = [call.status for call in project.shop.calls("GET", hp.MISTYPED_ONE.replace("{key}", str(named)))]
+    assert asked and set(asked) == {404}, "the mistyped path was asked and answered %r" % asked
 
 
 @then("the event waits to be tried again")
@@ -397,7 +420,8 @@ def step_list_gives_only(context, number):
 
 @then('the dataset "{dataset:HText}" still holds the orders {first:d} and {second:d}')
 def step_still_holds_both(context, dataset, first, second):
-    held = context.http_project.order_ids_stored(dataset)
+    _orders(dataset)
+    held = sorted(context.http_project.orders_held())  # the latest read may be one that failed
     assert held == [first, second], "the dataset holds the orders %r" % held
 
 
@@ -486,6 +510,7 @@ def step_delivers_and_tries_again(context, number):
     project.deliver({shop_api.ID: number, shop_api.TOTAL: 50})
     calls = project.shop.calls(under=shop_api.ORDERS_PATH)
     assert not project.shop.loses_next_answer and len(calls) > 1, "the route did not try again: %r" % calls
+    _ok(project.none_set_aside())
 
 
 @then("the shop holds order {number:d} once")
@@ -565,8 +590,7 @@ def step_price_set_aside(context, sku, message):
 
 @then("no price is set aside")
 def step_none_set_aside(context):
-    held = context.http_project.set_aside()
-    assert held == [], "set aside: %r" % held
+    _ok(context.http_project.none_set_aside())
 
 
 # -- testing the connection ------------------------------------------------------------------------------------
