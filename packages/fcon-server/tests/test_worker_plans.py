@@ -33,7 +33,7 @@ pytestmark = [pytest.mark.database, pytest.mark.usefixtures("empty_queue")]
 
 DATASETS = """
 import fcon_sdk as fc
-from fcon_sdk.testing import MemoryDestination, MemorySource
+from fcon_sdk.testing import FetchingMemorySource, MemoryDestination, MemorySource
 
 orders = fc.Dataset("orders", source=MemorySource([{"id": 1}], key="id"), key="id", change=fc.Full())
 orders_flow = fc.Flow("orders-copy", orders, to=[MemoryDestination("orders-copy-destination")])
@@ -55,7 +55,7 @@ sales = fc.Dataset("sales", source=stores, key="id", change=fc.Full())
 sales_flow = fc.Flow("sales-copy", sales, to=[MemoryDestination("sales-copy-destination")])
 
 
-class Listing(MemorySource):  # pushed records whose source can also list them all
+class Listing(FetchingMemorySource):  # pushed records whose source can also list them all, and fetch one
     def list_all(self, ctx):
         yield fc.Block(list(self.records.values()), last=True)
 
@@ -64,6 +64,20 @@ listed = fc.Dataset("listed", source=Listing([], key="id"), key="id", change=fc.
 listed_flow = fc.Flow("listed-copy", listed, to=[MemoryDestination("listed-copy-destination")], schedule="0 2 * * *")
 unscheduled = fc.Dataset("unscheduled", source=Listing([], key="id"), key="id", change=fc.Events())
 unscheduled_flow = fc.Flow("unscheduled-copy", unscheduled, to=[MemoryDestination("unscheduled-copy-destination")])
+
+
+class OnlyListing(fc.Source):  # pushed records whose source lists them all, and can't fetch one
+    def read(self, ctx, pos, partition=None):
+        yield fc.Block([], last=True)
+
+    def list_all(self, ctx):
+        yield fc.Block([], last=True)
+
+
+unfetched = fc.Dataset("unfetched", source=OnlyListing(), key="id", change=fc.Events())
+unfetched_flow = fc.Flow(
+    "unfetched-copy", unfetched, to=[MemoryDestination("unfetched-copy-destination")], schedule="0 2 * * *"
+)
 """
 
 TIME_LIMIT_S = 600.0
@@ -401,3 +415,20 @@ def test_a_plan_of_a_run_by_hand_reads_and_seals_every_rows_slice(store: Store, 
     assert sorted((task.kind, str(task.partition_id)) for task in tasks_of(store, tenant, claimed)[1:]) == sorted(
         (kind, str(each)) for each in slices for kind in ("read", "seal")
     )
+
+
+def test_a_plan_comparing_pushed_data_its_source_cannot_fetch_fails_its_run_saying_why(
+    store: Store, tenant: Context, package: str
+):
+    claimed = claimed_plan(store, tenant, package, "unfetched")
+
+    planned(store, tenant, claimed)
+
+    assert attempts_of(store, tenant, claimed) == [
+        Attempt(
+            "failed",
+            f"the flow {package}.unfetched-copy compares the pushed dataset {package}.unfetched on a schedule, and its"
+            " source can't fetch a record by its key. Add fetch(ctx, keys) to the source, or take the flow's schedule"
+            " away.",
+        )
+    ]

@@ -9,7 +9,10 @@ dataset's read is complete and a `Cursor()` one's changes-only, as the read task
 event-fed dataset plans no read (its seals come with events, #37), unless its source lists every
 record (`list_all`) and its flow has a schedule: then a read and a seal of each bucket of its key's
 hash, its scheduled comparison (webhooks decision 8), whose events are sealed beside it by their own
-event seals (newest-version-wins, decision 5). A dataset split by a day, a
+event seals (newest-version-wins, decision 5). A comparison whose source can't fetch a record by its
+key, of a package published before `fcon check` refused it or given a schedule by an operator,
+fails the plan with a lasting error in the check's words (`comparison-without-fetch`, decision 6);
+its events go on. A dataset split by a day, a
 month or a value fails the plan with a lasting error, and so its run (the owner's answer A to
 question 1 on #82). When the slice's open seal task is another run's (a second flow
 on the dataset), the plan is rolled back and tried again later, spending no try: this run's read
@@ -22,6 +25,7 @@ from itertools import product
 from typing import Any, cast
 from uuid import UUID
 
+from fcon_sdk.core.fetch_rules import comparison_without_fetch
 from fcon_server.data.partitions import ensure_partition
 from fcon_server.engine.attempts import LastingError, PassingError, fail, finish, finish_cancelled, retry
 from fcon_server.engine.claims import ClaimedTask
@@ -130,6 +134,10 @@ def _plan(tx: Transaction, claimed: ClaimedTask) -> str:
     if change_kind(found.definition) == "events" and not _compares_in_full(tx, claimed, found.definition):
         finish(tx, claimed)  # split by its key's hash, but its seals come with events (#37)
         return "done"
+    if change_kind(found.definition) == "events" and not _fetches(found.definition):
+        refused = comparison_without_fetch(found.flow, found.dataset)
+        fail(tx, claimed, LastingError(f"{refused.message}. {refused.fix}"))
+        return "failed"
     slices = _slices(tx, claimed, found.definition)
     if slices is None:
         fail(tx, claimed, LastingError(SLICED))
@@ -140,6 +148,12 @@ def _plan(tx: Transaction, claimed: ClaimedTask) -> str:
         _read_and_seal(tx, claimed, partition_id, trigger)
     finish(tx, claimed)
     return "done"
+
+
+def _fetches(definition: dict[str, object]) -> bool:
+    """Whether the dataset's source fetches a record by its key."""
+    source = cast(dict[str, Any] | None, definition.get("source")) or {}  # Any: as the catalog wrote it
+    return "fetch" in source.get("implements", [])
 
 
 def _compares_in_full(tx: Transaction, claimed: ClaimedTask, definition: dict[str, object]) -> bool:
