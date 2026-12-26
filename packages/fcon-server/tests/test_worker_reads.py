@@ -184,6 +184,19 @@ listed = fc.Dataset(
     "listed", source=Listing([{"id": 1}, {"id": 2}], key="id"), key="id", change=fc.Events(), partition=fc.ByKeyHash(1)
 )
 listed_flow = fc.Flow("listed-copy", listed, to=[MemoryDestination("listed-copy-destination")], schedule="0 2 * * *")
+
+
+class Fetching(Listing):
+    # Pushed records whose source can list them all and fetch them by key.
+
+    def fetch(self, ctx, keys):
+        yield fc.Block(last=True)
+
+
+fetched = fc.Dataset(
+    "fetched", source=Fetching([{"id": 1}], key="id"), key="id", change=fc.Events(), partition=fc.ByKeyHash(1)
+)
+fetched_flow = fc.Flow("fetched-copy", fetched, to=[MemoryDestination("fetched-copy-destination")], schedule="0 2 * * *")
 """
 
 
@@ -401,6 +414,26 @@ def test_a_read_of_a_pushed_dataset_lists_every_record_as_a_complete_read(
         )
     assert (ended, kinds) == (Ended("done", 2), [VersionKind("complete")])
     assert stored_ids(store, tenant, package, "listed") == [1, 2]
+
+
+@dataclass(frozen=True)
+class Way:
+    way: str
+
+
+@pytest.mark.parametrize(("dataset", "way"), [("fetched", "comparison"), ("listed", "read")], ids=["fetch", "no-fetch"])
+def test_a_comparison_takes_its_slice_by_its_own_way_only_where_its_dataset_fetches(
+    store: Store, tenant: Context, recorded: HostedCode, host: Host, dataset: str, way: str
+):
+    claimed = claimed_read(store, tenant, recorded.hosted.package, dataset, scheme="bucket:1", values={"bucket": 0})
+
+    run_read(store, tenant, RunningTask(claimed, default_settings()), host, recorded)
+
+    with store.transaction(tenant) as tx:
+        found = tx.fetch_all(
+            Way, "SELECT way FROM fcon.version WHERE tenant_id = %(tenant_id)s AND read_id = %(id)s", {"id": claimed.id}
+        )
+    assert found == [Way(way)]
 
 
 @dataclass(frozen=True)

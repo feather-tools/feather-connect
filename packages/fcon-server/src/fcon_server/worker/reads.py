@@ -4,7 +4,10 @@ The task names its partition: a slice of a dataset, the whole dataset being its 
 From it come the dataset's definition at the task's package version and the slice's values. A
 `Full()` read is a complete read of the slice, and so is a pushed dataset's, which lists every
 record (`list_all`, webhooks decision 8); any other a changes-only read from the slice's position, less
-the dataset's look-back in force (`look_back.starts_from`). #53's session (`fcon_server.hosting.session.run_read`) hands the read to the host,
+the dataset's look-back in force (`look_back.starts_from`). The read opens its slice's version under
+the task's id before its source is asked, and holds it to its last seal, in its way: a pushed
+dataset's comparison takes the way `comparison` where the definition in force fetches by key, any
+other read `read` (newest-version-wins, decision 5; `start_task_read`). #53's session (`fcon_server.hosting.session.run_read`) hands the read to the host,
 checks each block again and writes it fenced by the task's token, so a worker that lost its
 claim writes nothing; its transforms' lookups are pinned per read, under the task's id, which
 every attempt shares (route-transforms, decision 4). Here its ending becomes the engine's: done with the read's counts on the
@@ -44,7 +47,7 @@ from fcon_server.connections.tokens import (
 from fcon_server.data import lookups
 from fcon_server.data.lookups import PinnedLookups
 from fcon_server.data.reading import Read, clean_up_in, park_read, resume_parked, start_read
-from fcon_server.data.versions import Dataset, ReadInProgressError
+from fcon_server.data.versions import Dataset, ReadInProgressError, Way
 from fcon_server.engine.attempts import (
     LastingError,
     PassingError,
@@ -61,6 +64,7 @@ from fcon_server.engine.claims import ClaimedTask
 from fcon_server.engine.errors import LeaseLostError
 from fcon_server.engine.leases import renew
 from fcon_server.engine.settings import Settings
+from fcon_server.events.inbox import pushed_dataset
 from fcon_server.hosting import session
 from fcon_server.hosting.calls import Calls, TaskBudgets
 from fcon_server.hosting.session import DatasetChecks, ReadEnding, ReadRequest
@@ -349,23 +353,21 @@ _ORPHAN = """
     JOIN fcon.task AS task ON task.tenant_id = version.tenant_id AND task.id = version.read_id AND task.kind = 'read'
     JOIN fcon.run AS run ON run.tenant_id = task.tenant_id AND run.id = task.run_id
     WHERE version.tenant_id = %(tenant_id)s AND task.tenant_id = %(tenant_id)s AND run.tenant_id = %(tenant_id)s
-        AND (version.id = %(version_id)s OR version.partition_id = %(partition_id)s) AND version.state = 'open'
+        AND version.id = %(version_id)s AND version.state = 'open'
         AND task.state <> 'claimed' AND (run.state IN ('succeeded', 'failed', 'cancelled') OR task.state = 'cancelled')
 """
 
 
-def clean_up_ended_reads(
-    store: Store, context: Context, *, version_id: UUID | None = None, partition_id: UUID | None = None
-) -> bool:
-    """Cleans up the reads holding `version_id`, or a version of `partition_id`, of read tasks whose run ended or that were cancelled.
+def _clean_up_ended_read(store: Store, context: Context, version_id: UUID) -> bool:
+    """Cleans up the read holding `version_id` when it is a read task's whose run ended, or that was cancelled; whether it did.
 
-    Gives whether it cleaned any. Their seal failed on its last try, their run was cancelled
-    between its read and its seal, or the task was cancelled while it waited for its budget with
-    its read kept (convention 19), so nothing will ever seal them. A read made outside a task
-    (`fcon data read`), and one whose task is still claimed, is never touched.
+    Its seal failed on its last try, its run was cancelled between its read and its seal, or the
+    task was cancelled while it waited for its budget with its read kept (convention 19), so
+    nothing will ever seal it. A read made outside a task (`fcon data read`), and one whose task is
+    still claimed, is never touched.
     """
     with store.transaction(context) as tx:
-        found = tx.fetch_all(_Orphan, _ORPHAN, {"version_id": version_id, "partition_id": partition_id})
+        found = tx.fetch_all(_Orphan, _ORPHAN, {"version_id": version_id})
         for orphan in found:
             clean_up_in(tx, orphan.read_id)
     for orphan in found:
@@ -375,27 +377,57 @@ def clean_up_ended_reads(
     return bool(found)
 
 
+def fetches_in_force(store: Store, context: Context, partition: PartitionDefinition) -> bool:
+    """Whether the task's pushed dataset can fetch by key in its definition in force, the catalog's latest, whatever the task's version."""
+    with store.transaction(context) as tx:
+        return pushed_dataset(tx, partition.dataset_name).event_kind == "trigger"
+
+
+def _way(store: Store, context: Context, partition: PartitionDefinition) -> Way:
+    """How the read task takes its slice: a pushed dataset's comparison by its own way, where it can fetch; any other a batch read.
+
+    Without `fetch` nothing could settle which of two overlapping copies is newer, so every read
+    of the slice takes turns (newest-version-wins, design decision 5).
+    """
+    if _lists_all(partition) and fetches_in_force(store, context, partition):
+        return "comparison"
+    return "read"
+
+
+def start_task_read(  # noqa: PLR0913  # where it runs, what it reads, the task, its slice, and how
+    store: Store, context: Context, dataset: Dataset, task: ClaimedTask, values: Values, *, complete: bool, way: Way
+) -> Read:
+    """Starts the task's read of its slice of `values` under its id, holding the slice from now to its last seal.
+
+    A complete read of the slice, or a changes-only one whose version is opened now, before its
+    source is asked (newest-version-wins, design decision 5). A slice held in the same way by a
+    read no seal will take (an ended run's, a failed event seal's) is cleaned up first. Raises
+    `ReadInProgressError` when another read of the way, still to be sealed, holds it.
+    """
+    partition_id = cast(UUID, task.partition_id)  # a read or seal task names its slice
+
+    def opened() -> Read:
+        read = start_read(store, context, dataset, [values] if complete else None, read_id=task.id, way=way)
+        if not complete:
+            read.open_changes(values)
+        return read
+
+    try:
+        return opened()
+    except ReadInProgressError as err:
+        cleaned = _clean_up_ended_read(store, context, err.version_id)
+        if not cleaned and not clean_up_seal_orphans(store, context, partition_id, way):
+            raise
+        return opened()
+
+
 def _started(
     store: Store, context: Context, dataset: Dataset, partition: PartitionDefinition, task: ClaimedTask
 ) -> Read:
-    """Starts the task's read under its id; a slice held by the read of a run that has ended is cleaned up first.
-
-    A changes-only read meets the slice's open version only mid-read, so its orphans are looked
-    for before it starts. Raises `ReadInProgressError` when another read, still to be sealed,
-    holds a slice.
-    """
-    complete = _is_complete(partition)
-    slices = [cast(Values, partition.values)] if complete else None
-    if not complete:
-        clean_up_ended_reads(store, context, partition_id=task.partition_id)
-    try:
-        read = start_read(store, context, dataset, slices, read_id=task.id)
-    except ReadInProgressError as err:
-        cleaned = clean_up_ended_reads(store, context, version_id=err.version_id)
-        partition_id = cast(UUID, task.partition_id)  # a read task names its slice
-        if not cleaned and not clean_up_seal_orphans(store, context, partition_id):  # a failed event seal's
-            raise
-        read = start_read(store, context, dataset, slices, read_id=task.id)
+    """Starts the task's read (`start_task_read`) by its way, and sets where it starts."""
+    way = _way(store, context, partition)
+    values = cast(Values, partition.values)
+    read = start_task_read(store, context, dataset, task, values, complete=_is_complete(partition), way=way)
     _set_start(store, context, read, partition)
     return read
 

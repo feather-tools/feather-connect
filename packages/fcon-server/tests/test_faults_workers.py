@@ -241,7 +241,6 @@ def test_14_a_comparisons_seal_and_an_event_seal_at_the_same_moment_both_end_don
 # 16. A poll sealed in parts, with another read of its slice waiting for the lock.
 
 
-@pytest.mark.xfail(strict=True, reason="task 3.5: a read holds its slice from its start to its last seal")
 def test_16_a_poll_sealed_in_parts_keeps_another_read_of_its_slice_out_between_its_parts(
     hub: Hub, monkeypatch: pytest.MonkeyPatch
 ):
@@ -272,7 +271,6 @@ def test_18_a_read_meeting_a_killed_commands_slice_waits_while_its_lease_runs(hu
         command_read(hub.store, hub.tenant, hub)
 
 
-@pytest.mark.xfail(strict=True, reason="task 3.5: a killed command's slice is freed once its lease has run out")
 def test_18_a_read_meeting_a_killed_commands_slice_goes_on_once_its_lease_has_run_out(hub: Hub):
     killed = hub.worker()
     command_read(killed.store, hub.tenant, hub).add([{"id": 1}])
@@ -284,7 +282,6 @@ def test_18_a_read_meeting_a_killed_commands_slice_goes_on_once_its_lease_has_ru
     assert hub.open_versions("notes") == 1
 
 
-@pytest.mark.xfail(strict=True, reason="task 3.5: a command that lost its slice stops")
 def test_18_a_slow_command_that_lost_its_slice_writes_nothing_more(hub: Hub):
     slow = command_read(hub.store, hub.tenant, hub)
     slow.add([{"id": 1}])

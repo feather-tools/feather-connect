@@ -4,8 +4,10 @@ The seal task of a pushed slice seals its waiting events, in order:
 
 1. what an earlier attempt of the task left open is cleaned up (a worker that died mid-fetch);
 2. a changes-only read is started under the task's id and its version of the slice opened at
-   once: the slice's read lock, so a second seal of the slice waits (tried again, no failure)
-   until this one ends, and a key's events are never sealed out of order;
+   once: the slice's read lock of the way `fetch` where the dataset's definition in force fetches
+   by key, else `read` (newest-version-wins, decision 5), so a second seal of the slice waits (tried
+   again, no failure) until this one ends, and a key's events are never sealed out of order; a
+   read of that way no seal will take (a failed seal's, an ended run's) is cleaned up first;
 3. the slice's events an earlier attempt left claimed are taken back; while a flow reading the
    dataset is on, its events are claimed row by row (`fcon_server.events.claims`), with the task's claim
    token and an expiry of the seal's time limit (at least the dataset's `fetch-time-limit`) plus
@@ -20,7 +22,7 @@ The seal task of a pushed slice seals its waiting events, in order:
 
 A read that does not end done is cleaned up and its events given back, in the transaction that
 ends the attempt as a read task's would (`reads.end_attempt`), so a seal that fails for good never
-holds its slice; and each seal first cleans up a read another seal task of its slice left open.
+holds its slice.
 A pushed dataset whose connection signs in with OAuth2 gets its side's token once its events are
 claimed, before its host starts: with none, the read is cleaned up and the events given back
 untried, then the task failed, lasting, or put off, spending no try (oauth2-tokens, design
@@ -50,9 +52,9 @@ from fcon_server.connections.named import of_slice
 from fcon_server.connections.tokens import HandedToken, Rejection, SignInFailed, WaitForSignIn
 from fcon_server.data import lookups
 from fcon_server.data.lookups import PinnedLookups
-from fcon_server.data.reading import Read, clean_up_in, start_read
+from fcon_server.data.reading import Read, clean_up_in
 from fcon_server.data.sealing import seal_in
-from fcon_server.data.versions import ReadInProgressError
+from fcon_server.data.versions import ReadInProgressError, Way
 from fcon_server.engine.attempts import PassingError, finish, finish_cancelled, retry, sign_in_rerun_used
 from fcon_server.engine.claims import ClaimedTask
 from fcon_server.engine.errors import LeaseLostError
@@ -87,16 +89,16 @@ from fcon_server.worker.reads import (
     TOKEN_REJECTED,
     RunningTask,
     calls_of,
-    clean_up_ended_reads,
     end_attempt,
     end_rejected,
     end_without_sign_in,
     fenced_clean_up,
+    fetches_in_force,
     is_given_up,
     partition_of_task,
     rejection_of,
+    start_task_read,
 )
-from fcon_server.worker.seal_orphans import clean_up_seal_orphans
 from fcon_server.worker.supervised import limit_time
 
 log = logging.getLogger("fcon.worker")
@@ -234,12 +236,11 @@ def run_event_seal(  # noqa: PLR0913  # a hosted task's own arguments, and the s
             "task %s of tenant %s: given up, its lease is lost; nothing more written", claimed.id, claimed.tenant_id
         )
         return
-    clean_up_seal_orphans(store, context, _partition_id(claimed.partition_id))
-    clean_up_ended_reads(store, context, partition_id=claimed.partition_id)  # a cancelled comparison's, say
     dataset = dataset_of(partition.dataset_id, partition.definition, partition.package_version_id)
-    read = start_read(store, context, dataset, read_id=claimed.id)
-    try:
-        read.open_changes(cast(Values, partition.values))  # the slice's read lock, before its events are claimed
+    way: Way = "fetch" if fetches_in_force(store, context, partition) else "read"
+    values = cast(Values, partition.values)
+    try:  # the slice's read lock of its way, before its events are claimed
+        read = start_task_read(store, context, dataset, claimed, values, complete=False, way=way)
     except ReadInProgressError as err:  # another seal of the slice runs: this one waits for it, which is no failure
         with store.transaction(context) as tx:
             retry(tx, claimed, task.settings, PassingError(str(err), spends_try=False))

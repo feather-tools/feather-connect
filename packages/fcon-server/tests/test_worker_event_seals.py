@@ -763,6 +763,29 @@ def version_states(shop: Shop, dataset: str) -> list[str]:
         return [row.state for row in tx.fetch_all(VersionState, _VERSIONS, {"dataset_id": shop.entry(dataset)})]
 
 
+@dataclass(frozen=True)
+class VersionWay:
+    way: str
+
+
+@pytest.mark.parametrize(("dataset", "way"), [("fetched", "fetch"), ("orders", "read")], ids=["fetch", "no-fetch"])
+def test_an_event_seal_takes_its_slice_by_the_way_fetch_only_where_its_dataset_fetches(
+    shop: Shop, dataset: str, way: str
+):
+    shop.holds({"1001": {"order_id": 1001, "status": "paid"}})
+    shop.push(dataset, Event("evt-1", key="1001") if dataset == "fetched" else an_order("evt-1", "paid"))
+
+    shop.sealed()
+
+    with shop.store.transaction(shop.tenant) as tx:
+        found = tx.fetch_all(
+            VersionWay,
+            "SELECT way FROM fcon.version WHERE tenant_id = %(tenant_id)s AND dataset_id = %(dataset_id)s",
+            {"dataset_id": shop.entry(dataset)},
+        )
+    assert found == [VersionWay(way)]
+
+
 def test_a_host_crashing_mid_fetch_leaves_its_events_waiting_and_the_task_tried_again(shop: Shop):
     shop.crashes()
     shop.push("fetched", Event("evt-1", key="1001"))
@@ -1421,7 +1444,7 @@ def test_a_read_whose_seal_task_is_claimed_again_during_the_clean_up_is_left_to_
             {"tenant_id": shop.tenant.tenant_id, "id": returned.id},
         )
         cleaning = threading.Thread(
-            target=clean_up_seal_orphans, args=(shop.store, shop.tenant, _partition(shop, returned))
+            target=clean_up_seal_orphans, args=(shop.store, shop.tenant, _partition(shop, returned), "read")
         )
         cleaning.start()
         cleaning.join(timeout=2)  # long enough for a clean-up that does not wait to end

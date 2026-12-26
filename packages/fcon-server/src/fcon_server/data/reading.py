@@ -1,23 +1,28 @@
 """Reading records into a dataset: an open version per slice, its blocks written as the records come.
 
-Stored-versions design decisions 1, 5 and 6a. `start_read` opens a read: for a complete read, an
-open version of each slice it covers, which is the slice's read lock (a second open read is
-refused, naming the open version). `Read.add` takes records as dicts, block by block, each block
+Stored-versions design decisions 1, 5 and 6a; newest-version-wins, decisions 1 and 5 (ADRs 0053,
+0054). `start_read` opens a read of a way (`Way`): for a complete read, an open version of each
+slice it covers, which is the slice's read lock for that way (a second open read of the way is
+refused, naming the open version), and draws the ticket of its first question (`Read.ask`). A
+command's read whose lease ran out is cleaned up by the next read of its way, and the command,
+should it come back, stops (`SliceTakenOverError`); a task's read is freed only by what happens to
+its task. Leases are written from the database's clock. `Read.add` takes records as dicts, block by block, each block
 in its own short transaction with the read cursor and a renewed lease: each record's fingerprint
 and slice, the read-time look-up of the block's keys in record state (by dataset and key only:
 a filter on the slice too made the planner pick the wrong index), and the candidates, the
 records that differ from their state, written as a `records` block; a complete read also writes
 a `keys` block of every key read. A record of a slice the read has no version of yet opens a
 changes-only version there. `Read.seal` seals the read (`sealing`); a changes-only read seals by
-itself every `seal_every` candidates. `resume_read` claims a read whose worker died, to go on or
-to clean up. A read task waiting for its budget keeps its read (`park_read`), with no lease, and
+itself every `seal_every` candidates, and a task's read opens its slice's next version in the same
+transaction, so it holds the slice to its last seal. A read task waiting for its budget keeps its read (`park_read`), with no lease, and
 its next claim resumes it from its cursor (`resume_parked`; call-budgets, design decision 6).
 """
 
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime
 from itertools import batched
 from typing import Any, cast
 from uuid import UUID
@@ -37,8 +42,10 @@ from fcon_server.data.versions import (
     Dataset,
     NewBlock,
     ReadInProgressError,
+    SliceTakenOverError,
     VersionKind,
     VersionRow,
+    Way,
     draw_ticket,
     move_state,
     open_versions,
@@ -114,16 +121,35 @@ _LOOK_UP = """
     SELECT key, fingerprint, partition_id, is_present FROM fcon.record_state
     WHERE tenant_id = %(tenant_id)s AND dataset_id = %(dataset_id)s AND key = ANY(%(keys)s)
 """
+# The slice's open version of the way, locked, and whether it is a command's whose lease ran out: a
+# version of no task, its worker silent past its lease (design decision 5). A task's is freed by
+# what happens to its task, and a parked one has no lease.
 _OPEN_OF_PARTITION = """
-    SELECT id FROM fcon.version WHERE tenant_id = %(tenant_id)s AND partition_id = %(partition_id)s AND state = 'open'
+    SELECT version.id, version.read_id, version.lease_expires_at < statement_timestamp() AND NOT EXISTS (
+            SELECT FROM fcon.task AS task WHERE task.tenant_id = %(tenant_id)s AND task.id = version.read_id
+        ) AS is_abandoned
+    FROM fcon.version AS version
+    WHERE version.tenant_id = %(tenant_id)s AND version.partition_id = %(partition_id)s AND version.state = 'open'
+        AND version.way = %(way)s
+    FOR UPDATE OF version
 """
+_LEASE = "SELECT statement_timestamp() + make_interval(secs => %(seconds)s) AS at"
 
 
 @dataclass(frozen=True)
-class _Id:
-    """A row's id."""
+class _Open:
+    """A slice's open version of a way: its id, its read, and whether it is a command's whose lease ran out."""
 
     id: UUID
+    read_id: UUID
+    is_abandoned: bool | None  # None: a parked read's, with no lease
+
+
+@dataclass(frozen=True)
+class _At:
+    """A time the database gave."""
+
+    at: datetime
 
 
 def _is_unchanged(state: _State | None, record_fingerprint: bytes, partition_id: UUID) -> bool:
@@ -168,8 +194,11 @@ class Read:
     so the last copy counts across blocks), its slices' partitions and its block counter.
     """
 
-    def __init__(self, store: Store, context: Context, dataset: Dataset, read_id: UUID, settings: ReadSettings) -> None:
+    def __init__(  # noqa: PLR0913  # where it runs, what it reads, its id, its settings and its way
+        self, store: Store, context: Context, dataset: Dataset, read_id: UUID, settings: ReadSettings, way: Way = "read"
+    ) -> None:
         self.read_id = read_id
+        self.way = way
         self.cursor: object = None
         self.results: list[sealing.SliceResult] = []
         self.started_at = store.clock.now()  # the read's start, before its first record; kept by its seals
@@ -187,17 +216,29 @@ class Read:
         self._settings = settings
         self._partitions: dict[str, Partition] = {}
         self._candidates: set[str] = set()
+        self._held: dict[UUID, Partition] = {}  # the versions this read opened and has not sealed, by id
         self._blocks = 0
         self._is_complete = False
         self._records_read = 0
         self._unchanged = 0
+
+    @contextmanager
+    def _transaction(self) -> Generator[Transaction]:
+        """A transaction of the read: should it roll back, the versions it opened are forgotten with it."""
+        held = dict(self._held)
+        try:
+            with self._store.transaction(self._context) as tx:
+                yield tx
+        except BaseException:
+            self._held = held
+            raise
 
     def ask(self) -> None:
         """Draws the ticket of the read's next question to its source, in a transaction committed before it goes out.
 
         Each block written after it keeps it as its asked ticket (newest-version-wins, decision 1).
         """
-        with self._store.transaction(self._context) as tx:
+        with self._transaction() as tx:
             self.asked = draw_ticket(tx)
 
     @property
@@ -240,11 +281,10 @@ class Read:
             position = None
         rows = [self._record(fields) for fields in records]
         self._blocks += 1
-        with self._store.transaction(self._context) as tx:
+        with self._transaction() as tx:
             if fence is not None:
                 fence(tx)
-            versions = {version.partition_id: version for version in open_versions(tx, self.read_id)}
-            slices = {partition_id: _SliceOfBlock(version) for partition_id, version in versions.items()}
+            slices = {each.partition_id: _SliceOfBlock(each) for each in self._still_held(tx)}
             partition_ids = [self._version_for(tx, row.values, slices).version.partition_id for row in rows]
             brings_more = closed_through is not None or position is not None  # than records
             if brings_more and not slices and self.home is not None:
@@ -281,11 +321,10 @@ class Read:
         if not keys:
             return
         self._blocks += 1
-        with self._store.transaction(self._context) as tx:
+        with self._transaction() as tx:
             if fence is not None:
                 fence(tx)
-            versions = {version.partition_id: version for version in open_versions(tx, self.read_id)}
-            slices = {partition_id: _SliceOfBlock(version) for partition_id, version in versions.items()}
+            slices = {each.partition_id: _SliceOfBlock(each) for each in self._still_held(tx)}
             states = {state.key: state for state in self._states_of(tx, keys)}
             present = [key for key in dict.fromkeys(keys) if key in states and states[key].is_present]
             held_in = {each.id: each for each in partitions(tx, list({states[key].partition_id for key in present}))}
@@ -300,6 +339,17 @@ class Read:
             self._renew(tx, slices.values(), None, None, None)
         self._candidates |= set(present)
         self._records_read += len(present)
+
+    def _still_held(self, tx: Transaction) -> list[VersionRow]:
+        """The read's open versions; raises `SliceTakenOverError` when one it opened was cleaned up by another read."""
+        versions = open_versions(tx, self.read_id)
+        lost = self._held.keys() - {version.id for version in versions}
+        if lost:
+            partition = self._held[min(lost)]
+            raise SliceTakenOverError(
+                business_name(self._dataset.scheme, partition.values, partition.labels), min(lost)
+            )
+        return versions
 
     def _states_of(self, tx: Transaction, keys: Sequence[str]) -> list[_State]:
         """The record state of `keys`, looked up by dataset and key alone."""
@@ -352,11 +402,14 @@ class Read:
         """Seals the open versions in one transaction, then forgets their candidates: a new version starts from none.
 
         `read_through` is false for a seal partway through the read: the read's last seal keeps
-        when it started on every slice it sealed (#37 review C9). On any error nothing is written:
-        the versions stay open and record state as it was.
+        when it started on every slice it sealed (#37 review C9), and a task's read opens its slice's
+        next version in the same transaction, holding the slice to its last seal (design decision 5).
+        On any error nothing is written: the versions stay open and record state as it was.
+        Raises `SliceTakenOverError` when another read cleaned up a version of this one.
         """
         sealed_before = [result.partition_id for result in self.results]
-        with self._store.transaction(self._context) as tx:
+        with self._transaction() as tx:
+            self._still_held(tx)
             results = sealing.seal_in(
                 tx,
                 self._dataset,
@@ -367,6 +420,9 @@ class Read:
                 slices_read=sealed_before,
                 closed_through=self.closed_through,
             )
+            self._held.clear()
+            if not read_through and self.home is not None:
+                self._version_for(tx, self.home, {})
         self._candidates.clear()
         return results
 
@@ -393,7 +449,7 @@ class Read:
         Raises `ReadInProgressError` when one of them is read already; then none is opened.
         """
         self._is_complete = True
-        with self._store.transaction(self._context) as tx:
+        with self._transaction() as tx:
             for values in slices:
                 self._open_version(tx, self._partition(tx, values), "complete")
 
@@ -404,7 +460,7 @@ class Read:
         of the slice waits (events-and-readiness, decision 4). Raises `ReadInProgressError` when
         the slice is read already.
         """
-        with self._store.transaction(self._context) as tx:
+        with self._transaction() as tx:
             self._open_version(tx, self._partition(tx, values), "changes_only")
 
     def resume(self, tx: Transaction, versions: Sequence[VersionRow]) -> None:
@@ -416,6 +472,7 @@ class Read:
         lease = self._lease(tx)
         for version in versions:
             tx.update(VERSION, {"id": version.id}, {"lease_expires_at": lease}, version.row_version)
+        self.way = next((version.way for version in versions), self.way)
         self.asked = draw_ticket(tx)  # it asks its source again from its cursor, once the transaction is committed
         self._is_complete = any(version.kind == "complete" for version in versions)
         self.started_at = min((version.read_started_at for version in versions), default=self.started_at)
@@ -424,8 +481,10 @@ class Read:
         self._unchanged = sum(version.unchanged for version in versions)
         for version in versions:
             self.closed_through = latest(self.closed_through, version.closed_through)
-        for partition in partitions(tx, [version.partition_id for version in versions]):
+        held_in = {each.id: each for each in partitions(tx, [version.partition_id for version in versions])}
+        for partition in held_in.values():
             self._partitions[partition.values_key] = partition
+        self._held = {version.id: held_in[version.partition_id] for version in versions}
         for block in stored_blocks(tx, [version.id for version in versions]):
             self._blocks = max(self._blocks, block.number)
             if block.kind == "records":
@@ -433,11 +492,15 @@ class Read:
                 self._candidates |= {str(key) for key, _ in keys}
 
     def _open_version(self, tx: Transaction, partition: Partition, kind: VersionKind) -> VersionRow:
-        """Opens a version of the slice for this read: its read lock, with a lease and the read's start.
+        """Opens a version of the slice for this read: its read lock of the read's way, with a lease and the read's start.
 
-        Raises `ReadInProgressError`, naming the open version, when the slice has one already.
+        A command's read of the way whose lease ran out is cleaned up first (design decision 5).
+        Raises `ReadInProgressError`, naming the open version, when the slice has another of the way.
         """
-        if found := tx.fetch_one(_Id, _OPEN_OF_PARTITION, {"partition_id": partition.id}):
+        found = tx.fetch_one(_Open, _OPEN_OF_PARTITION, {"partition_id": partition.id, "way": self.way})
+        if found is not None and found.is_abandoned:
+            clean_up_in(tx, found.read_id)
+        elif found is not None:
             name = business_name(self._dataset.scheme, partition.values, partition.labels)
             raise ReadInProgressError(name, found.id)
         dataset = self._dataset
@@ -447,6 +510,7 @@ class Read:
             "read_id": self.read_id,
             "kind": kind,
             "state": "open",
+            "way": self.way,
             "package_version_id": dataset.package_version_id,
             "shape": None if dataset.shape is None else Jsonb(list(dataset.shape)),
             "lease_expires_at": self._lease(tx),
@@ -456,6 +520,7 @@ class Read:
         version = tx.fetch_one(VersionRow, "SELECT" + VERSION_COLUMNS + _BY_ID, {"id": key["id"]})
         if version is None:  # pragma: no cover - the row was inserted in this transaction
             raise LookupError(key["id"])
+        self._held[version.id] = partition
         return version
 
     def _partition(self, tx: Transaction, values: Values) -> Partition:
@@ -543,8 +608,10 @@ class Read:
             tx.update(VERSION, {"id": version.id}, values, version.row_version)
 
     def _lease(self, tx: Transaction) -> datetime:
-        """When a lease renewed now expires."""
-        return _now(tx) + timedelta(seconds=self._settings.lease_s)
+        """When a lease renewed now expires, by the database's clock, which judges it too (ADR 0029)."""
+        found = tx.fetch_one(_At, _LEASE, {"seconds": self._settings.lease_s})
+        assert found is not None  # noqa: S101 - the query gives one row
+        return found.at
 
 
 _BY_ID = "FROM fcon.version WHERE tenant_id = %(tenant_id)s AND id = %(id)s"
@@ -610,55 +677,24 @@ def resume_parked(  # noqa: PLR0913  # where it runs, the read's dataset and id,
     return read
 
 
-def start_read(  # noqa: PLR0913  # a read task gives its own id beside the read's settings
+def start_read(  # noqa: PLR0913  # a read task gives its own id and its way beside the read's settings
     store: Store,
     context: Context,
     dataset: Dataset,
     slices: Sequence[Values] | None = None,
     settings: ReadSettings = ReadSettings(),  # frozen, so one shared default is safe
     read_id: UUID | None = None,
+    way: Way = "read",
 ) -> Read:
-    """Starts a read of the dataset: a complete read of `slices`, or a changes-only read when None.
+    """Starts a read of the dataset in `way`: a complete read of `slices`, or a changes-only read when None.
 
-    A complete read opens a version of each slice it covers at once, so a slice read already is
-    refused before anything is read (`ReadInProgressError`). Its versions are kept under
-    `read_id`, a read task's own id (engine-tasks, decision 2), or a new one.
+    A complete read opens a version of each slice it covers at once, so a slice read already in
+    that way is refused before anything is read (`ReadInProgressError`). Its versions are kept
+    under `read_id`, a read task's own id (engine-tasks, decision 2), or a new one. The ticket of
+    its first question is drawn last, committed before the source is asked.
     """
-    read = Read(store, context, dataset, new_id() if read_id is None else read_id, settings)
+    read = Read(store, context, dataset, new_id() if read_id is None else read_id, settings, way)
     if slices is not None:
         read.open_slices(slices)
     read.ask()
-    return read
-
-
-_EXPIRED = """
-    SELECT read_id AS id FROM fcon.version
-    WHERE tenant_id = %(tenant_id)s AND dataset_id = %(dataset_id)s AND state = 'open' AND lease_expires_at < %(now)s
-    ORDER BY read_started_at, id LIMIT 1 FOR UPDATE SKIP LOCKED
-"""
-_CLAIM = (
-    "SELECT"
-    + VERSION_COLUMNS
-    + """FROM fcon.version WHERE tenant_id = %(tenant_id)s AND read_id = %(read_id)s AND state = 'open'
-    ORDER BY partition_id FOR UPDATE SKIP LOCKED"""
-)
-
-
-def resume_read(
-    store: Store,
-    context: Context,
-    dataset: Dataset,
-    settings: ReadSettings = ReadSettings(),  # frozen, so one shared default is safe
-) -> Read | None:
-    """Claims a read of the dataset whose lease expired, to go on from its cursor or to clean it up.
-
-    The read's open versions are claimed with `FOR UPDATE SKIP LOCKED` (convention 13) and their
-    leases renewed, so no other worker claims it too. None when no read's lease has expired.
-    """
-    with store.transaction(context) as tx:
-        found = tx.fetch_one(_Id, _EXPIRED, {"dataset_id": dataset.id, "now": _now(tx)})
-        if found is None:
-            return None
-        read = Read(store, context, dataset, found.id, settings)
-        read.resume(tx, tx.fetch_all(VersionRow, _CLAIM, {"read_id": found.id}))
     return read

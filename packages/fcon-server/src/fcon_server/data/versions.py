@@ -24,6 +24,10 @@ from fcon_server.store.transaction import Store, Transaction
 type VersionKind = Literal["complete", "changes_only", "starting"]
 type VersionState = Literal["open", "sealed", "cleaned_up", "lost", "expired"]
 type BlockKind = Literal["records", "keys"]
+# How a read takes its slice (newest-version-wins, design decision 5; ADR 0054): a slice has one open
+# read of each way. A batch read (a poll, a `Full()` read, a command), a pushed dataset's comparison,
+# and an event seal's fetch by key; where the definition in force can't fetch, every read is `read`.
+type Way = Literal["read", "comparison", "fetch"]
 
 # The state machine of a version (design point 2): every other move is refused.
 _MOVES: dict[str, frozenset[str]] = {
@@ -87,11 +91,12 @@ class VersionRow:
     read_started_at: datetime
     row_version: int
     closed_through: datetime | None = None  # the latest time the read's blocks said its source closed through
+    way: Way = "read"
 
 
 VERSION_COLUMNS = """
     id, partition_id, read_id, kind, state, number, commit_number, records_read, added, changed, deleted,
-    unchanged, read_cursor, position, block_count, records_refused, read_started_at, row_version, closed_through
+    unchanged, read_cursor, position, block_count, records_refused, read_started_at, row_version, closed_through, way
 """
 
 
@@ -135,12 +140,22 @@ class StateMoveError(Exception):
 
 
 class ReadInProgressError(Exception):
-    """A slice already has an open read; a second is refused at once (design decision 5)."""
+    """A slice already has an open read of the way; a second is refused at once (design decision 5)."""
 
-    def __init__(self, slice_name: str, version_id: UUID) -> None:
-        super().__init__(f'the slice "{slice_name}" is being read already: open version {version_id}')
+    def __init__(self, slice_name: str, version_id: UUID, message: str | None = None) -> None:
+        super().__init__(message or f'the slice "{slice_name}" is being read already: open version {version_id}')
         self.slice_name = slice_name
         self.version_id = version_id
+
+
+class SliceTakenOverError(ReadInProgressError):
+    """A command's read, silent past its lease, found its version cleaned up by another read: it stops.
+
+    Newest-version-wins, design decision 5: it writes nothing more, and the person reads again.
+    """
+
+    def __init__(self, slice_name: str, version_id: UUID) -> None:
+        super().__init__(slice_name, version_id, "another read took the slice over: read again")
 
 
 class EmptySliceError(Exception):
