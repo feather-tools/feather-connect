@@ -18,8 +18,8 @@ makes one line per side, stream and operation, in that order:
   read stopped; a general stream is not tried, since only a flow names what it reads;
 - an operation, on the write side: its `check_write`, a write that changes nothing; not tried
   when it has none;
-- a dataset of the flow package that uses the connection, when the task names it and its source
-  has a `check_read`: that run on the read side, a warning when it returns one (http-connector,
+- a dataset of the flow package that uses the connection, when the task names it, it is not read
+  from a table, and its source has a `check_read`: that run on the read side, a warning when it returns one (http-connector,
   the `one=` path proved). The supervisor names the datasets and the flow package's modules.
 
 A stream or operation whose side is not configured is not configured; one whose side could not
@@ -373,14 +373,21 @@ def check_lines(
 
 
 def _datasets(task: CheckTask) -> dict[str, Source | str]:
-    """The task's datasets by name: each one's source, or why the flow package gives none; none without modules."""
+    """The task's datasets by name: each one's source, or why the flow package gives none; none without modules.
+
+    A dataset read from a table is left out: each of its rows may use another connection.
+    """
     if not task.datasets:
         return {}
     declared = {each.name: each for each in import_declarations(*task.modules).datasets}
-    return {
-        name: declared[name].first_source if name in declared else f"the package declares no dataset {name}"
-        for name in task.datasets
-    }
+    found: dict[str, Source | str] = {}
+    for name in task.datasets:
+        dataset = declared.get(name)
+        if dataset is None:
+            found[name] = f"the package declares no dataset {name}"
+        elif dataset.table is None:
+            found[name] = dataset.first_source
+    return found
 
 
 def _said(line: CheckLine) -> str:

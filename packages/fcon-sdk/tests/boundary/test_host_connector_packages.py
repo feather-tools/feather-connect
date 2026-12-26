@@ -121,6 +121,12 @@ import fcon_sdk as fc
 from %(till)s import package as till
 
 invoices = fc.Dataset("invoices", source=till.stream("invoices", connection="shop-till"))
+by_till = fc.Dataset(
+    "by-till",
+    source=fc.Slices("till", [fc.Slice("till-01", source=till.stream("invoices", connection="shop-till"))]),
+    key="invoice_id",
+    change=fc.Cursor("updated_at"),
+)
 flow = fc.Flow("invoices-to-till", invoices, to=[till.operation("prices", connection="shop-till")])
 """
 
@@ -525,6 +531,14 @@ class TestADatasetsLine:
         assert line(frames, "dataset", "refunds") == CheckLine(
             "dataset", "refunds", "failed", "the package declares no dataset refunds"
         )
+
+    def test_a_dataset_read_from_a_table_gets_no_line(self, install: Install) -> None:
+        """Its rows may each use another connection: only the first row's source would be tried."""
+        installed = install()
+
+        frames = host(dataset_check(side(ACCEPTED), installed.flows, "by-till"))
+
+        assert [each for each in lines(frames) if each.part == "dataset"] == []
 
     def test_the_datasets_come_after_the_operations(self, install: Install) -> None:
         installed = install()
