@@ -405,6 +405,8 @@ def step_audit_key_removed(context):
 def step_password_nowhere(context):
     project = context.http_project
     assert hp.GIVEN_LINE in project.workers.output(), "the flow's code logged nothing of what it was given"
+    sent_in = [call for call in project.shop.calls() if call.headers.get("authorization")]
+    assert sent_in, "the shop got no call signed in with the password"
     page = _card(context)
     context.connections_list.open()
     page.open_form(hp.CONNECTION, hp.READ)
@@ -412,7 +414,8 @@ def step_password_nowhere(context):
     sent = base64.b64encode(("%s:%s" % (hp.SHOP_USER, hp.SHOP_PASSWORD)).encode()).decode()
     places = [place for value in (hp.SHOP_PASSWORD, sent)
               for place in cpages.sources_holding(value, context.connections_list, page)
-              + context.connections.places_holding(value)]  # fmt: skip
+              + context.connections.places_holding(value) + context.connections.database_places_holding(value)]  # fmt: skip
+    places += ["the worker's output" for value in (hp.SHOP_PASSWORD, sent) if value in project.workers.output()]
     assert not places, "the password is held in: %s" % "; ".join(places)
 
 
