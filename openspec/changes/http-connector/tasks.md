@@ -21,19 +21,19 @@
 
 ## 3. What no scenario drives: each arrives with the inner test that needs it
 
-- [ ] 3.1 The kit: `SignInChoice` and its kinds, checked when made; `repeat_safe` per instance (design 1, 6)
-- [ ] 3.2 The web client and the wire: kinds, the reserved secret, masking, 401 by kind (design 2)
+- [x] 3.1 The kit: `SignInChoice` and its kinds, checked when made; `repeat_safe` per instance (design 1, 6)
+- [x] 3.2 The web client and the wire: kinds, the reserved secret, masking, 401 by kind (design 2)
 - [x] 3.3 The catalog: the choice checked when recorded, and compared between packages
 - [x] 3.4 The connections service: the declaration in force, the one-transaction save, secrets removed with their kind, what a side lacks before any call (design 1, 3)
 - [x] 3.5 The page and `fcon connections`; the checklist on #210
 - [x] 3.6 The package: pages, records, changes, fetch, the mark, writes, its self-check, its contract tests
 - [x] 3.7 Local runs and the test kit sign in by each kind; `fcon check`'s warning
-- [ ] 3.8 If #206 is on `main` by then: a stream with `one=` read by full comparison, its scenario added to the specs first (design 4)
-- [ ] 3.9 Docs: the package's README with the flow above, architecture, runbook, requirements § 7 (R13.3), ADR 0057 accepted
+- [ ] 3.8 If #206 is on `main` by then: a stream with `one=` read by full comparison, its scenario added to the specs first (design 4). Not on `main` on 26-Dec-2026, so nothing to do here; #206 switches it on
+- [x] 3.9 Docs: the package's README with the flow above, architecture, runbook, requirements § 7 (R13.3), ADR 0057 accepted
 
 ## 4. Completion
 
-- [ ] 4.1 The new scenarios pass by name, none pending; the touched files' tests, ruff, format, pyright, vulture, deptry clean
-- [ ] 4.2 The independent verifier's table against the checklist on #210, at 1280 px
-- [ ] 4.3 The code review, at most three rounds, triaged; the PR body lists what is not handled
+- [x] 4.1 The new scenarios pass by name, none pending; the touched files' tests, ruff, format, pyright, vulture, deptry clean
+- [x] 4.2 The independent verifier's table against the checklist on #210, at 1280 px
+- [x] 4.3 The code review, at most three rounds, triaged; the PR body lists what is not handled
 - [ ] 4.4 Videos of the new scenarios, watched by the owner; then the specs synced and the change archived as the last commit
