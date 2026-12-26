@@ -12,6 +12,7 @@ number of is refused, an upsert or a delete alike; a delete never posted is alre
 cookie or record value reaches a log line or a reason, only SAP's own message, cut to 300.
 """
 
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import ClassVar, cast
@@ -158,6 +159,7 @@ def unpostable(document: Document, record: object, change_id: str) -> str | None
     The reference must be found again exactly as it was sent: never blank or padded with spaces,
     which SAP trims, and never from a key holding `#`, which could give two sales one reference
     (`INV#1` unsplit, and the second piece of `INV`).
+    Its values must be plain JSON, so one sale's odd value is refused alone.
     """
     reference = reference_of(change_id)
     if "#" in change_id.rpartition("#")[0]:
@@ -181,6 +183,10 @@ def unpostable(document: Document, record: object, change_id: str) -> str | None
         return f"a {document.label} holds at most {MAX_ITEMS} items, not {len(cast(list[object], items))}"
     if not all(isinstance(item, dict) for item in cast(list[object], items)):
         return f"each item in {document.items} must be an object"
+    try:  # a transform's Decimal, date or NaN would stop the whole block when it is sent
+        json.dumps(fields, allow_nan=False)
+    except (TypeError, ValueError) as err:
+        return f"the record holds a value SAP's JSON can't carry: {err}"
     return None
 
 

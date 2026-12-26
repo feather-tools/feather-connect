@@ -158,7 +158,7 @@ class ODataClient:
         """
         headers = {"Content-Type": JSON, CSRF: token.token} | ({"Cookie": token.cookies} if token.cookies else {})
         try:
-            return self._sent("POST", path, "", headers, json.dumps(document).encode())
+            return self._sent("POST", path, "", headers, json.dumps(document, allow_nan=False).encode())
         except Retry as unanswered:  # SAP may still be posting it: the retry's search must come after
             raise Retry(max(unanswered.after or UNSURE_WAIT, UNSURE_WAIT), unanswered.reason) from unanswered
 

@@ -10,6 +10,7 @@ import logging
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from decimal import Decimal
 from typing import cast
 
 import pytest
@@ -220,8 +221,25 @@ def test_a_record_setting_the_reference_itself_is_refused(ctx: FakeContext):
         ({**ORDER, "to_Item": {"results": []}}, "a sales order needs its items in to_Item, one at least"),
         ({**ORDER, "to_Item": ["FG-1001"]}, "each item in to_Item must be an object"),
         ({**ORDER, "to_Item": [dict[str, object]()] * 1001}, "a sales order holds at most 1000 items, not 1001"),
+        (
+            {**ORDER, "to_Item": [{"Material": "FG-1001", "RequestedQuantity": Decimal(2)}]},
+            "the record holds a value SAP's JSON can't carry: Object of type Decimal is not JSON serializable",
+        ),
+        (
+            {**ORDER, "to_Item": [{"Material": "FG-1001", "RequestedQuantity": float("nan")}]},
+            "the record holds a value SAP's JSON can't carry: Out of range float values are not JSON compliant: nan",
+        ),
     ],
-    ids=["not-an-object", "no-items", "empty-items", "items-not-a-list", "item-not-an-object", "too-many-items"],
+    ids=[
+        "not-an-object",
+        "no-items",
+        "empty-items",
+        "items-not-a-list",
+        "item-not-an-object",
+        "too-many-items",
+        "not-json",
+        "not-a-number",
+    ],
 )
 def test_a_record_the_connector_cannot_post_is_refused_before_calling_sap(
     ctx: FakeContext, record: object, reason: str
