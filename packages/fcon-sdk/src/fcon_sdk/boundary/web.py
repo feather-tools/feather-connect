@@ -5,13 +5,18 @@ to a count the host reports with the next block (`CallMeter`), whether or not it
 the other system counted it too. An answer that may change on its own is a passing error,
 raised as `Retry` (#42 point 4): a timeout, a refused connection, 408, 425, 429 and 5xx, with the
 wait the other system asked for in `Retry-After`. Every other answer, 4xx included, is returned
-for the connector to judge. Only http and https addresses are called.
+for the connector to judge. Only http and https addresses are called. A read follows a redirect,
+and its answer says so (`WebAnswer.is_redirected`); a write never does, since the client would
+have to read the new address instead, and the write would look done.
 
-A connection that signs in with OAuth2 hands its task a `SignIn`: the access token the hub's
-worker got, never the secrets it got it with (oauth2-tokens, design decision 7). `signed_in`
-sends it as `Authorization: <scheme> <token>`, only to the side's base address's origin over
-https (plain http only with the development setting), follows a redirect only within that
-origin, and raises `TokenRejected` for a 401, which ends the task `token_rejected` (`endings`).
+A connection that signs in hands its task a sign-in (`signing_in`): an OAuth2 access token the
+hub's worker got, never the secrets it got it with (oauth2-tokens, design decision 7), or the key,
+the user and password or nothing its operator chose (http-connector, design decision 2). `signed_in`
+sends it only to the side's base address's origin over https (plain http only with the
+development setting, or for a side that sends nothing), follows a redirect only within that
+origin, and raises for a 401 what the sign-in says: `TokenRejected`, which ends the task
+`token_rejected` (`endings`), or a `Fail` naming what to check. An answer over `LONGEST_ANSWER`
+fails the call.
 
 A task whose dataset or route names a budget hands the client a calls asker (call-budgets,
 design decision 6). The client keeps the calls left in its block until they end, by its own
@@ -26,22 +31,25 @@ import threading
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from email.message import Message
 from time import monotonic, sleep
-from typing import Any, cast
-from urllib.parse import urlsplit
+from typing import Any
+from urllib.parse import urljoin, urlsplit
 
 from fcon_sdk.boundary.frames import ProtocolError
+from fcon_sdk.boundary.signing_in import SignIn as SignIn  # noqa: PLC0414  # the command line imports it from here
+from fcon_sdk.boundary.signing_in import TaskSignIn
 from fcon_sdk.changes import Fail, Retry
 from fcon_sdk.errors import FlowCodeError
-from fcon_sdk.kit.sign_in import ACCESS_TOKEN
 from fcon_sdk.values import is_count
 
 _PASSING = frozenset({408, 425, 429})
-_REJECTED = 401  # the system turned the access token down
+_READS = frozenset({"GET", "HEAD"})  # the methods that may follow a redirect
+_REJECTED = 401  # the system turned the sign-in down
 TIMEOUT_S = 30.0
+LONGEST_ANSWER = 64 * 1024 * 1024  # bytes of an answer's body, twice a block's cap: more would fill the host's memory
 BLOCK_CALLS = 50  # the calls a block asks for, the most the supervisor grants (call-budgets, design decision 5)
 CALLS_MARGIN_S = 0.5  # a block's calls are dropped this long before the supervisor said they end
 UNUSABLE_GRANTS = 3  # grants ending before they can be used that a call waits out before it fails (convention 19)
@@ -49,18 +57,38 @@ UNUSABLE_GRANTS = 3  # grants ending before they can be used that a call waits o
 
 @dataclass(frozen=True)
 class WebAnswer:
-    """What the other system answered: its status, its headers (names in lower case) and its body."""
+    """What the other system answered: its status, its headers (names in lower case) and its body.
+
+    A header sent several times, such as `Link`, is here once, its values joined with ", " (RFC 9110).
+    `is_redirected` is true for the answer of another address than the one called, which says
+    nothing of what the called address names: a "not found" there is no "not found" here.
+    """
 
     status: int
     headers: Mapping[str, str]
     body: bytes = field(repr=False)
+    is_redirected: bool = False
+
+    @property
+    def retry_after(self) -> timedelta | None:
+        """The wait its `Retry-After` header asks for, when it gives whole seconds; None otherwise."""
+        said = self.headers.get("retry-after", "").strip()
+        return timedelta(seconds=int(said)) if said.isdecimal() else None
 
 
-class TokenRejected(Exception):
-    """The other system turned down a signed-in call's access token (401): the task ends `token_rejected`."""
+class PassingAnswer(Retry):
+    """An answer that may change on its own, by its `status`: the other system was reached, and is busy or failing."""
 
-    def __init__(self) -> None:
-        super().__init__("the system turned down the access token")
+    def __init__(self, status: int, after: timedelta | None, reason: str) -> None:
+        super().__init__(after, reason)
+        self.status = status
+
+
+class RedirectedElsewhere(Fail):
+    """A call's address answered with a redirect it may not follow: nothing was sent there.
+
+    It leads outside a signed-in side's base address, or to no web address at all.
+    """
 
 
 class BudgetStop(BaseException):
@@ -113,29 +141,6 @@ class Grant:
 type CallsAsker = Callable[[Ask], Grant]
 
 
-@dataclass(frozen=True)
-class SignIn:
-    """A task's sign-in: the access token, the scheme it is sent after, the base address's origin, plain http allowed.
-
-    `allow_http` is the development setting (FCON_SIGN_IN_ALLOW_HTTP), for simulated systems only.
-    """
-
-    access_token: str = field(repr=False)
-    scheme: str
-    origin: str
-    allow_http: bool = False
-
-    @classmethod
-    def of_task(cls, spelled: object, secrets: Mapping[str, str]) -> SignIn | None:
-        """The sign-in a task's `sign_in` field spells, with its secret `access_token`; None for a task that signs in no way."""
-        if not isinstance(spelled, Mapping):
-            return None
-        given = cast(Mapping[str, Any], spelled)
-        return cls(
-            secrets.get(ACCESS_TOKEN, ""), str(given["scheme"]), str(given["origin"]), given.get("allow_http") is True
-        )
-
-
 def origin_of(url: str) -> str:
     """An address's origin, its scheme, host and port, in lower case: where a signed-in call may go."""
     parts = urlsplit(url)
@@ -143,26 +148,67 @@ def origin_of(url: str) -> str:
     return f"{parts.scheme.lower()}://{(parts.hostname or '').lower()}{port}"
 
 
-def _retry_after(headers: Message) -> timedelta | None:
-    """The wait a `Retry-After` header asks for, when it gives whole seconds; None otherwise."""
-    said = (headers.get("Retry-After") or "").strip()
-    return timedelta(seconds=int(said)) if said.isdigit() else None
+def _headers(sent: Message) -> dict[str, str]:
+    """An answer's headers by their names in lower case, the values of one sent several times joined with ", "."""
+    joined: dict[str, str] = {}
+    for name, value in sent.items():
+        known = joined.get(name.lower())
+        joined[name.lower()] = value if known is None else f"{known}, {value}"
+    return joined
+
+
+def _body(what: str, answer: Any) -> bytes:  # Any: an answer http.client gives, open to read
+    """The answer's body whole; raises `Fail`, saying `what` was called, for one over `LONGEST_ANSWER` bytes.
+
+    One whose length is known is read by it, so an answer cut short raises.
+    """
+    if answer.length is not None and answer.length <= LONGEST_ANSWER:
+        return answer.read()
+    body = b"" if answer.length is not None else answer.read(LONGEST_ANSWER + 1)
+    if answer.length is not None or len(body) > LONGEST_ANSWER:
+        raise Fail(f"{what} answered with more than {LONGEST_ANSWER} bytes")
+    return body
 
 
 def _answer_or_retry(method: str, url: str, err: urllib.error.HTTPError) -> WebAnswer:
     """An error status as an answer, or `Retry` for one that may change on its own."""
+    what = f"{method} {urlsplit(url).hostname}"
+    answer = WebAnswer(err.code, _headers(err.headers), b"", is_redirected=err.url != url)
     if err.code in _PASSING or err.code >= 500:
-        raise Retry(_retry_after(err.headers), f"{method} {urlsplit(url).hostname} answered {err.code}") from None
-    return WebAnswer(err.code, {k.lower(): v for k, v in err.headers.items()}, err.read())
+        raise PassingAnswer(err.code, answer.retry_after, f"{what} answered {err.code}") from None
+    return replace(answer, body=_body(what, err.fp))
 
 
-def _elsewhere(url: str) -> Fail:
+def _elsewhere(url: str) -> str:
     """The refusal of a signed-in call, or a redirect, to an address outside the side's base address."""
-    return Fail(f"a signed-in call may go only to the side's base address, not {origin_of(url)}")
+    return f"a signed-in call may go only to the side's base address, not {origin_of(url)}"
+
+
+def _redirected_write(call: urllib.request.Request, status: int, url: str) -> Fail:
+    """The failure of a write its address redirects to `url`, named without its query, which may hold a key."""
+    return Fail(
+        f"{call.get_method()} {urlsplit(call.full_url).hostname} answered {status}: the address redirects writes to "
+        f"{origin_of(url)}{urlsplit(url).path}, and a redirected write is not sent again: "
+        "set the address it redirects to"
+    )
+
+
+def _leads_to_a_web_address(url: str, location: str) -> bool:
+    """Whether a redirect's `location`, whole or relative to `url`, is an address a call could go to.
+
+    One with http or https, a host with no space or control character, and a real port.
+    """
+    try:
+        parts = urlsplit(urljoin(url, location))
+        _ = parts.port  # raises for one that is no number, or out of range
+    except ValueError:
+        return False
+    host = parts.hostname or ""
+    return parts.scheme in ("http", "https") and host.isprintable() and bool(host) and " " not in host
 
 
 class _CountedRedirects(urllib.request.HTTPRedirectHandler):
-    """Pays for each redirect followed as another call (`pay`); for a signed-in call, only within its `origin`.
+    """Pays for each redirect a read follows as another call (`pay`); for a signed-in call, only within its `origin`.
 
     The system answers each request a redirect makes, so each counts against the budget
     (adversarial round 3: else one call paid for could reach the system twice, past the limit).
@@ -173,14 +219,38 @@ class _CountedRedirects(urllib.request.HTTPRedirectHandler):
         self._pay = pay
         self._origin = origin
 
+    def http_error_302(self, req: urllib.request.Request, fp: Any, code: int, msg: str, headers: Any) -> Any:
+        """Follows the redirect, as the base class does; raises `RedirectedElsewhere` for one to no web address.
+
+        Checked first: the base class would raise an error of its own, or call such an address, and the
+        task would try again what can't work. Any: the base class's file, headers and answer.
+        """
+        location = headers.get("Location", headers.get("URI"))  # the two headers the base class follows
+        if location is not None and not _leads_to_a_web_address(req.full_url, location):
+            fp.close()
+            said = f"{req.get_method()} {urlsplit(req.full_url).hostname} answered {code}"
+            raise RedirectedElsewhere(f"{said}: it redirects to what is no web address, so nothing was sent there")
+        return super().http_error_302(req, fp, code, msg, headers)
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
     def redirect_request(  # noqa: PLR0913  # the base class's arguments
         self, req: urllib.request.Request, fp: Any, code: int, msg: str, headers: Any, newurl: str
     ) -> urllib.request.Request | None:  # Any: the base class's file and headers, passed on unread
-        """The request to follow the redirect with, paid for; raises `Fail` when it leaves the origin, `BudgetStop` when unpaid."""
+        """The request to follow the redirect with, paid for.
+
+        Raises `Fail` for a write, or when it leaves the origin, and `BudgetStop` when unpaid.
+        """
         if self._origin is not None and origin_of(newurl) != self._origin:
-            raise _elsewhere(newurl)
+            fp.close()  # its connection: the redirect is left there
+            raise RedirectedElsewhere(_elsewhere(newurl))
+        if req.get_method() not in _READS:
+            fp.close()
+            raise _redirected_write(req, code, newurl)
         followed = super().redirect_request(req, fp, code, msg, headers, newurl)  # a redirect not followed raises
-        fp.read()  # the redirect's own body first, so the call is paid for just before it is made
+        _body(
+            f"{req.get_method()} {urlsplit(req.full_url).hostname}", fp
+        )  # the redirect's own body first, so the call is paid for just before it is made
         self._pay()  # (adversarial round 4: paid earlier, it could land in the next window on an old grant)
         return followed
 
@@ -218,7 +288,7 @@ class WebClient:
     """
 
     def __init__(
-        self, sign_in: SignIn | None = None, asker: CallsAsker | None = None, meter: CallMeter | None = None
+        self, sign_in: TaskSignIn | None = None, asker: CallsAsker | None = None, meter: CallMeter | None = None
     ) -> None:
         self._meter = CallMeter() if meter is None else meter
         self._sign_in = sign_in
@@ -312,8 +382,8 @@ class WebClient:
     ) -> WebAnswer:
         """Calls `url` and gives the answer; `cost` is what the call counts against the budget (R13.2).
 
-        Raises `Retry` for a timeout, a refused connection, 408, 425, 429 and 5xx, and
-        `ValueError` for an address that is not http or https, or a cost below 0; for a task with
+        Raises `Retry` for a timeout, a refused connection, 408, 425, 429 and 5xx, `Fail` for a
+        write that its address redirects, and `ValueError` for an address that is not http or https, or a cost below 0; for a task with
         a budget, `BudgetWait` or `BudgetNeverFits` before a call the budget cannot pay for.
         """
         call = self._counted(method, url, headers, body, cost)
@@ -329,11 +399,13 @@ class WebClient:
         timeout_s: float = TIMEOUT_S,
         cost: int = 1,
     ) -> WebAnswer:
-        """Calls `url` with the side's access token, as `request` does, and gives the answer.
+        """Calls `url` signed in as the side's operator chose, as `request` does, and gives the answer.
 
         Raises `Fail` for an address, or a redirect, outside the side's base address's origin, or
-        over plain http without the development setting, before anything is sent there;
-        `TokenRejected` when the system turns the token down (401); `FlowCodeError`
+        over plain http without the development setting (a side with no sign-in may use it), before
+        anything is sent there; `TokenRejected` when the system turns the token down (401);
+        `SignInFail` for a key, or a user and password, not set, not sendable or turned down;
+        `FlowCodeError`
         (`not-signed-in`) for a connector whose connection signs in no way; and as `request` does.
         """
         sign_in = self._sign_in
@@ -341,17 +413,17 @@ class WebClient:
             raise FlowCodeError(
                 "not-signed-in",
                 "ctx.http.signed_in",
-                "the connection signs in no way, so there is no access token to send",
-                "Call ctx.http.request, or declare the package's sign_in=OAuth2(...).",
+                "the connection signs in no way, so there is nothing to sign in with",
+                "Call ctx.http.request, or declare the package's sign_in=OAuth2(...) or SignInChoice(...).",
             )
         if origin_of(url) != sign_in.origin:
-            raise _elsewhere(url)
+            raise Fail(_elsewhere(url))
         if urlsplit(url).scheme.lower() != "https" and not sign_in.allow_http:
             raise Fail("a signed-in call must use https")
-        signed = {**(headers or {}), "Authorization": f"{sign_in.scheme} {sign_in.access_token}"}
+        signed = {**(headers or {}), **sign_in.headers()}
         answer = self._sent(self._signed_opener.open, self._counted(method, url, signed, body, cost), timeout_s)
-        if answer.status == _REJECTED:
-            raise TokenRejected
+        if answer.status == _REJECTED and (refused := sign_in.refused()) is not None:
+            raise refused
         return answer
 
     def _counted(
@@ -380,7 +452,12 @@ class WebClient:
         method, url = call.get_method(), call.full_url
         try:
             with open_(call, timeout=timeout_s) as answer:
-                return WebAnswer(answer.status, {k.lower(): v for k, v in answer.headers.items()}, answer.read())
+                return WebAnswer(
+                    answer.status,
+                    _headers(answer.headers),
+                    _body(f"{method} {urlsplit(url).hostname}", answer),
+                    is_redirected=answer.url != url,
+                )
         except urllib.error.HTTPError as err:
             with err:  # its body is read here or never
                 return _answer_or_retry(method, url, err)

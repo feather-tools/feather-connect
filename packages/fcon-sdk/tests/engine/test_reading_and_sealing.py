@@ -3,6 +3,8 @@
 from collections.abc import Iterator, Mapping
 from decimal import Decimal
 
+import pytest
+
 import fcon_sdk as fc
 from fcon_sdk.engine import ControlledClock, Killed, MemoryEngine, RunResult, SetAside
 from fcon_sdk.engine.context import RunContext
@@ -322,3 +324,38 @@ def test_a_key_stored_before_the_dataset_was_read_from_a_table_moves_to_the_row_
     result = engine.run(_two_stores_with([_order(1001, updated_at=2)], []))
 
     assert (_sent(result), result.by_route_set_aside["dw"]) == ([("upsert", "1001")], [])
+
+
+class GivesBlocks(fc.Source):
+    """A source that gives the blocks a test sets, one after another."""
+
+    def __init__(self) -> None:
+        self.blocks: list[fc.Block] = []
+
+    def read(
+        self, ctx: fc.Context, pos: fc.Position | None, partition: fc.Partition | None = None
+    ) -> Iterator[fc.Block]:
+        yield from self.blocks
+
+
+GONE = [fc.Deleted("1001")]
+
+
+@pytest.mark.parametrize(
+    ("held", "blocks", "sent"),
+    [
+        ([_order(1001)], [fc.Block(deletes=GONE), fc.Block([_order(1001)], last=True)], []),
+        ([_order(1001)], [fc.Block([_order(1001)]), fc.Block(deletes=GONE, last=True)], [("delete", "1001")]),
+        ([], [fc.Block([_order(1001)]), fc.Block(deletes=GONE, last=True)], []),
+    ],
+    ids=["back after its delete", "deleted after it was given", "new, then deleted"],
+)
+def test_the_last_a_read_says_of_a_record_counts(
+    held: list[dict[str, object]], blocks: list[fc.Block], sent: list[tuple[str, str]]
+) -> None:
+    source, engine = GivesBlocks(), MemoryEngine(ControlledClock())
+    flow = _flow(source)
+    source.blocks = [fc.Block(held, last=True)]
+    engine.run(flow)
+    source.blocks = blocks
+    assert _sent(engine.run(flow)) == sent

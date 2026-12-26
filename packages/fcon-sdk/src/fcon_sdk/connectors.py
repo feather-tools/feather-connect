@@ -13,6 +13,7 @@ carries its `binding` (ADR 0041).
 
 import re
 from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from logging import Logger
 from typing import TYPE_CHECKING, ClassVar, Literal, Protocol
@@ -115,8 +116,25 @@ def _looks_secret(name: str, value: object) -> bool:
     return bool(_SECRET_LOOKING.search(name)) or (isinstance(value, str) and bool(_URL_WITH_USER.search(value)))
 
 
+@dataclass(frozen=True)
+class CheckNote:
+    """What `fcon check` warns of a source: the warning's `code`, its `message`, and the `fix`."""
+
+    code: str
+    message: str
+    fix: str
+
+
 class Source(_Connector):
-    """A source: `read` is required; `partitions`, `fetch` and `list_all` only where a dataset needs them."""
+    """A source: `read` is required; `partitions`, `fetch` and `list_all` only where a dataset needs them.
+
+    `deletes_note`, which a class or an instance may set, is what `fcon check` prints of a read by
+    change stamp instead of its own warning that such a read misses deletes (http-connector,
+    design decision 4). It says that a record missing from a read is not a deleted one, so the
+    check refuses a `Full()` read of the source.
+    """
+
+    deletes_note: CheckNote | None = None
 
     def read(self, ctx: Context, pos: Position | None, partition: Partition | None = None) -> Iterator[Block]:
         """The blocks of a read from `pos`, the dataset's position (None the first time).
@@ -143,14 +161,19 @@ class Destination(_Connector):
     """A destination, by its name: says how it is repeat-safe, and writes a block, or each change.
 
     `repeat_safe` is how sending a change twice does no harm (#49 round 1, fix 2); `deletes`
-    what it does with a delete: the class's value, unless an instance sets its own, as an
-    operation does from the flow's choice (connector-postgres, design decision 2); `key_memory`
-    how long it remembers an idempotency key.
+    what it does with a delete. Each is the class's value, unless an instance sets its own, as an
+    operation does from the flow's choice (connector-postgres, design decision 2; http-connector,
+    design decision 6); `key_memory`
+    how long it remembers an idempotency key. `records_per_block` is how many records a block holds unless
+    an operator sets the route's `batch-size`: a block's outcomes are kept only when it is done, so
+    one that makes a call for each record gives a small number, and what the other system took is
+    not sent again after a later call fails. None leaves the hub's own default.
     """
 
-    repeat_safe: ClassVar[RepeatSafe | None] = None
+    repeat_safe: RepeatSafe | None = None
     deletes: Deletes = "apply"
     key_memory: ClassVar[timedelta | None] = None
+    records_per_block: ClassVar[int | None] = None
 
     def __init__(self, name: str) -> None:
         self.name = name

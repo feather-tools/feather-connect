@@ -13,7 +13,6 @@
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
-from typing import ClassVar
 
 from fcon_sdk.changes import Block, Change, ChangeBlock, Fail, Outcome, Outcomes, Record, Retry
 from fcon_sdk.connectors import Context, Destination, RepeatSafe, Source
@@ -150,7 +149,7 @@ class MemoryDestination(Destination):
     Its id for a piece is the piece's `change_id`, so the pieces of a split record each get their own.
     """
 
-    repeat_safe: ClassVar[RepeatSafe | None] = "update_by_key"
+    repeat_safe: RepeatSafe | None = "update_by_key"
 
     def __init__(self, name: str, faults: Faults | None = None) -> None:
         super().__init__(name)
@@ -185,7 +184,7 @@ class MemoryDestination(Destination):
 class RecordingDestination(MemoryDestination):
     """A destination that keeps every block it is sent, and answers `already_current` for an idempotency key it applied."""
 
-    repeat_safe: ClassVar[RepeatSafe | None] = "idempotency_key"
+    repeat_safe: RepeatSafe | None = "idempotency_key"
 
     def __init__(self, name: str, faults: Faults | None = None) -> None:
         super().__init__(name, faults)
@@ -208,7 +207,7 @@ class RecordingDestination(MemoryDestination):
 class SearchFirstDestination(MemoryDestination):
     """A destination that finds what an earlier attempt sent, by `change_id`; `found` lists what it was asked."""
 
-    repeat_safe: ClassVar[RepeatSafe | None] = "search_first"
+    repeat_safe: RepeatSafe | None = "search_first"
 
     def __init__(self, name: str, faults: Faults | None = None) -> None:
         super().__init__(name, faults)

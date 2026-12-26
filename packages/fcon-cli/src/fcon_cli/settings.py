@@ -55,6 +55,7 @@ class Settings:
     first_admin: str | None = None
     trusted_proxies: TrustedProxies | None = None
     encryption_key: EncryptionKey | None = field(default=None, repr=False)  # seals the secrets the pages set
+    sign_in_allow_http: bool = False  # lets the pages take a plain http address for a side that signs in
 
 
 @dataclass(frozen=True)
@@ -216,6 +217,7 @@ def load_settings(
         first_admin=_first_admin(variables),
         trusted_proxies=_trusted_proxies(variables),
         encryption_key=_encryption_key(variables),
+        sign_in_allow_http=sign_in_allow_http(variables),
     )
 
 
@@ -328,9 +330,9 @@ def _host_limits(variables: Mapping[str, str]) -> HostLimits:
 
 
 def sign_in_allow_http(variables: Mapping[str, str]) -> bool:
-    """Whether OAuth2 sign-ins may call a plain http token address: FCON_SIGN_IN_ALLOW_HTTP true, or false (the default).
+    """Whether a connection's side may sign in over plain http: FCON_SIGN_IN_ALLOW_HTTP true, or false (the default).
 
-    Read by the worker and by a local run. Raises SettingsError for any other value.
+    Read by the server, the worker and a local run. Raises SettingsError for any other value.
     """
     text = variables.get("FCON_SIGN_IN_ALLOW_HTTP", "") or "false"
     if text not in SIGN_IN_ALLOW_HTTP:
@@ -339,9 +341,9 @@ def sign_in_allow_http(variables: Mapping[str, str]) -> bool:
 
 
 def load_sign_in_allow_http(environ: Mapping[str, str], directory: Path) -> bool:
-    """Whether OAuth2 sign-ins may call a plain http token address (FCON_SIGN_IN_ALLOW_HTTP): `environ` over the .env file.
+    """Whether a connection's side may sign in over plain http (FCON_SIGN_IN_ALLOW_HTTP): `environ` over the .env file.
 
-    For `fcon connections test` and `fcon connectors check`, which sign in as a worker does. Raises
+    For `fcon connections set`, `clear` and `test`, and `fcon connectors check`, which signs in as a worker does. Raises
     SettingsError for a value other than true or false.
     """
     return sign_in_allow_http({**read_env_file(directory / ENV_FILE), **environ})

@@ -39,7 +39,7 @@ def _operation_line(operation: OperationInUse) -> str:
     """An operation's line: its key and how its writes are safe to repeat."""
     return (
         f"  operation {operation.name}: key {key_text(operation.key, general=operation.general)}, "
-        f"{safe_to_repeat_text(operation.repeat_safe)}"
+        f"{safe_to_repeat_text(operation.repeat_safe, general=operation.general)}"
     )
 
 
@@ -48,7 +48,8 @@ def _writes(package: PackageInUse) -> str:
     if not package.operations:
         return "nothing"
     capabilities = package.capabilities
-    return f"{safe_to_repeat_text(capabilities.repeat_safe)}; deletes {deletes_text(capabilities.deletes)}"
+    repeats = safe_to_repeat_text(capabilities.repeat_safe, general=package.leaves_repeats_to_flows)
+    return f"{repeats}; deletes {deletes_text(capabilities.deletes)}"
 
 
 def _block(package: PackageInUse) -> list[str]:

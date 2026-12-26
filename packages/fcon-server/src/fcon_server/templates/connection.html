@@ -1,8 +1,9 @@
 {#- A connection's page: each setting's value in force and its source, each secret as Set or Not set,
-    and the forms the address opens in their rows (connection-pages, design decisions 1 and 2). -#}
+    and the forms the address opens in their rows (connection-pages, design decisions 1 and 2). A connection whose
+    operator chooses how each side signs in has a card for each side instead (`_sides.html`). -#}
 {% extends "app.html" %}
 {#- No script: the content policy allows a refresh by meta, while a test asked for is not done (run-actions, decision 4). -#}
-{% block head %}{% if view.is_testing %}<meta http-equiv="refresh" content="2">{% endif %}{% endblock %}
+{% block head %}{% if view.is_refreshed %}<meta http-equiv="refresh" content="2">{% endif %}{% endblock %}
 {% block content %}
 {% if view.notice %}<p class="notice" role="status">{{ view.notice }}</p>{% endif %}
 {% if view.alert %}<p class="alert" role="alert">{{ view.alert }}</p>{% endif %}
@@ -18,13 +19,14 @@
 <button type="submit">Test connection</button>
 </form>{% endif %}
 </div>
+{% if view.sides %}{% with part = view.sides %}{% include "_sides.html" %}{% endwith %}{% endif %}
 {% if view.sign_ins %}<section class="part" aria-labelledby="sign-in">
 <h2 id="sign-in">Sign-in</h2>
 <dl class="facts">
 {% for line in view.sign_ins %}<div><dt>{{ line.label }}</dt><dd class="sign-in" data-side="{{ line.side }}">{{ line.text }}</dd></div>
 {% endfor %}</dl>
 </section>{% endif %}
-<table class="compact values">
+{% if view.settings or not view.sides %}<table class="compact values">
 <caption>Settings</caption>
 <thead><tr><th scope="col">Setting</th><th scope="col">Value</th><th scope="col">Source</th><th scope="col"><span class="visually-hidden">Change</span></th></tr></thead>
 <tbody>
@@ -62,8 +64,8 @@
 </tr>
 {% endfor %}
 </tbody>
-</table>
-<table class="compact values">
+</table>{% endif %}
+{% if view.secrets or not view.sides %}<table class="compact values">
 <caption>Secrets</caption>
 <thead><tr><th scope="col">Secret</th><th scope="col">State</th><th scope="col">Changed</th><th scope="col"><span class="visually-hidden">Change</span></th></tr></thead>
 <tbody>
@@ -90,5 +92,5 @@
 </tr>
 {% endfor %}
 </tbody>
-</table>
+</table>{% endif %}
 {% endblock %}

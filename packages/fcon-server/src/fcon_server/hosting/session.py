@@ -17,10 +17,10 @@ statuses (a host could lie), or with an `end`. Pieces shaped before and judged b
 (`judging`) go in a `deliver` frame marked `ready`, written as they are (`run_ready`). The deliver
 task (`fcon_server.worker.deliveries`) records each block's answers through the ledger.
 
-A read or deliver task of a connection that signs in with OAuth2 carries its `sign_in` (the
-scheme and the base address's origin; the access token is among its secrets), and only such a
-task may end `token_rejected`, when the system turned the token down (oauth2-tokens, design
-decision 7; A11); any other ending so breaks the protocol.
+A read or deliver task of a connection that signs in carries its `sign_in` (how, and the base
+address's origin; the one secret it sends is among its secrets). Only one signed in with an OAuth2
+access token may end `token_rejected`, when the system turned the token down (oauth2-tokens,
+design decision 7; A11); any other ending so breaks the protocol.
 
 A read or deliver task whose dataset or route names a budget (call-budgets, design decisions 6
 and 7) is given a `Calls`: its frames name the budget, the host's `calls` asks are answered as
@@ -59,6 +59,7 @@ from fcon_sdk.boundary.event_reads import EventRecord, events_body
 from fcon_sdk.boundary.frames import BLOCK_CAP, Frame, ProtocolError, StreamEndedError, read_frame, write_frame
 from fcon_sdk.boundary.secrets import Redactor
 from fcon_sdk.boundary.self_check import CheckLine, LineOutcome, Part, SideValues
+from fcon_sdk.boundary.signing_in import hidden_values
 from fcon_sdk.changes import ChangeBlock, Outcomes, Status
 from fcon_sdk.core.keys import key_of, record_key
 from fcon_sdk.core.partitions import slice_values
@@ -82,7 +83,7 @@ type Outcome = Literal["done", "cancelled", "passing", "lasting", "lease_lost", 
 _log = logging.getLogger("fcon.hosting")
 DECODED_PER_BODY = 4  # a block may hold this many times its body's cap once read (room for typed columns)
 _OUTCOMES = frozenset({"done", "cancelled", "passing", "lasting"})
-_SIGNED_IN_ENDS = frozenset({"token_rejected"})  # how a task that signs in may end besides (A11)
+_SIGNED_IN_ENDS = frozenset({"token_rejected"})  # how a task that signs in with a token may end besides (A11)
 _BUDGETED_ENDS = frozenset({"waiting"})  # how a task with a budget may end besides (call-budgets, decision 6)
 _FAILED_OUTCOMES = frozenset({"passing", "lasting"})  # how a fetch batch that raised ended: for now, or for good
 _LONGEST_WAIT_S = 366 * 24 * 3600  # a wait a host may ask for: a year; the engine caps it far lower anyway
@@ -166,9 +167,11 @@ class ReadRequest:
     fetch: tuple[str, ...] | None = None
     fetch_batch_size: int = 1
     list_all: bool = False  # a pushed dataset's scheduled comparison: every record listed (webhooks decision 8)
-    sign_in: Mapping[str, object] | None = (
-        None  # a connection that signs in: its scheme, base origin, plain http allowed
-    )
+    sign_in: Mapping[str, object] | None = None  # a connection that signs in: how, base origin, plain http allowed
+
+    def hidden_values(self) -> list[str]:
+        """Every text to mask in what the task leaves behind: its secrets, and a password as it is sent."""
+        return hidden_values(self.sign_in, self.secrets)
 
 
 @dataclass(frozen=True)
@@ -408,15 +411,29 @@ def _asked_keys(request: ReadRequest) -> frozenset[str] | None:
 def _check_asked(asked: frozenset[str] | None, keys: Sequence[str]) -> None:
     """Raises `ProtocolError` for a block naming keys deleted, answered or read that its read did not ask about.
 
-    Only an event seal's read names such keys, and only its own (a forged delete could remove an
+    Only an event seal's read answers keys, and only its own (a forged delete could remove an
     unrelated record). The key is not named: a reason is kept and logged.
     """
     if not keys:
         return
     if asked is None:
-        raise ProtocolError("only an event seal's read names keys deleted or answered")
+        raise ProtocolError("only an event seal's read answers keys")
     if not asked.issuperset(keys):
         raise ProtocolError("a block names a key deleted, answered or read that the read did not ask about")
+
+
+def _check_reported(dataset: Dataset, read_keys: Sequence[str], deleted: Sequence[str]) -> None:
+    """Checks the deletes a plain read's block reports: `read_keys` are the keys it read.
+
+    Raises `_Lasting` for a dataset split in slices, and `ProtocolError` for a key both read and deleted.
+    """
+    if deleted and dataset.scheme.fields:
+        raise _Lasting(
+            "the source reported deletes in a dataset split in slices, where one could remove another slice's "
+            "record: read the dataset in one slice, or leave the deletes out"
+        )
+    if not set(deleted).isdisjoint(read_keys):
+        raise ProtocolError("a block both gives and deletes a record")
 
 
 class _Session:
@@ -438,10 +455,10 @@ class _Session:
         self.claimed = claimed
         self.engine = engine
         self.done = ReadEnding("done")
-        self.redactor = Redactor(request.secrets.values())
+        self.redactor = Redactor(request.hidden_values())
         self.package_log = PackageLog(claimed, self.redactor, keeper)
         self.asked = _asked_keys(request)
-        self.outcomes = _OUTCOMES | (_SIGNED_IN_ENDS if request.sign_in is not None else frozenset[str]())
+        self.outcomes = _OUTCOMES | _signed_in_ends(request.sign_in)
         self.calls = calls
         # Whether a wait keeps the blocks written: a plain read's, yes; an event seal's or a listing's start over.
         self.resumes = request.events is None and request.fetch is None and not request.list_all
@@ -471,14 +488,18 @@ class _Session:
     def write_block(self, dataset: Dataset, checks: DatasetChecks, frame: Frame) -> None:
         """Checks a block again and writes what passes, fenced by the task's lease; answers the host with the cancel flag.
 
-        An event seal's block also names the keys it deletes, written as deletes, and the keys it
-        answers, kept on the ending (events-and-readiness, decision 4), with the fetch batch that
+        A block also names the keys the source says are gone, written as deletes: an event seal's of
+        those it asked about, a plain read's as `_check_reported` allows. An event seal's names the keys it
+        answers too, kept on the ending (events-and-readiness, decision 4), with the fetch batch that
         raised, when one did (`FailedFetch`), and its records, each of a key its read asked about. A
         block saying its source closed through a time has it kept on the read (`closed_through`). Raises `LeaseLostError` (nothing written), `_Lasting`, and `ProtocolError` for a
         block that does not decode or names, or holds a record of, a key its read did not ask about.
         """
-        if frame.header.get("deletes"):
-            raise _Lasting("the source reported deletes; storing them from a read is not built yet")
+        if frame.header.get("deletes") and not frame.header.get("deleted_keys"):  # an fcon-sdk before they crossed
+            raise _Lasting(
+                "the source reported deletes without saying of which records: "
+                "install the package again with a newer fcon-sdk"
+            )
         records = [
             masked_record(self.redactor, each) for each in decode_block(frame.body, DECODED_PER_BODY * self.block_cap)
         ]
@@ -493,15 +514,22 @@ class _Session:
         cursor = frame.header.get("cursor")
         if "\\u0000" in json.dumps(cursor):
             raise _Lasting("the read cursor holds a NUL character, which the store cannot keep")
-        deleted, answered = _keys(frame, "deleted_keys"), _keys(frame, "answered")
+        answered = _keys(frame, "answered")
+        deleted = [self.redactor.text(key) for key in _keys(frame, "deleted_keys") if "\x00" not in key]
         failed = _failed_fetch(frame, self.redactor)
-        _check_asked(self.asked, deleted + answered + sorted(failed.keys if failed else ()))
+        asked_about = deleted if self.asked is not None else []
+        _check_asked(self.asked, asked_about + answered + sorted(failed.keys if failed else ()))
         crossed = [each.source_key for each in records if each.source_key]  # those set aside included
         read_keys = [key for key in crossed + _keys(frame, "skipped") if "\x00" not in key]  # skipped: by a transform
+        if self.asked is None:
+            _check_reported(dataset, read_keys, deleted)
+            # before the block's own transaction, which may seal part of the way and move the position past them
+            self.read.add_deletes(deleted, fence)
         refused = self.read.add_block(
             passing, cursor, cursor, fence, closed_through=_closed_through(frame), read_keys=read_keys
         )
-        self.read.add_deletes(deleted, fence)
+        if self.asked is not None:
+            self.read.add_deletes(deleted, fence)
         if refused and checks.fail_version:  # a key another store holds is a misfit too (slice-table, decision 2)
             raise _Lasting(f"the read failed: record {refused[0].key}: {refused[0].reason}", refused[0].key)
         set_aside += [SetAside(_storable(each.key), _storable(each.reason)) for each in refused]
@@ -673,7 +701,7 @@ def run_read(  # noqa: PLR0913  # what one read task needs: the host, the claim,
     read holding a slice); the host is then waiting for an answer, so the caller stops it.
     """
     session = _Session(host, read, claimed, engine, request, keeper, calls)
-    host.redactor = host.redactor.joined(request.secrets.values())
+    host.redactor = host.redactor.joined(request.hidden_values())
     try:  # the package's log lines are kept however the read ends, even when an error goes on up
         try:
             session.send("read", _events_body(request), **_task(request), **_budget_field(calls))
@@ -721,6 +749,11 @@ def _task(request: ReadRequest) -> dict[str, object]:
         **({"list_all": True} if request.list_all else {}),
         **_sign_in_field(request.sign_in),
     }
+
+
+def _signed_in_ends(sign_in: Mapping[str, object] | None) -> frozenset[str]:
+    """How a task that signs in with an access token may end besides; a key's, a password's or no sign-in's has no other end."""
+    return _SIGNED_IN_ENDS if sign_in is not None and "scheme" in sign_in else frozenset()
 
 
 def _sign_in_field(sign_in: Mapping[str, object] | None) -> dict[str, object]:
@@ -792,9 +825,11 @@ class DeliverRequest:
     settings: Mapping[str, Mapping[str, object]] = field(default_factory=dict[str, Mapping[str, object]])
     secrets: Mapping[str, str] = field(default_factory=dict[str, str], repr=False)
     block_cap: int = BLOCK_CAP
-    sign_in: Mapping[str, object] | None = (
-        None  # a connection that signs in: its scheme, base origin, plain http allowed
-    )
+    sign_in: Mapping[str, object] | None = None  # a connection that signs in: how, base origin, plain http allowed
+
+    def hidden_values(self) -> list[str]:
+        """Every text to mask in what the task leaves behind: its secrets, and a password as it is sent."""
+        return hidden_values(self.sign_in, self.secrets)
 
 
 type DeliverOutcome = Literal["done", "passing", "lasting", "crashed", "token_rejected", "waiting"]
@@ -941,7 +976,7 @@ def _block_ended(frame: Frame, request: DeliverRequest, redactor: Redactor, call
 
     A block ended `waiting` waits for the wait the supervisor answered, whatever the host says of it.
     """
-    ends = _BLOCK_ENDS | (_SIGNED_IN_ENDS if request.sign_in is not None else frozenset[str]())
+    ends = _BLOCK_ENDS | _signed_in_ends(request.sign_in)
     said = _said_end(frame, ends | (_BUDGETED_ENDS if calls is not None else frozenset[str]()), "block", redactor)
     if calls is None:
         return DeliverEnding(cast(DeliverOutcome, said.outcome), reason=said.reason, retry_after=said.retry_after)
@@ -1008,8 +1043,8 @@ def ask_host[Answer](  # noqa: PLR0913  # the question and its task, and what lo
     has crashed. How long the host may take is the caller's to hold it to (`hosts.stopped_past`).
     An ending's reason is cut and masked of the request's secrets.
     """
-    redactor = Redactor(request.secrets.values())
-    host.redactor = host.redactor.joined(request.secrets.values())
+    redactor = Redactor(request.hidden_values())
+    host.redactor = host.redactor.joined(request.hidden_values())
     header = {"type": question.kind, **question.fields, **_budget_field(calls)}
     try:
         write_frame(host.outgoing, header, question.body, request.block_cap)
@@ -1232,9 +1267,9 @@ class SelfCheckRequest:
     connection: str
     sides: Mapping[str, SideValues]
 
-    def secrets(self) -> list[str]:
-        """Every secret value of both sides, for the redactors."""
-        return [value for side in self.sides.values() for value in side.secrets.values()]
+    def hidden_values(self) -> list[str]:
+        """Every text of both sides for the redactors: their secrets, and a password as it is sent."""
+        return [value for side in self.sides.values() for value in hidden_values(side.sign_in, side.secrets)]
 
 
 def _check_line(said: object, redactor: Redactor) -> CheckLine:
@@ -1282,4 +1317,4 @@ def run_self_check(
         "sides": {side: values.as_json() for side, values in request.sides.items()},
     }
     label = f"self-check of {request.connection}"
-    return _tested(host, header, request.secrets(), label, _check_ended, time_limit_s)
+    return _tested(host, header, request.hidden_values(), label, _check_ended, time_limit_s)

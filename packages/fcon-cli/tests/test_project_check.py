@@ -234,6 +234,53 @@ def test_personal_fields_must_be_in_the_shape_and_name_a_person(project: Path, f
     assert ("warning", "personal-without-person-key") in _codes(fcon)
 
 
+def test_a_source_that_says_what_it_does_with_deletes_is_warned_of_in_its_own_words(project: Path, fcon: Fcon) -> None:
+    text = (project / FLOW_MODULE).read_text(encoding="utf-8").replace("fc.Full()", 'fc.Cursor("updated_at")')
+    note = 'fc.CheckNote("missing-records-kept", "records missing from the list are never deleted", "Give one=.")'
+    text += f"records.first_source.deletes_note = {note}\n"
+    (project / FLOW_MODULE).write_text(text, encoding="utf-8")
+
+    _, output = fcon("check")
+
+    assert "records missing from the list are never deleted" in output
+    assert _codes(fcon) == [("warning", "missing-records-kept")]
+
+
+_KEEPS_MISSING = """
+class Shop(MemorySource):
+    deletes_note = fc.CheckNote("missing-records-kept", "a record missing is kept", "Give one=.")
+"""
+
+
+def test_a_full_read_of_a_source_that_keeps_missing_records_is_refused(project: Path, fcon: Fcon) -> None:
+    more = _KEEPS_MISSING + (
+        'sales = fc.Dataset("sales", source=Shop(key="id"), key="id", change=fc.Full())\n'
+        'sales_flow = fc.Flow("sales-in", sales, to=[MemoryDestination("sales-copy")])\n'
+    )
+    _flows(project, more=more)
+
+    status, output = fcon("check")
+
+    assert ("error", "full-deletes-unasked") in _codes(fcon)
+    assert status == 1
+    assert (
+        "the dataset sales is read with Full(), which deletes a record the read leaves out without asking the source, "
+        "and its source says that a missing record is not a deleted one" in output
+    )
+
+
+def test_a_full_read_of_a_tables_row_that_keeps_missing_records_is_refused(project: Path, fcon: Fcon) -> None:
+    more = _KEEPS_MISSING + (
+        'shops = fc.Slices("shop", [fc.Slice("north", source=MemorySource(key="id")), '
+        'fc.Slice("south", source=Shop(key="id"))])\n'
+        'sales = fc.Dataset("sales", source=shops, key="id", change=fc.Full())\n'
+        'sales_flow = fc.Flow("sales-in", sales, to=[MemoryDestination("sales-copy")])\n'
+    )
+    _flows(project, more=more)
+
+    assert ("error", "full-deletes-unasked") in _codes(fcon)
+
+
 def test_two_flows_sending_one_dataset_and_change_stamps_are_warnings(project: Path, fcon: Fcon) -> None:
     text = (project / FLOW_MODULE).read_text(encoding="utf-8").replace("fc.Full()", 'fc.Cursor("updated_at")')
     text += 'again = fc.Flow("orders-again", records, to=[MemoryDestination("again")])\n'

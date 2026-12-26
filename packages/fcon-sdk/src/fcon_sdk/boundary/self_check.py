@@ -12,7 +12,8 @@ makes one line per side, stream and operation, in that order:
   a task, the access token and its `sign_in`, never the sign-in's other fields: its check, streams
   and operations make signed-in calls, and with no check the side's sign-in is its line. A side
   whose sign-in failed is handed only why, and is its failed line (oauth2-tokens, design decision
-  10; issue 88, A14);
+  10; issue 88, A14). A side whose operator chose another way is handed its key, or its user and
+  password, the same way, which only the package's own check can try (http-connector, decision 2);
 - a stream, on the read side: its source made with its defaults, its first block read, then the
   read stopped; a general stream is not tried, since only a flow names what it reads;
 - an operation, on the write side: its `check_write`, a write that changes nothing; not tried
@@ -36,7 +37,8 @@ from importlib.metadata import entry_points
 from typing import Literal, cast
 
 from fcon_sdk.boundary.context import HostContext, Wire, cut
-from fcon_sdk.boundary.web import SignIn, WebClient
+from fcon_sdk.boundary.signing_in import SignIn, TaskSignIn, hidden_values, sign_in_of_task
+from fcon_sdk.boundary.web import WebClient
 from fcon_sdk.changes import Block, Fail
 from fcon_sdk.connectors import Context
 from fcon_sdk.contract import check_contract
@@ -84,8 +86,8 @@ class CheckLine:
 class SideValues:
     """What a side of the connection is given: its settings by layer ("project", "environment"), and its secrets.
 
-    For a side that signs in with OAuth2, `sign_in` is its scheme and base origin (`web.SignIn`),
-    its access token among the secrets; or `sign_in_failed` says why it could not sign in.
+    For a side that signs in, `sign_in` says how, and its base origin (`signing_in`), its access
+    token, key or password among the secrets; or `sign_in_failed` says why it could not sign in.
     """
 
     settings: Mapping[str, Mapping[str, object]]
@@ -140,9 +142,9 @@ class CheckTask:
             sides=sides,
         )
 
-    def secrets(self) -> list[str]:
-        """Every secret value of both sides, for the wire to mask."""
-        return [value for side in self.sides.values() for value in side.secrets.values()]
+    def hidden_values(self) -> list[str]:
+        """Every text of both sides for the wire to mask: their secrets, and a password as it is sent."""
+        return [value for side in self.sides.values() for value in hidden_values(side.sign_in, side.secrets)]
 
 
 def installed_package(name: str) -> ConnectorPackage:
@@ -206,7 +208,7 @@ def _unrun(given: object) -> str | None:
 
 
 def _timed(
-    work: Callable[[Context], None], settings: Settings, name: str, run: _Run, sign_in: SignIn | None = None
+    work: Callable[[Context], None], settings: Settings, name: str, run: _Run, sign_in: TaskSignIn | None = None
 ) -> str | None:
     """Runs `work(ctx)` on a thread within `LINE_TIME_LIMIT_S` and the check's time left: None when it returned, else why not.
 
@@ -255,7 +257,7 @@ class _Side:
 
     line: CheckLine
     settings: Settings | None
-    sign_in: SignIn | None = None
+    sign_in: TaskSignIn | None = None
 
 
 def _side(package: ConnectorPackage, side: str, values: SideValues, run: _Run) -> _Side:
@@ -273,11 +275,11 @@ def _side(package: ConnectorPackage, side: str, values: SideValues, run: _Run) -
         ).values
     except FlowCodeError as err:
         return _Side(CheckLine("side", side, "failed", cut(_reason(err))), None)
-    sign_in = SignIn.of_task(values.sign_in, values.secrets)
+    sign_in = sign_in_of_task(values.sign_in, values.secrets)
     if package.check is None:
-        if sign_in is not None:  # the supervisor signed it in: that is the side's check
+        if isinstance(sign_in, SignIn):  # the supervisor signed it in with OAuth2: that is the side's check
             return _Side(CheckLine("side", side, "ok"), settings, sign_in)
-        return _Side(CheckLine("side", side, "not_tried", NO_SIGN_IN_CHECK), settings)
+        return _Side(CheckLine("side", side, "not_tried", NO_SIGN_IN_CHECK), settings, sign_in)
     if run.time_left_s() <= 0:
         return _Side(CheckLine("side", side, "not_tried", OUT_OF_TIME), None)
     failed = _timed(package.check, settings, f"{side}-side", run, sign_in)

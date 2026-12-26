@@ -31,7 +31,7 @@ from fcon_sdk.core.shape import read_shape
 from fcon_sdk.values import Partition
 from fcon_server.data.blocks import decode_records
 from fcon_server.data.lookups import LookupFailedError
-from fcon_server.data.reading import Read, start_read
+from fcon_server.data.reading import Read, ReadSettings, start_read
 from fcon_server.data.versions import Dataset
 from fcon_server.engine.claims import ClaimedTask, claim
 from fcon_server.engine.settings import default_settings
@@ -586,16 +586,30 @@ class TestAHostThatBreaksTheRules:
         assert [(each.key, each.reason) for each in set_aside.set_aside] == [("1", held)]
         assert (failed.outcome, failed.reason) == ("lasting", f"the read failed: record 1: {held}")
 
-    def test_deletes_a_source_reports_fail_the_read_until_they_can_be_stored(
+    def test_deletes_a_package_only_counts_fail_the_read(
         self, claimed: ClaimedTask, read: Read, package: Package
     ) -> None:
-        host = ScriptedHost(block(deletes=1))
+        ending = run_read(ScriptedHost(block(deletes=1)), claimed, ENGINE, read, package.request(), CHECKS, Customers())
+
+        assert (ending.outcome, ending.reason) == (
+            "lasting",
+            "the source reported deletes without saying of which records: install the package again with a newer fcon-sdk",
+        )
+
+    def test_deletes_of_a_dataset_split_in_slices_fail_the_read(
+        self, store: Store, tenant: Context, claimed: ClaimedTask, package: Package
+    ) -> None:
+        read = start_read(store, tenant, Dataset(id=new_id(), key_field="order_id", scheme=BY_STORE))
+        host = ScriptedHost(block(deletes=1, deleted_keys=["1"]))
 
         ending = run_read(host, claimed, ENGINE, read, package.request(), CHECKS, Customers())
 
         assert (ending.outcome, ending.reason) == (
             "lasting",
-            "the source reported deletes; storing them from a read is not built yet",
+            (
+                "the source reported deletes in a dataset split in slices, where one could remove another slice's "
+                "record: read the dataset in one slice, or leave the deletes out"
+            ),
         )
 
     def test_set_aside_reasons_and_keys_are_masked_and_logged_once_per_block(
@@ -972,14 +986,12 @@ class TestAnEventSealsRead:
     @pytest.mark.parametrize(
         ("asked", "header"),
         [
-            ({}, {"deleted_keys": ["1"]}),
             ({}, {"answered": ["1"]}),
             ({"fetch": ("1",)}, {"deleted_keys": ["2"], "answered": ["1"]}),
             ({"events": (EventRecord("1", None),)}, {"answered": ["2"]}),
             ({"fetch": ("1",)}, {"failed": {"keys": ["2"], "outcome": "passing", "reason": "busy"}}),
         ],
         ids=[
-            "deletes on a read of a position",
             "answers on a read of a position",
             "a delete not asked",
             "an answer not asked",
@@ -1152,3 +1164,91 @@ class TestASignedInRead:
             "lasting",
             "the package host broke the protocol: a task cannot end token_rejected",
         )
+
+
+def an_order(order_id: int, amount: int = 10) -> CrossingRecord:
+    return CrossingRecord(str(order_id), {"order_id": order_id, "amount": amount})
+
+
+@dataclass(frozen=True)
+class Kept:
+    key: str
+    is_present: bool
+
+
+class TestDeletesAPlainReadReports:
+    """A source's own word that a record is gone, on a read from a position (http-connector, design decision 7)."""
+
+    @pytest.fixture
+    def orders(self, store: Store, tenant: Context) -> Dataset:
+        """A dataset that holds order 1."""
+        dataset = Dataset(id=new_id(), key_field="order_id")
+        first = start_read(store, tenant, dataset)
+        first.add_block([{"order_id": 1, "amount": 10}])
+        first.seal()
+        return dataset
+
+    @pytest.fixture
+    def kept_after(
+        self, store: Store, tenant: Context, claimed: ClaimedTask, package: Package, orders: Dataset
+    ) -> Callable[..., dict[str, bool]]:
+        """Reads these blocks into the orders and seals; gives whether each order known is at the source."""
+
+        def read(
+            *frames: tuple[dict[str, object], bytes], seal_every: int = 100, seals: bool = True
+        ) -> dict[str, bool]:
+            read = start_read(store, tenant, orders, settings=ReadSettings(seal_every=seal_every))
+            ending = run_read(
+                ScriptedHost(*frames, END), claimed, ENGINE, read, package.request(), DatasetChecks(), Customers()
+            )
+            assert ending.outcome == "done", ending.reason
+            if seals:
+                read.seal()
+            with store.transaction(tenant) as tx:
+                rows = tx.fetch_all(
+                    Kept,
+                    "SELECT key, is_present FROM fcon.record_state"
+                    " WHERE tenant_id = %(tenant_id)s AND dataset_id = %(dataset_id)s",
+                    {"dataset_id": orders.id},
+                )
+            return {row.key: row.is_present for row in rows}
+
+        return read
+
+    def test_the_record_is_deleted(self, kept_after: Callable[..., dict[str, bool]]) -> None:
+        assert kept_after(block(an_order(2), deletes=1, deleted_keys=["1"])) == {"1": False, "2": True}
+
+    def test_a_block_sent_again_deletes_it_once(self, kept_after: Callable[..., dict[str, bool]]) -> None:
+        deleting = block(deletes=1, deleted_keys=["1"], last=False)
+
+        assert kept_after(deleting, deleting) == {"1": False}
+
+    def test_a_record_back_in_a_later_block_is_kept(self, kept_after: Callable[..., dict[str, bool]]) -> None:
+        assert kept_after(block(deletes=1, deleted_keys=["1"], last=False), block(an_order(1))) == {"1": True}
+
+    def test_a_record_deleted_in_a_later_block_is_deleted(self, kept_after: Callable[..., dict[str, bool]]) -> None:
+        changed = block(an_order(1, 20), last=False)
+
+        assert kept_after(changed, block(deletes=1, deleted_keys=["1"])) == {"1": False}
+
+    def test_a_key_no_record_can_have_is_nothing_to_delete(self, kept_after: Callable[..., dict[str, bool]]) -> None:
+        assert kept_after(block(deletes=2, deleted_keys=["\0", "7"])) == {"1": True}
+
+    def test_a_seal_part_of_the_way_never_moves_past_its_blocks_deletes(
+        self, kept_after: Callable[..., dict[str, bool]]
+    ) -> None:
+        frames = block(an_order(2), deletes=1, deleted_keys=["1"])
+
+        assert kept_after(frames, seal_every=1, seals=False) == {"1": False, "2": True}
+
+    @pytest.mark.parametrize("read_too", [{}, {"skipped": ["1"]}], ids=["given", "skipped by a transform"])
+    def test_a_block_that_gives_a_record_and_deletes_it_breaks_the_protocol(
+        self, claimed: ClaimedTask, read: Read, package: Package, read_too: dict[str, object]
+    ) -> None:
+        given = () if read_too else (an_order(1),)
+        host = ScriptedHost(block(*given, deletes=1, deleted_keys=["1"], **read_too), END)
+
+        ending = run_read(host, claimed, ENGINE, read, package.request(), CHECKS, Customers())
+
+        assert (ending.outcome, host.stopped_for) == ("lasting", "protocol")
+        assert "a block both gives and deletes a record" in str(ending.reason)

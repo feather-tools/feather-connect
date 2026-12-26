@@ -12,7 +12,7 @@ beyond what the connectors do.
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 
-from fcon_sdk.boundary.web import SignIn
+from fcon_sdk.boundary.signing_in import TaskSignIn
 from fcon_sdk.connectors import Destination, Source
 from fcon_sdk.core.gate_policy import policy_in_force
 from fcon_sdk.core.route_pieces import RouteShaping
@@ -47,7 +47,7 @@ class EngineSettings:
     retry: RetryPolicy = field(default_factory=RetryPolicy)
     values: Mapping[str, Mapping[str, object]] = field(default_factory=dict[str, Mapping[str, object]])
     secrets: Mapping[str, str] = field(default_factory=dict[str, str])
-    sign_ins: Mapping[str, SignIn] = field(default_factory=dict[str, SignIn])
+    sign_ins: Mapping[str, TaskSignIn] = field(default_factory=dict[str, TaskSignIn])
 
 
 def _checked_names(flow: Flow, sources: Mapping[str, Source], destinations: Mapping[str, Destination]) -> None:

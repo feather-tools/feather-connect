@@ -16,7 +16,7 @@ never writes, never logs a value.
 import hashlib
 import json
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, cast
 from urllib.parse import urlsplit
@@ -51,14 +51,15 @@ class SideSignIn:
 
 
 def side_sign_in(connector: Schema) -> SideSignIn | None:
-    """The side a catalog definition's connector signs in on, by its package's declaration; None when it signs in no way.
+    """The side a catalog definition's connector signs in on with the one OAuth2 its package declares; None for any other.
 
-    The declaration was checked when its package version was recorded.
+    A side whose operator chooses how it signs in is `sign_in_choices.choice_side`'s. The
+    declaration was checked when its package version was recorded.
     """
     spelled = connector.get("sign_in")
     side = side_of(connector)
     connection = connector.get("connection")
-    if spelled is None or side is None or not isinstance(connection, str):
+    if spelled is None or "kinds" in spelled or side is None or not isinstance(connection, str):
         return None
     schema = cast(Schema, connector.get("settings_schema") or {})
     return SideSignIn(connection, side, OAuth2.from_json(spelled, connection), schema)
@@ -133,24 +134,26 @@ def _default(side: SideSignIn, part: str) -> str | None:
     return default if isinstance(default, str) and default else None
 
 
-def _opened(context: Context, side: SideSignIn, held: _Held, key: EncryptionKey | None) -> str | None:
-    """A sign-in secret's value; None, with a warning, when the worker has no key or it does not open."""
+def opened(place: Place, sealed: bytes, key_id: str, key: EncryptionKey | None) -> str | None:
+    """The value of the sign-in secret kept at `place`; None, with a warning, when the worker has no key or it does not open."""
     if key is None:
         log.warning(
             "the secret %s of %s is not signed in with: the worker has no FCON_ENCRYPTION_KEY",
-            held.name,
-            side.connection,
+            place.secret,
+            place.connection,
         )
         return None
     try:
-        return key.open(
-            bytes(cast(bytes, held.sealed)),
-            cast(str, held.key_id),
-            Place(context.tenant_id, side.connection, held.name),
-        )
+        return key.open(bytes(sealed), key_id, place)
     except CannotOpenError as refused:
-        log.warning("the secret %s of %s is not signed in with: %s", held.name, side.connection, refused)
+        log.warning("the secret %s of %s is not signed in with: %s", place.secret, place.connection, refused)
         return None
+
+
+def _opened(context: Context, side: SideSignIn, held: _Held, key: EncryptionKey | None) -> str | None:
+    """The value of a side's sign-in secret as the snapshot read it (`opened`)."""
+    place = Place(context.tenant_id, side.connection, held.name)
+    return opened(place, cast(bytes, held.sealed), cast(str, held.key_id), key)
 
 
 def read_side_values(tx: Transaction, context: Context, side: SideSignIn, key: EncryptionKey | None) -> SideValues:
@@ -247,13 +250,18 @@ class NotReady:
     message: str
 
 
+def listed(words: Sequence[str]) -> str:
+    """Words as a sentence lists them: "client id, client secret and refresh token"."""
+    return words[0] if len(words) == 1 else f"{', '.join(words[:-1])} and {words[-1]}"
+
+
 def _not_set_message(missing: list[str], secret_parts: frozenset[str]) -> str:
     """What a task says when parts of the sign-in aren't set: "the client secret and refresh token aren't set"."""
-    words = [PARTS[part] for part in missing]
-    listed = words[0] if len(words) == 1 else f"{', '.join(words[:-1])} and {words[-1]}"
-    verb = "isn't" if len(words) == 1 else "aren't"
+    verb = "isn't" if len(missing) == 1 else "aren't"
     fixed_in = "secrets" if secret_parts & set(missing) else "settings"
-    return f"sign-in failed: the {listed} {verb} set. Fix the connection's {fixed_in}"
+    return (
+        f"sign-in failed: the {listed([PARTS[part] for part in missing])} {verb} set. Fix the connection's {fixed_in}"
+    )
 
 
 def ready(values: SideValues, declaration: OAuth2, *, allow_http: bool) -> SignInValues | NotReady:

@@ -1,9 +1,10 @@
-"""What an operator's edit of a side's sign-in does to its shared token (oauth2-tokens design decision 9).
+"""What an operator's edit of a side's one OAuth2 sign-in does to its shared token (oauth2-tokens design decision 9).
 
 Called by `changing` inside the transaction that changes one of a side's sign-in settings or
-secrets, the page's and `fcon connections set`, `set-secret` and `clear` alike. `edited_part`
+secrets, the page's and `fcon connections set`, `set-secret` and `clear` alike; a side whose
+operator chooses how it signs in is `choice_edits`', which locks and clears the row the same way. `edited_part`
 says which side and part of a sign-in a setting's or secret's name is. `hold` locks the side's
-token row first, so every edit of a side, and the address an edit of its secrets reads, take
+token row (`lock_side`) first, so every edit of a side, and the address an edit of its secrets reads, take
 their turn (C1); then:
 
 - every edit moves the side to a new generation and clears its access token, its failure, its
@@ -19,6 +20,7 @@ their turn (C1); then:
 The token row's clearing is audited, with the edit's reason. Never reads or logs a secret's value.
 """
 
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from uuid import UUID
 
@@ -76,19 +78,8 @@ def edited_part(connection: NamedConnection | None, name: str) -> EditedPart | N
 
 
 @dataclass(frozen=True)
-class HeldSide:
-    """A side whose sign-in an edit changes: the part, its token row locked, and the addresses in force before it."""
-
-    edited: EditedPart
-    id: UUID
-    generation: int
-    row_version: int
-    addresses: str
-
-
-@dataclass(frozen=True)
-class _SideRow:
-    """The side's token row: its id, generation and version."""
+class SideRow:
+    """A side's token row, locked: its id, generation and version."""
 
     id: UUID
     generation: int
@@ -102,36 +93,76 @@ _SIDE_ROW = """
 """
 
 
-def hold(tx: Transaction, edited: EditedPart) -> HeldSide:
-    """Locks the side's token row, made once if need be, and reads the addresses in force: before the edit writes."""
-    side = edited.side
-    tx.insert_if_absent(CONNECTION_TOKEN, {"connection": side.connection, "side": side.side})
-    row = tx.fetch_one(_SideRow, _SIDE_ROW, {"connection": side.connection, "side": side.side})
+def lock_side(tx: Transaction, connection: str, side: str) -> SideRow:
+    """Locks the side's token row, made once if need be, so every edit of the side's sign-in takes its turn (C1)."""
+    tx.insert_if_absent(CONNECTION_TOKEN, {"connection": connection, "side": side})
+    row = tx.fetch_one(SideRow, _SIDE_ROW, {"connection": connection, "side": side})
     assert row is not None  # noqa: S101 - made above, and never removed
-    return HeldSide(edited, row.id, row.generation, row.row_version, addresses_now(tx, side))
+    return row
 
 
-def _afresh(tx: Transaction, held: HeldSide, changes: dict[str, object]) -> None:
+def start_afresh(tx: Transaction, row: SideRow, changes: Mapping[str, object]) -> None:
     """Moves the side to a new generation, its token, failure, pause and lease cleared, and `changes` made; audited."""
-    values = {**_AFRESH, **changes, "generation": held.generation + 1}
-    tx.update(CONNECTION_TOKEN, {"id": held.id}, values, held.row_version)
+    values = {**_AFRESH, **changes, "generation": row.generation + 1}
+    tx.update(CONNECTION_TOKEN, {"id": row.id}, values, row.row_version)
 
 
-def setting_edited(tx: Transaction, held: HeldSide) -> None:
-    """Starts the side afresh after one of its sign-in settings was set or cleared, in the edit's transaction.
+def take_refresh_token(tx: Transaction, row: SideRow, value: str, key: EncryptionKey) -> None:
+    """Starts the side afresh with the refresh token `value`: the one the system gave cleared, its keyed hash kept.
 
-    When the token or base address in force changed, the side's client secret and refresh token
-    are removed, audited saying so, and the refresh token the system gave cleared too (B1).
+    Raises `RefreshTokenInUseError` when another side holds it already, or took it in the same
+    moment, which the hash's unique index finds once that side's edit commits (B3, C3).
     """
-    side = held.edited.side
-    if held.edited.part not in _ADDRESSES or addresses_now(tx, side) == held.addresses:
-        _afresh(tx, held, {})
-        return
-    named = stored_names(side)
-    for part in _CLEARED_BY_AN_ADDRESS:
-        if part in named:
-            _remove_secret(tx, side.connection, named[part][0])
-    _afresh(tx, held, NO_NEW_REFRESH)
+    hashed = key.keyed_hash(value, REFRESH_HASH)
+    holder = refresh_holder(tx, hashed, row.id)
+    if holder is not None:
+        raise RefreshTokenInUseError(holder.side, holder.connection)
+    try:
+        start_afresh(tx, row, {**NO_NEW_REFRESH, "refresh_hash": hashed, "refresh_hash_key_id": key.key_id})
+    except AlreadyExistsError:
+        raise RefreshTokenInUseError from None
+
+
+@dataclass(frozen=True)
+class HeldSide:
+    """A side whose sign-in an edit changes: the part, its token row locked, and the addresses in force before it."""
+
+    edited: EditedPart
+    row: SideRow
+    addresses: str
+
+    def setting_edited(self, tx: Transaction) -> None:
+        """Starts the side afresh after one of its sign-in settings was set or cleared, in the edit's transaction.
+
+        When the token or base address in force changed, the side's client secret and refresh token
+        are removed, audited saying so, and the refresh token the system gave cleared too (B1).
+        """
+        side = self.edited.side
+        if self.edited.part not in _ADDRESSES or addresses_now(tx, side) == self.addresses:
+            start_afresh(tx, self.row, {})
+            return
+        named = stored_names(side)
+        for part in _CLEARED_BY_AN_ADDRESS:
+            if part in named:
+                remove_secret(tx, side.connection, named[part][0], ADDRESS_CHANGED)
+        start_afresh(tx, self.row, NO_NEW_REFRESH)
+
+    def secret_edited(self, tx: Transaction, value: str, key: EncryptionKey) -> None:
+        """Starts the side afresh as one of its sign-in secrets is set to `value`, before the secret is written.
+
+        A new refresh token is taken as `take_refresh_token` does.
+        """
+        if self.edited.part == "refresh_token":
+            take_refresh_token(tx, self.row, value, key)
+        else:
+            start_afresh(tx, self.row, {})
+
+
+def hold(tx: Transaction, edited: EditedPart) -> HeldSide:
+    """Locks the side's token row and reads the addresses in force: before the edit writes."""
+    side = edited.side
+    row = lock_side(tx, side.connection, side.side)
+    return HeldSide(edited, row, addresses_now(tx, side))
 
 
 @dataclass(frozen=True)
@@ -148,28 +179,8 @@ _STORED_ROW = """
 """
 
 
-def _remove_secret(tx: Transaction, connection: str, secret: str) -> None:
-    """Removes the connection's secret, when it is set, audited saying the address changed."""
+def remove_secret(tx: Transaction, connection: str, secret: str, reason: str) -> None:
+    """Removes the connection's secret, when it is set, audited with `reason`: why an edit of something else removes it."""
     found = tx.fetch_one(_SecretRow, _STORED_ROW, {"connection": connection, "secret": secret})
     if found is not None:
-        tx.delete(CONNECTION_SECRET, {"id": found.id}, reason=ADDRESS_CHANGED)
-
-
-def secret_edited(tx: Transaction, held: HeldSide, value: str, key: EncryptionKey) -> None:
-    """Starts the side afresh as one of its sign-in secrets is set to `value`, before the secret is written.
-
-    A new refresh token clears the one the system gave and is kept as its keyed hash under `key`;
-    raises `RefreshTokenInUseError` when another side holds it already, or took it in the same
-    moment, which the hash's unique index finds once that side's edit commits (B3, C3).
-    """
-    if held.edited.part != "refresh_token":
-        _afresh(tx, held, {})
-        return
-    hashed = key.keyed_hash(value, REFRESH_HASH)
-    holder = refresh_holder(tx, hashed, held.id)
-    if holder is not None:
-        raise RefreshTokenInUseError(holder.side, holder.connection)
-    try:
-        _afresh(tx, held, {**NO_NEW_REFRESH, "refresh_hash": hashed, "refresh_hash_key_id": key.key_id})
-    except AlreadyExistsError:
-        raise RefreshTokenInUseError from None
+        tx.delete(CONNECTION_SECRET, {"id": found.id}, reason=reason)

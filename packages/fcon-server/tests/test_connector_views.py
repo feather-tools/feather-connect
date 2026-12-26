@@ -6,6 +6,8 @@ what it can do, its connections linked, the flows that use it, its streams with 
 how each finds changes, its operations with their keys and how each is safe to repeat.
 """
 
+from dataclasses import replace
+
 import pytest
 
 from fcon_server.catalog.connector_packages import (
@@ -216,6 +218,16 @@ def test_a_general_part_s_key_and_reads_are_given_by_the_flow() -> None:
 
     assert [(s.key, s.read_by) for s in view.streams] == [("given by the flow", "the flow's choice")]
     assert [o.key for o in view.operations] == ["given by the flow"]
+
+
+def test_how_a_repeat_does_no_harm_is_the_flow_s_to_say_where_the_operation_leaves_it_open() -> None:
+    records = OperationInUse("records", None, None, "apply", ("key", "repeat"), general=True)
+
+    view = package_view(WHO, replace(a_package(operations=(records,)), capabilities=Capabilities(("cursor",))))
+
+    said = "the flow says how a repeat does no harm"
+    assert [o.safe_to_repeat for o in view.operations] == [said]
+    assert {line.label: line.text for line in view.about}["Writes"] == said
 
 
 def test_a_package_s_page_is_under_connectors_in_the_crumbs() -> None:

@@ -19,7 +19,8 @@ from typing import IO, Self, cast
 from fcon_sdk.boundary.blocks import CrossingRecord, decode_block
 from fcon_sdk.boundary.frames import BLOCK_CAP, Frame, ProtocolError, read_frame, write_frame
 from fcon_sdk.boundary.secrets import Redactor
-from fcon_sdk.boundary.web import Ask, BudgetNeverFits, BudgetWait, CallMeter, Grant, SignIn, WebClient
+from fcon_sdk.boundary.signing_in import TaskSignIn
+from fcon_sdk.boundary.web import Ask, BudgetNeverFits, BudgetWait, CallMeter, Grant, WebClient
 from fcon_sdk.settings import Settings
 from fcon_sdk.values import JsonValue, is_count
 
@@ -79,7 +80,7 @@ class Wire:
         return frame
 
 
-def web_client(wire: Wire, sign_in: SignIn | None = None, budget: str | None = None) -> WebClient:
+def web_client(wire: Wire, sign_in: TaskSignIn | None = None, budget: str | None = None) -> WebClient:
     """A task's web client: signed in when its connection signs in, asking the supervisor for calls when it has a budget."""
     return WebClient(sign_in, None if budget is None else partial(ask_calls, wire), wire.meter)
 

@@ -17,8 +17,8 @@ delivery being reversed) while a timer on a connection of its own renews the att
 then records each piece's answer and the piece sent. A passing error (a `Retry`, a connection's, the database busy or unreachable, or a row changed
 meanwhile) counts as a try and leaves the delivery applying for the next run;
 `fc.Fail` or any other error fails it. Every stored text is cleaned of the project's secret values.
-A destination whose package signs in with OAuth2 is signed in once, in this process, before any
-delivery starts, and given only the access token (`project.local_sign_in`); a failed sign-in
+A destination whose package signs in is signed in once, in this process, before any delivery
+starts, and given only what its calls send (`project.local_sign_in`); a failed sign-in
 stops the command.
 
 The database's address leaves the environment before package code is imported (convention 16).
@@ -42,7 +42,7 @@ from fcon_cli.problems import ProblemError
 from fcon_cli.project.declared_checks import secret_names
 from fcon_cli.project.findings import Report, UsedWronglyError
 from fcon_cli.project.layout import Project, importing, load, require_root, run_values, secret_values
-from fcon_cli.project.local_sign_in import sign_in
+from fcon_cli.project.local_sign_in import hidden_texts, sign_in
 from fcon_cli.services import open_store
 from fcon_cli.settings import DatabaseSettings, sign_in_allow_http
 from fcon_sdk import Destination, FlowCodeError, import_declarations
@@ -50,7 +50,8 @@ from fcon_sdk.boundary.context import masked
 from fcon_sdk.boundary.delivering import SentPiece
 from fcon_sdk.boundary.judging import ShapedBlock
 from fcon_sdk.boundary.secrets import Redactor
-from fcon_sdk.boundary.web import SignIn, WebClient
+from fcon_sdk.boundary.signing_in import TaskSignIn
+from fcon_sdk.boundary.web import WebClient
 from fcon_sdk.changes import Change, ChangeBlock, Fail, Outcomes, Record, Retry
 from fcon_sdk.connectors import Lookup, implements
 from fcon_sdk.core.current_values import current_values
@@ -85,7 +86,7 @@ class DestinationContext:
     Its web client, `http`, makes signed-in calls with `sign_in`, for a destination whose connection signs in.
     """
 
-    def __init__(self, settings: Settings | None, name: str, sign_in: SignIn | None = None) -> None:
+    def __init__(self, settings: Settings | None, name: str, sign_in: TaskSignIn | None = None) -> None:
         self.settings = settings
         self.log = logging.getLogger(f"fcon.flow.{name}")
         self.cancelled = False
@@ -187,7 +188,7 @@ def _sender(
 ) -> Sender:
     """The sender of the destination, its settings resolved and its sign-in got as `fcon run` does, shaping as the route does.
 
-    Its masker hides the run's secrets and the access token.
+    Its masker hides the run's secrets, the access token and a password as it is sent.
 
     Raises `ProblemError` when the destination cannot sign in.
     """
@@ -198,7 +199,7 @@ def _sender(
     except FlowCodeError as err:
         raise ProblemError(problems.destination_not_signed_in(local, err.message)) from None
     context = DestinationContext(settings_for(destination, values, secrets), local, signed)
-    hidden = [*secrets.values(), *([] if signed is None else [signed.access_token])]
+    hidden = [*secrets.values(), *hidden_texts(signed)]
     return Sender(destination, context, Redactor(hidden), shaping, project.package)
 
 

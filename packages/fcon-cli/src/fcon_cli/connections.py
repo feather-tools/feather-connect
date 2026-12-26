@@ -12,7 +12,8 @@ line, a side's, a stream's and an operation's indented ("  read side: ok, signed
 warning not ("warning: ..."), and `show` prints the last test's lines under its own. A side's
 setting or secret is named `<side>.<name>` (`read.api-key`). For a connection that signs in with
 OAuth2, `show` prints one line per set side, "Sign-in (read side): signed in until <time>", in the
-words of the connection's page (issue 88, UI checklist). Every refusal is a problem through the
+words of the connection's page (issue 88, UI checklist); for one whose operator chooses how each
+side signs in, a line for each side: "ready", what isn't set, or "not chosen yet". Every refusal is a problem through the
 error helper.
 """
 
@@ -35,16 +36,11 @@ from fcon_server.connections.changing import Target, clear_setting, set_secret, 
 from fcon_server.connections.refusals import ConnectionRefusedError
 from fcon_server.connections.sealing import EncryptionKey
 from fcon_server.connections.self_check import line_text
+from fcon_server.connections.shown_values import ShownSecret, ShownSetting, Source
+from fcon_server.connections.sides_shown import side_words
 from fcon_server.connections.sign_in_shown import sign_in_words
 from fcon_server.connections.testing import run_connection_test
-from fcon_server.connections.viewing import (
-    LastTest,
-    ShownConnection,
-    ShownSecret,
-    ShownSetting,
-    Source,
-    show_connection,
-)
+from fcon_server.connections.viewing import LastTest, ShownConnection, show_connection
 from fcon_server.connections.viewing import list_connections as listed_connections
 
 LIST_HEADINGS = ("CONNECTION", "USED BY", "SETTINGS", "SECRETS", "LAST TEST")
@@ -110,8 +106,8 @@ def show_list(settings: DatabaseSettings, out: TextIO) -> None:
         (
             shown.name,
             shown.used_by,
-            _counted(shown.settings_set, len(shown.settings)),
-            _counted(shown.secrets_set, len(shown.secrets)),
+            _counted(*shown.settings_count),
+            _counted(*shown.secrets_count),
             _last_test(shown.last_test),
         )
         for shown in listed_connections(open_store(settings), cli_caller())
@@ -157,23 +153,28 @@ def show(settings: DatabaseSettings, name: str, out: TextIO) -> None:
     _print_lines(() if shown.last_test is None else shown.last_test.lines, out)
     for sign_in in shown.sign_ins:
         print(f"Sign-in ({sign_in.side} side): {sign_in_words(sign_in, _at)}", file=out)
+    for side in shown.sides:
+        print(f"Sign-in ({side.side} side): {side_words(side, _at)}", file=out)
     rows = [*map(_setting_row, shown.settings), *map(_secret_row, shown.secrets)]
     print_table([SHOW_HEADINGS, *rows], out)
 
 
-def set_value(settings: DatabaseSettings, change: Change, value: str, out: TextIO) -> None:
-    """Set the operator's value of a connection's setting, and say on `out` what it set and its version now."""
+def set_value(settings: DatabaseSettings, change: Change, value: str, allow_http: bool, out: TextIO) -> None:
+    """Set the operator's value of a connection's setting, and say on `out` what it set and its version now.
+
+    `allow_http` (FCON_SIGN_IN_ALLOW_HTTP) lets a side whose operator chooses its sign-in take a plain http address.
+    """
     store = open_store(settings)
     with _refusals():
-        changed = set_setting(store, cli_caller(change.reason), change.target(), value)
+        changed = set_setting(store, cli_caller(change.reason), change.target(), value, allow_http=allow_http)
     print(f"set the {change.name} of {change.connection} to {value}, now at version {changed.version}.", file=out)
 
 
-def clear(settings: DatabaseSettings, change: Change, out: TextIO) -> None:
+def clear(settings: DatabaseSettings, change: Change, allow_http: bool, out: TextIO) -> None:
     """Clear the operator's value of a connection's setting, so the code's is in force; say so on `out`."""
     store = open_store(settings)
     with _refusals():
-        changed = clear_setting(store, cli_caller(change.reason), change.target())
+        changed = clear_setting(store, cli_caller(change.reason), change.target(), allow_http=allow_http)
     print(f"cleared the {change.name} of {change.connection}, now at version {changed.version}.", file=out)
 
 

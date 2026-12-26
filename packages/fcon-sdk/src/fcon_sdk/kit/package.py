@@ -27,6 +27,7 @@ from fcon_sdk.connectors import Destination, Source
 from fcon_sdk.errors import FlowCodeError
 from fcon_sdk.kit.parts import Capabilities, Check, Operation, Stream, check_function
 from fcon_sdk.kit.sign_in import OAuth2
+from fcon_sdk.kit.sign_in_choice import SignInChoice
 from fcon_sdk.settings import Settings
 
 type Kind = Literal["stream", "operation"]
@@ -95,8 +96,9 @@ class ConnectorPackage:
     `Settings` class of what an operator sets for each side of a connection (addresses, users,
     secrets). `check`, when given, signs in to the other system with one side's settings
     (`ctx.settings`) and raises with why it could not. `sign_in`, when given, says the connection
-    signs in with OAuth2 and which of its fields hold the sign-in's parts; the hub then signs in
-    for the package (oauth2-tokens, design decision 1). Made once, in the package's own code, and
+    signs in with OAuth2 and which of its fields hold the sign-in's parts, or which ways an
+    operator may choose for each side (`SignInChoice`); the hub then signs in for the package
+    (oauth2-tokens, design decision 1; ADR 0057). Made once, in the package's own code, and
     bound by the flows that use it.
     """
 
@@ -107,7 +109,7 @@ class ConnectorPackage:
     streams: Sequence[Stream] = ()
     operations: Sequence[Operation] = ()
     check: Check | None = None
-    sign_in: OAuth2 | None = None
+    sign_in: OAuth2 | SignInChoice | None = None
 
     def __post_init__(self) -> None:
         where = f"package {self.name!r}"
@@ -137,16 +139,16 @@ class ConnectorPackage:
                 )
 
     def _check_sign_in(self, where: str) -> None:
-        """Refuses a sign-in that is not an `OAuth2` declaration, or that does not fit the connection."""
+        """Refuses a sign-in that is neither an `OAuth2` declaration nor a `SignInChoice`, or that does not fit the connection."""
         sign_in = cast(object, self.sign_in)  # the code that made it is not type-checked
         if sign_in is None:
             return
-        if not isinstance(sign_in, OAuth2):
+        if not isinstance(sign_in, OAuth2 | SignInChoice):
             raise FlowCodeError(
                 "sign-in-not-oauth2",
                 where,
                 f"its sign-in is {sign_in!r}",
-                "Give OAuth2(grant=..., token_url=..., ...) naming the connection's fields, or leave sign_in out.",
+                "Give OAuth2(...) or SignInChoice(kinds=...) naming the connection's fields, or leave sign_in out.",
             )
         sign_in.check_fields(self.connection.schema(), where)
 
@@ -219,14 +221,15 @@ class ConnectorPackage:
     def _made_general[P: (Stream, Operation)](self, part: P, given: Mapping[str, object]) -> P:
         """A general part with the key (and a stream's change) its `general` makes from `given`; any other as it is.
 
-        Refused when `given` lacks an option the part needs, naming each one.
+        Refused when `given` lacks an option the part needs, naming each one, with the package's words for why.
         """
         if missing := [option for option in part.needs if option not in given]:
             kind = "stream" if isinstance(part, Stream) else "operation"
+            why = "".join(f": {part.why_needed[option]}" for option in missing if option in part.why_needed)
             raise self._refused(
                 part,
                 "needs-option",
-                f"the {kind} {part.name} needs {_listed(missing)} from the flow",
+                f"the {kind} {part.name} needs {_listed(missing)} from the flow{why}",
                 f"Give {', '.join(f'{option}=' for option in missing)} when the flow binds the {kind} {part.name}.",
             )
         if part.general is None:

@@ -64,6 +64,7 @@ def create_app(  # noqa: PLR0913  # keyword-only settings with defaults: each ca
     on_untrusted_forwarding: Callable[[], None] = lambda: None,
     scheduler: bool = False,
     encryption_key: EncryptionKey | None = None,
+    sign_in_allow_http: bool = False,
 ) -> ASGIApp:
     """The server's whole app, talking to the database at `database_url` (a libpq address).
 
@@ -73,7 +74,8 @@ def create_app(  # noqa: PLR0913  # keyword-only settings with defaults: each ca
     `trusted_proxies`; with none, `on_untrusted_forwarding` is called on the
     first request that carries one. With `scheduler`, the server takes its turn at scheduling
     (`fcon server`). `encryption_key` (FCON_ENCRYPTION_KEY) seals the secrets set on the pages;
-    without one, setting a secret is refused.
+    without one, setting a secret is refused. `sign_in_allow_http` (FCON_SIGN_IN_ALLOW_HTTP), for
+    development, lets a side whose operator chooses its sign-in take a plain http address.
     """
     app = build_app(
         database_url,
@@ -86,6 +88,7 @@ def create_app(  # noqa: PLR0913  # keyword-only settings with defaults: each ca
         clock=clock,
         scheduler=scheduler,
         encryption_key=encryption_key,
+        sign_in_allow_http=sign_in_allow_http,
     )
     gate = Gate(
         app,
@@ -138,6 +141,7 @@ def build_app(  # noqa: PLR0913  # keyword-only settings with defaults: each cal
     clock: Clock = _SYSTEM_CLOCK,
     scheduler: bool = False,
     encryption_key: EncryptionKey | None = None,
+    sign_in_allow_http: bool = False,
 ) -> FastAPI:
     """The routes and their error pages, without the middleware around them.
 
@@ -163,6 +167,7 @@ def build_app(  # noqa: PLR0913  # keyword-only settings with defaults: each cal
     app.state.store = store
     app.state.scheduler = loop
     app.state.encryption_key = encryption_key
+    app.state.sign_in_allow_http = sign_in_allow_http
     app.state.fetching = Fetching(index_opener())
     app.state.environment = Environment(environment, protected)
     app.state.site = pages.Site(keys=keys, environment=environment, secure_cookies=secure_cookies)
