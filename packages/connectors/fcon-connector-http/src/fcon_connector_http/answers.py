@@ -29,9 +29,9 @@ _RANGE = re.compile(r"\w+ (?P<first>\d+)-(?P<last>\d+)/(?P<total>\d+|\*)")  # Co
 _MORE_FLAGS = ("has_more", "hasMore")  # of `_MORE_FIELDS`, those that are true or false, not a cursor
 _ABOUT_PAGES = ("links", "_links", "meta", "paging", "pagination")
 _LINK = re.compile(r"<([^<>]*)>([^<]*)")  # each address a `Link` header gives, and what it says of it
-# A link's relation: a parameter of its own, after a ";", so not the text of another, such as a title; spaces may
-# be around "=" (RFC 8288).
-_RELATION = re.compile(r';\s*rel\s*=\s*"?([^";,]*)', re.IGNORECASE)
+# Each parameter of a link: its name, and its value, a quoted one taken whole, so the text of another, such as a
+# title, is never read as one; spaces may be around "=" (RFC 8288).
+_PARAMETER = re.compile(r';\s*([^\s;=]+)\s*(?:=\s*("(?:[^"\\]|\\.)*"|[^;,]*))?')
 
 
 class _Missing:
@@ -132,8 +132,8 @@ def _wanted(value: object, is_wanted: Callable[[Record], bool], deeper: int) -> 
 def next_link(headers: Mapping[str, str]) -> str | None:
     """The address the `Link` header names as the next page's (RFC 8288), or None."""
     for address, about in _LINK.findall(headers.get("link", "")):
-        relation = _RELATION.search(about)
-        if relation is not None and "next" in relation.group(1).lower().split():
+        relations = [value for name, value in _PARAMETER.findall(about) if name.lower() == "rel"]
+        if relations and "next" in relations[0].strip().strip('"').lower().split():
             return address
     return None
 

@@ -83,7 +83,17 @@ def test_a_link_that_is_no_address_fails_naming_where_it_looked():
         NextLink("_links.next").next(ORDERS, page(1, {"_links": {"next": {"href": "/orders?page=2"}}}))
 
 
-@pytest.mark.parametrize("relation", ['rel = "next"', "REL=next", 'rel="next prev"', 'title="rel=prev"; rel=next'])
+@pytest.mark.parametrize(
+    "relation",
+    [
+        'rel = "next"',
+        "REL=next",
+        'rel="next prev"',
+        'title="rel=prev"; rel=next',
+        'title="Orders; rel=prev"; rel=next',
+        "rel=next, </orders?page=9>; rel=last",
+    ],
+)
 def test_a_next_link_is_found_however_its_relation_is_spaced_or_written(relation: str):
     header = f"</orders?page=2>; {relation}"
 
@@ -92,7 +102,14 @@ def test_a_next_link_is_found_however_its_relation_is_spaced_or_written(relation
     )
 
 
-@pytest.mark.parametrize("headers", [{}, {"link": '<https://shop.example.test/orders?page=1>; rel="prev"'}])
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {},
+        {"link": '<https://shop.example.test/orders?page=1>; rel="prev"'},
+        {"link": '<https://shop.example.test/orders?page=1>; title="Orders; rel=next"; rel=prev'},
+    ],
+)
 def test_an_answer_with_no_next_link_is_the_last(headers: dict[str, str]):
     assert NextLink().next(ORDERS, page(1, headers=headers)) is None
 
