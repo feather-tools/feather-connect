@@ -19,7 +19,7 @@ WHERE = Where(DuckDBSettings.resolve(environment={"database": "/data/shop.duckdb
     [
         (duckdb.ConstraintException('Constraint Error: Duplicate key "email: a"b" violates unique constraint.'),
          "Duplicate key … violates unique constraint."),
-        (duckdb.ConversionException("Conversion Error: Could not convert string 'a\n\nLINE 2' to INT32\n\nLINE 1: SELECT 'a'"),
+        (duckdb.ConversionException("Conversion Error: Could not convert string 'a\n\nLINE 2' to INT32\n\nLINE 1: SELECT 'a'\n        ^"),
          "Could not convert string … to INT32"),
         (duckdb.InvalidInputException("Invalid Input Error: missing ): DE89 3704 (\n"),
          "a function in the SQL was given a value it can't take (DuckDB's own words are left out: they repeat it)"),
@@ -31,10 +31,14 @@ WHERE = Where(DuckDBSettings.resolve(environment={"database": "/data/shop.duckdb
          "Failed to commit: duplicate key …"),
         (duckdb.ConversionException("Conversion Error: Type VARCHAR with value 'it's' can't be cast to the type INTEGER[]"),
          "Type VARCHAR with value … can't be cast to the type INTEGER[]"),
+        (duckdb.ConstraintException('Constraint Error: duplicate key "ana@example.test\n\nLINE 5: b" is there'),
+         "duplicate key … is there"),
+        (duckdb.InvalidInputException('Invalid Input Error: Cannot execute statement of type "INSERT" on database "shop"!'),
+         'Cannot execute statement of type "INSERT" on database "shop"!'),
         (duckdb.CatalogException('Catalog Error: Table with name orders does not exist!\nDid you mean "order"?'),
          "Table with name orders does not exist!"),
     ],
-    ids=["constraint", "conversion", "invalid-input", "overflow", "decimal", "commit", "cast", "catalog"],
+    ids=["constraint", "conversion", "invalid-input", "overflow", "decimal", "commit", "cast", "value-like-sql", "read-only", "catalog"],
 )  # fmt: skip
 def test_only_the_first_line_is_passed_on_and_no_value(error: duckdb.Error, said: str):
     assert message(error) == said

@@ -156,7 +156,10 @@ testing the connection says so too.
 - A block in which many rows are refused takes long, since DuckDB undoes the whole block at each
   refused row: the connector finds them by halves, for 2 minutes at most. Then the block fails, saying
   why the first was refused.
-- A whole-number column refuses a value with a fraction, instead of rounding it as DuckDB would.
+- A whole-number column refuses a value with a fraction, instead of rounding it as DuckDB would. A
+  decimal column rounds to its own digits.
+- DuckDB refuses to change an indexed or list column of a row that another table's foreign key names: such a
+  row is set aside, or its reverse fails, also when only another row of the same block changes that column.
 - `fetch` needs a key column of numbers, text, a UUID, a date, a time or an enum: a key of another type,
   such as a list, fails it.
 - A reverse puts a `VARIANT` column back from its text, so what it held may change type.

@@ -23,7 +23,7 @@ from pathlib import Path
 
 import duckdb
 
-from fcon_connector_duckdb.errors import CLOSED_OFF, Where, not_opened, reported
+from fcon_connector_duckdb.errors import CLOSED_OFF, Where, not_opened, not_signed_in, reported
 from fcon_connector_duckdb.settings import MOTHERDUCK, DuckDBSettings
 from fcon_connector_duckdb.statements import Sql, filled
 from fcon_sdk.changes import Fail, Retry
@@ -137,13 +137,18 @@ def _motherduck(settings: DuckDBSettings) -> Connection:
     config: Config = {**_limits(), "motherduck_token": settings.motherduck_token.reveal()}
     # Without the last part DuckDB keeps the database's instance 15 minutes, in a host that lives longer
     # than a call, and refuses the same address with the other side's token, or a new one, meanwhile.
-    return duckdb.connect(f"{settings.database}?attach_mode=single&dbinstance_inactivity_ttl=0s", config=config)
+    address = f"{settings.database}?attach_mode=single&dbinstance_inactivity_ttl=0s"
+    try:
+        return duckdb.connect(address, config=config)
+    except duckdb.InvalidInputException as err:
+        raise not_signed_in(err, settings.motherduck_token.reveal()) from None
 
 
 def _limits() -> Config:
     """DuckDB's memory, threads and folder for what doesn't fit in memory, inside this process's own limits.
 
-    Makes the folder, the process's own: DuckDB would make it as open as the file, which nobody could enter.
+    Makes the folder first, for this user only, in the temporary folder, which is the host's own in the image
+    (ADR 0046): DuckDB would make it with the file's permissions, and nobody could enter it.
     """
     folder = Path(tempfile.gettempdir()) / "fcon-duckdb-memory"
     folder.mkdir(mode=0o700, exist_ok=True)

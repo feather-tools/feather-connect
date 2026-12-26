@@ -3,7 +3,7 @@
 A passing problem (a write that met another, MotherDuck not reached, a disk that failed) is
 `Retry`; a lasting one (no such table, a file the worker's user may not open, no memory left) is
 `Fail`, naming what the call works on. A row refused for its data is that row's reason (`message`).
-Only the first line of DuckDB's message is passed on, each value it repeats masked as `…`: never a
+Only the first line of DuckDB's message is passed on, each value it repeats masked as `…`, or the whole replaced: never a
 row's value, never the token (Threats). Called by the other modules through `reported`; never
 connects itself.
 """
@@ -30,7 +30,8 @@ _QUOTED = re.compile(r"\".*\"|'.*'(?!\w)", re.DOTALL)
 # A bare number, which may be a value (`Overflow in multiplication of INT32 (98765 * 1000000)!`); not a type's digits.
 _NUMBER = re.compile(r"(?P<type>\w+\(\d+(, ?\d+)?\))|(?<![\w.])-?\d[\w.+-]*")
 _KIND = re.compile(r"^[A-Za-z ]+ Error: ")  # "Constraint Error: ", before DuckDB's own words
-_THE_SQL = "\n\nLINE "  # what follows it repeats the statement
+_THE_SQL = re.compile(r"\n\nLINE \d+: [^\n]*\n *\^+\s*\Z")  # the statement repeated, with a mark under the place
+_ABOUT_A_RIGHT = "Cannot execute statement of type"  # a write to a database this side may only read
 _NO_RIGHT = "Permission denied"
 CLOSED_OFF = (
     "the worker's user may not open {path}: let every user that runs packages read and write the file and "
@@ -60,12 +61,30 @@ def about_table(settings: DuckDBSettings, table: str) -> Where:
 
 
 def message(err: duckdb.Error) -> str:
-    """DuckDB's own words, their first line, without the kind of error in front; each value they repeat masked."""
-    if isinstance(err, duckdb.InvalidInputException):
+    """DuckDB's own words, their first line, without the kind of error in front; each value they repeat masked.
+
+    A function's refusal of its input is replaced by our own words: it repeats the value anywhere, unquoted.
+    """
+    said = _KIND.sub("", _THE_SQL.sub("", str(err)))
+    if isinstance(err, duckdb.InvalidInputException) and not said.startswith(_ABOUT_A_RIGHT):
         return INPUT_REFUSED
-    said = _KIND.sub("", str(err).rsplit(_THE_SQL, 1)[0])
     if isinstance(err, _REPEATS_A_VALUE):
-        said = _NUMBER.sub(lambda found: found["type"] or "…", _QUOTED.sub("…", said))
+        said = _masked(said)
+    return _first_line(said)
+
+
+def not_signed_in(err: duckdb.InvalidInputException, token: str) -> Fail:
+    """Why MotherDuck could not be opened, as DuckDB or MotherDuck says it: no row is read yet. The token never shows."""
+    return Fail(f"MotherDuck could not be opened: {_first_line(_KIND.sub('', str(err)).replace(token, '…'))}")
+
+
+def _masked(said: str) -> str:
+    """The text without what may be a value: anything quoted, and any number that is no part of a type."""
+    return _NUMBER.sub(lambda found: found["type"] or "…", _QUOTED.sub("…", said))
+
+
+def _first_line(said: str) -> str:
+    """The text's first line."""
     return said.strip().split("\n", 1)[0]
 
 

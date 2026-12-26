@@ -97,8 +97,8 @@ ADR 0042's table, with a row's image as a map from column to text, each value Du
 it, cast back on a reverse: exact for decimals, times and nested values, where DuckDB's JSON turns a
 decimal into a floating number. A reverse restores, for each key, the image from before the block's first
 change of it, so it needs no order of undoing. An appended row is found by every value it had once
-added, a default's too, one copy per change, so a row that only looks like it stays. The key is never set when a row
-is changed: DuckDB refuses that for a row another table refers to. Rejected: JSON images; reversing through a copy of the whole file.
+added, a default's too, one copy per change, so a row that only looks like it stays. Only columns that change are
+set, never the key: DuckDB refuses to set an indexed one of a row another table refers to. Rejected: JSON images; reversing through a copy of the whole file.
 
 ### 7. What the library takes: `fcon_sdk.kit.tables`
 

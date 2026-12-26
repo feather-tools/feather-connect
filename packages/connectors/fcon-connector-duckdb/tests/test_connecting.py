@@ -296,6 +296,18 @@ def test_rows_of_motherduck_come_straight_from_it(shop: Shop, motherduck: _Mothe
     assert len(motherduck.asked) == 1
 
 
+def test_a_token_motherduck_refuses_fails_the_call_in_its_words_without_the_token(
+    context: MakeContext, monkeypatch: pytest.MonkeyPatch
+):
+    def refused(*_: object, **__: object) -> None:
+        raise duckdb.InvalidInputException(f"Invalid Input Error: your token {TOKEN} is not valid\nsee the docs")
+
+    monkeypatch.setattr(duckdb, "connect", refused)
+
+    with pytest.raises(Fail, match="^MotherDuck could not be opened: your token … is not valid$"):
+        _opens(context(_of_motherduck()), _of_motherduck())
+
+
 def test_motherduck_without_its_token_is_refused_before_anything_is_opened(
     motherduck: _MotherDuck, context: MakeContext
 ):

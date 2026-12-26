@@ -13,11 +13,13 @@ from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import ClassVar, cast
 
+import duckdb
+
 from fcon_connector_duckdb import change_table
 from fcon_connector_duckdb.change_table import Writing
 from fcon_connector_duckdb.connecting import connected
 from fcon_connector_duckdb.current import rows_by_key
-from fcon_connector_duckdb.errors import about_table
+from fcon_connector_duckdb.errors import about_table, message
 from fcon_connector_duckdb.refusals import committed, written_apart
 from fcon_connector_duckdb.settings import side_settings
 from fcon_connector_duckdb.statements import Sql, filled, listed, quoted
@@ -67,7 +69,7 @@ class TableWriter(Destination):
                 write=lambda taken: self._write(writing, table, taken),
                 attempt=lambda taken: self._write(tried, table, taken),
             )
-            change_table.prune(writing)
+            self._pruned(ctx, writing)
         why = unfit | refused
         return Outcomes(
             {
@@ -77,6 +79,15 @@ class TableWriter(Destination):
                 for each in block.changes
             }
         )
+
+    def _pruned(self, ctx: Context, writing: Writing) -> None:
+        """Removes old blocks from the record of changes; what stops it is only logged: the rows are written, and the next write tries again."""
+        try:
+            change_table.prune(writing)
+        except duckdb.Error as err:
+            ctx.log.warning(
+                "the record of changes %s keeps old blocks: %s", writing.settings.change_table, message(err)
+            )
 
     def find(self, ctx: Context, change: Change) -> Outcome | None:
         """`applied` when the record of changes holds the change's idempotency key, else None."""
@@ -170,7 +181,7 @@ class TableWriter(Destination):
         """Adds or changes the rows by key, recording each as it was before."""
         _rows_there(writing, table, rows)
         change_table.record_changes(writing, table, rows, "changed")
-        writing.connection.execute(change_table.merge(table, rows.columns, rows.sql), rows.params)
+        change_table.merge(writing.connection, table, rows.columns, rows.sql, rows.params)
         return {each.change.change_id: APPLIED for each in changes}
 
 

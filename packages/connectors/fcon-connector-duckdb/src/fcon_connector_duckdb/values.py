@@ -7,6 +7,7 @@ another type (a UUID, an interval, bytes) as DuckDB spells it. Pure rules: never
 """
 
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import cast
 
 from fcon_connector_duckdb.statements import Sql, filled
@@ -18,7 +19,7 @@ def text_of(value: object) -> str | None:
     """A value as text DuckDB casts to any type that can hold it; None stays None.
 
     A time with an offset is given in UTC, one without is taken as UTC, as every session is; an
-    object or list as JSON.
+    object or list as JSON; a whole number Python spells with an exponent (`1e+16`) with all its digits.
     """
     match value:
         case None:
@@ -27,6 +28,8 @@ def text_of(value: object) -> str | None:
             return "true" if value else "false"
         case datetime() if value.tzinfo is not None:
             return value.astimezone(UTC).isoformat()
+        case float() | Decimal() if "E" in (spelled := str(value)).upper() and "-" not in spelled[1:]:
+            return str(int(value)) if value == int(value) else spelled
         case dict() | list():
             return exact_json(cast(object, value))
         case _:

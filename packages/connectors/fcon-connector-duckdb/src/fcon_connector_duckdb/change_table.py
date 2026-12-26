@@ -12,12 +12,9 @@ connection; never connects itself.
 """
 
 from collections.abc import Mapping, Sequence
-from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal, cast
-
-import duckdb
 
 from fcon_connector_duckdb.connecting import Connection
 from fcon_connector_duckdb.settings import DuckDBSettings
@@ -79,16 +76,15 @@ def require(connection: Connection, settings: DuckDBSettings) -> None:
 def prune(writing: Writing) -> None:
     """Removes up to `PRUNED_PER_BLOCK` blocks written more than `KEPT_FOR` before the delivery, the oldest first, each whole.
 
-    Called once the block is committed. Of two MotherDuck deliveries that remove the same ones at
-    once, one is refused: the other has removed them.
+    Called once the block is committed, on its own: of two MotherDuck deliveries that remove the same
+    ones at once, DuckDB refuses one.
     """
     statement = filled(
         "DELETE FROM {changes} WHERE (delivery_id, block_no) IN (SELECT (delivery_id, block_no) FROM {changes}"
         " WHERE op = 'written' AND written_at < CAST(? AS TIMESTAMPTZ) ORDER BY written_at LIMIT ?)",
         changes=writing.change_table,
     )
-    with suppress(duckdb.TransactionException):
-        writing.connection.execute(statement, [text_of(writing.now - KEPT_FOR), PRUNED_PER_BLOCK])
+    writing.connection.execute(statement, [text_of(writing.now - KEPT_FOR), PRUNED_PER_BLOCK])
 
 
 def record_block(writing: Writing, target: str) -> None:
@@ -244,7 +240,7 @@ def _names(writing: Writing, image: Literal["before", "after"]) -> list[tuple[st
 def _put_back(writing: Writing, table: Table) -> None:
     """Gives each row the block changed what it held before the block's first change of it; removes one the block added."""
     first = filled(
-        "(SELECT row_key, before FROM {open} QUALIFY row_number() OVER (PARTITION BY row_key ORDER BY change_no) = 1)",
+        "(SELECT row_key, before FROM {open} QUALIFY row_number() OVER (PARTITION BY row_key ORDER BY written_at, change_no) = 1)",
         open=_open(writing, "op NOT IN ('written', 'appended')"),
     )
     pieces: Mapping[str, Sql] = {
@@ -270,7 +266,7 @@ def _put_back(writing: Writing, table: Table) -> None:
             values=values,
             **pieces,
         )
-        writing.connection.execute(merge(table, columns, was), [*columns, *writing.of_block, list(names)])
+        merge(writing.connection, table, columns, was, [*columns, *writing.of_block, list(names)])
 
 
 def _remove_appended(writing: Writing, table: Table) -> None:
@@ -291,22 +287,33 @@ def _remove_appended(writing: Writing, table: Table) -> None:
         writing.connection.execute(statement, [columns, *writing.of_block, columns])
 
 
-def merge(table: Table, columns: list[str] | tuple[str, ...], rows: Sql) -> Sql:
-    """The statement that adds or changes the table's rows by key: `rows` gives `row_key` and a value `v<n>` per column."""
+def merge(connection: Connection, table: Table, columns: Sequence[str], rows: Sql, params: list[object]) -> None:
+    """Adds or changes the table's rows by key: `rows` gives `row_key` and a value `v<n>` for each column.
+
+    Only the columns that change in one of the rows are set, never the key: of a row that another table's
+    foreign key names, DuckDB refuses to set one with an index, or a list, even to what it holds.
+    """
     names = [quoted(name) for name in columns]
-    # The key is left as it is: DuckDB refuses to set one that another table's foreign key names, even to itself.
+    pieces: Mapping[str, Sql] = {"table": table.sql, "rows": rows, "key": quoted(table.key)}
+    differs = listed(
+        filled("coalesce(bool_or(t.{name} IS DISTINCT FROM s.v{n}), false)", name=name, n=Sql(str(n)))
+        for n, name in enumerate(names)
+    )
+    look = filled(
+        "SELECT {differs} FROM {table} AS t JOIN ({rows}) AS s ON t.{key} = s.row_key", differs=differs, **pieces
+    )
+    changing = connection.execute(look, params).fetchall()[0] if columns else ()
     sets = [
-        filled("{name} = s.v{n}", name=quoted(name), n=Sql(str(n)))
-        for n, name in enumerate(columns)
-        if name != table.key
+        filled("{name} = s.v{n}", name=name, n=Sql(str(n)))
+        for n, (name, changes) in enumerate(zip(names, changing, strict=True))
+        if changes and columns[n] != table.key
     ]
-    return filled(
+    statement = filled(
         "MERGE INTO {table} AS t USING ({rows}) AS s ON t.{key} = s.row_key WHEN MATCHED THEN {change}"
         " WHEN NOT MATCHED THEN INSERT ({names}) VALUES ({values})",
-        table=table.sql,
-        rows=rows,
-        key=quoted(table.key),
         change=filled("UPDATE SET {sets}", sets=listed(sets)) if sets else Sql("DO NOTHING"),
         names=listed(names),
         values=listed(Sql(f"s.v{n}") for n in range(len(names))),
+        **pieces,
     )
+    connection.execute(statement, params)

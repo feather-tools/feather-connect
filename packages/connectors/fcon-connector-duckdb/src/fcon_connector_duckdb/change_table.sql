@@ -17,7 +17,7 @@ CREATE TABLE main.fcon_change (
     row_key VARCHAR NOT NULL,  -- the row's key as text; empty for a block
     op VARCHAR NOT NULL CHECK (op IN ('written', 'added', 'changed', 'deleted', 'marked', 'appended', 'removed')),
     before MAP(VARCHAR, VARCHAR),  -- the row as it was, each column's value as text; null when the change added it
-    after MAP(VARCHAR, VARCHAR),  -- the values an append added, so its reverse removes that one row
+    after MAP(VARCHAR, VARCHAR),  -- the whole row an append added, so its reverse removes that one
     written_at TIMESTAMPTZ NOT NULL,
     reversed_at TIMESTAMPTZ
 );

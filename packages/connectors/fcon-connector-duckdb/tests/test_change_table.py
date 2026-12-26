@@ -286,20 +286,51 @@ def test_a_reversed_append_leaves_a_row_that_only_looks_like_the_one_it_added(sh
     assert shop.rows("SELECT note FROM order_log") == [{"note": "by hand"}]
 
 
-def test_two_writes_that_remove_the_same_old_blocks_at_once_both_go_on(shop: Shop):
-    # On MotherDuck two workers write at once; a file has one writer.
+def test_old_blocks_that_cannot_be_removed_now_are_logged_and_the_rows_stay_written(
+    shop: Shop, context: MakeContext, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    # On MotherDuck two workers may remove the same blocks at once: DuckDB refuses one.
+    def refused(_: object) -> None:
+        raise duckdb.TransactionException("TransactionContext Error: Conflict on tuple deletion!")
+
+    _ready(shop)
+    monkeypatch.setattr(change_table, "prune", refused)
+    sent = block(upsert({"order_id": 1001}))
+
+    assert WRITER.write(context(shop.settings()), sent) == Outcomes.all_applied(sent)
+    assert [each["order_id"] for each in _orders(shop)] == [1001]
+    assert caplog.messages == ["the record of changes main.fcon_change keeps old blocks: Conflict on tuple deletion!"]
+
+
+@pytest.mark.parametrize("deletes", ["apply", "soft"])
+def test_a_row_added_by_a_block_sent_twice_is_removed_though_the_block_first_deletes_its_key(
+    shop: Shop, context: MakeContext, deletes: Deletes
+):
+    _ready(shop)
+    writer = TableWriter("upsert", table="order_copy", key="order_id", deletes=deletes)
+    sent = block(delete("1006"), replace(upsert({"order_id": 1006}), change_id="1006#1", idem_key="d:0:1006#1"))
+    writer.write(context(shop.settings()), sent)
+    writer.write(context(shop.settings(), ControlledClock(NOW + timedelta(minutes=1))), sent)
+
+    writer.reverse(context(shop.settings()), sent)
+
+    assert _orders(shop) == []
+
+
+def test_a_row_another_table_refers_to_is_put_back(shop: Shop, context: MakeContext):
     shop.create_change_table()
-    old = block(delivery="delivery-0")
+    shop.execute(
+        "CREATE TABLE order_copy (order_id INTEGER PRIMARY KEY, code VARCHAR UNIQUE, total INTEGER, tags INTEGER[])"
+    )
+    shop.execute("CREATE TABLE lines (order_id INTEGER REFERENCES order_copy (order_id))")
+    shop.execute("INSERT INTO order_copy VALUES (1002, 'a', 50, [1]); INSERT INTO lines VALUES (1002)")
+    before = shop.rows("FROM order_copy")
+    ctx, sent = context(shop.settings()), block(upsert({"order_id": 1002, "code": "a", "total": 60, "tags": [1]}))
 
-    with duckdb.connect(str(shop.path)) as one, one.cursor() as other:
-        writing = change_table.Writing(one, shop.settings(), old, NOW - timedelta(days=31))
-        change_table.record_block(writing, "order_copy")
-        one.begin()
-        change_table.prune(replace(writing, now=NOW))
-        change_table.prune(replace(writing, connection=other, now=NOW))
-        one.commit()
+    assert WRITER.write(ctx, sent) == Outcomes.all_applied(sent)
+    WRITER.reverse(ctx, sent)
 
-    assert shop.rows("FROM fcon_change") == []
+    assert shop.rows("FROM order_copy") == before
 
 
 def test_an_append_to_a_table_that_lost_a_column_since_is_not_reversed(shop: Shop, context: MakeContext):
