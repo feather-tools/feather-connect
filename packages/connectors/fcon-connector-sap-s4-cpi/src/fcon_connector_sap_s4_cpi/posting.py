@@ -109,7 +109,7 @@ class Poster(Destination):
         if len(numbers) > 1:
             raise Fail(
                 f"SAP holds two {document.plural} for {reference}, {numbers[0]} and {numbers[1]}: "
-                "cancel the one posted twice in SAP, then retry"
+                f"remove the one posted twice in SAP, or change its {document.reference_label} so it no longer names the sale, then retry"
             )
         return Outcome("applied", dest_id=numbers[0]) if numbers else None
 

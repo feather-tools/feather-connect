@@ -17,6 +17,7 @@ strictly, its shape checked.
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import timedelta
 from typing import Protocol, cast
 from urllib.parse import quote, unquote, urlencode
 from uuid import uuid4
@@ -25,12 +26,15 @@ from fcon_connector_sap_s4_cpi.allow_list import ALLOW_LIST, EntryPoint
 from fcon_connector_sap_s4_cpi.refusals import refused
 from fcon_connector_sap_s4_cpi.settings import SapS4CpiSettings
 from fcon_sdk.boundary.web import WebAnswer
-from fcon_sdk.changes import Fail
+from fcon_sdk.changes import Fail, Retry
 from fcon_sdk.connectors import Context
 
 type Row = dict[str, object]
 
 JSON = "application/json"
+# How long a post with no answer waits before its retry looks for it in SAP: longer than SAP lets one
+# request run (its default is 10 minutes), so the post has committed or failed by then (review round 2).
+UNSURE_WAIT = timedelta(minutes=15)
 CSRF = "X-CSRF-Token"  # SAP's security token header: "Fetch" asks for one, "Required" refuses one
 FORBIDDEN = 403
 SERVICES = "sap/opu/odata/"  # where SAP's OData services are, under the entry point as under SAP's own address
@@ -148,9 +152,15 @@ class ODataClient:
             raise self._not_odata() from None
 
     def _posted(self, path: str, document: Mapping[str, object], token: SecurityToken) -> WebAnswer:
-        """The answer to a POST of `document` to `path` with `token`, its session's cookies too when it has some."""
+        """The answer to a POST of `document` to `path` with `token`, its session's cookies too when it has some.
+
+        A post with no answer (`Retry`) is retried after `UNSURE_WAIT` at the least.
+        """
         headers = {"Content-Type": JSON, CSRF: token.token} | ({"Cookie": token.cookies} if token.cookies else {})
-        return self._sent("POST", path, "", headers, json.dumps(document).encode())
+        try:
+            return self._sent("POST", path, "", headers, json.dumps(document).encode())
+        except Retry as unanswered:  # SAP may still be posting it: the retry's search must come after
+            raise Retry(max(unanswered.after or UNSURE_WAIT, UNSURE_WAIT), unanswered.reason) from unanswered
 
     def _sent(
         self,

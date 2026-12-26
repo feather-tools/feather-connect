@@ -77,6 +77,16 @@ change is refused before SAP is called makes no call at all; it is still one fet
 operation. The SAP web dispatcher must keep a session on one application server for the token to
 be accepted, which it does by SAP's session cookie (README).
 
+### 3c. From the review: a post with no answer is looked for only once SAP is done with it
+
+When CPI gives up on a post (a timeout, a 5xx), SAP may still be posting it; a retry that searched
+at once could find nothing and post a second document. So a post with no answer raises `Retry`
+with a wait of at least 15 minutes, longer than SAP lets one request run (10 minutes by default);
+the token fetch and the search keep the kit's usual waits. Rejected: a uniqueness check in SAP
+(the standard APIs have none for these references). When the search finds two documents, the
+reason says to remove one in SAP or change its reference, since a reversed goods movement keeps
+the original with its reference.
+
 ### 4. The destination id is SAP's number; a known one means "posted"
 
 An outcome's `dest_id` is the sales order number, or the material document's `<year>/<number>`

@@ -9,12 +9,13 @@ point"; design decisions 2 and 6.
 """
 
 from collections.abc import Callable
+from datetime import timedelta
 
 import pytest
 
 from fcon_connector_sap_s4_cpi.odata import ODataClient
 from fcon_sdk.boundary.web import WebAnswer
-from fcon_sdk.changes import Fail
+from fcon_sdk.changes import Fail, Retry
 
 from .conftest import WRITE_ENTRY, Call, FakeContext, MakeContext, answer_of, refusal
 
@@ -187,3 +188,18 @@ def test_the_token_fetch_alone_answers_the_token(context: MakeContext):
     client(ctx).fetch_token(ORDERS)
 
     assert [(call.method, call.headers["X-CSRF-Token"]) for call in ctx.http.calls] == [("GET", "Fetch")]
+
+
+@pytest.mark.parametrize(("asked", "waited"), [(None, 15), (timedelta(minutes=1), 15), (timedelta(minutes=20), 20)])
+def test_a_post_with_no_answer_is_retried_after_sap_has_finished_with_it(
+    context: MakeContext, asked: timedelta | None, waited: int
+):
+    def unanswered(call: Call) -> WebAnswer:
+        if call.method == "GET":
+            return fetched()
+        raise Retry(asked, "POST cpi answered 504")
+
+    with pytest.raises(Retry) as raised:
+        client(context(unanswered)).post(ORDERS, ORDER)
+
+    assert (raised.value.after, raised.value.reason) == (timedelta(minutes=waited), "POST cpi answered 504")

@@ -326,13 +326,16 @@ the sign-in".
 ### A posting fails because SAP holds two documents for one sale
 
 - **What it means:** "SAP holds two sales orders (or material documents) for INV-000001,
-  1000000001 and 1000000002: cancel the one posted twice in SAP, then retry": a block that may have
+  1000000001 and 1000000002: remove the one posted twice in SAP, or change its customer reference so it
+  no longer names the sale, then retry": a block that may have
   reached SAP was looked up before it was sent again, and SAP held two documents with that sale's
   reference. Someone posted the sale by hand, or another system used the same reference.
 - **First checks:** both documents in SAP; which one is this hub's (its creation time, the CPI
   message by the block's correlation id).
-- **What to do:** cancel the extra document in SAP, so one is left, then retry the delivery: it
-  finds the one left and keeps its number.
+- **What to do:** delete the extra sales order in SAP, or change its customer reference; for a
+  material document, reverse the extra one and change its reference document, since a reversal
+  keeps the original with its reference. When one document names the sale, retry the delivery: it
+  finds that one and keeps its number.
 
 ### The dashboard says other files are being uploaded
 

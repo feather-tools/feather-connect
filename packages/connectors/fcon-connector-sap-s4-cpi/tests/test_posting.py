@@ -351,7 +351,7 @@ def test_two_documents_found_for_one_sale_fail_the_block_naming_both(ctx: FakeCo
 
     assert failed.value.reason == (
         "SAP holds two sales orders for INV-000001, 1000000001 and 1000000002: "
-        "cancel the one posted twice in SAP, then retry"
+        "remove the one posted twice in SAP, or change its customer reference so it no longer names the sale, then retry"
     )
 
 
