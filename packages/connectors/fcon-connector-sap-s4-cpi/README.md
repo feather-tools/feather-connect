@@ -153,8 +153,14 @@ def to_goods_movement(sale: dict[str, object]) -> dict[str, object]:
     return {
         "GoodsMovementCode": "03",
         "to_MaterialDocumentItem": [
-            {"Material": "FG-1001", "Plant": "1010", "StorageLocation": "101A", "GoodsMovementType": "251",
-             "QuantityInEntryUnit": "2", "EntryUnit": "PC"}
+            {
+                "Material": "FG-1001",
+                "Plant": "1010",
+                "StorageLocation": "101A",
+                "GoodsMovementType": "251",
+                "QuantityInEntryUnit": "2",
+                "EntryUnit": "PC",
+            }
         ],
     }
 ```
