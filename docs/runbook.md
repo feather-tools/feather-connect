@@ -468,13 +468,17 @@ is shown, not failed: the run's page and `fcon runs` say "waiting for budget sho
 - **Urgent work starved by other work:** give the budget a reserved share (`--reserved 30`) and
   make the urgent flow or route high priority (`fcon settings set <flow or route> call-priority high`);
   normal work then stops short of the reserved share.
+- **It waits though calls are left:** when the budget's source can fetch a record by its key, scheduled
+  work (polls, comparisons) stops at nine tenths of each limit, and so does urgent work (events, syncs by
+  hand); the last tenth is kept for the other (ADR 0056). Limits under 10 keep none.
 
 ### Work fails as never fitting its budget
 
 Work never waits for a budget for ever (convention 19). It fails, lasting, saying so:
 
 - "one call counts as 20 and shop-api allows 10 a second" ("at normal priority" when the reserved
-  share is what leaves too little): one call costs more than the budget's shortest window could
+  share is what leaves too little; "the rest kept so urgent and scheduled work can't stop each other"
+  when the kept tenth is): one call costs more than the budget's shortest window could
   ever allow. It fails at its first try and made no call.
 - "never fits budget shop-api (1,000 calls per hour): raise the limit or retry": since its last
   step a wait keeps (a read's block moving its cursor on, a delivery's block done), the work has
@@ -499,6 +503,29 @@ it waits for the next window and carries on.
 - **What to do:** raise the limit it names, if the other system allows it, or make the flow or
   route high priority (`call-priority`) when the budget keeps a reserved share; or have the
   connector count the call as less, if it truly costs less. Then `fcon retry <task id>`.
+
+### A webhook's change is late
+
+A flow runs an event's work before its scheduled reads, and those before its full comparison (ADR
+0056). When an event's change still comes late:
+
+- **See what waits, by what started it.** `last_claimed_at` says when work of that sort last started:
+
+  ```sql
+  SELECT flow.name, task.trigger, task.kind, task.state, task.waiting_reason, count(*),
+      min(task.created_at) AS oldest, max(task.last_claimed_at) AS last_claimed_at
+  FROM fcon.task AS task
+  JOIN fcon.catalog_entry AS flow ON flow.tenant_id = task.tenant_id AND flow.id = task.flow_id
+  WHERE task.state IN ('queued', 'claimed', 'waiting')
+  GROUP BY 1, 2, 3, 4, 5 ORDER BY 1, 2;
+  ```
+
+- **A comparison is reading the same slice:** the slice's seal is the comparison's, and the event waits
+  for that read to end (issue 206 lets the two run side by side).
+- **Every place of the workers is taken:** a worker keeps its last place for urgent work only when
+  `FCON_WORKER_TASKS` is 2 or more. Raise it, or start another worker.
+- **It waits for a budget:** see "Work waits for a budget".
+- **An earlier delivery of the slice is failed or held:** see "A route is stuck behind a failed delivery".
 
 ### A worker refuses to start: "Package hosts can't run isolated on this machine"
 

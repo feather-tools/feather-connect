@@ -224,6 +224,7 @@ class Dataset:
                 'Name the field that identifies a record, such as key="order_id".',
             )
         self._check_change(where)
+        self._check_fetched_key(where)
         self.scheme = scheme_of(where, self._splits(where))
         self._check_shape(where)
         self._check_rest(where)
@@ -239,6 +240,20 @@ class Dataset:
             self.change = binding.change
         if self.shape is None:
             self.shape = binding.shape
+
+    def _check_fetched_key(self, where: str) -> None:
+        """Refuses a pushed dataset's own key over a stream that fetches by its own: a key looked up by another is "not there"."""
+        source = self.source
+        if not isinstance(source, Source) or source.binding is None:
+            return
+        binding = source.binding
+        if isinstance(self.change, Events) and self.key != binding.key and implements(source, "fetch"):
+            raise _refuse(
+                where,
+                "key-not-the-streams",
+                f"the dataset's key {self.key} is not {binding.key}, the key its stream fetches records by",
+                f"Leave out key, or give the stream the key {self.key}.",
+            )
 
     def _check_change(self, where: str) -> None:
         """Refuses a dataset that does not say how change is found."""

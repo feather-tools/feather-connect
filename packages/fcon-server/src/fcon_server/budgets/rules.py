@@ -1,11 +1,14 @@
 """The budget rules as plain values (call-budgets, design decisions 4, 5 and 7): no database, no clock.
 
 What a priority may take of each limit, how big a block of calls is, which windows have no room
-for it, how long it lasts, and when one call could never fit (R6.12). The budget service
+for it, how long it lasts, and when one call could never fit (R6.12). In a budget with a kept share,
+urgent work (started by hand or by an event) and scheduled work each leave the other its share of
+every limit (ADR 0056): each is held to the rest, counted on its own. The budget service
 (`fcon_server.budgets.blocks`) reads the rows and the database's clock and asks these.
 """
 
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal
 
@@ -16,6 +19,7 @@ LENGTHS: tuple[Length, ...] = ("second", "minute", "hour", "day")  # shortest fi
 SECONDS: dict[Length, int] = {"second": 1, "minute": 60, "hour": 3600, "day": 86400}
 LONGEST_BLOCK = 50  # calls: a block is never bigger (#42 point 7)
 SHARE_OF_LIMIT = 10  # a block is at most a tenth of the smallest limit (design decision 5)
+KEPT_PERCENT = 10  # of each limit, kept by urgent and by scheduled work for the other (ADR 0056)
 BLOCK_LASTS_S = 10.0  # a block is short-lived, so it never holds the reserve and a new limit binds it soon
 SHORT_WAIT_S = 2.0  # a wait no longer than this is waited in place by the supervisor, not parked (convention 19)
 PARKED_LENGTHS: tuple[Length, ...] = tuple(length for length in LENGTHS if SECONDS[length] > SHORT_WAIT_S)
@@ -26,7 +30,9 @@ _PER = {"second": "a second", "minute": "a minute", "hour": "an hour", "day": "a
 class Limits:
     """A budget's limits, each over one window and optional, and the share of each kept for high priority.
 
-    `reserved_percent` is a whole percent, 0 to 90. No limit set: nothing is limited.
+    `reserved_percent` is a whole percent, 0 to 90. `kept_percent` is what urgent and scheduled work
+    each leave the other (`KEPT_PERCENT`), none unless the budget's source can fetch by key. No limit
+    set: nothing is limited.
     """
 
     per_second: int | None = None
@@ -34,6 +40,7 @@ class Limits:
     per_hour: int | None = None
     per_day: int | None = None
     reserved_percent: int = 0
+    kept_percent: int = 0
 
     def limit(self, length: Length) -> int | None:
         """The limit over the window `length`, or None when it has none."""
@@ -46,6 +53,19 @@ class Limits:
         return tuple((length, limit) for length in LENGTHS if (limit := self.limit(length)) is not None)
 
     def allowed(self, length: Length, priority: Priority) -> int | None:
+        """The calls urgent work of `priority`, or scheduled work of it, may use in the window `length` by itself.
+
+        What the priority may use in all, less the share kept for the other, rounded down, and never
+        the last call: 100 calls leave 90 to each, and 9 calls or fewer keep none. None for a window
+        without a limit.
+        """
+        whole = self.allowed_in_all(length, priority)
+        limit = self.limit(length)
+        if whole is None or limit is None:
+            return None
+        return whole - max(0, min(limit * self.kept_percent // 100, whole - 1))
+
+    def allowed_in_all(self, length: Length, priority: Priority) -> int | None:
         """The calls work of `priority` may use in the window `length`: high the whole limit, normal the rest after the reserve.
 
         The reserve is rounded up: 10 calls with 30% reserved leaves 7 for normal priority. None
@@ -122,19 +142,30 @@ def block_size(limits: Limits, *, want: int, cost: int) -> int:
     return max(size, cost)
 
 
-def full_windows(limits: Limits, priority: Priority, used: dict[Length, int], *, calls: int) -> tuple[Length, ...]:
+@dataclass(frozen=True)
+class Used:
+    """The calls a window has used: in all, and by work of the asker's own sort, urgent or scheduled (ADR 0056)."""
+
+    in_all: int = 0
+    by_its_sort: int = 0
+
+
+def _room(limits: Limits, priority: Priority, length: Length, used: Used) -> int:
+    """The calls a limited window still has for work of `priority`: within what all may use, and within its own sort's part."""
+    in_all = (limits.allowed_in_all(length, priority) or 0) - used.in_all
+    return min(in_all, (limits.allowed(length, priority) or 0) - used.by_its_sort)
+
+
+def full_windows(limits: Limits, priority: Priority, used: Mapping[Length, Used], *, calls: int) -> tuple[Length, ...]:
     """The limited windows, shortest first, with no room for `calls` more at `priority`, given the calls each has `used`."""
-    full: list[Length] = []
-    for length, _ in limits.limited():
-        allowed = limits.allowed(length, priority)
-        if allowed is not None and used.get(length, 0) + calls > allowed:
-            full.append(length)
-    return tuple(full)
+    return tuple(
+        length for length, _ in limits.limited() if calls > _room(limits, priority, length, used.get(length, Used()))
+    )
 
 
-def room_left(limits: Limits, priority: Priority, used: dict[Length, int]) -> int | None:
+def room_left(limits: Limits, priority: Priority, used: Mapping[Length, Used]) -> int | None:
     """The fewest calls any limited window still has room for at `priority`, given what each has `used`; None when none is limited."""
-    rooms = [(limits.allowed(length, priority) or 0) - used.get(length, 0) for length, _ in limits.limited()]
+    rooms = [_room(limits, priority, length, used.get(length, Used())) for length, _ in limits.limited()]
     return min(rooms) if rooms else None
 
 
@@ -153,7 +184,11 @@ def _allowance(limits: Limits, budget: str, length: Length, priority: Priority) 
     limit = limits.limit(length)
     assert allowed is not None and limit is not None  # noqa: S101 - asked only of a limited window
     said = f"{budget} allows {allowed} {_PER[length]}"
-    return allowed, said + (" at normal priority" if allowed < limit else "")
+    if limits.allowed_in_all(length, priority) != limit:
+        said += " at normal priority"
+    if allowed != limits.allowed_in_all(length, priority):
+        said += ", the rest kept so urgent and scheduled work can't stop each other"
+    return allowed, said
 
 
 def never_fits(limits: Limits, budget: str, priority: Priority, *, cost: int) -> str | None:

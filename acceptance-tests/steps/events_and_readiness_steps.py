@@ -240,6 +240,11 @@ def step_sends_ten_triggers(context, order_id):
     _push(context, *(ec.trigger_event(order_id) for _ in range(10)))
 
 
+@when('the shop sends order {order_id:d} whole, status "{status:Name}"')
+def step_sends_whole_to_a_fetching_dataset(context, order_id, status):
+    _push(context, ec.full_event(order_id, status))
+
+
 @when("the shop sends an event naming order {order_id:d}")
 def step_sends_trigger(context, order_id):
     _push(context, ec.trigger_event(order_id))
@@ -334,6 +339,36 @@ def step_products_still_running(context):
 def step_scheduled_comparison(context):
     # Queued by hand, as the scheduler queues it: the flow's schedule never comes round in a scenario.
     context.comparison_run = _engine(context).queue_run(dp.ORDERS_FLOW)
+
+
+# -- what runs first in a flow ----------------------------------------------------------------
+
+
+@given('a full comparison of the orders is waiting, and after it came the event of order {order_id:d}, status '
+       '"{status:Name}"')  # fmt: skip
+def step_comparison_waits_then_event(context, order_id, status):
+    _project(context).shop_holds(order_id, status=status)
+    context.comparison_run = _engine(context).queue_before_the_worker(dp.ORDERS_FLOW)
+    context.event_commands.pushed_well([ec.full_event(order_id, status)])
+    _engine(context).pushed_events_are_due()
+
+
+@when("a worker that runs one piece of work at a time starts")
+def step_one_at_a_time_worker(context):
+    context.workers.one_task_at_a_time()
+    _engine(context).running()
+
+
+@then("order {order_id:d} reaches the warehouse before the comparison reads any order")
+def step_event_first(context, order_id):
+    _ok(_project(context).holds_keys_within([order_id], WITHIN_A_ROUTE_S))
+    _ok(_engine(context).run_succeeded(context.comparison_run))  # so its first read has started
+    _ok(_engine(context).delivered_before_read(_project(context).full_name(dp.WAREHOUSE), context.comparison_run))
+
+
+@then("the comparison still runs to its end")
+def step_comparison_ends(context):
+    _ok(_engine(context).run_succeeded(context.comparison_run))
 
 
 # -- readiness: the flows that wait ---------------------------------------------------------

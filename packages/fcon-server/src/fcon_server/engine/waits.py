@@ -15,6 +15,7 @@ from uuid import UUID
 from fcon_server.engine import ENGINE
 from fcon_server.engine.claims import ClaimedTask
 from fcon_server.engine.errors import LeaseLostError
+from fcon_server.engine.triggers import URGENT
 from fcon_server.store.transaction import Transaction
 
 type WaitingReason = Literal["predecessor", "hours", "budget", "parent"]
@@ -109,6 +110,7 @@ _WAKE_BUDGET = """
     WHERE tenant_id = %(tenant_id)s AND state = 'waiting' AND waiting_reason = 'budget'
         AND waits_for_budget = %(budget)s AND (NOT %(due_only)s OR not_before <= statement_timestamp())
         AND (%(only)s::uuid IS NULL OR id = %(only)s)
+        AND (%(is_urgent)s::boolean IS NULL OR (trigger = ANY(%(urgent)s::text[])) = %(is_urgent)s)
     RETURNING id
 """
 
@@ -147,12 +149,16 @@ def hand_budget_wait(  # noqa: PLR0913  # the two tasks, the budget, how long, a
     tx.execute(_HAND_BUDGET_WAIT, params | {"progressed": progressed, "now": tx.now(), "engine": ENGINE})
 
 
-def wake_budget_waiters(tx: Transaction, budget: str, *, due_only: bool = False, only: UUID | None = None) -> int:
+def wake_budget_waiters(
+    tx: Transaction, budget: str, *, due_only: bool = False, only: UUID | None = None, is_urgent: bool | None = None
+) -> int:
     """Queues every task waiting for `budget`; gives how many.
 
-    With `due_only`, those whose "not before" has passed; with `only`, that one task alone.
+    With `due_only`, those whose "not before" has passed; with `only`, that one task alone; with
+    `is_urgent`, only work started by hand or by an event, or only the other work (ADR 0056).
     """
-    params = {"budget": budget, "due_only": due_only, "only": only, "now": tx.now(), "engine": ENGINE}
+    params: dict[str, object] = {"budget": budget, "due_only": due_only, "only": only}
+    params |= {"is_urgent": is_urgent, "urgent": list(URGENT), "now": tx.now(), "engine": ENGINE}
     return len(tx.fetch_all(_Parked, _WAKE_BUDGET, params))
 
 

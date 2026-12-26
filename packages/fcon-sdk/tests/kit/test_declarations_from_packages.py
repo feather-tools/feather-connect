@@ -4,11 +4,15 @@ A dataset takes its stream's key, change and shape when it gives none, and its o
 through an operation is named after it.
 """
 
+from collections.abc import Iterator, Sequence
+
 import pytest
 
 import fcon_sdk as fc
 from fcon_sdk.core.shape import ShapeField
-from fcon_sdk.kit import ConnectorPackage
+from fcon_sdk.kit import ConnectorPackage, Stream
+
+from .conftest import Invoices
 
 pytestmark = pytest.mark.usefixtures("installed")
 
@@ -24,6 +28,22 @@ def test_a_datasets_own_key_wins_over_the_streams(till: ConnectorPackage):
     invoices = fc.Dataset("invoices", till.stream("invoices", connection="shop-till"), key="invoice_number")
 
     assert invoices.key == "invoice_number"
+
+
+class FetchedInvoices(Invoices):
+    """The till's invoices, which can also be fetched by the stream's key."""
+
+    def fetch(self, ctx: fc.Context, keys: Sequence[str]) -> Iterator[fc.Block]:
+        yield fc.Block(last=True)
+
+
+def test_a_pushed_datasets_own_key_is_refused_over_a_stream_that_fetches_by_its_key(till: ConnectorPackage):
+    stream = till.own_stream(Stream("invoices", FetchedInvoices, based_on="invoices"), connection="shop-till")
+
+    with pytest.raises(fc.FlowCodeError) as refused:
+        fc.Dataset("invoices", stream, key="invoice_number", change=fc.Events())
+
+    assert refused.value.code == "key-not-the-streams"
 
 
 def test_a_datasets_own_change_and_shape_win_over_the_streams(till: ConnectorPackage):

@@ -29,7 +29,9 @@ phrase of the flow package the steps rely on lives here.
 
 import time
 import tomllib
+import uuid
 from datetime import timedelta
+from decimal import Decimal
 
 import psycopg
 
@@ -94,7 +96,9 @@ from fcon_sdk.testing import MemoryDestination
 from fcon_connector_postgres import package as postgres
 '''
 _ORDERS = ('\norders = fc.Dataset("%(dataset)s", source=postgres.stream("table", connection="%(connection)s", '
-           'table="%(table)s", key="%(key)s"%(options)s))\n')  # fmt: skip
+           'table="%(table)s", key="%(key)s"%(options)s)%(change)s)\n')  # fmt: skip
+_NAMED_BY_EVENTS = ", change=fc.Events()"  # the dataset is told of changes by events, and fetches each
+STORED_WITHIN_S = 90  # a worker's start, its host's, a few seconds until the events are sealed, and the fetch
 _PAID_ORDERS = ('\npaid_orders = fc.Dataset("%(dataset)s", source=postgres.stream("query", connection="%(connection)s", '
                 'sql=%(sql)r, key="%(key)s", cursor="%(cursor)s"))\n')  # fmt: skip
 _BY_STORE = ('\norders = fc.Dataset("%(dataset)s", source=fc.Slices("%(field)s", [\n%(rows)s]), key="%(key)s", '
@@ -124,6 +128,11 @@ _DELIVERIES = """
 _APPLIED_ATTEMPT = """
     SELECT started_at, ended_at FROM fcon.delivery_attempt
     WHERE delivery_id = %(id)s AND state = 'succeeded' ORDER BY number DESC LIMIT 1
+"""
+_DELETED = """
+    SELECT coalesce(sum(version.deleted), 0) FROM fcon.version AS version
+    JOIN fcon.catalog_entry AS dataset ON dataset.tenant_id = version.tenant_id AND dataset.id = version.dataset_id
+    WHERE dataset.name = %(name)s AND version.state = 'sealed'
 """
 _READ_COUNTS = "SELECT records_read FROM fcon.task WHERE run_id = %(id)s AND kind = 'read' ORDER BY created_at"
 
@@ -156,6 +165,7 @@ class PostgresProject(ConnectorProject):
     def __init__(self, world, catalog, workers, connections):
         super().__init__(world, catalog, workers, connections)
         self.shop = db.ShopDatabase(world)
+        self.workers_catalog = catalog  # pages/catalog_commands.py: the operator's `fcon settings set`
         self.postgres_installed = False
         self.flow = None  # the flow "the flow" means: the one declared last
         self.route = None  # the route the scenario's deliveries go to
@@ -197,14 +207,58 @@ class PostgresProject(ConnectorProject):
 
     # -- what the developer declares ----------------------------------------------------
 
-    def declare_orders(self, cursor=db.CHANGE_COLUMN, overlap=None, delete_cap=None):
+    def declare_orders(self, cursor=db.CHANGE_COLUMN, overlap=None, delete_cap=None, change=""):
         """The dataset "orders" reading the shop's table of orders, by the change column `cursor` with the look-back
-        `overlap`, or whole when `cursor` is None."""
+        `overlap`, or whole when `cursor` is None; `change` is the dataset's own way, in the code's words."""
         options = _code_options(cursor=cursor, overlap=overlap, delete_cap=delete_cap)
         names = {"dataset": ORDERS, "connection": CONNECTION, "table": db.ORDERS, "key": db.ORDER_KEY,
-                 "options": options}  # fmt: skip
+                 "options": options, "change": change}  # fmt: skip
         self.declared["orders"] = _ORDERS % names
         self.latest_dataset = ORDERS
+
+    def declare_orders_named_by_events(self):
+        """The dataset "orders" told of changes by events that only name an order, each fetched from the shop's table."""
+        self.declare_orders(cursor=None, change=_NAMED_BY_EVENTS)
+        self.read_into_memory()
+
+    def tell_of(self, order_id):
+        """The shop's event naming the order pushed (`fcon data push`), the flow switched on and a worker running."""
+        self.ensure_recorded()
+        if not self.workers.is_running():
+            switched = self.workers_catalog.set(self.full_name(self.flow), "switch", "on")
+            assert switched.ended_well(), "the flow was not switched on: %r" % switched
+            self.workers.folders[(PACKAGE, self.recorded[-1])] = self.folder
+            self.workers.start_versions((PACKAGE, self.recorded[-1]))
+        file = self.folder / "event.jsonl"
+        file.write_text('{"id": "%s", "key": "%d"}\n' % (uuid.uuid4().hex, order_id), encoding="utf-8")
+        pushed = self._fcon([DATA, "push", self.full_name(ORDERS), str(file)])
+        assert pushed.ended_well(), "the event was not taken: %r" % pushed
+
+    def comes_to(self, holds, what):
+        """Why `holds()` never came true in time, naming `what`, if it did not."""
+        deadline = time.monotonic() + STORED_WITHIN_S
+        while not holds():
+            if time.monotonic() > deadline:
+                return "the dataset did not come to %s within %d s: %r; the worker printed:\n%s" % (
+                    what, STORED_WITHIN_S, self.stored(ORDERS), self.workers.output())  # fmt: skip
+            time.sleep(POLL_S)
+        return None
+
+    def comes_to_hold_total(self, order_id, total):
+        """Why the dataset's newest version of the order never had that total, if it did not."""
+        def holds():
+            totals = [record[db.TOTAL] for record in self.stored(ORDERS) if int(record[db.ORDER_KEY]) == order_id]
+            return bool(totals) and Decimal(str(totals[-1])) == total  # stored as text, "60.00"
+
+        return self.comes_to(holds, "hold order %d with the total %s" % (order_id, total))
+
+    def comes_to_delete_one(self):
+        """Why no record of the dataset "orders" was deleted, if none was."""
+        def holds():
+            with psycopg.connect(self.world.scenario_database, autocommit=True) as connection:
+                return connection.execute(_DELETED, {"name": self.full_name(ORDERS)}).fetchone()[0] == 1
+
+        return self.comes_to(holds, "delete the order")
 
     def declare_orders_by_store(self, stores):
         """The dataset "orders" sliced by store: a table of slices, a row per store reading that store's orders whole."""

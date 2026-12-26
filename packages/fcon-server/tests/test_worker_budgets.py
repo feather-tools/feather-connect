@@ -196,6 +196,7 @@ class TaskRow:
     not_before: datetime
     tries_spent: int
     records_read: int | None
+    trigger: str
 
 
 @dataclass(frozen=True)
@@ -238,7 +239,7 @@ class ErrorRow:
 
 _ENTRY = "SELECT id FROM fcon.catalog_entry WHERE tenant_id = %(tenant_id)s AND name = %(name)s"
 _TASK = """
-    SELECT state, waiting_reason, waits_for_budget, not_before, tries_spent, records_read
+    SELECT state, waiting_reason, waits_for_budget, not_before, tries_spent, records_read, trigger
     FROM fcon.task WHERE tenant_id = %(tenant_id)s AND id = %(id)s
 """
 _USED_TODAY = """
@@ -642,6 +643,26 @@ class TestABudgetedDelivery:
             AttemptRow("retried", is_chargeable=False, error_message=f"waiting for budget shop-api until {midnight}")
         ]
         assert len(shop.api.called) == 2
+
+    def test_one_parked_with_an_events_delivery_behind_it_takes_its_urgency_and_tries_again(
+        self, shop: Shop, force_task: Callable[..., None]
+    ):
+        """An event's delivery came while this one was claimed, so none lent it urgency: parking, it borrows it (#214)."""
+        shop.limits(per_day=2)
+        in_front = shop.seal_levels(1, 2, 3)
+        claimed = shop.claim(["deliver"])
+        with shop.store.transaction(shop.tenant) as tx:  # started, so the next seal makes a delivery of its own
+            ledger.move(tx, ledger.read(tx, in_front), "applying")
+        shop.seal_levels(1, 2, 3, 4)
+        other = "SELECT id FROM fcon.task WHERE tenant_id = %(tenant_id)s AND kind = 'deliver' AND id <> %(id)s"
+        with shop.store.transaction(shop.tenant) as tx:
+            [behind] = tx.fetch_all(Id, other, {"id": claimed.id})
+        force_task(shop.tenant, behind.id, trigger="event")
+
+        shop.deliver(claimed)
+
+        parked = shop.task(claimed.id)
+        assert (parked.state, parked.trigger) == ("queued", "event")
 
     def test_a_block_that_waited_before_any_counted_call_may_still_have_been_sent(self, shop: Shop):
         """Adversarial round 8, L1-3: a call counted as 0 may have reached the destination, so the block is found first."""

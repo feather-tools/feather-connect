@@ -8,6 +8,8 @@
   no record after that cursor may be lost.
 - `check_current`: a destination that can be read says what it has now without changing it: None
   before a record is written and once it is deleted, and in between what was written.
+- `check_fetch`: a source that fetches by key gives each record as its read gives it, and says
+  `Deleted` for a key it has no record of, and only for that one.
 
 The resend follows the hub's own rules (`fcon_sdk.core`): the same block and idempotency keys,
 `find()` first for a "search_first" destination, by `change_id`. Records that share a key are
@@ -25,6 +27,7 @@ from dataclasses import replace
 from fcon_sdk.changes import Change, ChangeBlock, Outcomes, Record
 from fcon_sdk.connectors import Context, Destination, Source, implements
 from fcon_sdk.core.current_values import current_values
+from fcon_sdk.core.fingerprints import canonical_json
 from fcon_sdk.core.gate import is_same
 from fcon_sdk.core.keys import block_key, change_id, idem_key, record_key
 from fcon_sdk.core.sending import find_before_write, outcomes_or_retry
@@ -197,3 +200,31 @@ def check_source_resumes(source: Source, *, key: str, ctx: Context | None = None
         if lost := [each for each in later if each not in resumed]:
             after = record_key(block.records[-1], key) if block.records else f"block {at + 1}"
             raise KitFailure(f"{lost[0]} is lost when the read resumes after {after}")
+
+
+def check_fetch(source: Source, *, key: str, missing: str, ctx: Context | None = None) -> None:
+    """Reads the source whole, then fetches every key it gave and `missing`, a key it has no record of.
+
+    Each record must come as the read gave it, spelled as the hub's fingerprint spells it (12.00 is
+    not 12.0), or a record fetched unchanged would look changed;
+    `missing` alone must be `Deleted`. Raises `KitFailure` naming the key; never a value.
+    """
+    context = _context(source, ctx)
+    read = {record_key(record, key): record for block in source.read(context, None) for record in block.records}
+    blocks = list(source.fetch(context, [*read, missing]))
+    if not blocks or not blocks[-1].last:
+        raise KitFailure("the fetch did not end with a last block")
+    fetched = {record_key(record, key): record for block in blocks for record in block.records}
+    deleted = {each.key for block in blocks for each in block.deletes}
+    for each, record in read.items():
+        if each in deleted:
+            raise KitFailure(f"{each} is at the source, and fetch() said Deleted for it")
+        if each not in fetched:
+            raise KitFailure(f"{each} is at the source, and fetch() gave no record for it")
+        if canonical_json(fetched[each]) != canonical_json(record):  # as the hub's fingerprint tells them apart
+            raise KitFailure(f"{each} is not fetched as it is read: an unchanged record would look changed")
+    not_asked = sorted(deleted - {*read, missing})
+    if not_asked:
+        raise KitFailure(f"{not_asked[0]} was not asked for, and fetch() said Deleted for it")
+    if missing in fetched or missing not in deleted:
+        raise KitFailure(f"{missing} is not at the source, and fetch() did not say Deleted for it")

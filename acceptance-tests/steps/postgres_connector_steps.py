@@ -173,6 +173,50 @@ def step_dataset_holds_only(context, dataset, order):
     assert held == [order], "the dataset %s holds the orders %r" % (dataset, held)
 
 
+# -- one row, by its key --------------------------------------------------------------------
+
+
+@given('the dataset "{dataset:DbText}" is told of changes by events that only name the order, and reads each from the '
+       'shop\'s table "{table:DbText}"')  # fmt: skip
+def step_told_by_events(context, dataset, table):
+    _is((dataset, _table(table)), (pg.ORDERS, db.ORDERS), "dataset")
+    context.postgres_project.shop.make()
+    context.postgres_project.declare_orders_named_by_events()
+
+
+@given('the shop\'s table "{table:DbText}" holds order {order:d} with the total {total:d}')
+def step_table_holds_total(context, table, order, total):
+    _is(_table(table), db.ORDERS, "table")
+    context.postgres_project.shop.holds_orders(Order(order, total=total))
+
+
+@given('the dataset "{dataset:DbText}" holds order {order:d}, which was then removed from the shop\'s table')
+def step_held_then_removed(context, dataset, order):
+    project = context.postgres_project
+    _is(dataset, pg.ORDERS, "dataset")
+    project.shop.holds_orders(Order(order, total=60))
+    project.tell_of(order)
+    _ok(project.comes_to_hold_total(order, 60))
+    project.shop.delete_order(order)
+
+
+@when("an event names order {order:d}")
+def step_event_names(context, order):
+    context.postgres_project.tell_of(order)
+
+
+@then('the dataset "{dataset:DbText}" comes to hold order {order:d} with the total {total:d}')
+def step_comes_to_hold_total(context, dataset, order, total):
+    _is(dataset, pg.ORDERS, "dataset")
+    _ok(context.postgres_project.comes_to_hold_total(order, total))
+
+
+@then('order {order:d} comes to be deleted from the dataset "{dataset:DbText}"')
+def step_comes_to_be_deleted(context, order, dataset):
+    _is(dataset, pg.ORDERS, "dataset")
+    _ok(context.postgres_project.comes_to_delete_one())  # the dataset only ever held this one
+
+
 # -- writing by key, deletes, slices, appends ----------------------------------------------
 
 
