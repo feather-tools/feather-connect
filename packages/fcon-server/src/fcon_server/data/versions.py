@@ -97,13 +97,37 @@ VERSION_COLUMNS = """
 
 @dataclass(frozen=True)
 class NewBlock:
-    """A block to write: its version, number in the read, kind, rows, and its Parquet bytes."""
+    """A block to write: its version, number in the read, kind, rows, its Parquet bytes, and its tickets.
+
+    `asked` is the ticket its read drew before the question this block answers, `answered` the one
+    drawn in the transaction that stores it (ADR 0053); None for a block that answers no question,
+    such as the deletes a seal works out.
+    """
 
     version_id: UUID
     number: int
     kind: BlockKind
     row_count: int
     data: bytes
+    asked: int | None = None
+    answered: int | None = None
+
+
+_DRAW = "SELECT nextval('fcon.read_ticket') AS ticket"
+
+
+@dataclass(frozen=True)
+class _Ticket:
+    """A ticket drawn."""
+
+    ticket: int
+
+
+def draw_ticket(tx: Transaction) -> int:
+    """A new ticket of the sequence `fcon.read_ticket`: later than every one drawn before, on any machine (ADR 0053)."""
+    drawn = tx.fetch_one(_Ticket, _DRAW, {})
+    assert drawn is not None  # noqa: S101 - nextval gives one row
+    return drawn.ticket
 
 
 class StateMoveError(Exception):
@@ -152,23 +176,30 @@ def move_state(tx: Transaction, version: VersionRow, to: VersionState, values: M
 _BLOCK_ROWS = """
     CREATE TEMPORARY TABLE IF NOT EXISTS new_block (
         tenant_id text NOT NULL, id uuid NOT NULL, version_id uuid NOT NULL, number integer NOT NULL,
-        kind text NOT NULL, row_count integer NOT NULL, data bytea NOT NULL
+        kind text NOT NULL, row_count integer NOT NULL, data bytea NOT NULL, asked bigint, answered bigint
     ) ON COMMIT DROP
 """
 _WRITE_BLOCKS = """
-    INSERT INTO fcon.record_block (tenant_id, id, created_at, created_by, version_id, number, kind, row_count, data)
-    SELECT b.tenant_id, b.id, %(stamped_at)s, %(stamped_by)s, b.version_id, b.number, b.kind, b.row_count, b.data
+    INSERT INTO fcon.record_block (
+        tenant_id, id, created_at, created_by, version_id, number, kind, row_count, data, asked, answered
+    )
+    SELECT b.tenant_id, b.id, %(stamped_at)s, %(stamped_by)s, b.version_id, b.number, b.kind, b.row_count, b.data,
+        b.asked, b.answered
     FROM pg_temp.new_block b WHERE b.tenant_id = %(tenant_id)s
 """
 
 
 def write_blocks(tx: Transaction, blocks: Sequence[NewBlock]) -> None:
-    """Writes the blocks set-based, stamped by the clock and the actor, with no audit record each (ADR 0022)."""
+    """Writes the blocks set-based, stamped by the clock and the actor, with their tickets, and no audit record each (ADR 0022)."""
     if not blocks:
         return
     tx.execute(_BLOCK_ROWS)
-    rows = [(new_id(), block.version_id, block.number, block.kind, block.row_count, block.data) for block in blocks]
-    tx.copy_rows("new_block", ["id", "version_id", "number", "kind", "row_count", "data"], rows)
+    rows = [
+        (new_id(), block.version_id, block.number, block.kind, block.row_count, block.data, block.asked, block.answered)
+        for block in blocks
+    ]
+    columns = ["id", "version_id", "number", "kind", "row_count", "data", "asked", "answered"]
+    tx.copy_rows("new_block", columns, rows)
     tx.execute(_WRITE_BLOCKS, tx.stamp())
     tx.execute("DELETE FROM pg_temp.new_block")
 

@@ -13,7 +13,15 @@ import pytest
 from fcon_sdk.core.fingerprints import record_fingerprint
 from fcon_sdk.core.partitions import Field, Scheme, Values
 from fcon_server.data.blocks import BlockRecord, decode_records
-from fcon_server.data.reading import ReadCounts, ReadSettings, clean_up_read, resume_read, start_read
+from fcon_server.data.reading import (
+    ReadCounts,
+    ReadSettings,
+    clean_up_read,
+    park_read,
+    resume_parked,
+    resume_read,
+    start_read,
+)
 from fcon_server.data.versions import Counts, Dataset, ReadInProgressError
 from fcon_server.store.clock import FixedClock
 from fcon_server.store.context import Context
@@ -406,3 +414,93 @@ def test_a_read_counts_its_records_read_unchanged_and_candidates(store: Store, t
     read.add([an_order(1), an_order(2), an_order(2, amount="11.00")])
 
     assert read.counts() == ReadCounts(records_read=3, unchanged=1, candidates=1)
+
+
+# -- tickets (newest-version-wins, design decision 1; ADR 0053) -------------------------------------------
+
+
+@dataclass(frozen=True)
+class BlockTickets:
+    asked: int | None
+    answered: int | None
+
+
+def tickets_of_read(store: Store, tenant: Context, read_id: UUID) -> list[BlockTickets]:
+    """The tickets of the read's blocks, in the order it wrote them."""
+    with store.transaction(tenant) as tx:
+        return tx.fetch_all(
+            BlockTickets,
+            "SELECT b.asked, b.answered FROM fcon.record_block b WHERE b.tenant_id = %(tenant_id)s AND b.version_id IN"
+            " (SELECT v.id FROM fcon.version v WHERE v.tenant_id = %(tenant_id)s AND v.read_id = %(read_id)s)"
+            " ORDER BY b.number, b.kind",
+            {"read_id": read_id},
+        )
+
+
+def test_a_block_keeps_the_ticket_its_read_drew_before_it_asked(store: Store, tenant: Context):
+    read = start_read(store, tenant, orders())
+
+    read.add_block([an_order(1001)])
+
+    assert [each.asked for each in tickets_of_read(store, tenant, read.read_id)] == [read.asked]
+
+
+def test_each_question_draws_a_later_ticket_than_the_last(store: Store, tenant: Context):
+    read = start_read(store, tenant, orders())
+    first = read.asked
+
+    read.ask()
+
+    assert read.asked is not None and first is not None and read.asked > first
+
+
+def test_a_block_written_after_another_question_keeps_that_questions_ticket(store: Store, tenant: Context):
+    read = start_read(store, tenant, orders())
+    read.add_block([an_order(1001)])
+    read.ask()
+
+    read.add_block([an_order(1002)])
+
+    assert tickets_of_read(store, tenant, read.read_id)[-1].asked == read.asked
+
+
+def test_a_blocks_answer_draws_its_ticket_after_its_question(store: Store, tenant: Context):
+    read = start_read(store, tenant, orders())
+
+    read.add_block([an_order(1001)])
+
+    [block] = tickets_of_read(store, tenant, read.read_id)
+    assert block.answered is not None and block.asked is not None and block.answered > block.asked
+
+
+def test_each_block_draws_an_answer_ticket_of_its_own(store: Store, tenant: Context):
+    read = start_read(store, tenant, orders(), settings=SETTINGS)  # a block for each record
+
+    read.add([an_order(1001), an_order(1002)])
+
+    first, second = tickets_of_read(store, tenant, read.read_id)
+    assert first.answered is not None and second.answered is not None and second.answered > first.answered
+
+
+def test_a_block_of_deletes_keeps_its_tickets(store: Store, tenant: Context):
+    dataset = orders()
+    first = start_read(store, tenant, dataset)
+    first.add([an_order(1001)])
+    first.seal()
+    read = start_read(store, tenant, dataset)
+
+    read.add_deletes(["1001"])
+
+    [block] = tickets_of_read(store, tenant, read.read_id)
+    assert (block.asked, block.answered is not None) == (read.asked, True)
+
+
+def test_a_read_resumed_after_waiting_for_its_budget_asks_anew(store: Store, tenant: Context):
+    dataset = orders()
+    parked = start_read(store, tenant, dataset, [SHOP_12_ON_18_OCT], SETTINGS)
+    with store.transaction(tenant) as tx:
+        park_read(tx, parked.read_id)
+        resumed = resume_parked(tx, store, tenant, dataset, parked.read_id, SETTINGS)
+
+    assert resumed is not None and resumed.asked is not None and parked.asked is not None
+    assert resumed.asked > parked.asked

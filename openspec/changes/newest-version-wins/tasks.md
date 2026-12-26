@@ -28,7 +28,7 @@
 - [x] 3.1 The fault-test harness, against a real Postgres, with a source whose answers the test holds back and lets go one at a time, so reads are forced to overlap; fault tests 1 to 18 of `design.md` written in it first, each marked expected to fail and naming the task that turns it green. Parts 207 and 208 add to it
 - [x] 3.2 The migration (adds only) and the app user's grant on the sequence; the previous version's statements run on the upgraded database
 - [x] 3.3 The rule that orders two copies, as plain values: newer, older, not sure; no database, no clock
-- [ ] 3.4 An asked ticket committed before each question, an answered one with each block
+- [x] 3.4 An asked ticket committed before each question, an answered one with each block
 - [ ] 3.5 One open read per slice and way; a task's read takes its lock at its start; clean-ups touch only their own way; leases written from the database's clock; a killed command's slice is freed once its lease has run out, and a command that lost its slice stops
 - [ ] 3.6 The seal: each copy and each "gone" compared by the rule; a record found unchanged that changed since; a record set aside is never taken as different; no delete inferred
 - [ ] 3.7 Tickets noted for every answer (unchanged, unusable, never held) of a pushed dataset, scheduled or not, and for no other; pages show no record that was never held

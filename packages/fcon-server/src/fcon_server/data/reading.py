@@ -39,6 +39,7 @@ from fcon_server.data.versions import (
     ReadInProgressError,
     VersionKind,
     VersionRow,
+    draw_ticket,
     move_state,
     open_versions,
     partitions,
@@ -178,6 +179,8 @@ class Read:
         # Where a changes-only read task's source was told to start: the slice's position less the look-back.
         self.start: JsonValue = None
         self.closed_through: datetime | None = None
+        # The ticket drawn before the read's last question to its source, kept on each block that answers it (ADR 0053).
+        self.asked: int | None = None
         self._store = store
         self._context = context
         self._dataset = dataset
@@ -188,6 +191,14 @@ class Read:
         self._is_complete = False
         self._records_read = 0
         self._unchanged = 0
+
+    def ask(self) -> None:
+        """Draws the ticket of the read's next question to its source, in a transaction committed before it goes out.
+
+        Each block written after it keeps it as its asked ticket (newest-version-wins, decision 1).
+        """
+        with self._store.transaction(self._context) as tx:
+            self.asked = draw_ticket(tx)
 
     @property
     def dataset(self) -> Dataset:
@@ -245,8 +256,9 @@ class Read:
                 slices[partition_id].refused += 1  # read, and refused: never kept, nor counted as read
             new_candidates = self._sort(rows, partition_ids, slices, states)
             self._keep_read_keys(slices, read_keys)
+            answered = draw_ticket(tx)
             for part in slices.values():
-                part.blocks = self._new_blocks(part)
+                part.blocks = self._new_blocks(part, answered)
             write_blocks(tx, [block for part in slices.values() for block in part.blocks])
             self._renew(tx, slices.values(), cursor, position, closed_through)
         self._candidates |= new_candidates
@@ -281,8 +293,9 @@ class Read:
                 part = self._version_for(tx, held_in[states[key].partition_id].values, slices)
                 part.records_read += 1
                 part.candidates.append(BlockRecord({self._dataset.key_field: key}, is_deleted=True))
+            answered = draw_ticket(tx)
             for part in slices.values():
-                part.blocks = self._new_blocks(part)
+                part.blocks = self._new_blocks(part, answered)
             write_blocks(tx, [block for part in slices.values() for block in part.blocks])
             self._renew(tx, slices.values(), None, None, None)
         self._candidates |= set(present)
@@ -403,6 +416,7 @@ class Read:
         lease = self._lease(tx)
         for version in versions:
             tx.update(VERSION, {"id": version.id}, {"lease_expires_at": lease}, version.row_version)
+        self.asked = draw_ticket(tx)  # it asks its source again from its cursor, once the transaction is committed
         self._is_complete = any(version.kind == "complete" for version in versions)
         self.started_at = min((version.read_started_at for version in versions), default=self.started_at)
         self.cursor = next((version.read_cursor for version in versions if version.read_cursor is not None), None)
@@ -489,14 +503,16 @@ class Read:
         listed = {key for part in slices.values() for key, _ in part.keys}
         complete.keys += [(key, _NO_FINGERPRINT) for key in sorted(set(read_keys) - listed)]
 
-    def _new_blocks(self, part: _SliceOfBlock) -> list[NewBlock]:
-        """The block's blocks for one version: its candidates' records, and a complete read's keys."""
+    def _new_blocks(self, part: _SliceOfBlock, answered: int) -> list[NewBlock]:
+        """The block's blocks for one version: its candidates' records, and a complete read's keys; each with its tickets."""
         blocks: list[NewBlock] = []
+        tickets = {"asked": self.asked, "answered": answered}
         if part.candidates:
             data = encode_records(part.candidates)
-            blocks.append(NewBlock(part.version.id, self._blocks, "records", len(part.candidates), data))
+            blocks.append(NewBlock(part.version.id, self._blocks, "records", len(part.candidates), data, **tickets))
         if part.keys:
-            blocks.append(NewBlock(part.version.id, self._blocks, "keys", len(part.keys), encode_keys(part.keys)))
+            keys = encode_keys(part.keys)
+            blocks.append(NewBlock(part.version.id, self._blocks, "keys", len(part.keys), keys, **tickets))
         return blocks
 
     def _renew(
@@ -611,6 +627,7 @@ def start_read(  # noqa: PLR0913  # a read task gives its own id beside the read
     read = Read(store, context, dataset, new_id() if read_id is None else read_id, settings)
     if slices is not None:
         read.open_slices(slices)
+    read.ask()
     return read
 
 
