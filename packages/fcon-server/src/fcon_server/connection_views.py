@@ -10,16 +10,19 @@ connection, or "Testing…" while a test asked for is not done (run-actions, des
 under it, a connector package's self-check's lines in words, as `fcon connections show` says them
 (connector-packages, design decision 5). For a connection that signs in with OAuth2, one Sign-in
 line per set side, in the words `fcon connections show` uses, as text a screen reader reads
-(issue 88, UI checklist).
+(issue 88, UI checklist). One whose operator chooses how each side signs in has a card and a form
+for each side (`side_views`), whose fields the tables of settings and secrets leave out.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from urllib.parse import quote
 
 from fcon_server.connections.self_check import line_text
+from fcon_server.connections.shown_values import ShownSecret, ShownSetting, Source
 from fcon_server.connections.sign_in_shown import ShownSignIn, sign_in_words
-from fcon_server.connections.viewing import LastTest, ShownConnection, ShownSecret, ShownSetting, Source
+from fcon_server.connections.viewing import LastTest, ShownConnection
 from fcon_server.run_views import CONNECTIONS_PATH, Link, Shell, Who, address, shell, when
+from fcon_server.side_views import SideAsked, SidesPart, saved_notice, sides_part
 
 # Query fields of a connection's page: the setting or secret whose form is open, and the value just changed.
 EDIT_FIELD, SECRET_FIELD, CHANGED_FIELD = "edit", "secret", "changed"
@@ -89,8 +92,8 @@ def list_view(who: Who, connections: list[ShownConnection]) -> ListView:
             name=each.name,
             href=connection_path(each.name),
             used_by=each.used_by,
-            settings=COUNT.format(each.settings_set, len(each.settings)),
-            secrets=COUNT.format(each.secrets_set, len(each.secrets)),
+            settings=COUNT.format(*each.settings_count),
+            secrets=COUNT.format(*each.secrets_count),
             last_test=last_test_text(each.last_test),
         )
         for each in connections
@@ -109,6 +112,7 @@ class Asked:
 
     When a refused form is opened again, `typed` is the setting's value that was typed and
     `version` the version first read; otherwise the form takes the value and version in force.
+    `saved` is the side whose sign-in was just saved, and `sign_in` what the Sign-in part opens.
     """
 
     edit: str = ""
@@ -116,6 +120,8 @@ class Asked:
     changed: str = ""
     typed: str | None = None
     version: int | None = None
+    saved: str = ""
+    sign_in: SideAsked = field(default_factory=SideAsked)
 
 
 @dataclass(frozen=True)
@@ -186,8 +192,10 @@ class ConnectionView:
     `test_lines` are the last test's self-check's lines in words, one per side, stream, operation
     and warning; none for a test that was no self-check. `test_action` is where Test connection
     posts, None for a connection the code no longer names; `is_testing` says a test asked for is
-    not done, so the page shows "Testing…" and refreshes itself. `sign_ins` are the Sign-in lines
-    of a connection that signs in with OAuth2, one per set side; none for any other.
+    not done, so the page shows "Testing…" and refreshes itself, unless a side's form is open, whose
+    typing it would lose. `sign_ins` are the Sign-in lines of a connection that signs in with
+    OAuth2, one per set side; none for any other. `sides` is the Sign-in part of one whose operator
+    chooses how each side signs in; None for any other.
     """
 
     shell: Shell
@@ -201,6 +209,12 @@ class ConnectionView:
     test_action: str | None
     is_testing: bool
     sign_ins: tuple[SignInLine, ...] = ()
+    sides: SidesPart | None = None
+
+    @property
+    def is_refreshed(self) -> bool:
+        """Whether the page asks the browser to load it again in a moment."""
+        return self.is_testing and (self.sides is None or self.sides.form is None)
 
 
 def source_text(setting: ShownSetting) -> str:
@@ -280,13 +294,14 @@ def connection_view(who: Who, connection: ShownConnection, asked: Asked, refused
             crumbs=(Link("Connections", CONNECTIONS_PATH), Link(name, path)),
         ),
         used_by=connection.used_by,
-        settings=tuple(_setting_line(name, each, asked) for each in connection.settings),
-        secrets=tuple(_secret_line(name, each, asked) for each in connection.secrets),
-        notice=_notice(connection, asked.changed),
+        settings=tuple(_setting_line(name, each, asked) for each in connection.other_settings),
+        secrets=tuple(_secret_line(name, each, asked) for each in connection.other_secrets),
+        notice=saved_notice(connection.sides, asked.saved) or _notice(connection, asked.changed),
         alert=refused,
         last_test=last_test_text(connection.last_test),
         test_lines=_test_lines(connection.last_test),
         test_action=test_path(name) if connection.is_in_code else None,
         is_testing=connection.is_testing,
         sign_ins=tuple(_sign_in_line(each) for each in connection.sign_ins),
+        sides=sides_part(connection.sides, path, asked.sign_in) if connection.sides else None,
     )

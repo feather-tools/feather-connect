@@ -73,6 +73,11 @@ class ChoiceSide:
         """Every field the choice names, whichever kind uses it, by name."""
         return sorted(self.choice.named_fields())
 
+    def options(self) -> list[str]:
+        """The kinds the side may choose from, in the order the connection's setting lists them: the catalog keeps no other."""
+        offered = cast(list[str], self._described(self.choice.kind)["enum"])
+        return [option for option in offered if option in self.choice.kinds]
+
     def secrets_of(self, option: str | None) -> frozenset[str]:
         """The secret fields the kind `option` signs in with; none for no kind, or one no longer offered."""
         way = self.choice.kinds.get(option or "")

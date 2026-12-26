@@ -1028,3 +1028,201 @@ table + .opens {
   margin: 0 0 0.5rem;
   font-weight: 600;
 }
+
+/* How each side of a connection signs in, when its operator chooses it (sign-in-choice, #210):
+   a card for each side, and the open form, which shows only the fields of the kind chosen. */
+
+.sides {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+  align-items: start;
+  margin-bottom: 1.5rem;
+}
+
+.side {
+  padding: 1rem 1.25rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+}
+
+.side header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.75rem;
+  margin-bottom: 0.75rem;
+}
+
+.side h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.side header a {
+  margin-left: auto;
+}
+
+.side dl {
+  display: grid;
+  gap: 0.375rem;
+  margin: 0;
+}
+
+.side dl div {
+  display: grid;
+  grid-template-columns: 8.5rem minmax(0, 1fr);
+  gap: 0.75rem;
+}
+
+.side dt {
+  color: var(--muted);
+  font-size: 0.9375rem;
+}
+
+.side dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.side dd.problem {
+  color: var(--bad-text);
+}
+
+.side p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.side .detail {
+  margin-top: 0.125rem;
+}
+
+.badge.waits {
+  background: var(--busy-bg);
+  color: var(--busy-text);
+}
+
+.side-form {
+  grid-column: 1 / -1;
+  padding: 1.25rem 1.5rem 1.5rem;
+  background: var(--surface);
+  border: 1px solid var(--field-border);
+  border-radius: 0.5rem;
+}
+
+.side-form h3 {
+  margin: 0 0 1rem;
+  font-size: 1.125rem;
+}
+
+.sign-in-form {
+  grid-template-columns: minmax(0, 20rem) minmax(0, 1fr);
+  gap: 0 2.5rem;
+}
+
+.sign-in-form fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.sign-in-form legend {
+  margin-bottom: 0.5rem;
+  padding: 0;
+  font-weight: 600;
+}
+
+.kinds label {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0 0.625rem;
+  padding: 0.625rem 0.75rem;
+  border: 1px solid transparent;
+  border-radius: 0.375rem;
+  cursor: pointer;
+}
+
+.kinds label:hover {
+  background: var(--bg);
+}
+
+.kinds label:has(:checked) {
+  background: var(--tint);
+  border-color: var(--accent);
+}
+
+.kinds label:has(:focus-visible) {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.kinds input {
+  grid-row: 1 / 3;
+  width: 1rem;
+  height: 1rem;
+  margin: 0.25rem 0 0;
+  outline: 0; /* its label shows the focus */
+  accent-color: var(--accent);
+}
+
+.kinds .detail {
+  grid-column: 2;
+}
+
+.needs .field {
+  display: grid;
+  gap: 0.25rem;
+  margin-bottom: 0.875rem;
+}
+
+.needs input,
+.needs select {
+  max-width: 28rem;
+  margin-bottom: 0;
+}
+
+.needs select {
+  width: 100%;
+  padding: 0.5rem 0.625rem;
+}
+
+.needs .detail {
+  max-width: 34rem;
+}
+
+.needs .first {
+  color: var(--muted);
+}
+
+.needs .removes {
+  max-width: 34rem;
+  margin: 0 0 0.875rem;
+  padding: 0.625rem 0.875rem;
+  background: var(--busy-bg);
+  border-radius: 0.375rem;
+  color: var(--busy-text);
+}
+
+.pair-of {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 1rem;
+  max-width: 34rem;
+}
+
+.sign-in-form .of,
+.sign-in-form:not(:has([name="kind"]:checked)) .needs > :not(.first, legend),
+.sign-in-form:has([name="kind"]:checked) .needs > .first {
+  display: none;
+}
+
+.sign-in-form:has([data-way="none"]:checked) .of-none,
+.sign-in-form:has([data-way="api_key"]:checked) .of-api_key,
+.sign-in-form:has([data-way="password"]:checked) .of-password,
+.sign-in-form:has([data-way="client_details"]:checked) .of-client_details,
+.sign-in-form:has([data-way="refresh_token"]:checked) .of-refresh_token {
+  display: block;
+}

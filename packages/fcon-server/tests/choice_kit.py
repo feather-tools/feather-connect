@@ -87,13 +87,13 @@ def connector(side: str, settings: type[fc.Settings] = HttpSettings, choice: Sig
     }
 
 
-def shop_api(settings: type[fc.Settings] = HttpSettings) -> PackageDefinitions:
-    """shop-flows 1.0: orders read, and prices delivered, through `SHOP_API`."""
+def shop_api(settings: type[fc.Settings] = HttpSettings, version: str = "1.0") -> PackageDefinitions:
+    """shop-flows at `version`: orders read, and prices delivered, through `SHOP_API`."""
     route = {"name": PRICES_TO_SHOP, "dataset": ORDERS, "destination": connector("write", settings)}
     return read_definitions(
         {
             "package": "shop-flows",
-            "version": "1.0",
+            "version": version,
             "flows": [{"name": "shop-flows.daily"}],
             "datasets": [{"name": ORDERS, "key": ["id"], "source": connector("read", settings)}],
             "routes": [route],

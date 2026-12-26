@@ -5,14 +5,14 @@ not set; each comes with its row's version, 0 when it has none, which a change m
 secret shows only as set or not, with who set it and when: no read path here touches its sealed
 bytes. The last test comes with its self-check's lines, when it was one. A connection that signs
 in with OAuth2 shows, for each side set (a setting or a secret of it given), where its sign-in
-stands (`sign_in_shown`; issue 88, point 5). A connection the code no longer names is still shown while it has stored values, flagged.
+stands (`sign_in_shown`; issue 88, point 5). One whose operator chooses how each side signs in
+shows each side whole (`sides_shown`; ADR 0057), and counts only what the chosen kinds need. A connection the code no longer names is still shown while it has stored values, flagged.
 For `fcon connections list|show` now, and the pages (#87) later; seeing needs `SEE_CONNECTIONS`.
 """
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from enum import StrEnum
 
 from fcon_sdk.boundary.self_check import CheckLine
 from fcon_sdk.kit.sign_in import SIGN_IN_MARK
@@ -27,46 +27,12 @@ from fcon_server.connections.named import (
 )
 from fcon_server.connections.refusals import NoSuchConnectionError
 from fcon_server.connections.self_check import from_json
+from fcon_server.connections.shown_values import ShownSecret, ShownSetting, Source
+from fcon_server.connections.sides_shown import ShownSide, shown_sides
 from fcon_server.connections.sign_in_shown import ShownSignIn, side_sign_ins
 from fcon_server.connections.test_requests import is_testing
 from fcon_server.store.transaction import Store, Transaction
 from fcon_server.users.rights import Action, Caller, require
-
-
-class Source(StrEnum):
-    """Where a setting's value in force comes from."""
-
-    OPERATOR = "operator"
-    CODE = "code"
-    NOT_SET = "not set"
-
-
-@dataclass(frozen=True)
-class ShownSetting:
-    """One setting's value in force (None when not set), its source, for an operator's who and when, and its version.
-
-    `has_default` says whether the code gives it a value, which clearing the operator's brings back.
-    """
-
-    setting: str
-    value: str | None
-    source: Source
-    changed_by: str | None
-    changed_at: datetime | None
-    version: int
-    has_default: bool = False
-
-
-@dataclass(frozen=True)
-class ShownSecret:
-    """One secret: whether it is set, who set it last and when, and its version; never its value."""
-
-    secret: str
-    is_set: bool
-    changed_by: str | None
-    changed_at: datetime | None
-    version: int
-
 
 NO_LONGER_IN_THE_CODE = "no longer in the code"
 
@@ -88,6 +54,8 @@ class ShownConnection:
 
     One with `users` that is not `is_in_code` is named only by an installed version never switched on yet.
     `is_testing` says a test asked for on its page is not done yet (run-actions, design decision 4).
+    `sides` are both sides of one whose operator chooses how each signs in, none for any other;
+    `settings` and `secrets` still hold their values.
     """
 
     name: str
@@ -98,6 +66,7 @@ class ShownConnection:
     last_test: LastTest | None
     is_testing: bool = False
     sign_ins: tuple[ShownSignIn, ...] = ()
+    sides: tuple[ShownSide, ...] = ()
 
     @property
     def used_by(self) -> str:
@@ -108,14 +77,30 @@ class ShownConnection:
         return ", ".join(once) + ("" if self.is_in_code else ", not switched on yet")
 
     @property
-    def settings_set(self) -> int:
-        """How many of its settings have a value in force."""
-        return sum(each.value is not None for each in self.settings)
+    def other_settings(self) -> tuple[ShownSetting, ...]:
+        """Its settings that are no part of a choice of sign-in."""
+        chosen = {each.setting for side in self.sides for each in side.settings.values()}
+        return tuple(each for each in self.settings if each.setting not in chosen)
 
     @property
-    def secrets_set(self) -> int:
-        """How many of its secrets are set."""
-        return sum(each.is_set for each in self.secrets)
+    def other_secrets(self) -> tuple[ShownSecret, ...]:
+        """Its secrets that are no part of a choice of sign-in."""
+        chosen = {each.secret for side in self.sides for each in side.secrets.values()}
+        return tuple(each for each in self.secrets if each.secret not in chosen)
+
+    @property
+    def settings_count(self) -> tuple[int, int]:
+        """How many of its settings have a value in force, and how many it needs: of a side's sign-in, the chosen kind's."""
+        needed = [each.value is not None for each in self.other_settings]
+        needed += [is_set for side in self.sides for is_set in side.needed_settings()]
+        return sum(needed), len(needed)
+
+    @property
+    def secrets_count(self) -> tuple[int, int]:
+        """How many of its secrets are set, and how many it needs: of a side's sign-in, the chosen kind's."""
+        needed = [each.is_set for each in self.other_secrets]
+        needed += [is_set for side in self.sides for is_set in side.needed_secrets()]
+        return sum(needed), len(needed)
 
 
 @dataclass(frozen=True)
@@ -242,7 +227,8 @@ def _shown(name: str, named: NamedConnection | None, stored: _Stored, is_in_code
     fields: Mapping[str, Schema] = named.settings
     settings = tuple(_setting(each, fields[each], stored.settings.get(each)) for each in sorted(fields))
     secrets = tuple(_secret(each, stored.secrets.get(each)) for each in sorted(named.secrets))
-    return ShownConnection(name, named.users, is_in_code, settings, secrets, last_test)
+    sides = shown_sides(named, settings, secrets)
+    return ShownConnection(name, named.users, is_in_code, settings, secrets, last_test, sides=sides)
 
 
 def list_connections(store: Store, caller: Caller) -> list[ShownConnection]:
@@ -260,8 +246,9 @@ def list_connections(store: Store, caller: Caller) -> list[ShownConnection]:
 
 
 def _signs_in(named: NamedConnection) -> bool:
-    """Whether a connector using the connection signs in with OAuth2: its schema marks the sign-in's settings."""
-    return any(schema.get(SIGN_IN_MARK) is True for schema in named.settings.values())
+    """Whether a connector using the connection signs in with the one OAuth2 its package declares: its schema marks its settings."""
+    is_chosen = named.sign_in is not None and "kinds" in named.sign_in["sign_in"]
+    return not is_chosen and any(schema.get(SIGN_IN_MARK) is True for schema in named.settings.values())
 
 
 def show_connection(store: Store, caller: Caller, name: str) -> ShownConnection:
@@ -281,6 +268,9 @@ def show_connection(store: Store, caller: Caller, name: str) -> ShownConnection:
         testing = is_testing(tx, name)
         signs_in = named is not None and _signs_in(named)
         sign_ins = side_sign_ins(tx, name, stored.sides_set()) if signs_in else ()
+        tokens = {each.side: each for each in side_sign_ins(tx, name, SIDES)}
     if named is None and not stored.has_values:
         raise NoSuchConnectionError(name)
-    return replace(_shown(name, named, stored, is_in_code), is_testing=testing, sign_ins=sign_ins)
+    shown = _shown(name, named, stored, is_in_code)
+    sides = tuple(replace(each, token=tokens[each.side]) for each in shown.sides)
+    return replace(shown, is_testing=testing, sign_ins=sign_ins, sides=sides)

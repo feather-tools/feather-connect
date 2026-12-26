@@ -6,22 +6,28 @@ which decides who may see and change (design decision 3), build the view
 with a redirect back to the connection's page, saying what changed; a refused one with the page
 itself and the refusal's text: 409 when the value was changed since it was read, 400 for any
 other refusal, 403 for a role that may not, 404 for a connection neither the
-code nor an installed version names, holding no value (decision 1). The reason typed goes on the change's context, for its audit record. A secret's
+code nor an installed version names, holding no value (decision 1). A side's sign-in form, on a
+connection whose operator chooses it, is saved whole or not at all (`connections.choosing`); a
+refused one opens again with what was typed, except secrets, also when the side was changed since
+it was read, its card then beside it as it is now (http-connector, design decision 3). The reason typed goes on the change's context, for its audit record. A secret's
 value is passed to the service only: no answer holds it. Test connection queues a test for a
 worker (run-actions, design decisions 3 and 4) and is answered with a redirect back to the page,
 which shows "Testing…"; with no live worker to run it, with the page and the refusal (409).
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Annotated, cast
 
-from fastapi import APIRouter, Form, Request
+from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import RedirectResponse, Response
 from starlette.exceptions import HTTPException
 
 from fcon_server import connection_views as views
+from fcon_server import side_views
 from fcon_server.connections import changing, test_requests, viewing
 from fcon_server.connections.changing import Changed, Target
+from fcon_server.connections.choosing import SideChoice, choose_sign_in
+from fcon_server.connections.named import SIDES
 from fcon_server.connections.refusals import ChangedSinceReadError, ConnectionRefusedError, NoSuchConnectionError
 from fcon_server.connections.sealing import EncryptionKey
 from fcon_server.pages import not_allowed_page, render
@@ -35,6 +41,11 @@ CONNECTION_PATH = CONNECTIONS_PATH + "/{name}"
 def _encryption_key(request: Request) -> EncryptionKey | None:
     """The app's key for connections' secrets, or None when the server has none."""
     return cast(EncryptionKey | None, request.app.state.encryption_key)
+
+
+def _allow_http(request: Request) -> bool:
+    """Whether a side may sign in over plain http: the server's development setting, FCON_SIGN_IN_ALLOW_HTTP."""
+    return cast(bool, request.app.state.sign_in_allow_http)
 
 
 def _connection_page(
@@ -73,6 +84,60 @@ def _change(
     return RedirectResponse(changed, status_code=303)
 
 
+async def _typed_fields(request: Request) -> dict[str, str]:
+    """Every field of a posted form by its name, for one whose fields its package names; 400 for a file or a NUL, which no field sends."""
+    form = await request.form()
+    fields = {name: value for name, value in form.items() if isinstance(value, str) and "\0" not in value}
+    if len(fields) != len(form):
+        raise HTTPException(400)
+    return fields
+
+
+def _side_choice(name: str, side: str, form: Mapping[str, str]) -> SideChoice:
+    """The choice a side's form posts: its kind, that kind's fields alone, and the versions read; 400 for a version that is no number."""
+    option = form.get(side_views.KIND_FIELD, "")
+    values = {each.removeprefix(f"{option}."): value for each, value in form.items() if each.startswith(f"{option}.")}
+    read = {
+        each.removeprefix(side_views.VERSION_PREFIX): value
+        for each, value in form.items()
+        if each.startswith(side_views.VERSION_PREFIX)
+    }
+    if not all(value.isascii() and value.isdigit() and len(value) < 10 for value in read.values()):
+        raise HTTPException(400)
+    versions = {each: int(value) for each, value in read.items()}
+    return SideChoice(name, side, option, form.get(side_views.ADDRESS_FIELD, "").strip(), values, versions)
+
+
+def _refused_choice(
+    request: Request, chosen: SideChoice, form: Mapping[str, str], refused: ConnectionRefusedError
+) -> Response:
+    """The page with the side's form open again on what was typed, the refusal in it: 409 when it was changed since read, else 400."""
+    is_changed = isinstance(refused, ChangedSinceReadError)
+    asked = side_views.SideAsked(
+        side=chosen.side,
+        typed=side_views.Typed(chosen.option, form),
+        alert=f"{as_sentence(refused)} Nothing was saved.",
+        is_changed=is_changed,
+    )
+    return _connection_page(request, chosen.connection, views.Asked(sign_in=asked), None, 409 if is_changed else 400)
+
+
+def _choose(request: Request, chosen: SideChoice, form: Mapping[str, str]) -> Response:
+    """Saves how a side signs in, as the caller with the reason typed; answers a redirect to the page, or the refusal's page."""
+    caller = with_reason(caller_of(request), form.get(side_views.REASON_FIELD, ""))
+    key, allow_http = _encryption_key(request), _allow_http(request)
+    try:
+        choose_sign_in(store_of(request), caller, chosen, key=key, allow_http=allow_http)
+    except NotAllowedError:
+        return not_allowed_page()
+    except NoSuchConnectionError:
+        raise HTTPException(404) from None
+    except ConnectionRefusedError as refused:
+        return _refused_choice(request, chosen, form, refused)
+    saved = address(views.connection_path(chosen.connection), ((side_views.SAVED_FIELD, chosen.side),))
+    return RedirectResponse(saved, status_code=303)
+
+
 def _test(request: Request, name: str) -> Response:
     """Queues a test of the connection; answers a redirect to its page, or the page with the refusal."""
     try:
@@ -107,6 +172,8 @@ def router() -> APIRouter:
             edit=query.get(views.EDIT_FIELD, ""),
             secret=query.get(views.SECRET_FIELD, ""),
             changed=query.get(views.CHANGED_FIELD, ""),
+            saved=query.get(side_views.SAVED_FIELD, ""),
+            sign_in=side_views.SideAsked(side=query.get(side_views.SIGN_IN_FIELD, "")),
         )
         return _connection_page(request, name, asked)
 
@@ -128,15 +195,28 @@ def router() -> APIRouter:
                 target,
                 reason,
                 views.Asked(),
-                lambda caller: changing.clear_setting(store_of(request), caller, target),
+                lambda caller: changing.clear_setting(
+                    store_of(request), caller, target, allow_http=_allow_http(request)
+                ),
             )
         return _change(
             request,
             target,
             reason,
             views.Asked(edit=setting, typed=value, version=version),
-            lambda caller: changing.set_setting(store_of(request), caller, target, value),
+            lambda caller: changing.set_setting(
+                store_of(request), caller, target, value, allow_http=_allow_http(request)
+            ),
         )
+
+    @routes.post(CONNECTION_PATH + "/sign-in/{side}")
+    def sign_in_form(
+        request: Request, name: str, side: str, form: Annotated[dict[str, str], Depends(_typed_fields)]
+    ) -> Response:
+        """Saves the side's kind of sign-in, its address and its values together, at the versions the page read."""
+        if side not in SIDES:
+            raise HTTPException(404)
+        return _choose(request, _side_choice(name, side, form), form)
 
     @routes.post(CONNECTION_PATH + "/test")
     def test_form(request: Request, name: str) -> Response:

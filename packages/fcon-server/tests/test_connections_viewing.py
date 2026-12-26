@@ -32,15 +32,8 @@ from fcon_server.catalog.recording import record
 from fcon_server.connections.changing import Target, clear_setting, record_test, set_secret, set_setting
 from fcon_server.connections.refusals import NoSuchConnectionError
 from fcon_server.connections.sealing import EncryptionKey
-from fcon_server.connections.viewing import (
-    LastTest,
-    ShownConnection,
-    ShownSecret,
-    ShownSetting,
-    Source,
-    list_connections,
-    show_connection,
-)
+from fcon_server.connections.shown_values import ShownSecret, ShownSetting, Source
+from fcon_server.connections.viewing import LastTest, ShownConnection, list_connections, show_connection
 from fcon_server.store.clock import FixedClock
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
@@ -95,7 +88,7 @@ def test_a_connection_only_an_installed_version_names_is_shown_to_set_before_the
 
     assert (before.used_by, before.is_in_code) == ("till-flows.sales, not switched on yet", False)
     assert [(each.secret, each.is_set) for each in before.secrets] == [("api-key", False)]
-    assert (listed["till-new"].used_by, listed["till-new"].secrets_set) == (before.used_by, 1)
+    assert (listed["till-new"].used_by, listed["till-new"].secrets_count[0]) == (before.used_by, 1)
     with pytest.raises(NoSuchConnectionError):  # a package's own malformed answer stops no other's page
         show_connection(clocked, operator(recorded), "till-odd")
 
@@ -122,7 +115,10 @@ def test_the_list_shows_a_connection_to_come_before_it_has_a_value_naming_each_u
 
     listed = {each.name: each for each in list_connections(clocked, operator(recorded))}
 
-    assert (listed["till-new"].used_by, listed["till-new"].secrets_set) == ("till-flows.sales, not switched on yet", 0)
+    assert (listed["till-new"].used_by, listed["till-new"].secrets_count[0]) == (
+        "till-flows.sales, not switched on yet",
+        0,
+    )
 
 
 def test_a_connection_a_later_version_dropped_is_no_longer_in_the_code(clocked: Store, tenant: Context):
@@ -161,7 +157,7 @@ def test_the_list_says_what_uses_a_connection(clocked: Store, recorded: Context)
 def test_the_list_counts_the_settings_with_a_value_in_force(clocked: Store, recorded: Context):
     erp = list_connections(clocked, operator(recorded))[1]
 
-    assert (erp.settings_set, len(erp.settings)) == (2, 3)
+    assert (erp.settings_count[0], len(erp.settings)) == (2, 3)
 
 
 def test_the_list_counts_the_secrets_set(clocked: Store, recorded: Context):
@@ -169,7 +165,7 @@ def test_the_list_counts_the_secrets_set(clocked: Store, recorded: Context):
 
     erp = list_connections(clocked, operator(recorded))[1]
 
-    assert (erp.secrets_set, len(erp.secrets)) == (1, 1)
+    assert (erp.secrets_count[0], len(erp.secrets)) == (1, 1)
 
 
 def test_the_list_says_no_test_yet(clocked: Store, recorded: Context):
@@ -337,7 +333,7 @@ def test_the_list_counts_the_secrets_of_both_sides_together(clocked: Store, till
 
     (listed,) = list_connections(clocked, operator(till))
 
-    assert (listed.secrets_set, len(listed.secrets)) == (1, 2)
+    assert (listed.secrets_count[0], len(listed.secrets)) == (1, 2)
 
 
 def test_another_tenants_test_lines_are_never_read(clocked: Store, till: Context, new_tenant: Callable[[], Context]):
