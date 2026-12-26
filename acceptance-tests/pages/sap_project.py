@@ -145,7 +145,8 @@ POSTING_WHAT = {SALES_ORDER_ROUTE: "posting the sales orders", GOODS_MOVEMENT_RO
 CPI_REFUSED_POSTING = "SAP Integration Suite refused %s, because its allow-list does not let the call through"
 TOKEN_REFUSED_TWICE = "SAP refused the security token for %s, after fetching it again"  # noqa: S105 - a message
 POSTED_ALREADY = "posted as sales order %s: change or cancel it in SAP"
-REFERENCE_TOO_LONG = ("ReferenceDocument", "16")  # a sale's key longer than a goods movement's reference holds
+REFERENCE_TOO_LONG = "SAP's reference document holds at most 16 characters"  # a goods movement's reference
+TWO_FOUND = "SAP holds two sales orders for %s, %s and %s"  # a sale that may have been sent, found twice
 NO_SUCH_MATERIAL = "does not exist"  # SAP's message for a material it does not hold, beside the material
 TOKEN_FETCHED = "security token fetched"  # noqa: S105 - the write side's line of the connection's test
 # The archive's write entry point: the calls it lets through, and the users each entry point calls SAP as.
@@ -496,6 +497,7 @@ class SapProject(ConnectorProject):
     def post_sales(self):
         """A run of the flow that posts the sales, waited for until it and its deliveries to both routes have ended;
         why it or they did not end is kept for the steps that read what the deliveries said."""
+        self.ensure_ready()  # recorded, so the scenario's database exists
         before = {route: len(self._deliveries(route)) for route in POSTING_ROUTES}
         self.posting_started_at = datetime.now(UTC)
         self.posting_problem = self.workers.run_succeeded(self.queue(SALES)) or self._postings_ended(before)

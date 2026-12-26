@@ -615,13 +615,13 @@ def step_delivery_refused_posted(context, invoice, number):
 @then("the delivery of the goods movements says {invoice:SapInvoice} was refused, because SAP's reference document "
       "holds at most 16 characters")  # fmt: skip
 def step_delivery_refused_reference(context, invoice):
-    _ok(_project(context).refused_saying(invoice, sp.REFERENCE_TOO_LONG, route=sp.GOODS_MOVEMENT_ROUTE))
+    _ok(_project(context).refused_saying(invoice, (sp.REFERENCE_TOO_LONG,), route=sp.GOODS_MOVEMENT_ROUTE))
 
 
 @then("the posting fails, saying SAP holds two sales orders for {invoice:SapInvoice}, {first:SapDigits} and "
       "{second:SapDigits}")  # fmt: skip
 def step_posting_fails_two(context, invoice, first, second):
-    _ok(_project(context).posting_failed_saying(invoice, first, second))
+    _ok(_project(context).posting_failed_saying(sp.TWO_FOUND % (invoice, first, second)))
 
 
 @then("the posting fails, saying SAP refused the security token for posting the sales orders, after fetching it again")
