@@ -1,27 +1,37 @@
-"""A run in memory of a connector whose package signs in with OAuth2 (oauth2-tokens design decisions 6 and 10; issue 88, C7).
+"""A run in memory of a connector whose package signs in (oauth2-tokens design decisions 6 and 10; issue 88, C7; issue 210, task 3.7).
 
 The in-memory engine runs `fcon run`'s flows and a flow's tests. Each connector's `ctx` has the
 shared web client, `ctx.http`; one given a sign-in (`EngineSettings.sign_ins`, by dataset or route
-name) makes signed-in calls with its access token. A connector bound from a package that signs in
+name) makes signed-in calls with its access token, or by the kind its operator would choose. A connector bound from a package that signs in
 never holds the sign-in's fields but its base address, whatever values and secrets the run has:
 the command line signs in for it and hands it only the access token.
 """
 
 import threading
 from collections.abc import Iterator
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import cast
+from typing import Literal, cast
 
 import pytest
 
 import fcon_sdk as fc
-from fcon_sdk.boundary.signing_in import SignIn
+from fcon_sdk.boundary.signing_in import KeySignIn, OpenSide, PasswordSignIn, SignIn, TaskSignIn
 from fcon_sdk.changes import Record
 from fcon_sdk.engine import ControlledClock, EngineSettings, MemoryEngine
 from fcon_sdk.engine.context import RunContext, context_for
-from fcon_sdk.kit import Capabilities, ConnectorPackage, OAuth2, Stream
-from fcon_sdk.testing import MemoryDestination
+from fcon_sdk.kit import (
+    ApiKey,
+    Capabilities,
+    ConnectorPackage,
+    NoSignIn,
+    OAuth2,
+    SignInChoice,
+    Stream,
+    UserPassword,
+)
+from fcon_sdk.testing import MemoryDestination, MemorySource
 
 POS = "fcon-connector-pos"
 TOKEN = "acc3ss-t0k3n"
@@ -67,10 +77,50 @@ PACKAGE = ConnectorPackage(
 )
 
 
+class ChosenConnection(fc.Settings):
+    """A side of a POS whose operator chooses how it signs in."""
+
+    sign_in: Literal["none", "api_key", "password", "client_details"]
+    base_url: str
+    header: str = "X-Api-Key"
+    api_key: fc.Secret | None = fc.Secret("api-key")
+    user: str | None = None
+    password: fc.Secret | None = fc.Secret("password")
+    token_url: str | None = None
+    client_id: str | None = None
+    client_secret: fc.Secret | None = fc.Secret("client-secret")
+
+
+CHOSEN = ConnectorPackage(
+    POS,
+    system="POS",
+    connection=ChosenConnection,
+    capabilities=Capabilities(read_modes=("full",)),
+    streams=[Stream("invoices", Invoices, key="invoice_id", change=fc.Full())],
+    sign_in=SignInChoice(
+        kind="sign_in",
+        base_url="base_url",
+        kinds={
+            "none": NoSignIn(),
+            "api_key": ApiKey(header="header", key="api_key"),
+            "password": UserPassword(user="user", password="password"),
+            "client_details": OAuth2(
+                grant="client_credentials",
+                token_url="token_url",
+                client_id="client_id",
+                client_secret="client_secret",
+                base_url="base_url",
+            ),
+        },
+    ),
+)
+
+
 class _Api(ThreadingHTTPServer):
-    """The POS's web API: it keeps each call's Authorization header."""
+    """The POS's web API: it keeps each call's Authorization and X-Api-Key headers."""
 
     authorizations: list[str | None]
+    keys: list[str | None]
 
 
 class _Answers(BaseHTTPRequestHandler):
@@ -78,6 +128,7 @@ class _Answers(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: V105  # http.server calls it
         cast(_Api, self.server).authorizations.append(self.headers.get("Authorization"))
+        cast(_Api, self.server).keys.append(self.headers.get("X-Api-Key"))
         self.send_response(200)
         self.send_header("Content-Length", "0")
         self.end_headers()
@@ -89,7 +140,7 @@ class _Answers(BaseHTTPRequestHandler):
 @pytest.fixture
 def api() -> Iterator[_Api]:
     server = _Api(("127.0.0.1", 0), _Answers)
-    server.authorizations = []
+    server.authorizations, server.keys = [], []
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield server
     server.shutdown()
@@ -109,8 +160,8 @@ def _address(api: _Api) -> str:
     return f"http://127.0.0.1:{api.server_address[1]}"
 
 
-def _flow() -> fc.Flow:
-    invoices = fc.Dataset("invoices", source=PACKAGE.stream("invoices", connection="shop-pos"))
+def _flow(package: ConnectorPackage = PACKAGE) -> fc.Flow:
+    invoices = fc.Dataset("invoices", source=package.stream("invoices", connection="shop-pos"))
     return fc.Flow("invoices-in", invoices, to=[MemoryDestination("copies")])
 
 
@@ -142,3 +193,41 @@ def test_a_connector_that_signs_in_is_never_given_the_sign_ins_fields(api: _Api)
     result = engine.run(_flow())
 
     assert [cast(Record, change.record)["given"] for change in result.received("copies")] == [""]
+
+
+@pytest.mark.usefixtures("installed")
+@pytest.mark.parametrize(
+    ("way", "authorization", "key"),
+    [
+        (OpenSide(origin=""), None, None),
+        (
+            KeySignIn(secret="k3y", header="X-Api-Key", side="read", connection="pos", origin="", allow_http=True),
+            None,
+            "k3y",
+        ),
+        (
+            PasswordSignIn(secret="pw", user="ann", side="read", connection="pos", origin="", allow_http=True),
+            "Basic YW5uOnB3",
+            None,
+        ),
+        (SignIn(TOKEN, "Bearer", "", allow_http=True), f"Bearer {TOKEN}", None),
+    ],
+    ids=["none", "api-key", "password", "oauth2"],
+)
+def test_a_flows_test_signs_in_by_each_kind(api: _Api, way: TaskSignIn, authorization: str | None, key: str | None):
+    way = replace(way, origin=_address(api))
+    values = {"invoices": {"base_url": _address(api) + "/api"}}
+    engine = MemoryEngine(settings=EngineSettings(values=values, sign_ins={"invoices": way}))
+
+    result = engine.run(_flow(CHOSEN))
+
+    assert (result.read_failure, api.authorizations, api.keys) == (None, [authorization], [key])
+
+
+@pytest.mark.usefixtures("installed")
+def test_a_flows_test_with_a_memory_source_needs_no_sign_in():
+    source = MemorySource([{"invoice_id": "1"}], key="invoice_id")
+
+    result = MemoryEngine().run(_flow(CHOSEN), sources={"invoices": source})
+
+    assert [change.key for change in result.received("copies")] == ["1"]

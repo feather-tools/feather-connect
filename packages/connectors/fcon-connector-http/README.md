@@ -165,6 +165,14 @@ address redirects it, so that the operator sets that address. Testing the connec
 side's address: any answer says it was reached, "not found" and a redirect included; a refused
 sign-in (401, 403) or no answer fails it.
 
+## Testing a flow
+
+A test that gives the flow a `MemorySource` and `MemoryDestination` calls no API and needs no
+sign-in. One that calls a stub of the API gives the engine each side's address and way to sign in:
+`EngineSettings(values={"orders": {"base_url": address}}, sign_ins={"orders": KeySignIn(...)})`, by
+the dataset's or route's name, with `OpenSide`, `KeySignIn`, `PasswordSignIn` or `SignIn` (an OAuth2
+token) of `fcon_sdk.boundary.signing_in`.
+
 ## Limits
 
 - JSON only, one record in a call when writing; no GraphQL, XML, files or batches of records.
