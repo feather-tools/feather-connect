@@ -169,6 +169,7 @@ class ConnectionCommands:
         self.audit_log = audit_log
         self.workers = workers
         self.with_key = True
+        self.keys = {stack.ENCRYPTION_KEY_SETTING: stack.ENCRYPTION_KEY}  # the server's now (pages/secrets_key.py changes them)
         self.result = None
         self.results = []  # every command of the scenario, in order
         self.began = _now()  # no change the scenario makes, by command or on a page, is older
@@ -191,8 +192,12 @@ class ConnectionCommands:
             self.world.own_database(upgraded=True)
         settings = {DATABASE_SETTING: self.world.scenario_database}
         if self.with_key:
-            settings[stack.ENCRYPTION_KEY_SETTING] = stack.ENCRYPTION_KEY
+            settings.update(self.keys)
         return settings
+
+    def run(self, arguments, stdin_text=None):
+        """`fcon <arguments>` as an administrator runs it beside the server, with its database and keys, kept with the others."""
+        return self._run(arguments, stdin_text=stdin_text)
 
     def _run(self, arguments, stdin_text=None):
         settings = self._settings()

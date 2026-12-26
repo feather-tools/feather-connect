@@ -9,7 +9,8 @@ uses the same words for a wrong name and a wrong password.
 
 import hmac
 import logging
-from dataclasses import dataclass, field
+import re
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from pathlib import Path
 from typing import Annotated, Any, cast
@@ -86,6 +87,16 @@ def csrf_field(context: TemplateContext) -> Markup:
 
 
 cast(dict[str, Any], templates.globals)["csrf_field"] = csrf_field
+
+
+def with_breaks(name: str) -> Markup:
+    """A name such as `shop.orders-to-warehouse` that a narrow cell breaks after a dot, dash, underscore or slash first."""
+    parts = [part for part in _PARTS.split(name) if part]
+    return Markup("<wbr>").join(parts)
+
+
+_PARTS = re.compile(r"(?<=[._/-])")
+cast(dict[str, Any], templates.filters)["with_breaks"] = with_breaks
 
 
 @dataclass(frozen=True)
@@ -263,6 +274,17 @@ def form_expired_view() -> MessageView:
     )
 
 
+def form_too_large_view() -> MessageView:
+    """The page for a form over the size limit, saying that nothing was changed."""
+    return MessageView(
+        title=page_title("Form too large"),
+        heading="This form is too large",
+        text="Nothing was changed. A form may have at most 1 MB: go back, shorten what you typed and try again.",
+        link_text="Go to the overview",
+        link_href=OVERVIEW_PATH,
+    )
+
+
 def not_allowed_view() -> MessageView:
     """The page for a page or a change the signed-in user's role does not allow; it names nothing behind it."""
     return MessageView(
@@ -271,6 +293,15 @@ def not_allowed_view() -> MessageView:
         text="Your role does not allow this page. Ask an administrator if you need it.",
         link_text="Go to the overview",
         link_href=OVERVIEW_PATH,
+    )
+
+
+def no_approver_view() -> MessageView:
+    """The page for one whose role is enough but who has not the right to approve held deliveries."""
+    return replace(
+        not_allowed_view(),
+        text="This page needs the right to approve held deliveries, which a person has besides their role. "
+        "Ask an administrator if you need it.",
     )
 
 
@@ -290,9 +321,19 @@ def form_expired_page() -> HTMLResponse:
     return render("message.html", form_expired_view(), status_code=403)
 
 
+def form_too_large_page() -> HTMLResponse:
+    """The form-too-large page, answered with status 413."""
+    return render("message.html", form_too_large_view(), status_code=413)
+
+
 def not_allowed_page() -> HTMLResponse:
     """The not-allowed page, answered with status 403."""
     return render("message.html", not_allowed_view(), status_code=403)
+
+
+def no_approver_page() -> HTMLResponse:
+    """The page for one who is no approver, answered with status 403."""
+    return render("message.html", no_approver_view(), status_code=403)
 
 
 async def http_error(request: Request, exc: Exception) -> Response:

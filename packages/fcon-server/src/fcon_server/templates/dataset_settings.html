@@ -1,0 +1,7 @@
+{#- A dataset's settings in force and their sources, each changed here by an operator (dashboard-pages). -#}
+{% extends "app.html" %}
+{% block content %}
+{% include "_alert.html" %}
+{% if view.notice %}<p class="notice" role="status">{{ view.notice }}</p>{% endif %}
+{% include "_settings.html" %}
+{% endblock %}

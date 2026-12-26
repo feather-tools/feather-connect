@@ -60,6 +60,10 @@ MINUTE_S = 60
 MARGIN_S = 30  # past the minute: the leader's tick (5 s), a server taking the lock, and the command's own time
 TICK_WAIT_S = 30  # "the scheduler looks at the flow": a few ticks
 POLL_S = 2
+# "every 15m" and "every 1h" start on the quarters of an hour: how far from one a scenario starts.
+QUARTER_S = 15 * MINUTE_S
+AFTER_A_START_S = 70  # the scheduler's first look goes a minute back
+BEFORE_A_START_S = 90  # the scenario itself
 
 _SCHEDULED_STARTS = """
     SELECT run.scheduled_at, count(*) FROM fcon.run AS run
@@ -127,6 +131,20 @@ class Scheduling:
         seeded = self.workers.engine_work("past-start", asked)
         self.world.screen.note("%s last started on its schedule at %s (recorded skipped, %r)"
                                % (flow_name(flow), seeded["scheduled_at"], EARLIER_SKIP))  # fmt: skip
+
+    @staticmethod
+    def between_starts():
+        """Waits, seldom and at most AFTER_A_START_S + BEFORE_A_START_S, until no quarter of an hour is near.
+
+        For a scenario of a flow on "every 15m" or "every 1h" that is not about the scheduler: the server it
+        starts records a start of each such flow at the quarter (skipped, for one switched off), looking back
+        a minute, and that would be the flow's last run.
+        """
+        past = time.time() % QUARTER_S
+        if past < AFTER_A_START_S:
+            time.sleep(AFTER_A_START_S - past)
+        elif past > QUARTER_S - BEFORE_A_START_S:
+            time.sleep(QUARTER_S - past + AFTER_A_START_S)
 
     # -- the servers ---------------------------------------------------------
 

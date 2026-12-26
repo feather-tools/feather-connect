@@ -105,7 +105,8 @@ decision it needs is in the issue, the specs, an ADR or `AGENTS.md`.
 6. **Product questions go to the owner**, as a comment on the issue: anything the agreed design
    does not answer, such as what a user sees in a case it does not cover. Don't decide them in
    the code. Once answered, the answer is added to the issue's design, so the next agent sees it.
-7. **Checks and review.** Run the same checks as CI, then the review: Codex, or a different Claude
+7. **Checks and review.** Run the static checks and the tests of the files the change touches (the
+   full CI runs once, in the merge queue), then the review: Codex, or a different Claude
    model than the one that wrote the code; UI work also takes the independent verifier and the
    review videos.
 8. **Archive the change, then ask the owner to merge.**

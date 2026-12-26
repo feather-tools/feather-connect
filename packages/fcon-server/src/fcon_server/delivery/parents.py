@@ -9,7 +9,8 @@ is not a tombstone.
 - `children_to_release` and `release_children` (the parent side of `recording.block_done`):
   the children waiting for the keys the parent route just took go, as one `released` delivery
   per child route and slice.
-- `release_ready_children` (each deliver run): the route's waiting children whose parent is there.
+- `release_ready_children` (each deliver run, and as a route comes back to the code): the route's
+  waiting children whose parent is there.
 - `expire_waiting_children` (each deliver run): children waiting longer than the route's
   `parent-wait-limit`, by the database's clock, are set aside as "parent missing", naming the key.
 
@@ -23,11 +24,11 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from uuid import UUID
 
-from fcon_server.delivery.holds import Waiting, release, set_aside_waiting
 from fcon_server.delivery.order import Started
+from fcon_server.delivery.releasing import Waiting, release, set_aside_waiting
 from fcon_server.delivery.routes import route
 from fcon_server.delivery.sending import Change, running_delivery
-from fcon_server.store.tables import DELIVERY, WAITING_RECORD
+from fcon_server.delivery.taking_out import keys_taken_out, take_out
 from fcon_server.store.transaction import Transaction
 
 PARENT_LOCK_CLASS = 37  # the advisory lock class of per-parent-key locks; route-and-slice locks' is 36
@@ -80,38 +81,12 @@ def _parent_key(change: Change, link_field: str) -> str | None:
     return None if change.op == "delete" or value is None else str(value)
 
 
-@dataclass(frozen=True)
-class _Count:
-    """A delivery's count of records waiting for a parent, and its row version."""
-
-    waiting_for_parent: int
-    row_version: int
-
-
-@dataclass(frozen=True)
-class _Where:
-    """Where a waiting record points: its block and row."""
-
-    block_number: int
-    row_index: int
-
-
-_TAKEN_OUT = """
-    SELECT block_number, row_index FROM fcon.waiting_record
-    WHERE tenant_id = %(tenant_id)s AND delivery_id = %(delivery_id)s AND waits_for = 'parent'
-"""
-
-
-def _taken_out(tx: Transaction, delivery_id: UUID) -> set[tuple[int, int]]:
-    """The records an earlier attempt of the delivery took out to wait for a parent, by block and row."""
-    return {(row.block_number, row.row_index) for row in tx.fetch_all(_Where, _TAKEN_OUT, {"delivery_id": delivery_id})}
-
-
 def split_children(tx: Transaction, attempt: Started, changes: Sequence[Change]) -> list[Change]:
     """The changes of a child block whose parent reached the parent route; the rest wait for it.
 
-    For a route with no parent every change goes. A record an earlier attempt took out is not taken
-    out twice. Checked as every sender's service is.
+    For a route with no parent every change goes. A record taken out before, by an earlier attempt or
+    as the delivery was judged, is neither taken out twice nor sent: it goes in the delivery its
+    parent releases, even when that parent came meanwhile. Checked as every sender's service is.
     """
     delivery = running_delivery(tx, attempt)
     found = route(tx, delivery.route_id)
@@ -121,42 +96,15 @@ def split_children(tx: Transaction, attempt: Started, changes: Sequence[Change])
     linked = [(change, _parent_key(change, found.link_field)) for change in changes]
     keys = _lock_keys(tx, parent.id, [key for _, key in linked if key is not None])
     present = _present(tx, parent.id, keys)
-    going = [change for change, key in linked if key is None or key in present]
-    waiting = [(change, key) for change, key in linked if key is not None and key not in present]
-    taken_out = _taken_out(tx, delivery.id)
-    for change, key in [
-        (change, key) for change, key in waiting if (change.block_number, change.row_index) not in taken_out
-    ]:
-        tx.insert(
-            WAITING_RECORD,
-            {
-                "route_id": delivery.route_id,
-                "delivery_id": delivery.id,
-                "version_id": delivery.version_id,
-                "block_number": change.block_number,
-                "row_index": change.row_index,
-                "key": change.key,
-                "waits_for": "parent",
-                "parent_key": key,
-                "parent_route_id": parent.id,
-                "state": "waiting",
-            },
-        )
-    if waiting:
-        now = tx.fetch_one(
-            _Count,
-            "SELECT waiting_for_parent, row_version FROM fcon.delivery WHERE tenant_id = %(tenant_id)s AND id = %(id)s",
-            {"id": delivery.id},
-        )
-        if now is None:  # pragma: no cover - the delivery is locked by this transaction
-            raise LookupError(delivery.id)
-        tx.update(
-            DELIVERY,
-            {"id": delivery.id},
-            {"waiting_for_parent": now.waiting_for_parent + len(waiting)},
-            now.row_version,
-        )
-    return going
+    taken_out = keys_taken_out(tx, delivery.id, "parent")
+    linked = [(change, key) for change, key in linked if change.key not in taken_out]
+    waiting = [
+        (change, {"parent_key": key, "parent_route_id": parent.id})
+        for change, key in linked
+        if key is not None and key not in present
+    ]
+    take_out(tx, delivery, "parent", waiting)
+    return [change for change, key in linked if key is None or key in present]
 
 
 _HAS_CHILDREN = """
@@ -164,7 +112,7 @@ _HAS_CHILDREN = """
     JOIN fcon.catalog_definition d
         ON d.tenant_id = e.tenant_id AND d.package_version_id = e.package_version_id AND d.entry_id = e.id
     JOIN fcon.catalog_entry p ON p.tenant_id = %(tenant_id)s AND p.id = %(route_id)s
-    WHERE e.tenant_id = %(tenant_id)s AND d.tenant_id = %(tenant_id)s AND e.kind = 'route' AND e.is_in_code
+    WHERE e.tenant_id = %(tenant_id)s AND d.tenant_id = %(tenant_id)s AND e.kind = 'route'
         AND d.definition -> 'parent' ->> 'route' = p.name
     LIMIT 1
 """
@@ -173,6 +121,7 @@ _HAS_CHILDREN = """
 def children_to_release(tx: Transaction, route_id: UUID, keys: Iterable[str]) -> list[str]:
     """Locks the keys a parent route is taking, when some route is its child; gives the keys locked.
 
+    A child that left the code counts, by its last version: it may be coming back as this runs.
     Taken before the parent's cross-references are written, as the lock order says.
     """
     if tx.fetch_one(_Id, _HAS_CHILDREN, {"route_id": route_id}) is None:
@@ -213,10 +162,10 @@ class _Child:
 
 
 _CHILD_COLUMNS = """
-    w.id, w.route_id, w.delivery_id, w.version_id, w.block_number, w.row_index, w.key, w.row_version,
+    w.id, w.route_id, d.id AS delivery_id, w.version_id, w.block_number, w.row_index, w.key, w.row_version,
     coalesce(v.commit_number, d.commit_number) AS commit_number, d.dataset_id, d.partition_id, w.parent_key
     FROM fcon.waiting_record w
-    JOIN fcon.delivery d ON d.tenant_id = %(tenant_id)s AND d.id = w.delivery_id
+    JOIN fcon.delivery d ON d.tenant_id = %(tenant_id)s AND d.id = coalesce(w.origin_delivery_id, w.delivery_id)
     LEFT JOIN fcon.version v ON v.tenant_id = %(tenant_id)s AND v.id = w.version_id
 """
 _WAITING_FOR = (
@@ -224,18 +173,37 @@ _WAITING_FOR = (
     + _CHILD_COLUMNS
     + """WHERE w.tenant_id = %(tenant_id)s AND w.parent_route_id = %(route_id)s AND w.parent_key = ANY(%(keys)s)
         AND w.waits_for = 'parent' AND w.state = 'waiting'
+        AND EXISTS (
+            SELECT FROM fcon.catalog_entry child
+            WHERE child.tenant_id = %(tenant_id)s AND child.id = w.route_id AND child.is_in_code)
     ORDER BY w.id FOR UPDATE OF w"""
 )
+
+
+# Locked against the switch that would bring one back: it waits for this parent's block, then finds the
+# parent there (`release_ready_children`); one that came first is waited for, and its children released.
+_LOCK_ROUTES_AWAY = """
+    SELECT child.id FROM fcon.catalog_entry child
+    WHERE child.tenant_id = %(tenant_id)s AND NOT child.is_in_code AND EXISTS (
+        SELECT FROM fcon.waiting_record w
+        WHERE w.tenant_id = %(tenant_id)s AND w.route_id = child.id AND w.parent_route_id = %(route_id)s
+            AND w.parent_key = ANY(%(keys)s) AND w.waits_for = 'parent' AND w.state = 'waiting')
+    ORDER BY child.id FOR SHARE OF child
+"""
 
 
 def release_children(tx: Transaction, route_id: UUID, keys: list[str]) -> list[UUID]:
     """Releases the children waiting for these keys of the parent route, locked by `children_to_release`.
 
-    Gives the released deliveries made: one per child route and slice.
+    Gives the released deliveries made: one per child route and slice. A child whose route left the
+    code can't be sent, so it stays waiting rather than fail its parent's block (issue 179),
+    until its route comes back (`fcon_server.delivery.starting`).
     """
     if not keys:
         return []
-    return _release(tx, tx.fetch_all(_Child, _WAITING_FOR, {"route_id": route_id, "keys": keys}))
+    params = {"route_id": route_id, "keys": keys}
+    tx.execute(_LOCK_ROUTES_AWAY, params)
+    return _release(tx, tx.fetch_all(_Child, _WAITING_FOR, params))
 
 
 def _release(tx: Transaction, children: Sequence[_Child]) -> list[UUID]:
@@ -244,7 +212,7 @@ def _release(tx: Transaction, children: Sequence[_Child]) -> list[UUID]:
     for child in children:
         groups[child.route_id, child.dataset_id, child.partition_id].append(child.waiting())
     made = [
-        release(tx, dataset_id, partition_id, records, may_hold=True)
+        release(tx, dataset_id, partition_id, records, "records")
         for (_, dataset_id, partition_id), records in sorted(groups.items())
     ]
     return [each for each in made if each is not None]
@@ -272,30 +240,54 @@ _READY = (
 
 
 def release_ready_children(tx: Transaction, route_id: UUID) -> list[UUID]:
-    """Releases the route's waiting children whose parent reached the parent route; gives the deliveries made."""
+    """Releases the route's waiting children whose parent reached the parent route; gives the deliveries made.
+
+    No key is locked, as a route may wait for very many: a parent arriving now releases its children itself.
+    """
     found = route(tx, route_id)
     parent = None if found.parent_route is None else tx.fetch_one(_Id, _ROUTE_NAMED, {"name": found.parent_route})
     if parent is None:
         return []
     params = {"route_id": route_id, "parent_route_id": parent.id}
     waited = [row.parent_key for row in tx.fetch_all(_ParentKey, _KEYS_WAITED_FOR, params)]
-    present = _present(tx, parent.id, _lock_keys(tx, parent.id, waited))
+    present = _present(tx, parent.id, waited)
     if not present:
         return []
     return _release(tx, tx.fetch_all(_Child, _READY, {**params, "keys": sorted(present)}))
 
 
+# Not while the parent waits for approval, or was approved and is not sent yet: by itself, or somewhere in
+# a delivery that waits as one, or behind it, which no row says.
+_PARENT_NOT_ON_ITS_WAY = """
+        AND NOT EXISTS (
+            SELECT FROM fcon.waiting_record p
+            LEFT JOIN fcon.delivery r ON r.tenant_id = %(tenant_id)s AND r.id = p.released_delivery_id
+            WHERE p.tenant_id = %(tenant_id)s AND p.route_id = w.parent_route_id AND p.key = w.parent_key
+                AND p.waits_for IN ('approval', 'earlier')
+                AND (p.state = 'waiting' OR (p.state = 'released' AND r.state IN ('waiting', 'applying'))))
+        AND NOT EXISTS (
+            SELECT FROM fcon.delivery h
+            WHERE h.tenant_id = %(tenant_id)s AND h.route_id = w.parent_route_id AND (h.state = 'held'
+                OR (h.state IN ('waiting', 'applying') AND EXISTS (
+                    SELECT FROM fcon.hold o
+                    WHERE o.tenant_id = %(tenant_id)s AND o.delivery_id = h.id AND o.kind = 'delivery'))))
+"""
 _EXPIRED = (
     "SELECT"
     + _CHILD_COLUMNS
     + """WHERE w.tenant_id = %(tenant_id)s AND w.route_id = %(route_id)s AND w.waits_for = 'parent'
-        AND w.state = 'waiting' AND w.created_at < statement_timestamp() - %(limit)s
-    ORDER BY w.id FOR UPDATE OF w"""
+        AND w.state = 'waiting' AND w.created_at < statement_timestamp() - %(limit)s"""
+    + _PARENT_NOT_ON_ITS_WAY
+    + """    ORDER BY w.id FOR UPDATE OF w"""
 )
 
 
 def expire_waiting_children(tx: Transaction, route_id: UUID) -> int:
-    """Sets aside as "parent missing" the route's children waiting longer than its `parent-wait-limit`; gives how many."""
+    """Sets aside as "parent missing" the route's children waiting longer than its `parent-wait-limit`; gives how many.
+
+    A child whose parent waits for approval keeps waiting for it (approval-gate, decision 7); while a
+    whole delivery of the parent route waits, so does every child, since the parent may be in it.
+    """
     limit = route(tx, route_id).length("parent-wait-limit")
     expired = tx.fetch_all(_Child, _EXPIRED, {"route_id": route_id, "limit": limit})
     for child in expired:

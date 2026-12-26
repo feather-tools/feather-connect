@@ -1,0 +1,85 @@
+{#- A hold: what would happen, its groups and its changes, each with its own Approve and Reject, which lead to
+    the page that says what the decision will do (dashboard-pages, design decisions 11 and 12). -#}
+{% extends "app.html" %}
+{% block content %}
+{% include "_alert.html" %}
+{% if view.notice %}<p class="notice" role="status">{{ view.notice }}</p>{% endif %}
+<p class="lead opening">{{ view.opening }}{% if view.went %} {{ view.went }}{% endif %}{% if view.before %} {{ view.before }}{% endif %}{% for badge in view.badges %} <span class="badge {{ badge.style }}">{{ badge.text }}</span>{% endfor %}</p>
+{% if view.mass_delete %}
+<div class="alert mass-delete">
+<strong>{{ view.mass_delete }}</strong>
+{% if view.gone %}Among them:
+<ul>{% for name in view.gone %}<li>{{ name }}</li>{% endfor %}</ul>{% endif %}
+</div>
+{% endif %}
+{% for note in view.notes %}<p class="note">{{ note }}</p>
+{% endfor %}
+<dl class="facts">
+{% for name, value in view.facts %}<div><dt>{{ name }}</dt><dd>{{ value }}</dd></div>
+{% endfor %}
+{% if view.route %}<div><dt>Route</dt><dd><a href="{{ view.route.href }}">{{ view.route.text }}</a></dd></div>{% endif %}
+{% if view.delivery %}<div><dt>Delivery</dt><dd><a href="{{ view.delivery.href }}">{{ view.delivery.text }}</a></dd></div>{% endif %}
+{% if view.decided %}<div><dt>Decided</dt><dd>{{ view.decided }}</dd></div>{% endif %}
+{% if view.reason %}<div><dt>Reason</dt><dd>{{ view.reason }}</dd></div>{% endif %}
+</dl>
+{% if view.decision %}{% set decision = view.decision %}{% include "_decision.html" %}{% endif %}
+{% if view.bys %}
+<nav class="narrowing" aria-label="Group the changes">
+<ul>
+{% for item in view.bys %}<li><a href="{{ item.href }}"{% if item.is_current %} aria-current="page"{% endif %}>{{ item.text }}</a></li>
+{% endfor %}
+</ul>
+</nav>
+{% endif %}
+{% if view.groups %}
+<table class="compact groups">
+<caption>{{ view.groups_caption }}</caption>
+<thead><tr><th scope="col">Group</th><th scope="col" class="number">Changes</th><th scope="col" class="number">Of them deletes</th><th scope="col"><span class="visually-hidden">Decide</span></th></tr></thead>
+<tbody>
+{% for group in view.groups %}
+<tr>
+<th scope="row"><a href="{{ group.href }}"{% if group.is_shown %} aria-current="true"{% endif %}>{{ group.name }}</a>{% if group.says %} <span class="detail">{{ group.says }}</span>{% endif %}</th>
+<td class="number">{{ group.changes }}</td>
+<td class="number">{{ group.deletes }}</td>
+<td class="row-actions">{% if group.decision %}{% set decision = group.decision %}{% include "_decision.html" %}{% endif %}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% if view.more_groups %}<p class="detail">{{ view.more_groups }}</p>{% endif %}
+{% endif %}
+{% if view.changes %}
+<h2>{{ view.changes_heading }}</h2>
+{% if view.narrowed %}<p class="narrowed">{{ view.narrowed }} <a href="{{ view.everything.href }}">{{ view.everything.text }}</a></p>{% endif %}
+{% if view.selection %}
+<form class="selection" method="post" action="{{ view.selection.action }}">
+{{ csrf_field() }}
+<input type="hidden" name="version" value="{{ view.selection.version }}">
+{% for name, value in view.selection.fields %}<input type="hidden" name="{{ name }}" value="{{ value }}">
+{% endfor %}
+{% endif %}
+<ul class="changes-list">
+{% for row in view.changes %}{% set line = row.line %}
+<li>
+{% if row.select is not none %}<label class="tick"><input type="checkbox" name="key" value="{{ row.select }}"><span class="visually-hidden">Tick {{ line.title }}</span></label>{% endif %}
+{% include "_change_line.html" %}
+{% if row.decides %}<span class="row-actions">
+<button type="submit" name="approve_one" value="{{ row.select }}">Approve<span class="visually-hidden"> {{ line.title }}</span></button>
+<button type="submit" name="reject_one" value="{{ row.select }}" class="outline">Reject<span class="visually-hidden"> {{ line.title }}</span></button>
+</span>{% endif %}
+</li>
+{% endfor %}
+</ul>
+{% if view.selection %}
+<p class="form-actions">
+<button type="submit" name="decision" value="approve">{{ view.selection.approve }}</button>
+<button type="submit" name="decision" value="reject" class="outline">{{ view.selection.reject }}</button>
+</p>
+</form>
+{% endif %}
+{% if view.previous or view.next %}
+<p class="paging">{% if view.previous %}<a href="{{ view.previous.href }}">{{ view.previous.text }}</a>{% endif %}
+{% if view.next %}<a href="{{ view.next.href }}">{{ view.next.text }}</a>{% endif %}</p>
+{% endif %}
+{% endif %}
+{% endblock %}

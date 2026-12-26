@@ -3,6 +3,7 @@
 A table maps each action to the least role it needs, and a refusal is audited.
 """
 
+from collections.abc import Callable
 from dataclasses import replace
 
 import psycopg
@@ -20,9 +21,12 @@ from fcon_server.users.rights import (
     GrantMissingError,
     MayOnlyPublishError,
     NotAllowedError,
+    RetiredRoleError,
     Role,
     require,
     require_hold_approver,
+    role_given,
+    role_kept,
 )
 
 CONTEXT = Context(tenant_id="default", actor="user:1", request_id="r-1")
@@ -36,13 +40,46 @@ def test_the_roles_rise_from_viewer_to_administrator():
     assert sorted(Role, key=lambda role: role.rank) == [
         Role.VIEWER,
         Role.OPERATOR,
-        Role.DEVELOPER,
         Role.ADMINISTRATOR,
     ]
 
 
+@pytest.mark.parametrize("read", [role_given, role_kept])
+@pytest.mark.parametrize("role", list(Role))
+def test_a_role_is_read_as_itself(read: Callable[[str], Role], role: Role):
+    assert read(role.value) is role
+
+
+@pytest.mark.parametrize("read", [role_given, role_kept])
+def test_a_text_that_is_no_role_is_refused(read: Callable[[str], Role]):
+    with pytest.raises(ValueError, match="king"):
+        read("king")
+
+
+def test_the_developer_role_given_is_refused_saying_what_to_give():
+    with pytest.raises(RetiredRoleError, match="^the developer role is retired: give the operator role instead$"):
+        role_given("developer")
+
+
+def test_a_developer_the_database_keeps_is_an_operator():
+    assert role_kept("developer") is Role.OPERATOR
+
+
 def test_every_action_names_the_least_role_it_needs():
     assert set(RIGHTS) == set(Action)
+
+
+@pytest.mark.parametrize(
+    ("action", "least"),
+    [
+        (Action.SEE_STORED_DATA, Role.VIEWER),
+        (Action.SEE_DELIVERIES, Role.OPERATOR),
+        (Action.ACT_ON_SET_ASIDE, Role.OPERATOR),
+        (Action.SEE_AUDIT_LOG, Role.ADMINISTRATOR),
+    ],
+)
+def test_the_dashboards_pages_by_subject_need(action: Action, least: Role):
+    assert RIGHTS[action] is least
 
 
 def test_a_role_at_the_least_one_is_allowed():
@@ -80,7 +117,7 @@ def test_a_refusal_is_audited_as_refused_against_the_tenant(store: Store, tenant
     [
         ("SEE_SETTINGS", Role.VIEWER),
         ("CHANGE_SETTINGS", Role.OPERATOR),
-        ("RECORD_CATALOG", Role.DEVELOPER),
+        ("RECORD_CATALOG", Role.OPERATOR),
     ],
     ids=["see-settings", "change-settings", "record-the-catalog"],
 )
@@ -95,9 +132,10 @@ def test_a_viewer_cannot_change_settings(store: Store, tenant: Context):
 
 
 @pytest.mark.database
-def test_an_operator_cannot_record_the_catalog(store: Store, tenant: Context):
+@pytest.mark.parametrize("action", [Action.RECORD_CATALOG, Action.CHECK_PROJECT])
+def test_a_viewer_cannot_do_what_once_needed_a_developer(store: Store, tenant: Context, action: Action):
     with pytest.raises(NotAllowedError):
-        require(store, Caller(tenant, Role.OPERATOR), Action.RECORD_CATALOG)
+        require(store, Caller(tenant, Role.VIEWER), action)
 
 
 @pytest.mark.parametrize(
@@ -106,8 +144,9 @@ def test_an_operator_cannot_record_the_catalog(store: Store, tenant: Context):
         (Action.SEE_RUNS, Role.VIEWER),
         (Action.RETRY_TASKS, Role.OPERATOR),
         (Action.RUN_FLOWS, Role.OPERATOR),
-        (Action.CHECK_PROJECT, Role.DEVELOPER),
+        (Action.CHECK_PROJECT, Role.OPERATOR),
         (Action.MANAGE_TOKENS, Role.ADMINISTRATOR),
+        (Action.CHANGE_BUDGETS, Role.OPERATOR),
     ],
     ids=lambda each: str(each),
 )
@@ -121,7 +160,7 @@ def test_a_refusal_names_the_least_role_the_action_needs():
 
 
 def test_a_caller_may_not_see_personal_data_unless_granted():
-    assert Caller(CONTEXT, Role.DEVELOPER).may_see_personal_data is False
+    assert Caller(CONTEXT, Role.OPERATOR).may_see_personal_data is False
 
 
 def test_an_operator_with_the_approver_grant_may_decide_holds():
@@ -210,3 +249,9 @@ def test_a_publishing_tokens_refusal_is_audited(store: Store, tenant: Context, d
 def test_a_viewer_cannot_publish(store: Store, tenant: Context):
     with pytest.raises(NotAllowedError, match="publish"):
         require(store, Caller(tenant, Role.VIEWER), Action.PUBLISH)
+
+
+@pytest.mark.parametrize("action", [Action.SEE_PACKAGE_VERSIONS, Action.SEE_FLOWS])
+def test_the_packages_and_flows_pages_need_an_operator(action: Action):
+    """packages-flows-workers-pages, design decision 1: `fcon packages` stays a viewer's."""
+    assert RIGHTS[action] is Role.OPERATOR

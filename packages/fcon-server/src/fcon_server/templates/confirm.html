@@ -1,0 +1,10 @@
+{#- An act that can't be undone, to confirm: what stops working, its button, and the way back. -#}
+{% extends "app.html" %}
+{% block content %}
+{% for line in view.says %}<p>{{ line }}</p>
+{% endfor %}
+<div class="actions">
+{% if view.form %}{% set form = view.form %}{% include "_action_form.html" %}{% endif %}
+<a href="{{ view.back.href }}">{{ view.back.text }}</a>
+</div>
+{% endblock %}

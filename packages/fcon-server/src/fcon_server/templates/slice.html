@@ -1,0 +1,47 @@
+{#- A slice's page: its versions, what each changed and what came of it on each route (dashboard-pages). -#}
+{% extends "app.html" %}
+{% block content %}
+{% include "_alert.html" %}
+<dl class="facts">
+<div><dt>Dataset</dt><dd><a href="{{ view.dataset.href }}">{{ view.dataset.text }}</a></dd></div>
+<div><dt>Slice</dt><dd>{{ view.slice }}</dd></div>
+<div><dt>Records now</dt><dd>{{ view.records }}</dd></div>
+<div><dt>Last version</dt><dd>{{ view.last_version }}</dd></div>
+</dl>
+{% if view.last_version %}
+<form class="filter pair" method="get" action="{{ view.compare_action }}">
+<label for="compare-from">Compare version</label>
+<input id="compare-from" name="from" type="number" min="0" value="{{ view.compare_from }}" required>
+<label for="compare-to">with</label>
+<input id="compare-to" name="to" type="number" min="0" value="{{ view.last_version }}" required>
+<button type="submit">Compare</button>
+</form>
+{% endif %}
+{% if view.lines %}
+<table class="compact values">
+<caption>Versions</caption>
+<thead><tr><th scope="col">Version</th><th scope="col">Read</th><th scope="col" class="number">Added</th><th scope="col" class="number">Changed</th><th scope="col" class="number">Deleted</th><th scope="col" class="number">Set aside at read</th><th scope="col">Deliveries</th><th scope="col"><span class="visually-hidden">Compare</span></th></tr></thead>
+<tbody>
+{% for line in view.lines %}
+<tr>
+<th scope="row">{{ line.number }}{% if line.note %} <span class="detail">{{ line.note }}</span>{% endif %}</th>
+<td>{{ line.read_at }}</td>
+<td class="number">{{ line.added }}</td>
+<td class="number">{{ line.changed }}</td>
+<td class="number">{{ line.deleted }}</td>
+<td class="number">{{ line.set_aside }}</td>
+<td>{% for each in line.deliveries %}<div><span class="badge state-{{ each.state }}">{{ each.state }}</span> {% if each.route.href %}<a href="{{ each.route.href }}">{{ each.route.text }}</a>{% else %}{{ each.route.text }}{% endif %}</div>{% endfor %}</td>
+<td>{% if line.compare %}<a href="{{ line.compare.href }}">{{ line.compare.text }}</a>{% endif %}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% else %}
+<p>{{ view.empty }}</p>
+{% endif %}
+<p class="detail">{{ view.note }}</p>
+<p class="paging">
+{% if view.newest %}<a href="{{ view.newest.href }}">{{ view.newest.text }}</a>{% endif %}
+{% if view.older %}<a href="{{ view.older.href }}" rel="next">{{ view.older.text }}</a>{% endif %}
+</p>
+{% endblock %}

@@ -1,0 +1,22 @@
+{#- A flow's page: its switch, its package, its last run, and each setting's value in force and its
+    source; the schedule and its time zone are changed here (packages-flows-workers-pages). -#}
+{% extends "app.html" %}
+{% block content %}
+{% include "_alert.html" %}
+{% if view.notice %}<p class="notice" role="status">{{ view.notice }}</p>{% endif %}
+<dl class="facts">
+<div><dt>Switch</dt><dd><span class="badge{% if view.is_on %} state-succeeded{% endif %}">{{ "on" if view.is_on else "off" }}</span></dd></div>
+<div><dt>Set by</dt><dd>{{ view.set_by }}</dd></div>
+<div><dt>Package</dt><dd>{% if view.package.href %}<a href="{{ view.package.href }}">{{ view.package.text }}</a>{% else %}{{ view.package.text }}{% endif %} {{ view.version }}</dd></div>
+<div><dt>Last run</dt><dd>{% if view.last_run %}<a href="{{ view.last_run.href }}">{{ view.last_run.started_at }}</a> <span class="badge state-{{ view.last_run.state }}">{{ view.last_run.state }}</span>{% else %}{{ view.never_run }}{% endif %}</dd></div>
+<div><dt>History</dt><dd><a href="{{ view.runs.href }}">{{ view.runs.text }}</a></dd></div>
+</dl>
+{% if view.switch %}<div class="actions">{% set form = view.switch %}{% include "_action_form.html" %}</div>{% endif %}
+{% if view.picture %}
+<section aria-labelledby="its-picture">
+<h2 id="its-picture">How its data goes</h2>
+{% set picture = view.picture %}{% include "_picture.html" %}
+</section>
+{% endif %}
+{% include "_settings.html" %}
+{% endblock %}

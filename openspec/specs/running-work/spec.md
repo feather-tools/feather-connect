@@ -320,3 +320,55 @@ When the operator starts a run of the flow "store-sales"
 Then the run succeeds
 And each store's slice of the dataset "sales" holds the 2 sales of its own source
 ```
+
+### Requirement: The Workers page shows who is running what
+The system SHALL show anyone signed in, on the Workers page, each worker as the list of workers gives it: the code version it runs, the package versions it hosts, and when it was last heard from.
+
+#### Scenario: A running worker shows with what it hosts
+
+```gherkin
+Given a worker for the package "orders" is running
+And a viewer is signed in to the dashboard
+When the viewer opens the Workers page
+Then it shows one running worker hosting "orders" version "1.0", heard from within the last half minute
+```
+
+### Requirement: The Workers page points out a version no worker hosts
+The system SHALL say, on the Workers page, which package versions waiting work needs and no worker hosts, in the words of the list of workers.
+
+#### Scenario: Work for an unhosted version is pointed out on the page
+
+```gherkin
+Given a read of the dataset "orders" is waiting to run on "orders" version "1.0"
+And the only worker running hosts "orders" version "2.0"
+And a viewer is signed in to the dashboard
+When the viewer opens the Workers page
+Then the page says no worker hosts "orders" version "1.0", which waiting work needs
+And the list of workers says the same
+```
+
+### Requirement: A read that never fits its time limit fails
+The system SHALL fail a read that passes its time limit on every try, saying that each try starts over and how to give it more time.
+
+#### Scenario: A read that stalls part of the way every time fails
+
+```gherkin
+Given a worker hosts the packages "orders" and "invoices"
+And the read of the dataset "orders" stores its first record, then stalls, every time
+When the worker has tried it six times
+Then the read is failed, saying it is over its time limit and how to give it more time
+And a read of the dataset "invoices" on the same worker ends done
+```
+
+### Requirement: Urgent work goes first
+The system SHALL run a flow's waiting work in this order: what an operator asked for by hand, what a webhook or another event brought, the scheduled reads, and last the full comparison. Work already running is never stopped for it, and work further back still gets its turn.
+
+#### Scenario: Order 1001's event passes a waiting comparison
+
+```gherkin
+Given a dataset of orders pushed by the shop as events, which the shop can list in full, delivered to the route "warehouse"
+And a full comparison of the orders is waiting, and after it came the event of order 1001, status "paid"
+When a worker that runs one piece of work at a time starts
+Then order 1001 reaches the warehouse before the comparison reads any order
+And the comparison still runs to its end
+```

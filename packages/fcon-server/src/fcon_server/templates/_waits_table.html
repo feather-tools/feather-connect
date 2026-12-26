@@ -1,0 +1,50 @@
+{#- A table of a route's approval settings (waits_views.WaitLine), each with its source and its forms. The
+    page sets `caption`, `lines`, and `counts` for a table of rules, which has the last 7 days beside each. -#}
+<table class="compact values waits">
+<caption class="visually-hidden">{{ caption }}</caption>
+<thead><tr><th scope="col">{{ heading }}</th><th scope="col">Value in force</th><th scope="col">Source</th>{% if counts %}<th scope="col" class="number">Last 7 days</th>{% endif %}<th scope="col"><span class="visually-hidden">Change</span></th></tr></thead>
+<tbody>
+{% for line in lines %}
+<tr>
+<th scope="row">{{ line.name }}{% if line.is_required %} <span class="badge level-info">required by the flow</span>{% endif %}</th>
+<td class="value">{{ line.value }}{% if line.says %} <span class="detail">{{ line.says }}</span>{% endif %}{% if line.below %} <span class="detail">{{ line.below }}</span>{% endif %}{% if line.problem %} <span class="detail problem">{{ line.problem }}</span>{% endif %}</td>
+<td>{{ line.source }}</td>
+{% if counts %}<td class="number">{{ line.would_hold }}{% if line.not_compared %} <span class="detail">{{ line.not_compared }}</span>{% endif %}</td>{% endif %}
+<td class="changes">
+{% if line.editing %}{% set open = line.editing %}
+{% if open.save and not open.tried %}
+<form class="change" method="post" action="{{ open.save.action }}">
+{{ csrf_field() }}
+<input type="hidden" name="version" value="{{ open.save.version }}">
+{% for name, value in open.save.fields %}<input type="hidden" name="{{ name }}" value="{{ value }}">
+{% endfor %}
+<label for="new-value">{{ open.label }}</label>
+{% if open.options %}<select id="new-value" name="value">
+{% for choice in open.options %}<option value="{{ choice.value }}"{% if choice.is_chosen %} selected{% endif %}>{{ choice.text }}</option>{% endfor %}
+</select>{% else %}<input id="new-value" name="value" type="text" maxlength="300" value="{{ open.value }}" aria-describedby="new-value-hint">
+<p id="new-value-hint" class="detail">{{ open.hint }}</p>{% endif %}
+{% if open.save.asks_reason %}<label for="{{ open.save.reason_id }}">Reason</label>
+<input id="{{ open.save.reason_id }}" name="reason" type="text" maxlength="500">{% endif %}
+<p class="form-actions"><button type="submit">Save</button> <a href="{{ open.path }}">Cancel</a></p>
+</form>
+{% else %}
+<form class="change try" method="get" action="{{ open.path }}">
+{% for name, value in open.fields %}<input type="hidden" name="{{ name }}" value="{{ value }}">
+{% endfor %}
+<label for="new-value">{{ open.label }}</label>
+<input id="new-value" name="value" type="text" maxlength="300" value="{{ open.value }}" aria-describedby="new-value-hint">
+<p id="new-value-hint" class="detail">{{ open.hint }}</p>
+<p class="form-actions"><button type="submit" class="outline">Try</button> <a href="{{ open.path }}">Cancel</a></p>
+</form>
+{% include "_tried.html" %}
+{% endif %}
+{% else %}
+<a href="{{ line.edit.href }}">{{ line.edit.text }}<span class="visually-hidden"> {{ line.name }}</span></a>
+{% if line.off %}{% set form = line.off %}{% include "_action_form.html" %}{% endif %}
+{% if line.clear %}{% set form = line.clear %}{% include "_action_form.html" %}{% endif %}
+{% endif %}
+</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>

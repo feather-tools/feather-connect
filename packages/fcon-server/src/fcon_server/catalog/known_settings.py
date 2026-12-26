@@ -5,7 +5,8 @@ canonical spelling, the one the store keeps, or says what is expected. The code'
 definitions file and an operator's values go through the same `check`. A name the code decides
 (`key`, `source`, `write-mode`...) is refused as decided by the code, not by a setting.
 
-Adding a setting is one line in `SETTINGS`; no migration.
+Adding a setting is one line in `SETTINGS`; no migration. One family of a route's is open: a rule
+of its approval, `approval-rule.<name>`, whose name the flow or the operator chooses.
 """
 
 import re
@@ -15,9 +16,28 @@ from enum import StrEnum
 from functools import cache
 from zoneinfo import available_timezones
 
+from fcon_sdk.core.gate import LONGEST_RULE, MODES, WHAT_A_RULE_IS, ModeError, RuleError, read_mode, read_rule
+from fcon_sdk.core.gate_policy import (
+    DEFAULTS,
+    GROUP,
+    LEAST,
+    MODE,
+    NUMBER,
+    RULE,
+    SHARE,
+    WHAT_A_GROUP_IS,
+    WHAT_A_SHARE_IS,
+    WHEN,
+    is_group,
+    is_rule_name,
+    read_share,
+    share_text,
+)
 from fcon_sdk.core.schedules import TOO_LONG, TOO_SHORT, WHAT_A_SCHEDULE_IS, ScheduleError, read_schedule
 
 NONE = "none"
+LONGEST_VALUE = LONGEST_RULE  # characters of any setting's value: a rule is the longest there is
+_QUOTED = 60  # characters of a value a refusal repeats
 
 
 class Kind(StrEnum):
@@ -193,6 +213,65 @@ class Moment(ValueType):
         return "a time with its offset, such as 2026-12-01T06:00+00:00"
 
 
+@dataclass(frozen=True, kw_only=True)
+class ApprovalMode(ValueType):
+    """What waits on a route: one of the gate's modes, an earlier version's `always` and `per-record` taken too."""
+
+    def _canonical(self, text: str) -> str | None:
+        """The mode, an earlier name given as the one it means."""
+        try:
+            return read_mode(text)
+        except ModeError:
+            return None
+
+    def _expected(self) -> str:
+        """The modes, the last after "or"."""
+        return f"one of {', '.join(MODES[:-1])} or {MODES[-1]}"
+
+
+@dataclass(frozen=True, kw_only=True)
+class ApprovalGroup(ValueType):
+    """What waits together: `slice`, or a field, each of whose values is a group."""
+
+    def _canonical(self, text: str) -> str | None:
+        """The text, when it is one line that names something."""
+        return text if is_group(text) else None
+
+    def _expected(self) -> str:
+        """What a group is."""
+        return WHAT_A_GROUP_IS
+
+
+@dataclass(frozen=True, kw_only=True)
+class Share(ValueType):
+    """A share of what the destination has, as a percentage: `10%`."""
+
+    def _canonical(self, text: str) -> str | None:
+        """The percentage without zeros that say nothing."""
+        share = read_share(text)
+        return None if share is None else share_text(share)
+
+    def _expected(self) -> str:
+        """What a share is."""
+        return WHAT_A_SHARE_IS
+
+
+@dataclass(frozen=True, kw_only=True)
+class ApprovalRule(ValueType):
+    """One rule of a route's approval, or `off`: a line of the gate's grammar (`fcon_sdk.core.gate`)."""
+
+    def _canonical(self, text: str) -> str | None:
+        """The rule in its one spelling."""
+        try:
+            return str(read_rule(text))
+        except RuleError:
+            return None
+
+    def _expected(self) -> str:
+        """What a rule is."""
+        return WHAT_A_RULE_IS
+
+
 @dataclass(frozen=True)
 class Setting:
     """One setting an operator owns: its name, its type and the product's default."""
@@ -210,6 +289,9 @@ _TIME_LIMIT = Setting("time-limit", _LENGTH_OF_TIME, "1h")
 _BATCH_SIZE = Setting("batch-size", Count(least=1), "5000")
 _PAUSED_UNTIL = Setting("paused-until", Moment(optional=True), NONE)
 _ALERT_AFTER_FAILURES = Setting("alert-after-failures", Count(least=1), "1")
+# Whether work may use a budget's reserved share (call-budgets, design decision 4); a route without one takes its flow's.
+# Named apart from a route's `priority` in code, which orders its work (the owner, 23-Dec-2026).
+_PRIORITY = Setting("call-priority", Choice(options=("high", "normal")), "normal")
 
 SETTINGS: dict[Kind, tuple[Setting, ...]] = {
     Kind.FLOW: (
@@ -227,6 +309,7 @@ SETTINGS: dict[Kind, tuple[Setting, ...]] = {
         _ALERT_AFTER_FAILURES,
         # How long a task's log lines are kept (events-and-readiness, decision 9).
         Setting("keep-logs", _LENGTH_OF_TIME, "180d"),
+        _PRIORITY,
     ),
     Kind.DATASET: (
         Setting("look-back", _LENGTH_OF_TIME, "0s"),
@@ -256,12 +339,20 @@ SETTINGS: dict[Kind, tuple[Setting, ...]] = {
         _TIME_LIMIT,
         _BATCH_SIZE,
         Setting("parallel-partitions", Count(least=1), "1"),
-        Setting("approval", Choice(options=("never", "always", "per-record")), "never"),
+        # What waits for a person (approval-gate, design decision 5), and after how long a hold is marked.
+        Setting(MODE, ApprovalMode(), DEFAULTS[MODE]),
+        Setting(GROUP, ApprovalGroup(), DEFAULTS[GROUP]),
+        Setting(NUMBER, Count(least=0, optional=True), DEFAULTS[NUMBER]),
+        Setting(SHARE, Share(optional=True), DEFAULTS[SHARE]),
+        Setting(WHEN, Choice(options=("either", "both")), DEFAULTS[WHEN]),
+        Setting(LEAST, Count(least=0), DEFAULTS[LEAST]),
+        Setting("hold-alert-after", _LENGTH_OF_TIME, "1d"),
         Setting("supersede-automatically", _SWITCH, "off"),
         Setting("parent-wait-limit", _LENGTH_OF_TIME, "1d"),
         _ALERT_AFTER_FAILURES,
         Setting("keep-deliveries", _LENGTH_OF_TIME, "180d"),
         Setting("keep-answers", _LENGTH_OF_TIME, "180d"),
+        _PRIORITY,
     ),
 }
 
@@ -307,11 +398,16 @@ class UnknownSettingError(SettingRefusedError):
         self.setting = setting
 
 
+def quoted(value: str) -> str:
+    """A value in quotes as a refusal repeats it: a long one cut short."""
+    return repr(value if len(value) <= _QUOTED else f"{value[:_QUOTED]}…")
+
+
 class BadValueError(SettingRefusedError):
     """The value is not one of the setting's type; `expected` says, as a sentence, what is."""
 
     def __init__(self, value: str, setting: str, expected: str) -> None:
-        super().__init__(f"{value!r} is not a {setting}")
+        super().__init__(f"{quoted(value)} is not {_article(setting).lower()} {setting}")
         self.value = value
         self.setting = setting
         self.expected = expected
@@ -322,7 +418,7 @@ type SettingRefusal = DecidedByCodeError | UnknownSettingError | BadValueError
 
 
 def settings_of(kind: Kind) -> tuple[Setting, ...]:
-    """The settings of `kind`, in the list's order."""
+    """The settings of `kind`, in the list's order; a route's approval rules, which have names of their own, are not listed."""
     return SETTINGS[kind]
 
 
@@ -332,13 +428,15 @@ def _article(word: str) -> str:
 
 
 def setting_named(kind: Kind, setting: str) -> Setting:
-    """The setting `setting` of a `kind`.
+    """The setting `setting` of a `kind`; a route's rule of any name, `approval-rule.<name>`, is one, off until it is set.
 
     Raises `DecidedByCodeError` for a name the code decides and `UnknownSettingError` for a
     setting the kind does not have.
     """
     if setting.replace("_", "-") in CODE_DECIDES:
         raise DecidedByCodeError(kind, setting)
+    if kind is Kind.ROUTE and setting.startswith(RULE) and is_rule_name(setting.removeprefix(RULE)):
+        return Setting(setting, ApprovalRule(), "off")
     known = next((each for each in settings_of(kind) if each.name == setting), None)
     if known is None:
         raise UnknownSettingError(kind, setting)
@@ -349,10 +447,14 @@ def check(kind: Kind, setting: str, value: str) -> str:
     """The value's canonical spelling for the setting `setting` of a `kind`.
 
     Raises `DecidedByCodeError` for a name the code decides, `UnknownSettingError` for a setting
-    the kind does not have, and `BadValueError` for a value not of the setting's type.
+    the kind does not have, and `BadValueError` for a value not of the setting's type, or longer
+    than any is, as it is typed, which is refused before it is looked into, or in its canonical spelling.
     """
     known = setting_named(kind, setting)
-    canonical = known.type.canonical(value)
+    canonical = None if len(value) > LONGEST_VALUE else known.type.canonical(value)
+    if max(len(value), len(canonical or "")) > LONGEST_VALUE:
+        expected = f"{_article(setting)} {setting} is at most {LONGEST_VALUE} characters long."
+        raise BadValueError(value, setting, expected)
     if canonical is None:
         raise BadValueError(value, setting, f"{_article(setting)} {setting} is {known.type.expected_for(value)}.")
     return canonical

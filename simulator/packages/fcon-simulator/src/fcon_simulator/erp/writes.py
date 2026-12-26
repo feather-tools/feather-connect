@@ -17,7 +17,8 @@ from typing import Any, cast
 from fastapi import Request, Response
 from fastapi.responses import JSONResponse
 
-from fcon_simulator.erp.odata import EPOCH, ODataError, error_answer, held
+from fcon_simulator.erp.dates import EPOCH
+from fcon_simulator.erp.odata import ODataError, error_answer, held
 from fcon_simulator.erp.sign_in import SignIn, SignIns
 from fcon_simulator.kit import EntryKind, Refusal, Scenario, SystemState
 

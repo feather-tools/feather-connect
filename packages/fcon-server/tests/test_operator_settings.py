@@ -5,6 +5,8 @@ only to one of its type, only on an entry the code still declares, and, in a pro
 environment, only with a reason; every change and every refusal is audited.
 """
 
+import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
@@ -12,6 +14,7 @@ from typing import Any
 import psycopg
 import pytest
 
+from fcon_server.catalog.approval_settings import LooserThanRequiredError
 from fcon_server.catalog.definitions import PackageDefinitions, read_definitions
 from fcon_server.catalog.known_settings import BadValueError, DecidedByCodeError, Kind, UnknownSettingError
 from fcon_server.catalog.operator_settings import (
@@ -30,6 +33,7 @@ from fcon_server.catalog.operator_settings import (
 from fcon_server.catalog.recording import record
 from fcon_server.store.clock import FixedClock
 from fcon_server.store.context import Context
+from fcon_server.store.errors import ChangedBySomeoneElseError
 from fcon_server.store.ids import new_id
 from fcon_server.store.transaction import ConnectionSource, Store
 from fcon_server.users.rights import Caller, NotAllowedError, Role
@@ -61,7 +65,7 @@ def clocked(store_source: ConnectionSource) -> Store:
 @pytest.fixture
 def recorded(clocked: Store, tenant: Context) -> Context:
     """A tenant where shop-flows 1.0 has been recorded."""
-    record(clocked, Caller(tenant, Role.DEVELOPER), shop())
+    record(clocked, Caller(tenant, Role.OPERATOR), shop())
     return tenant
 
 
@@ -128,13 +132,16 @@ def test_the_products_default_is_in_force_without_a_value_in_the_code(clocked: S
 def test_the_operators_value_is_in_force_with_who_set_it_and_when(clocked: Store, recorded: Context):
     set_setting(clocked, operator(recorded), ORDERS, "look-back", "3d", protected=False)
 
-    assert in_force(clocked, recorded, "look-back") == InForce("look-back", "3d", Layer.OPERATOR, "system:test", AT)
+    code = InForce("look-back", "1d", Layer.CODE)
+    assert in_force(clocked, recorded, "look-back") == InForce(
+        "look-back", "3d", Layer.OPERATOR, "system:test", AT, below=code, read_version=1
+    )
 
 
 def test_the_latest_versions_code_value_is_in_force(clocked: Store, recorded: Context):
     record(
         clocked,
-        Caller(recorded, Role.DEVELOPER),
+        Caller(recorded, Role.OPERATOR),
         shop("1.1", datasets=[{"name": ORDERS, "settings": {"look-back": "2d"}}]),
     )
 
@@ -152,7 +159,7 @@ def test_another_tenants_entry_is_unknown(clocked: Store, recorded: Context, new
 
 
 def test_an_entry_no_longer_in_the_code_says_so(clocked: Store, recorded: Context):
-    record(clocked, Caller(recorded, Role.DEVELOPER), shop("2.0", datasets=[]))
+    record(clocked, Caller(recorded, Role.OPERATOR), shop("2.0", datasets=[]))
 
     shown = effective_settings(clocked, viewer(recorded), ORDERS)
 
@@ -209,7 +216,7 @@ def test_a_set_on_an_unknown_name_is_refused(clocked: Store, recorded: Context):
 
 
 def test_a_set_on_a_name_no_longer_in_the_code_is_refused(clocked: Store, recorded: Context):
-    record(clocked, Caller(recorded, Role.DEVELOPER), shop("2.0", datasets=[]))
+    record(clocked, Caller(recorded, Role.OPERATOR), shop("2.0", datasets=[]))
 
     with pytest.raises(NotInCodeError):
         set_setting(clocked, operator(recorded), ORDERS, "look-back", "3d", protected=False)
@@ -234,7 +241,7 @@ def test_a_refused_set_is_audited(  # the fixtures, and one refusal's four facts
 
 
 def test_a_refused_set_on_a_name_no_longer_in_the_code_is_audited(clocked: Store, recorded: Context, database_url: str):
-    record(clocked, Caller(recorded, Role.DEVELOPER), shop("2.0", datasets=[]))
+    record(clocked, Caller(recorded, Role.OPERATOR), shop("2.0", datasets=[]))
 
     with pytest.raises(NotInCodeError):
         set_setting(clocked, operator(recorded), ORDERS, "look-back", "3d", protected=False)
@@ -297,6 +304,64 @@ def test_a_viewer_sees_the_settings(clocked: Store, recorded: Context):
     assert effective_settings(clocked, viewer(recorded), ORDERS).name == ORDERS
 
 
+# -- at the version read, as a page's form sends it (packages-flows-workers-pages, decision 2) --
+
+
+def test_a_set_and_a_clear_at_the_version_read_go_through(clocked: Store, recorded: Context):
+    caller = operator(recorded)
+    set_setting(clocked, caller, ORDERS, "look-back", "3d", protected=False, read_version=0)
+    clear_setting(clocked, caller, ORDERS, "look-back", protected=False, read_version=1)
+    cleared = in_force(clocked, recorded, "look-back")
+
+    set_setting(clocked, caller, ORDERS, "look-back", "5d", protected=False, read_version=cleared.read_version)
+
+    assert (cleared.value, cleared.read_version) == ("1d", 2)
+    assert in_force(clocked, recorded, "look-back").value == "5d"
+
+
+def test_a_set_of_a_value_someone_else_changed_is_refused(clocked: Store, recorded: Context):
+    set_setting(clocked, operator(recorded), ORDERS, "look-back", "3d", protected=False)
+
+    with pytest.raises(ChangedBySomeoneElseError):
+        set_setting(clocked, operator(recorded), ORDERS, "look-back", "5d", protected=False, read_version=0)
+
+    assert in_force(clocked, recorded, "look-back").value == "3d"
+
+
+def test_a_clear_of_a_value_someone_else_changed_is_refused(clocked: Store, recorded: Context):
+    set_setting(clocked, operator(recorded), ORDERS, "look-back", "3d", protected=False)
+    set_setting(clocked, operator(recorded), ORDERS, "look-back", "5d", protected=False)
+
+    with pytest.raises(ChangedBySomeoneElseError):
+        clear_setting(clocked, operator(recorded), ORDERS, "look-back", protected=False, read_version=1)
+
+    assert in_force(clocked, recorded, "look-back").value == "5d"
+
+
+def test_a_change_pressed_twice_is_made_once(clocked: Store, recorded: Context, database_url: str):
+    """The second press names the version its page read, before the first moved it."""
+    set_setting(clocked, operator(recorded), ORDERS, "look-back", "3d", protected=False, read_version=0)
+    before = writes(database_url, recorded)
+
+    again = set_setting(clocked, operator(recorded), ORDERS, "look-back", "3d", protected=False, read_version=0)
+
+    assert (again.already, writes(database_url, recorded)) == (True, before)
+
+
+def test_two_first_values_at_once_leave_one_row(clocked: Store, recorded: Context, database_url: str):
+    """Two presses that arrive together, neither finding a row yet."""
+
+    def press(_press: int) -> bool:
+        changed = set_setting(clocked, operator(recorded), ORDERS, "look-back", "3d", protected=False, read_version=0)
+        return changed.already
+
+    with ThreadPoolExecutor(8) as threads:
+        already = list(threads.map(press, range(8)))
+
+    assert sorted(already) == [False] + [True] * 7
+    assert len(audit(database_url, recorded, "insert")) == 1
+
+
 # -- clearing a value ---------------------------------------------------------
 
 
@@ -342,7 +407,7 @@ def test_a_cleared_value_can_be_set_again(clocked: Store, recorded: Context):
 
 def test_a_value_can_be_cleared_on_a_name_no_longer_in_the_code(clocked: Store, recorded: Context):
     set_setting(clocked, operator(recorded), ORDERS, "look-back", "3d", protected=False)
-    record(clocked, Caller(recorded, Role.DEVELOPER), shop("2.0", datasets=[]))
+    record(clocked, Caller(recorded, Role.OPERATOR), shop("2.0", datasets=[]))
 
     assert clear_setting(clocked, operator(recorded), ORDERS, "look-back", protected=False).had_value is True
 
@@ -393,7 +458,7 @@ def test_a_cleared_value_is_not_listed(clocked: Store, recorded: Context):
 
 def test_a_value_for_a_name_no_longer_in_the_code_is_listed_flagged(clocked: Store, recorded: Context):
     set_setting(clocked, operator(recorded), ORDERS, "look-back", "3d", protected=False)
-    record(clocked, Caller(recorded, Role.DEVELOPER), shop("2.0", datasets=[]))
+    record(clocked, Caller(recorded, Role.OPERATOR), shop("2.0", datasets=[]))
 
     assert list_operator_values(clocked, viewer(recorded)) == [
         OperatorValue(ORDERS, "look-back", "3d", is_in_code=False)
@@ -404,6 +469,32 @@ def test_another_tenants_values_are_not_listed(clocked: Store, recorded: Context
     set_setting(clocked, operator(recorded), ORDERS, "look-back", "3d", protected=False)
 
     assert list_operator_values(clocked, viewer(new_tenant())) == []
+
+
+def test_a_change_while_a_switch_moves_the_entry_s_version_is_made_after_it(
+    clocked: Store, recorded: Context, database_url: str
+):
+    """The entry is held, then read: read as it is held, it is missed once its version moves."""
+    record(clocked, Caller(recorded, Role.OPERATOR), shop("1.1"))
+    move = (
+        "UPDATE fcon.catalog_entry SET package_version_id = (SELECT id FROM fcon.package_version"
+        " WHERE tenant_id = %(tenant)s AND version = '1.0') WHERE tenant_id = %(tenant)s AND name = %(name)s"
+    )
+    waiting = "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()"
+    with (
+        ThreadPoolExecutor(1) as threads,
+        psycopg.connect(database_url) as moving,
+        psycopg.connect(database_url, autocommit=True) as watching,
+    ):
+        moving.execute(move, {"tenant": recorded.tenant_id, "name": ORDERS})
+        change = threads.submit(
+            set_setting, clocked, operator(recorded), ORDERS, "look-back", "3d", protected=False, read_version=0
+        )
+        while watching.execute(waiting).fetchone() == (0,) and not change.done():
+            time.sleep(0.01)
+        moving.commit()
+
+        assert not change.result(timeout=10).already
 
 
 # -- a flow over a table of slices: each row's schedule in force (#94, design decision 5) -----------------
@@ -422,7 +513,7 @@ def with_stores(clocked: Store, tenant: Context) -> Context:
             {"values": {"store": "store-02"}, "schedule": None},
         ],
     }
-    record(clocked, Caller(tenant, Role.DEVELOPER), shop(flows=[flow]))
+    record(clocked, Caller(tenant, Role.OPERATOR), shop(flows=[flow]))
     return tenant
 
 
@@ -479,8 +570,8 @@ WAITING = {
 def test_a_flow_waiting_for_an_off_flow_of_another_package_stays_off(
     clocked: Store, tenant: Context, database_url: str
 ):
-    record(clocked, Caller(tenant, Role.DEVELOPER), STOCK)
-    record(clocked, Caller(tenant, Role.DEVELOPER), shop(flows=[WAITING]))
+    record(clocked, Caller(tenant, Role.OPERATOR), STOCK)
+    record(clocked, Caller(tenant, Role.OPERATOR), shop(flows=[WAITING]))
 
     with pytest.raises(
         WaitsForAnOffFlowError,
@@ -494,8 +585,8 @@ def test_a_flow_waiting_for_an_off_flow_of_another_package_stays_off(
 
 
 def test_a_flow_waiting_for_an_on_flow_of_another_package_is_switched_on(clocked: Store, tenant: Context):
-    record(clocked, Caller(tenant, Role.DEVELOPER), STOCK)
-    record(clocked, Caller(tenant, Role.DEVELOPER), shop(flows=[WAITING]))
+    record(clocked, Caller(tenant, Role.OPERATOR), STOCK)
+    record(clocked, Caller(tenant, Role.OPERATOR), shop(flows=[WAITING]))
     set_setting(clocked, operator(tenant), "stock-flows.stock-feed", "on", "on", protected=False)
 
     changed = set_setting(clocked, operator(tenant), "shop-flows.orders-sync", "on", "on", protected=False)
@@ -504,7 +595,214 @@ def test_a_flow_waiting_for_an_on_flow_of_another_package_is_switched_on(clocked
 
 
 def test_switching_a_flow_off_is_never_refused_for_what_it_waits_for(clocked: Store, tenant: Context):
-    record(clocked, Caller(tenant, Role.DEVELOPER), STOCK)
-    record(clocked, Caller(tenant, Role.DEVELOPER), shop(flows=[WAITING]))
+    record(clocked, Caller(tenant, Role.OPERATOR), STOCK)
+    record(clocked, Caller(tenant, Role.OPERATOR), shop(flows=[WAITING]))
 
     assert set_setting(clocked, operator(tenant), "shop-flows.orders-sync", "on", "off", protected=False).value == "off"
+
+
+# -- a route's approval (approval-gate, design decision 5) -------------------
+
+TILLS = "shop-flows.tills"
+FREE = "approval-rule.no-free-items"
+MOVES = "approval-rule.price-moves"
+CLEARANCE = "approval-rule.clearance-items"
+
+
+def tills(version: str = "1.0", *, free: str = "price below 1.00", **item: object) -> PackageDefinitions:
+    """A route whose flow requires approval of free items and its mass-delete limits, and has two rules it does not."""
+    settings = {MOVES: "price moves over 30%", FREE: free, CLEARANCE: "flow code", "mass-delete-number": 50}
+    required = {"rules": ["no-free-items"], "mass_delete": True}
+    route = {"name": TILLS, "dataset": ORDERS, "settings": settings, "approval_required": required}
+    return shop(version, routes=[route | item])
+
+
+@pytest.fixture
+def with_tills(clocked: Store, tenant: Context) -> Context:
+    """A tenant where the package with the route `tills` has been recorded."""
+    record(clocked, Caller(tenant, Role.OPERATOR), tills())
+    return tenant
+
+
+def set_tills(store: Store, context: Context, setting: str, value: str) -> str:
+    return set_setting(store, operator(context), TILLS, setting, value, protected=False).value
+
+
+def of_tills(store: Store, context: Context, setting: str) -> InForce:
+    return in_force(store, context, setting, TILLS)
+
+
+def test_a_routes_rules_are_shown_by_name_after_its_other_settings(clocked: Store, with_tills: Context):
+    set_tills(clocked, with_tills, "approval-rule.any-new", "any new")
+
+    shown = effective_settings(clocked, viewer(with_tills), TILLS).settings
+
+    assert [(each.setting, each.value, each.layer) for each in shown[-4:]] == [
+        ("approval-rule.any-new", "any new", Layer.OPERATOR),
+        (CLEARANCE, "flow code", Layer.CODE),
+        (FREE, "price below 1.00", Layer.CODE),
+        (MOVES, "price moves over 30%", Layer.CODE),
+    ]
+
+
+def test_an_operators_rule_that_was_cleared_is_shown_no_more(clocked: Store, with_tills: Context):
+    set_tills(clocked, with_tills, "approval-rule.any-new", "any new")
+    cleared = clear_setting(clocked, operator(with_tills), TILLS, "approval-rule.any-new", protected=False)
+
+    shown = effective_settings(clocked, viewer(with_tills), TILLS).settings
+
+    assert cleared.in_force == InForce("approval-rule.any-new", "off", Layer.DEFAULT)
+    assert "approval-rule.any-new" not in [each.setting for each in shown]
+
+
+def test_an_operators_value_is_shown_with_the_codes_under_it(clocked: Store, with_tills: Context):
+    set_tills(clocked, with_tills, MOVES, "price moves over 20%")
+
+    shown = of_tills(clocked, with_tills, MOVES)
+
+    assert (shown.value, shown.layer, shown.code) == ("price moves over 20%", Layer.OPERATOR, "price moves over 30%")
+
+
+def test_clearing_a_rule_puts_the_flows_own_back(clocked: Store, with_tills: Context):
+    set_tills(clocked, with_tills, MOVES, "off")
+    clear_setting(clocked, operator(with_tills), TILLS, MOVES, protected=False)
+
+    assert of_tills(clocked, with_tills, MOVES) == InForce(MOVES, "price moves over 30%", Layer.CODE, read_version=2)
+
+
+def test_what_the_flow_requires_is_shown_as_required(clocked: Store, with_tills: Context):
+    shown = effective_settings(clocked, viewer(with_tills), TILLS).settings
+
+    assert [each.setting for each in shown if each.is_required] == [
+        "mass-delete-number",
+        "mass-delete-share",
+        "mass-delete-when",
+        "mass-delete-least",
+        FREE,
+    ]
+
+
+@pytest.mark.parametrize(
+    ("setting", "value", "required"),
+    [
+        (FREE, "price below 0.50", "price below 1.00"),
+        (FREE, "off", "price below 1.00"),
+        (FREE, "any new", "price below 1.00"),
+        ("mass-delete-number", "51", "a mass delete over 50 records or over 10%, counted from 10 deletes"),
+        ("mass-delete-share", "none", "a mass delete over 50 records or over 10%, counted from 10 deletes"),
+        ("mass-delete-when", "both", "a mass delete over 50 records or over 10%, counted from 10 deletes"),
+        ("mass-delete-least", "11", "a mass delete over 50 records or over 10%, counted from 10 deletes"),
+    ],
+)
+def test_loosening_what_the_flow_requires_is_refused_saying_what_it_requires(
+    clocked: Store, with_tills: Context, setting: str, value: str, required: str
+):
+    with pytest.raises(LooserThanRequiredError) as refused:
+        set_tills(clocked, with_tills, setting, value)
+
+    assert (refused.value.setting, refused.value.value, refused.value.required) == (setting, value, required)
+    assert of_tills(clocked, with_tills, setting).layer is not Layer.OPERATOR
+
+
+@pytest.mark.parametrize(
+    ("limits", "said"),
+    [
+        (
+            {"mass-delete-number": "50", "mass-delete-share": "5%", "mass-delete-when": "both"},
+            "a mass delete over 50 records and over 5%, counted from 10 deletes",
+        ),
+        ({"mass-delete-number": "none"}, "a mass delete over 10%, counted from 10 deletes"),
+        ({"mass-delete-share": "none"}, "a mass delete over 100 records, counted from 10 deletes"),
+    ],
+    ids=["both", "share-only", "number-only"],
+)
+def test_the_required_limits_are_said_as_they_are(clocked: Store, tenant: Context, limits: dict[str, str], said: str):
+    record(clocked, Caller(tenant, Role.OPERATOR), tills(settings={FREE: "price below 1.00", **limits}))
+
+    with pytest.raises(LooserThanRequiredError) as refused:
+        set_tills(clocked, tenant, "mass-delete-least", "500")
+
+    assert refused.value.required == said
+
+
+def test_a_refused_loosening_is_audited(clocked: Store, with_tills: Context, database_url: str):
+    with pytest.raises(LooserThanRequiredError):
+        set_tills(clocked, with_tills, FREE, "price below 0.50")
+
+    [(row_key, _, reason, _, _)] = audit(database_url, with_tills, "refused")
+    assert (row_key, reason) == (
+        f"{TILLS}/{FREE}",
+        f"the {FREE} cannot be 'price below 0.50': the flow requires at least 'price below 1.00'.",
+    )
+
+
+@pytest.mark.parametrize(
+    ("setting", "value"),
+    [
+        (FREE, "price below 1.00"),
+        (FREE, "price below 2.00, hold delivery"),
+        ("mass-delete-number", "20"),
+        ("mass-delete-share", "5%"),
+        ("mass-delete-least", "0"),
+    ],
+)
+def test_what_is_as_strict_as_the_flow_requires_is_taken(clocked: Store, with_tills: Context, setting: str, value: str):
+    assert set_tills(clocked, with_tills, setting, value) == value
+    assert of_tills(clocked, with_tills, setting).layer is Layer.OPERATOR
+
+
+def test_a_rule_that_is_not_required_can_be_switched_off(clocked: Store, with_tills: Context):
+    assert set_tills(clocked, with_tills, MOVES, "off") == "off"
+
+
+def test_a_new_version_that_requires_more_is_shown_in_force_over_the_operators(clocked: Store, with_tills: Context):
+    set_tills(clocked, with_tills, FREE, "price below 2.00")
+    record(clocked, Caller(with_tills, Role.OPERATOR), tills("1.1", free="price below 5.00"))
+
+    assert of_tills(clocked, with_tills, FREE) == InForce(
+        FREE, "price below 5.00", Layer.CODE, read_version=1, is_required=True, too_loose="price below 2.00"
+    )
+
+
+def test_one_limit_can_be_made_stricter_while_an_older_one_is_too_loose(clocked: Store, with_tills: Context):
+    set_tills(clocked, with_tills, "mass-delete-number", "40")
+    settings = {FREE: "price below 1.00", "mass-delete-number": 30}
+    record(clocked, Caller(with_tills, Role.OPERATOR), tills("1.1", settings=settings))
+
+    assert set_tills(clocked, with_tills, "mass-delete-share", "5%") == "5%"
+    assert of_tills(clocked, with_tills, "mass-delete-number").value == "30"
+
+
+def test_a_precondition_switched_off_can_be_switched_on_again(clocked: Store, with_tills: Context):
+    set_tills(clocked, with_tills, CLEARANCE, "off")
+
+    assert set_tills(clocked, with_tills, CLEARANCE, "flow code, hold group") == "flow code, hold group"
+
+
+def test_a_change_to_a_precondition_a_new_version_no_longer_has_is_said_to_have_lapsed(
+    clocked: Store, with_tills: Context
+):
+    set_tills(clocked, with_tills, CLEARANCE, "flow code, hold group")
+    record(clocked, Caller(with_tills, Role.OPERATOR), tills("1.1", settings={FREE: "price below 1.00"}))
+
+    assert of_tills(clocked, with_tills, CLEARANCE) == InForce(
+        CLEARANCE, "off", Layer.DEFAULT, read_version=1, lapsed="flow code, hold group"
+    )
+
+
+@pytest.mark.parametrize("setting", [MOVES, "approval-rule.of-the-operator"])
+def test_a_precondition_the_flow_does_not_have_is_refused(clocked: Store, with_tills: Context, setting: str):
+    with pytest.raises(BadValueError) as refused:
+        set_tills(clocked, with_tills, setting, "flow code")
+
+    name = setting.removeprefix("approval-rule.")
+    assert refused.value.expected == f"The flow has no precondition {name}: give another rule, or off."
+
+
+@pytest.mark.parametrize(("write_mode", "whole"), [("upsert", False), ("replace_slice", True)])
+def test_a_route_that_replaces_whole_slices_says_what_waits_waits_whole(
+    clocked: Store, tenant: Context, write_mode: str, whole: bool
+):
+    record(clocked, Caller(tenant, Role.OPERATOR), tills(write_mode=write_mode))
+
+    assert effective_settings(clocked, viewer(tenant), TILLS).waits_whole is whole

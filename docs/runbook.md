@@ -13,7 +13,10 @@ not build the feature. A change that adds an alert adds its entry here (`change-
 - **The database's upgrades:** `fcon db status` lists the upgrades applied, with when they ran,
   and those waiting; it changes nothing. `fcon db upgrade` applies the waiting ones.
 - **Logs:** one JSON object per line, each with the `tenant` and a `request_id`; follow one
-  request by its id. A password, a session id or a form token never appears in a log line.
+  request by its id. A password, a session id or a form token never appears in a log line, nor the
+  part of an address after its `?`.
+- **On the dashboard:** the overview's "Needs a look" counts failed deliveries, records set aside,
+  holds and flows that wait. Routes, Holds and Data show each; Administration has the audit log.
 
 ## Common situations
 
@@ -43,13 +46,17 @@ not build the feature. A change that adds an alert adds its entry here (`change-
   No account is ever locked.
 - **First checks:** the audit records for that name (refused sign-ins, waits); whether the user is
   disabled (`fcon users list`).
-- **What to do:** ask them to wait a minute and try once more. Resetting someone's password
-  comes with the user-management pages; until then, a lost password needs a new user.
+- **What to do:** ask them to wait a minute and try once more. A lost password is reset by an
+  administrator: "Reset the password" on the person's page under Administration, Users, or
+  `fcon users reset-password <name>` on the server's machine. The new password works for one
+  sign-in, then they choose their own; every session of theirs ends, and their API tokens keep
+  working. The audit log records the reset, never the password.
 
 ### The first administrator's password was lost
 
-- **What to do:** on the host, `fcon users add <name> --admin` makes another administrator; the
-  command asks for the password.
+- **What to do:** another administrator resets it on the Users page. With none, on the host,
+  `fcon users reset-password <name>` gives it a password for one sign-in; the command asks for it.
+  `fcon users add <name> --admin` makes another administrator instead.
 
 ### An operator's value is for a name the code no longer has
 
@@ -94,8 +101,37 @@ not build the feature. A change that adds an alert adds its entry here (`change-
   naming the connection and the secret ("no FCON_ENCRYPTION_KEY", or sealed under another key).
 - **What to do:** set the secret with `fcon connections set-secret`; give the worker the same
   `FCON_ENCRYPTION_KEY` as the server; after the key was changed, give the old one as
-  `FCON_ENCRYPTION_KEY_PREVIOUS` until every secret was set again; after it was lost, set every
-  secret again. Then retry the task.
+  `FCON_ENCRYPTION_KEY_PREVIOUS` until `fcon secrets reseal` says it can be removed; after it was
+  lost, set every secret again. Then retry the task.
+
+### Changing the key secrets are encrypted with
+
+- **When:** `FCON_ENCRYPTION_KEY` leaked, or a person who knew it left. Connection secrets, OAuth2
+  tokens and package indexes' passwords are encrypted with it. When the key leaked together with
+  a copy of the database, the secrets themselves are known: change each at its own system too.
+- **What to do**, on one machine with `deploy/compose.yaml`; elsewhere the same, on every server
+  and worker:
+  1. Make a new key: `python -c "import base64, os; print(base64.urlsafe_b64encode(os.urandom(32)).decode())"`.
+     Keep a copy where the old one is kept, apart from the database's backups.
+  2. In `deploy/.env`, set `FCON_ENCRYPTION_KEY_PREVIOUS` to the old key and `FCON_ENCRYPTION_KEY`
+     to the new one.
+  3. Restart the server and every worker: `docker compose -f deploy/compose.yaml up -d`. Everything
+     keeps working: both keys open. One left on the old key alone can't open what is encrypted
+     under the new one.
+  4. Encrypt the stored secrets again, in the server's container so it has the server's keys, giving
+     your own user name, an administrator's, and why:
+     `docker compose -f deploy/compose.yaml exec server fcon secrets reseal --by <you> --reason "..."`.
+     It is safe while everything runs, and to stop and run again.
+  5. Check: run it once more. It must say "no secret was left to seal again" and that
+     `FCON_ENCRYPTION_KEY_PREVIOUS` can be removed.
+  6. Remove `FCON_ENCRYPTION_KEY_PREVIOUS` from `deploy/.env` and restart as in step 3. Keep the old
+     key as long as a backup made before step 4 may be restored: that backup's secrets need it.
+- **"Keep FCON_ENCRYPTION_KEY_PREVIOUS":** something was encrypted under another key while it ran,
+  so a server or worker still runs with the old one. Restart it with the new settings; run it again.
+- **"not sealed again: ...":** neither key opens that secret; the line says what to do. It was
+  unreadable before too, so it does not keep the previous key needed.
+- **Afterwards:** the audit log has one record of each run, by the person named, with its counts. No secret shows as
+  changed: who set it, and when, stay as they were.
 
 ### A task fails with "read not configured" or "write not configured"
 
@@ -223,9 +259,59 @@ the sign-in".
 - **What to do:** turn TLS on at the database; for a certificate from a private authority, set
   `tls_mode` to `require` on both sides until the connector takes that authority's certificate;
   only for a database on the same private network, and with a reason, set `disable`.
+### An SAP read fails because SAP Integration Suite refused it
+
+- **What it means:** "SAP Integration Suite refused reading the products (or prices), because its
+  allow-list does not let the call through": the customer's iFlow lacks a call this package
+  version makes. "the client may not call the iFlow's read entry point": CPI's role check refused
+  it. "it answered <status>" is another failure of CPI's own (its route to SAP, Cloud Connector).
+- **First checks:** the task's log line gives the read's correlation id; find the message with
+  that application id in CPI's message monitor. Test the connection: its read side's line names
+  the calls the iFlow's allow-list lacks.
+- **What to do:** import the iFlow archive this package version builds
+  (`python -m fcon_connector_sap_s4_cpi.iflow fcon-iflow.zip`) and deploy it; check the technical
+  user has the role `fcon.read`. Never widen the read allow-list by hand.
+
+### An SAP read fails because SAP refused it
+
+- **What it means:** "SAP refused reading the products: <SAP's message>": the iFlow passed the call
+  and SAP answered with an error, such as a missing authorization of the SAP user behind the iFlow.
+- **First checks:** SAP's message in the task's failure; the message in CPI's monitor by the
+  read's correlation id.
+- **What to do:** ask the SAP basis team to give the iFlow's SAP user the display rights the
+  message names (display only, R13.20), then retry.
+
+### An SAP connection test says the iFlow is older than the package needs
+
+- **What it means:** "the iFlow is version <v> and the package needs <need>": the archive deployed
+  in CPI was built by another package version.
+- **What to do:** build the archive with the installed package version and import it into CPI,
+  then test again.
+
+### The dashboard says other files are being uploaded
+
+- **What it means:** the server is receiving two package files on the Packages page already, the
+  most it takes at a time, and refused a third before reading it; or a publish waited 15 minutes
+  for the one before it. Nothing was kept.
+- **First checks:** the `fcon.registry` log lines name each publish that ends, and each upload that
+  was cut off or stopped arriving. An upload that sends nothing for a minute, or
+  takes over an hour, is ended.
+- **What to do:** press Publish again in a few minutes, or use `fcon publish`, which has no such
+  limit. If a file often stops arriving, check the network and any proxy's limit on a request's size
+  or time in front of the server.
+
+### The dashboard says the server has no room to receive a file
+
+- **What it means:** the disk where a package file waits while it arrives is full, or can't be
+  written. Nothing was kept. The `fcon.registry` log line has the system's error.
+- **First checks:** the free space of the folder `TMPDIR` names (the volume `server_uploads` in the
+  standard setup): it needs twice the largest file (`docs/deploy.md`).
+- **What to do:** free space there, then publish again; `fcon publish` needs no such space.
+
 ### A publish fails because a package index can't be reached
 
-- **What it means:** `fcon publish` was refused with `publish-index`: the server could not reach
+- **What it means:** `fcon publish` was refused with `publish-index`, or the Packages page with the
+  same words: the server could not reach
   one of the environment's package indexes to fetch a library the package's lock pins. Nothing
   of the version was kept; the same command can be run again.
 - **First checks:** `fcon registry indexes list` on the server's machine shows the indexes, in
@@ -244,11 +330,12 @@ the sign-in".
   ones included. A rate reached by a CI token no one expected to publish that often may mean the
   token leaked.
 - **First checks:** `fcon registry limits` on the server's machine shows the limits. For the
-  rate, the audit log shows who published and when.
-- **What to do:** for the quota, an administrator raises it (`fcon registry limits --quota-gb
-  <n>`); a withdrawn version that is not installed gives back its file's space (`fcon withdraw`). For the rate, wait for the hour
-  to pass or raise it (`--publishes-per-hour <n>`); if the token may have leaked, revoke it
-  (`fcon tokens revoke`) and make a new one.
+  rate, the audit log shows who published and when. An administrator sees both on the dashboard,
+  under Administration.
+- **What to do:** for the quota, an administrator raises it (the Registry page, or `fcon registry
+  limits --quota-gb <n>`); a withdrawn version that is not installed gives back its file's space
+  (`fcon withdraw`). For the rate, wait for the hour to pass or raise it (`--publishes-per-hour
+  <n>`); if the token may have leaked, revoke it (`fcon tokens revoke`) and make a new one.
 
 ### An install waits for a worker
 
@@ -278,7 +365,8 @@ the sign-in".
 
 ### A switch waits, or keeps failing
 
-- **What it means:** `fcon packages --env <name>` shows `switching to <version>`: the version
+- **What it means:** `fcon packages --env <name>`, or the dashboard's Packages page, shows
+  `switching to <version>`: the version
   switched on still serves, and no worker has started the target yet (`fcon switch` said
   `waiting for a worker` when none was heard from). `failed to switch to <version>: <error>`:
   ten starts failed in total, across workers, and the version before it stays on. Each start
@@ -289,7 +377,8 @@ the sign-in".
   as at install.
 - **What to do:** fix the cause (the code, the worker's machine, its free host slots), then
   `fcon switch <package> --restart --env <name>` to try again from no failed starts, or
-  `fcon switch <package> --cancel --env <name>` to give up; a person's own switch to another
+  `fcon switch <package> --cancel --env <name>` to give up, or press Try again or Cancel the
+  switch on the package's page; a person's own switch to another
   version replaces it. A cancel needs `--reason` in production, as a switch does.
 
 ### A switch fails with "no free host slot"
@@ -330,7 +419,7 @@ the sign-in".
 
 ### Work waits, and no worker runs it
 
-Run `fcon workers` (with `docker compose -f deploy/compose.yaml exec worker` before it on one
+Open the dashboard's Workers page, or run `fcon workers` (with `docker compose -f deploy/compose.yaml exec worker` before it on one
 machine). A worker shown as gone has been silent for 30 s: look at its logs, and restart it. A
 version listed as one no worker hosts needs a worker started with that package's folder; until
 installed versions are hosted (#68), the setup's worker hosts none, though it installs them. A read that ends with "its
@@ -346,6 +435,97 @@ deliver`; `--json` gives it under `"waiting"`). What piles up says where to look
   hosts are listed below the count. Deliver tasks also wait, on purpose, behind an earlier
   delivery of their route and slice, while a route is paused, or while another sender holds the
   delivery (a minute, the pause, a lease): `fcon data deliveries <route>` says which.
+
+### Work waits for a budget
+
+A read, a delivery or a pushed dataset's fetch whose dataset or route names a budget stops when a
+window of the budget's limits is full, and waits until it frees, spending none of its tries. It
+is shown, not failed: the run's page and `fcon runs` say "waiting for budget shop-api until
+2026-12-22 00:00:00 UTC" (the end of the window that was full, in UTC); the worker logs a
+`fcon.budgets` line naming the task, the budget, the full window and its end.
+
+- **First checks:** `fcon budgets` lists each budget the code names or an operator set, its limits,
+  its reserved share and the calls used in each window now (`--json` gives each window under
+  `"windows"`), and so does the dashboard's Budgets page. A day's limit used up waits until 00:00
+  UTC; a second's or a minute's frees within seconds.
+- **It carries on by itself:** the server's scheduler leader wakes every task whose window has
+  ended (every 5 s, so a per-second wait can last a few seconds longer), and calls given back by
+  other work wake waiters sooner. With no `fcon server` running, nothing wakes them (see "A flow
+  doesn't run on its schedule"). A read carries on from the last block it wrote; a delivery is
+  back to waiting with the tries it had left, none spent on the wait, and sends its unfinished
+  block again, which its idempotency
+  keys make harmless; a fetch's events wait untried.
+- **A big delivery or fetch:** a batch needing more calls than the budget's smallest window allows
+  is cut to fit when it starts, so it finishes window by window: the task's log says "split to fit
+  budget shop-api: 1,000 calls per hour; 5 blocks", then "block 2 of 5 sent" as it goes (5,000
+  changes at 1,000 an hour take about 5 hours). A delivery started before its limit was set or
+  lowered keeps its blocks: if one of them needs more calls than a window allows, raise the limit.
+- **To release it now:** raise or clear the limit, `fcon budgets set shop-api --per-day 200
+  --reason "the shop raised our plan" --env <name>` (or `fcon budgets clear shop-api`), at the
+  operator role; a protected environment needs the reason. The budget's waiting work is queued at
+  once. Raise a limit only to what the other system allows: the budget is there so its 429s and
+  blocks never happen.
+- **Urgent work starved by other work:** give the budget a reserved share (`--reserved 30`) and
+  make the urgent flow or route high priority (`fcon settings set <flow or route> call-priority high`);
+  normal work then stops short of the reserved share.
+- **It waits though calls are left:** when the budget's source can fetch a record by its key, scheduled
+  work (polls, comparisons) stops at nine tenths of each limit, and so does urgent work (events, syncs by
+  hand); the last tenth is kept for the other (ADR 0056). Limits under 10 keep none.
+
+### Work fails as never fitting its budget
+
+Work never waits for a budget for ever (convention 19). It fails, lasting, saying so:
+
+- "one call counts as 20 and shop-api allows 10 a second" ("at normal priority" when the reserved
+  share is what leaves too little; "the rest kept so urgent and scheduled work can't stop each other"
+  when the kept tenth is): one call costs more than the budget's shortest window could
+  ever allow. It fails at its first try and made no call.
+- "never fits budget shop-api (1,000 calls per hour): raise the limit or retry": since its last
+  step a wait keeps (a read's block moving its cursor on, a delivery's block done), the work has
+  spent all the budget's longest limited window allows, within one such window, so after a wait it
+  would replay the same calls and stop at the same point, every window. Typical causes: a limit
+  lowered after a delivery cut its blocks, a source that makes more calls per block than a day
+  allows, a reverse or a pushed dataset's comparison (which start over after a wait) bigger than a
+  window. Work
+  that replays within a shorter window (a minute's, say) is stopped by the next entry instead.
+- "made no progress through budget shop-api in 3 waits: other work takes its calls, or each try
+  replays the same calls; raise the limit, give this work a reserved share, or retry": the work
+  waited three times in a row without a step a wait keeps in between. Other work at the same or
+  higher priority keeps taking the window first, or the work's first step needs more of the
+  window than is left each time. Raise the limit, or give this work a reserved share and make it
+  high priority (above), then retry it.
+- "grants of calls in a row ended before a call could use them": the worker reaches its
+  supervisor too slowly for a per-second budget; check the worker's machine and network.
+
+Work that only needs more calls than a window allows, across several blocks, is never failed:
+it waits for the next window and carries on.
+
+- **What to do:** raise the limit it names, if the other system allows it, or make the flow or
+  route high priority (`call-priority`) when the budget keeps a reserved share; or have the
+  connector count the call as less, if it truly costs less. Then `fcon retry <task id>`.
+
+### A webhook's change is late
+
+A flow runs an event's work before its scheduled reads, and those before its full comparison (ADR
+0056). When an event's change still comes late:
+
+- **See what waits, by what started it.** `last_claimed_at` says when work of that sort last started:
+
+  ```sql
+  SELECT flow.name, task.trigger, task.kind, task.state, task.waiting_reason, count(*),
+      min(task.created_at) AS oldest, max(task.last_claimed_at) AS last_claimed_at
+  FROM fcon.task AS task
+  JOIN fcon.catalog_entry AS flow ON flow.tenant_id = task.tenant_id AND flow.id = task.flow_id
+  WHERE task.state IN ('queued', 'claimed', 'waiting')
+  GROUP BY 1, 2, 3, 4, 5 ORDER BY 1, 2;
+  ```
+
+- **A comparison is reading the same slice:** the slice's seal is the comparison's, and the event waits
+  for that read to end (issue 206 lets the two run side by side).
+- **Every place of the workers is taken:** a worker keeps its last place for urgent work only when
+  `FCON_WORKER_TASKS` is 2 or more. Raise it, or start another worker.
+- **It waits for a budget:** see "Work waits for a budget".
+- **An earlier delivery of the slice is failed or held:** see "A route is stuck behind a failed delivery".
 
 ### A worker refuses to start: "Package hosts can't run isolated on this machine"
 
@@ -411,17 +591,54 @@ The scheduler's lock needs a session of its own: behind a connection pooler in t
 several servers each think they hold it, and their ticks keep failing on a passed term ("term N
 lost"). Point the servers at Postgres directly, or at a pooler in session mode.
 
+### A read fails "over its time limit"
+
+A read may run for an hour (`FCON_WORKER_READ_TIME_LIMIT`, in seconds, on the workers). Past it the
+worker stops the read, throws away what it had read and tries again later, from where it started:
+six tries in all, then the read and its run fail. The last attempt says "over its time limit, and
+what it read is not kept, so each try starts over".
+
+A read of changes that is only long doesn't fail this way: it stores what it has read every 200,000
+changed records, so its next try starts further on and uses up no try.
+
+- **First checks:** the run's page shows each attempt and the read's log. Several attempts that each
+  ran the whole time limit, with records coming in, mean a slow or large read; a log that stops at
+  the same place each time means a source, or its package, that hangs there.
+- **What to do:** for a large read, raise `FCON_WORKER_READ_TIME_LIMIT` on every worker and restart
+  them, or have the developer split the dataset into smaller slices. For one that hangs, fix the
+  source or the package. Then start the flow again: a failed run is final, and the next run reads
+  from where the last sealed one stopped.
+- **When to escalate:** a read that hangs with a source that answers other clients goes to the
+  package's developer, with the attempts' log.
+
+### Deliveries were skipped: "its route is no longer in the code"
+
+A new version of a package was switched on that no longer has the route, so nothing can send what
+still waited for it. Each such delivery is skipped with that reason, instead of waiting for good;
+an undo not finished is given up ("its undo did not finish"). Deliveries whose flow left but whose
+route is still there need nothing: the new version sends them, in order.
+
+- **First checks:** `fcon data deliveries <route>` lists them, by the route's old name. The worker
+  that took the switch live logged how many went on and how many ended: "of the flows shop-flows 1.3
+  no longer has, 2 deliveries go on with it, 1 ended with their route".
+- **What to do:** nothing, if the route was dropped on purpose. If not, switch to a version that has
+  the route (`fcon switch <package> <version>`): it starts from the dataset's current state, so every
+  record is sent again. Records deleted at the source meanwhile are not in that state: remove them at
+  the destination by hand. An undo given up is finished by hand at the destination.
+
 ### A deliver task failed
 
 A deliver task fails with its delivery: a lasting error from the destination, the route's last
 try, or a third crash of its package. The delivery's attempts say why.
 
 - **First checks:** `fcon data deliveries <route>` shows the failed delivery and its attempts;
-  `fcon runs` shows the run succeeded all the same (a delivery fails alone).
-- **What to do:** once the cause is fixed, either `fcon retry <task id>` (the worker's log line
+  `fcon runs` shows the run succeeded all the same (a delivery fails alone). On the dashboard, the
+  route's page groups its failed deliveries by error, and a delivery's page shows its attempts.
+- **What to do:** once the cause is fixed, press Retry on the delivery's page, or use either
+  `fcon retry <task id>` (the worker's log line
   `deliver task <id> of delivery <id>, route <name>, failed` names the task; it is queued again,
   and its worker moves the delivery back to waiting with fresh tries) or `fcon data retry
-  <delivery id>` (the delivery moves to waiting and gets a new deliver task). Either is enough;
+  <delivery id>` (the delivery moves to waiting and gets a new deliver task). One of them is enough;
   the next section covers what stays stuck behind it meanwhile.
 
 ### A route is stuck behind a failed delivery
@@ -431,14 +648,62 @@ only there (other routes and slices go on).
 
 - **First checks:** `fcon data deliveries <route>` lists the slice's deliveries; the failed one
   shows its attempts, each with the error kind and message, and the ones behind it say which
-  version they wait behind. `fcon data set-aside <route>` lists records refused one by one.
+  version they wait behind. `fcon data set-aside <route>` lists records refused one by one. On
+  the dashboard the route's page groups its failed deliveries by error, a delivery's own page says
+  which version it waits behind, and the Set aside tab sends a record again or dismisses it with a
+  reason; one set aside as it was read has no route, so it can only be dismissed.
 - **What to do:** if the cause is fixed (a password, a missing field at the destination),
   `fcon data retry <delivery id>`. If a newer version holds the slice's whole state, `fcon data
   supersede <delivery id> --by <newer id>` lets the newer one carry it. If the version should
   never go, `fcon data skip <delivery id> --reason "..."`; the skip is recorded with the reason.
-  A delivery held for approval waits for `fcon holds approve` or `reject`.
+  A delivery held for approval waits for an approver (the Holds page, or `fcon holds`).
+- **To stop sending meanwhile:** pause the route on its page, for 1 hour to 7 days. The pause ends by
+  itself, or with Resume; what was read meanwhile then goes.
 - **When to escalate:** a delivery that fails again after a retry, with an error that names the
   product rather than the destination, goes to the developers with its attempts' output.
+
+### Changes wait for approval
+
+A route's approval gate holds unusual changes for a person and sends the rest (issue #171;
+`docs/server-commands.md` § Holds). **A route with no approval setting holds a mass delete**: by
+default 100 records or 10% of what the destination has, whichever is reached first, and never
+fewer than 10.
+
+- **First checks:** the Holds page, or `fcon holds --env <name>`, lists the holds; one past its
+  route's `hold-alert-after` (a day by default) says "waiting too long". `fcon holds show <hold>`
+  says what each change would do, what the destination has and why it waits. `fcon data deliveries
+  <route>` shows a held delivery with its own reason. The worker's `fcon.approvals` log lines give
+  counts and rules' names, never a key or a value.
+- **What waits behind it:** later changes of a waiting record or group wait behind it, and a
+  delivery waiting whole holds back the later ones of its slice; `show` counts them (`BEHIND`).
+  Other records and slices go on. A child record waits as long as its parent waits for approval.
+- **What to do:** decide it on its page, or with `fcon holds approve|reject <hold> --reason "..."`:
+  whole, by reason, by group or by record, its deletes apart from its other changes. A change that
+  waits again after an approval, "changed at the destination since it was approved", was changed
+  there by someone else: look at the new value and decide again. One that waits again every time is
+  a field the destination changes on its own (a timestamp, a counter): reject it and have the route
+  stop sending that field, or drop the rule that compares it.
+- **It waits whole, saying "how many records it would delete is not known":** a route that replaces
+  slices compares a replacement with what its last one sent, and those answers have expired
+  (`keep-answers`). Approve it after checking what the slice holds, or reject it.
+- **Fails, lasting, "record(s) of the slice can't wait: it needs approval and holds a secret of the
+  connection":** a slice's replacement
+  needs approval but a record of it holds one of the connection's secrets, which is never stored.
+  Fix the transform that puts the secret in the record, then `fcon data retry`. On a route that
+  doesn't replace slices such a record is set aside instead, saying the same.
+- **An approver sees keys and rules but no values:** they lack the personal-data right. An
+  administrator gives it on the Users page, or with `fcon users set-grants <name> --personal-data
+  yes`.
+- **Too much waits, or too little:** the route's What waits tab says how many of the last 7 days'
+  changes each rule or limit would have held, and tries a value before it is saved. It gives no number
+  for a rule with a limit to someone without the personal-data right, where the dataset has personal
+  fields. "No change read sends its field" means the rule's field is misspelled, or no longer sent.
+- **To stop the gate at once:** `fcon settings set <route> approval never --reason "..."`, or the
+  same mode on the What waits tab. A rule or limit the flow requires stays.
+- **Going back to the version before the gate:** decide every waiting hold first. That version
+  ignores the kept changes, so an undecided hold of records is never sent.
+- **When to escalate:** a hold that shows no changes while it waits, or a delivery held with a
+  reason that names no rule.
 
 ### A delivery fails because a looked-up state is gone
 
@@ -506,10 +771,10 @@ learns nothing; the reason is only in the server's log.
 A flow that waits for its data (`fc.Ready`) starts once per period and value of its split field,
 when every dataset it names is read through the period, or delivered through it to a route.
 
-- **First checks:** `fcon readiness <flow>` lists the periods with their state and what each
-  waits for: a dataset not yet read through, a route not yet applied, "switched off", or the
-  readiness interval. A dataset fed by events also waits for its quiet time and for its events
-  still in the inbox.
+- **First checks:** the dashboard's Readiness page, or `fcon readiness <flow>`, lists the periods
+  with their state and what each waits for: a dataset not yet read through, a route not yet applied,
+  "switched off", or the readiness interval. A dataset fed by events also waits for its quiet time
+  and for its events still in the inbox.
 - **What to do:** read the missing dataset, or fix the route the period waits for. A period that
   will get no more data (a shop closed for the day) is closed by hand:
   `fcon readiness close <flow> <period start> [--split <value>] --reason "..."`, audited.

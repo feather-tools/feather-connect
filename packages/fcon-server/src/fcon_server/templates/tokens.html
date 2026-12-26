@@ -1,0 +1,61 @@
+{#- The API tokens page: every token, never its text, but for one just made, shown this once. -#}
+{% extends "app.html" %}
+{% block content %}
+{% include "_alert.html" %}
+{% if view.notice %}<p class="notice" role="status">{{ view.notice }}</p>{% endif %}
+{% if view.made %}
+<p class="notice" role="status">Token <strong>{{ view.made.name }}</strong> is made and works until {{ view.made.until }}. Copy it now: it is not shown again.</p>
+<p class="new-token"><code>{{ view.made.token }}</code></p>
+{% endif %}
+{% if view.making %}
+<section class="adding" aria-labelledby="make-heading">
+<h2 id="make-heading">Make a token</h2>
+<form method="post" action="{{ view.making.action }}">
+{{ csrf_field() }}
+<label for="token-name">Name</label>
+<input id="token-name" name="name" type="text" maxlength="64" required autocomplete="off" value="{{ view.making.typed.name }}">
+<label for="token-user">Acts as</label>
+<select id="token-user" name="user" aria-describedby="token-user-hint">
+{% for choice in view.making.users %}<option value="{{ choice.value }}"{% if choice.is_chosen %} selected{% endif %}>{{ choice.text }}</option>{% endfor %}
+</select>
+<p class="detail" id="token-user-hint">A token never may more than this person may.</p>
+<label for="token-role">Role</label>
+<select id="token-role" name="role">
+{% for choice in view.making.roles %}<option value="{{ choice.value }}"{% if choice.is_chosen %} selected{% endif %}>{{ choice.text }}</option>{% endfor %}
+</select>
+<label for="token-days">Works for, in days (at most {{ view.making.most_days }})</label>
+<input id="token-days" name="days" type="text" inputmode="numeric" maxlength="4" required value="{{ view.making.typed.days }}">
+<p class="tick"><input id="token-publish" name="publish" type="checkbox" value="yes"{% if view.making.typed.may_only_publish %} checked{% endif %}> <label for="token-publish">May only publish packages</label></p>
+<p class="tick"><input id="token-holds" name="holds" type="checkbox" value="yes"{% if view.making.typed.may_decide_holds %} checked{% endif %}> <label for="token-holds">May approve held deliveries</label></p>
+<p class="tick"><input id="token-personal-data" name="personal_data" type="checkbox" value="yes"{% if view.making.typed.may_see_personal_data %} checked{% endif %}> <label for="token-personal-data">May see personal data</label></p>
+<p class="form-actions"><button type="submit">Make token</button> <a href="{{ view.making.cancel_href }}">Cancel</a></p>
+</form>
+</section>
+{% else %}
+<p class="opens"><a class="button" href="{{ view.make_href }}">Make a token</a></p>
+{% endif %}
+{% if view.lines %}
+<table class="compact wide">
+<caption class="visually-hidden">API tokens</caption>
+<thead><tr><th scope="col">Token</th><th scope="col">Acts as</th><th scope="col">Role</th><th scope="col">May</th><th scope="col">Made</th><th scope="col">Last used</th><th scope="col">Expires</th><th scope="col">State</th><th scope="col"><span class="visually-hidden">Revoke</span></th></tr></thead>
+<tbody>
+{% for line in view.lines %}
+<tr>
+<th scope="row" class="long">{{ line.name }}</th>
+<td class="long">{% if line.owner.href %}<a href="{{ line.owner.href }}">{{ line.owner.text }}</a>{% else %}{{ line.owner.text }}{% endif %}</td>
+<td>{{ line.role }}</td>
+<td>{{ line.scope }}</td>
+<td class="time">{{ line.made }}</td>
+<td class="time">{{ line.last_used }}</td>
+<td class="time">{{ line.expires }}</td>
+<td><span class="badge {{ line.state_style }}">{{ line.state }}</span></td>
+<td>{% if line.revoke_href %}<a href="{{ line.revoke_href }}">Revoke<span class="visually-hidden"> {{ line.name }}</span></a>{% endif %}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% else %}
+<p>{{ view.empty }}</p>
+{% endif %}
+{% include "_paging.html" %}
+{% endblock %}

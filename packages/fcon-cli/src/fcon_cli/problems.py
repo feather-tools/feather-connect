@@ -7,6 +7,7 @@ development hints (docker compose) only when the database is on this machine.
 from dataclasses import dataclass
 from enum import StrEnum
 
+from fcon_sdk.core.gate_policy import RULE, WHAT_A_RULE_NAME_IS
 from fcon_server import database
 from fcon_server.catalog.known_settings import Kind, settings_of
 from fcon_server.database import ICU_COLLATION, DatabaseAddress, DatabaseCheck
@@ -514,6 +515,11 @@ def no_such_user(name: str) -> Problem:
     return Problem(Level.ERROR, f"no user is named {name}.", ("See who there is: fcon users list",))
 
 
+def role_retired(reason: str) -> Problem:
+    """The problem when the role given is retired; `reason` says so and which to give instead."""
+    return Problem(Level.ERROR, f"{reason}.")
+
+
 def only_administrator(reason: str) -> Problem:
     """The problem when a change would leave no administrator; `reason` says who the only one is."""
     return Problem(
@@ -688,8 +694,9 @@ def recorded_with_other_definitions(package: str, version: str) -> Problem:
 
 
 def _settings_of(kind: Kind) -> str:
-    """Every setting of `kind`, in the list's order, as a line of what to do."""
-    return f"A {kind}'s settings: {', '.join(setting.name for setting in settings_of(kind))}"
+    """Every setting of `kind`, in the list's order, as a line of what to do; a route's rules by what names they may have."""
+    named = f"A {kind}'s settings: {', '.join(setting.name for setting in settings_of(kind))}"
+    return f"{named}, and {RULE}<name>, its name {WHAT_A_RULE_NAME_IS}" if kind is Kind.ROUTE else named
 
 
 def decided_by_code(name: str, kind: Kind, setting: str) -> Problem:
@@ -708,6 +715,13 @@ def bad_setting_value(value: str, setting: str, expected: str) -> Problem:
     """The problem when `value` is not a value of `setting`; `expected` says what is."""
     article = "an" if setting[0] in "aeiou" else "a"
     return Problem(Level.ERROR, f'"{value}" is not {article} {setting}.', (expected,))
+
+
+def looser_than_required(reason: str) -> Problem:
+    """The problem when an operator's value would hold less than the flow requires; `reason` says what it requires."""
+    return Problem(
+        Level.ERROR, f"{reason}.", ("Give one at least as strict; asking for less needs a new version of the flow.",)
+    )
 
 
 def kind_changed(reason: str) -> Problem:
@@ -807,6 +821,19 @@ def connection_refused(reason: str) -> Problem:
     return Problem(Level.ERROR, f"{reason}.")
 
 
+def resealing_stopped() -> Problem:
+    """The problem when Ctrl+C or the database stopped `fcon secrets reseal` before its end: nothing is lost, and it is run again."""
+    return Problem(
+        Level.ERROR,
+        "stopped before every secret was sealed again.",
+        (
+            "Those sealed already stay so, and the others still open with FCON_ENCRYPTION_KEY_PREVIOUS.",
+            "If you did not stop it, check the database: fcon db status",
+            "Run it again for the rest: fcon secrets reseal --by <your user name>",
+        ),
+    )
+
+
 def no_secret_value() -> Problem:
     """The problem when set-secret was given no value."""
     return Problem(
@@ -870,7 +897,7 @@ def token_user_disabled(name: str) -> Problem:
 
 def publishing_needs_an_operator(reason: str) -> Problem:
     """The problem when a token that may only publish would be below an operator; `reason` says whose role is."""
-    fix = "Give the token --role operator or developer, for a user who is an operator or above"
+    fix = "Give the token --role operator, for a user who is an operator or above"
     return Problem(Level.ERROR, f"{reason}.", (f"{fix} (fcon users set-role <name> operator).",))
 
 

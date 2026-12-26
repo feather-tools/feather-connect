@@ -7,9 +7,9 @@ a flow's tests (`fcon_sdk.testing`) and by `fcon run` (issue 52).
 
 from fcon_sdk.engine.clock import ControlledClock
 from fcon_sdk.engine.context import Killed, RunContext
-from fcon_sdk.engine.delivering import RetryPolicy
 from fcon_sdk.engine.engine import BLOCK_SIZE, LOCAL_TENANT, EngineSettings, MemoryEngine
 from fcon_sdk.engine.results import Counts, DeliveryView, Hold, LedgerEntry, RunResult, SetAside
+from fcon_sdk.engine.route_work import RetryPolicy
 
 __all__ = [
     "BLOCK_SIZE",

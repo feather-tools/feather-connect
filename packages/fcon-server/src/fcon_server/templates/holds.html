@@ -1,0 +1,40 @@
+{#- The holds, those waiting first and the oldest on top, narrowed to a route and a state (dashboard-pages, approvals). -#}
+{% extends "app.html" %}
+{% block content %}
+<p>{{ view.summary }}</p>
+<form class="filter" method="get" action="{{ view.shell.reload_path }}">
+<label for="route-filter">Route</label>
+<select id="route-filter" name="route">
+{% for choice in view.routes %}<option value="{{ choice.value }}"{% if choice.is_chosen %} selected{% endif %}>{{ choice.text }}</option>{% endfor %}
+</select>
+<label for="state-filter">State</label>
+<select id="state-filter" name="state">
+{% for choice in view.states %}<option value="{{ choice.value }}"{% if choice.is_chosen %} selected{% endif %}>{{ choice.text }}</option>{% endfor %}
+</select>
+<button type="submit">Show</button>
+</form>
+{% if view.holds %}
+<table class="compact holds">
+<caption class="visually-hidden">Holds</caption>
+<thead><tr><th scope="col">Slice</th><th scope="col">Route</th><th scope="col">Why it waits</th><th scope="col" class="number">Changes</th><th scope="col">Waiting for</th><th scope="col">State</th></tr></thead>
+<tbody>
+{% for hold in view.holds %}
+<tr>
+<th scope="row"><a href="{{ hold.href }}">{{ hold.slice }}</a></th>
+<td>{% if hold.route_href %}<a href="{{ hold.route_href }}">{{ hold.route }}</a>{% else %}{{ hold.route }}{% endif %}</td>
+<td>{{ hold.why }}</td>
+<td class="number">{{ hold.changes }}</td>
+<td>{% if hold.waited %}<span title="{{ hold.since }}">{{ hold.waited }}</span>{% endif %}</td>
+<td>{% for badge in hold.badges %}<span class="badge {{ badge.style }}">{{ badge.text }}</span> {% endfor %}{% if hold.decided %}<span class="detail">{{ hold.decided }}</span>{% endif %}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% else %}
+<p>{{ view.empty }}</p>
+{% endif %}
+{% if view.first or view.more %}
+<p class="paging">{% if view.first %}<a href="{{ view.first.href }}">{{ view.first.text }}</a>{% endif %}
+{% if view.more %}<a href="{{ view.more.href }}">{{ view.more.text }}</a>{% endif %}</p>
+{% endif %}
+{% endblock %}

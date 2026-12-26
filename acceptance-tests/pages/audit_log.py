@@ -17,7 +17,8 @@ protected environment refuses is a `refused` record of that table whose
 `row_key` is the entry's name and the setting, and whose reason is the refusal.
 
 A token revoked is an `update` of `fcon.api_token` by `system:fcon-tokens`,
-its `after` holding the token's name and the time it was revoked. A server
+its `after` holding the token's name and the time it was revoked. The upgrade that retired the developer role is an `update` of `fcon.user` and of `fcon.api_token` by
+`system:migration`, `before` holding the role `developer` and `after` the role `operator`. A server
 command's caller is its token, `token:<id>`: a command refused for its role is
 a `refused` record against the tenant (`fcon.tenant`) whose reason names the
 action; a retry is an `update` of `fcon.task`, its `row_key` the task's id,
@@ -27,12 +28,20 @@ An operator closing a readiness period (events-and-readiness design decision 8) 
 `insert` or `update` of `fcon.readiness_period` by `system:cli`, its `after` holding the
 period's start, its split value and `is_closed` true, with the reason given.
 
+A waiting record approved (approval-gate) is an `update` of `fcon.waiting_record`, by the approver's
+token, its `after` holding the state `released`.
+
 A package version published (package-registry) is an `update` of
 `fcon.published_version`, by its caller (a token is `token:<id>`), whose `after`
-holds the version, its file's checksum, its package's id and `published`.
+holds the version, its file's checksum, its package's id and `published`; one installed, an
+`update` whose `after` holds `installing`. A switch, its cancel or its try again is an `update` of
+`fcon.package_state`, its `after` holding the state: `switching`, or `none` once cancelled. A
+person on the dashboard is `user:<id>`.
 """
 
 import json
+
+import psycopg
 
 from support import run_database
 
@@ -46,6 +55,11 @@ BY_THE_COMMAND_LINE = "system:cli"
 TOKEN_TABLE = "fcon.api_token"
 UPDATE = "update"
 BY_THE_TOKENS_COMMAND = "system:fcon-tokens"
+BY_THE_UPGRADE = "system:migration"
+WAITING_TABLE = "fcon.waiting_record"
+HOLD_TABLE = "fcon.hold"
+RELEASED = "released"  # a waiting record approved: a delivery of its own sends it
+USER_TABLE = "fcon.user"
 TENANT_TABLE = "fcon.tenant"
 TASK_TABLE = "fcon.task"
 BY_A_TOKEN = "token:"
@@ -53,6 +67,10 @@ NOT_ALLOWED_TO_RETRY = "not allowed to retry tasks"
 PERIOD_TABLE = "fcon.readiness_period"
 VERSION_TABLE = "fcon.published_version"
 PUBLISHED = "published"
+INSTALLING = "installing"
+STATE_TABLE = "fcon.package_state"
+BY_A_PERSON = "user:%s"
+_USER_ID = "SELECT id FROM fcon.user WHERE name = %(name)s"
 # Every browser of the run is on this machine and talks to 127.0.0.1.
 USER_ADDRESS = "127.0.0.1"
 # The fields of a record a password could hide in.
@@ -72,6 +90,29 @@ class AuditLog:
         if self.world.scenario_database is not None:
             return run_database.audit_records(None, self.world.scenario_database)
         return run_database.audit_records(self.world.audit_mark)
+
+    def _id_of(self, table, name):
+        """The id of the row of that name the scenario added to the table, as its audit record's key gives it."""
+        return next(r["row_key"] for r in self.records()
+                    if r["table_name"] == table and r["action"] == INSERT and r["after"].get("name") == name)  # fmt: skip
+
+    def records_released_by(self, token, user):
+        """The keys of the waiting records approved with the token, which belongs to the user."""
+        records = self.records()
+        made = next(r["after"] for r in records
+                    if r["table_name"] == TOKEN_TABLE and r["action"] == INSERT and r["after"].get("name") == token)  # fmt: skip
+        assert str(made["user_id"]) == self._id_of(USER_TABLE, user), "the token %s is not of %s" % (token, user)
+        by_token = BY_A_TOKEN + self._id_of(TOKEN_TABLE, token)
+        return [r["after"].get("key") for r in records
+                if r["table_name"] == WAITING_TABLE and r["action"] == UPDATE and r["created_by"] == by_token
+                and r["after"].get("state") == RELEASED]  # fmt: skip
+
+    def hold_decided_totals(self, hold_id):
+        """The totals the audit record of the hold's decision gives; None when no record gives them."""
+        found = [r["after"].get("decided_totals") for r in self.records()
+                 if r["table_name"] == HOLD_TABLE and r["action"] == UPDATE and str(hold_id) in str(r["row_key"])
+                 and r["after"].get("decided_totals") is not None]  # fmt: skip
+        return found[-1] if found else None
 
     def _show(self, records):
         return "the scenario's audit records:\n  %s" % "\n  ".join(
@@ -170,6 +211,20 @@ class AuditLog:
         ]  # fmt: skip
         return None if revoked else "no revocation of the token %s; %s" % (name, self._show(records))
 
+    def role_upgrade_problems(self, table, name, before, after):
+        """Why the log does not hold, once, the upgrade changing the role of the user or token (`table`) called
+        `name` from `before` to `after`, if it does not."""
+        records = self.records()
+        changed = [
+            r for r in records
+            if r.get("table_name") == table and r.get("action") == UPDATE and r.get("created_by") == BY_THE_UPGRADE
+            and isinstance(r.get("before"), dict) and isinstance(r.get("after"), dict)
+            and r["after"].get("name") == name
+            and (r["before"].get("role"), r["after"].get("role")) == (before, after)
+        ]  # fmt: skip
+        return None if len(changed) == 1 else "%d changes of %s %s from %s to %s by %s, not 1; %s" % (
+            len(changed), table, name, before, after, BY_THE_UPGRADE, self._show(records))  # fmt: skip
+
     def retry_refusal_problems(self):
         """Why the log does not hold a token's retry refused for its role, if it does not."""
         records = self.records()
@@ -219,3 +274,42 @@ class AuditLog:
         ]  # fmt: skip
         return None if published else "no publish of version %s with the checksum %s by %s; %s" % (
             version, checksum, actor, self._show(records))  # fmt: skip
+
+    def _person(self, name):
+        """The actor of what the user `name` does on the dashboard."""
+        with psycopg.connect(self.world.product_database_url(), autocommit=True) as connection:
+            row = connection.execute(_USER_ID, {"name": name}).fetchone()
+        if row is None:
+            raise AssertionError("there is no user %s" % name)
+        return BY_A_PERSON % row[0]
+
+    def install_problems(self, version, name):
+        """Why the log does not hold an install of the version asked for by the user `name`, if it does not."""
+        records, actor = self.records(), self._person(name)
+        asked = [
+            r for r in records
+            if r.get("table_name") == VERSION_TABLE and r.get("action") == UPDATE and r.get("created_by") == actor
+            and isinstance(r.get("after"), dict) and r["after"].get("state") == INSTALLING
+            and r["after"].get("version") == version
+        ]  # fmt: skip
+        return None if asked else "no install of version %s by %s (%s); %s" % (version, name, actor, self._show(records))
+
+    def switch_problems(self, states, name):
+        """Why the log does not hold the user `name` moving a package's switch to each of `states`, in order and
+        no other, if it does not."""
+        records, actor = self.records(), self._person(name)
+        moved = [
+            r["after"].get("state") for r in records
+            if r.get("table_name") == STATE_TABLE and r.get("action") == UPDATE and r.get("created_by") == actor
+            and isinstance(r.get("after"), dict)
+        ]  # fmt: skip
+        return None if moved == list(states) else "%s (%s) moved the switch to %r, not %r; %s" % (
+            name, actor, moved, list(states), self._show(records))  # fmt: skip
+
+    def setting_changes(self, setting):
+        """The values the setting was changed to, by anyone, in order (every scenario has one entry to change)."""
+        return [
+            r["after"].get("value") for r in self.records()
+            if r.get("table_name") == SETTING_TABLE and r.get("action") in SETTING_CHANGES
+            and isinstance(r.get("after"), dict) and r["after"].get("setting") == setting
+        ]  # fmt: skip

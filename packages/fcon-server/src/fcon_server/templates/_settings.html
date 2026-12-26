@@ -1,0 +1,33 @@
+{#- An entry's settings in force, their sources, and the form of the one being changed
+    (`setting_views`): for the pages of a flow, a route and a dataset. -#}
+<table class="compact values">
+<caption>Settings</caption>
+<thead><tr><th scope="col">Setting</th><th scope="col">Value in force</th><th scope="col">Source</th><th scope="col"><span class="visually-hidden">Change</span></th></tr></thead>
+<tbody>
+{% for line in view.settings %}
+<tr>
+<th scope="row">{{ line.setting }}</th>
+<td class="value">{{ line.value }}{% if line.below %} <span class="detail">{{ line.below }}</span>{% endif %}</td>
+<td>{{ line.source }}</td>
+<td class="changes">
+{% if line.editing %}
+<form class="change" method="post" action="{{ line.editing.action }}">
+{{ csrf_field() }}
+<input type="hidden" name="change" value="set">
+<input type="hidden" name="version" value="{{ line.editing.version }}">
+<label for="edit-value">{{ line.editing.label }}</label>
+<input id="edit-value" name="value" type="text" value="{{ line.editing.value }}" aria-describedby="edit-hint">
+<p id="edit-hint" class="detail">{{ line.editing.hint }}</p>
+{% if view.asks_reason %}<label for="edit-reason">Reason</label>
+<input id="edit-reason" name="reason" type="text" maxlength="500">{% endif %}
+<p class="form-actions"><button type="submit">Save</button> <a href="{{ line.editing.cancel_href }}">Cancel</a></p>
+</form>
+{% elif line.edit_href %}
+<a href="{{ line.edit_href }}">Edit<span class="visually-hidden"> {{ line.setting }}</span></a>
+{% endif %}
+{% if line.clear %}{% set form = line.clear %}{% include "_action_form.html" %}{% endif %}
+</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>

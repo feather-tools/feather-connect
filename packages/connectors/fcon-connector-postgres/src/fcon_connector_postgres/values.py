@@ -8,6 +8,7 @@ a look-back needs a position that is a date or time.
 Pure rules: the reading module calls them; they never connect.
 """
 
+import re
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import cast
@@ -19,6 +20,7 @@ from fcon_sdk.values import Position
 
 NOT_A_TIME = "the look-back (overlap=) needs a cursor column of dates or times: the read's position is not one"
 
+_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")  # a position of a column of dates
 _KEPT = (str, int, float, Decimal, bool, date, dict, type(None))  # a datetime is a date too
 
 
@@ -45,14 +47,16 @@ def position_of(value: object) -> Position:
 def resumed_at(position: Position, overlap: timedelta | None) -> object:
     """Where a cursor read starts: the position, less the look-back when the position is a time.
 
+    From a day alone it starts at the whole day the look-back reaches, so that day's rows are read too.
     Raises `Fail` for a look-back from a text position that is not a date or time.
     """
     if not overlap or not isinstance(position, str):
         return position
     try:
-        return datetime.fromisoformat(position) - overlap
+        resumed = datetime.fromisoformat(position) - overlap
     except ValueError:
         raise Fail(NOT_A_TIME) from None
+    return resumed.date() if _DAY.fullmatch(position) else resumed
 
 
 def written(value: object) -> object:

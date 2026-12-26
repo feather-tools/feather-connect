@@ -11,6 +11,7 @@ import threading
 import uuid
 from collections.abc import Callable, Iterator
 from datetime import timedelta
+from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -21,7 +22,7 @@ from fcon_sdk.boundary.delivering import CrossingOutcome, decode_outcomes, encod
 from fcon_sdk.boundary.frames import Frame, ProtocolError, read_frame, write_frame
 from fcon_sdk.boundary.host import OUT_OF_MEMORY_EXIT, serve
 from fcon_sdk.boundary.secrets import Redactor, secrets_for_task
-from fcon_sdk.boundary.web import WebClient
+from fcon_sdk.boundary.web import CallMeter, WebClient
 from fcon_sdk.changes import Change, Retry
 from fcon_sdk.values import JsonValue
 
@@ -373,6 +374,7 @@ def broken(change, ctx):
             "outcome": "lasting",
             "reason": "the shape check failed the read: record 2: amount is a text, not a whole number",
             "key": "2",
+            "calls": 0,
         }
 
     def test_a_block_over_the_cap_fails_the_read_naming_the_fix(self, package: WritePackage) -> None:
@@ -408,6 +410,7 @@ class TestHowAReadEnds:
             "outcome": "passing",
             "reason": "busy with ****",
             "retry_after_s": 90.0,
+            "calls": 0,
         }
 
     def test_a_bare_retry_says_the_source_asked_to_try_again(self, package: WritePackage) -> None:
@@ -427,10 +430,25 @@ class TestHowAReadEnds:
         assert "ConnectionError: refused for ****" in str(end["reason"])
         assert TOKEN not in str(end)
 
+    def test_a_block_that_cannot_be_sent_still_reports_the_calls_made_for_it(
+        self, package: WritePackage, web_api: str
+    ) -> None:
+        """Adversarial round 7, L1-1: else its end reports none, and the supervisor gives back calls already made."""
+        module = package(f"""
+            import fcon_sdk as fc
+            class Shop(fc.Source):
+                def read(self, ctx, pos, partition=None):
+                    ctx.http.request("GET", "{web_api}/status/200")
+                    yield fc.Block([{{"order_id": 1}}], last=object())
+            orders = fc.Dataset("orders", source=Shop(), key="order_id", change=fc.Full())
+        """)
+
+        assert ending(host(read_task(module)))["calls"] == 1
+
     def test_fail_is_lasting(self, package: WritePackage) -> None:
         end = ending(host(read_task(package(failing_source('fc.Fail("the table is gone")')))))
 
-        assert end == {"type": "end", "outcome": "lasting", "reason": "the table is gone"}
+        assert end == {"type": "end", "outcome": "lasting", "reason": "the table is gone", "calls": 0}
 
     @pytest.mark.parametrize("error", ["TypeError", "KeyError", "AttributeError", "NameError"])
     def test_a_programming_error_is_lasting_with_its_traceback(self, package: WritePackage, error: str) -> None:
@@ -587,14 +605,15 @@ def web_api() -> Iterator[str]:
 
 class TestTheSharedWebClient:
     def test_an_answer_comes_back_and_its_cost_is_counted(self, web_api: str) -> None:
-        client = WebClient()
+        meter = CallMeter()
+        client = WebClient(meter=meter)
 
         answer = client.request("GET", f"{web_api}/status/200", cost=3)
         client.request("GET", f"{web_api}/status/404")
 
         assert (answer.status, answer.body) == (200, b"answer")
-        assert client.take_calls() == 4
-        assert client.take_calls() == 0
+        assert meter.take() == 4
+        assert meter.take() == 0
 
     def test_a_client_error_that_wont_change_is_returned(self, web_api: str) -> None:
         assert WebClient().request("GET", f"{web_api}/status/404").status == 404
@@ -737,6 +756,13 @@ def deliver_task(module: str, changes: list[Change] = CHANGES, **changed: object
     return task | changed, encode_changes(changes)
 
 
+def keeping_deleted(code: str) -> str:
+    """The warehouse's package `code`, its destination one that skips deletes."""
+    return code.replace(
+        "    settings = WarehouseSettings\n", '    settings = WarehouseSettings\n    deletes = "skip"\n'
+    )
+
+
 def answered(frames: list[Frame]) -> list[CrossingOutcome]:
     (outcomes,) = [frame for frame in frames if frame.type == "outcomes"]
     return decode_outcomes(outcomes.body).outcomes
@@ -761,6 +787,16 @@ class TestADelivery:
         outcomes = answered(host(deliver_task(package(WAREHOUSE))))
 
         assert outcomes[1].dest_id == "changes d-1:0 {'day': '2026-10-18'} in upsert {'order_id': 2}"
+
+    def test_a_field_a_change_does_not_have_reaches_the_destination_absent(self, package: WritePackage) -> None:
+        changes = [
+            Change("4#0", "upsert", "4", {"order_id": 4}, "k4"),
+            Change("5#0", "upsert", "5", {"note": "x"}, "k5"),
+        ]
+
+        outcomes = answered(host(deliver_task(package(WAREHOUSE), changes)))
+
+        assert [str(each.dest_id).split(" upsert ")[1] for each in outcomes] == ["{'order_id': 4}", "{'note': 'x'}"]
 
     def test_a_reason_holding_a_secret_crosses_masked(self, package: WritePackage) -> None:
         assert answered(host(deliver_task(package(WAREHOUSE))))[2].reason == "no stock with ****"
@@ -793,6 +829,42 @@ class TestADelivery:
 
     def test_a_source_key_the_route_transforms_skipped_is_answered_as_skipped(self, package: WritePackage) -> None:
         assert skipped(host(deliver_task(package(WAREHOUSE + SKIPS_TWO)))) == ["2"]
+
+    def test_a_delete_the_destination_skips_is_named_and_not_sent(self, package: WritePackage) -> None:
+        (_, frame) = host(deliver_task(package(keeping_deleted(WAREHOUSE))))
+
+        answer = decode_outcomes(frame.body)
+        assert ([each.change_id for each in answer.outcomes], answer.skipped, answer.undeleted) == (
+            ["1#0", "2#0"],
+            [],
+            ["3"],
+        )
+
+    @pytest.mark.parametrize("marked", ["ready", "reverse"])
+    def test_a_block_sent_as_it_is_keeps_its_deletes(self, package: WritePackage, marked: str) -> None:
+        outcomes = answered(host(deliver_task(package(keeping_deleted(WAREHOUSE)), CHANGES, **{marked: True})))
+
+        assert [each.change_id for each in outcomes] == ["1#0", "2#0", "3#0"]
+
+    def test_pieces_marked_ready_are_written_as_they_are(self, package: WritePackage) -> None:
+        kept = [Change("2#1", "upsert", "2-B", {"line": 2, "price": Decimal("9.50")}, "the-first-idem-key")]
+
+        (outcome,) = answered(host(deliver_task(package(WAREHOUSE + SPLIT_PER_LINE), kept, ready=True)))
+
+        assert (outcome.change_id, outcome.key, outcome.status) == ("2#1", "2-B", "applied")
+        assert "upsert {'line': 2, 'price': Decimal('9.50')}" in str(outcome.dest_id)
+
+    def test_a_ready_piece_an_earlier_try_sent_is_found_not_written_again(self, package: WritePackage) -> None:
+        kept = [Change("1#0", "upsert", "1", {"order_id": 1}, "k1", maybe_sent=True)]
+
+        (outcome,) = answered(host(deliver_task(package(WAREHOUSE), kept, ready=True)))
+
+        assert (outcome.status, outcome.dest_id) == ("already_current", "found-1")
+
+    def test_a_slice_left_with_no_records_is_written_as_one_empty_complete_block(self, package: WritePackage) -> None:
+        frames = host(deliver_task(package(WAREHOUSE), [], ready=True, kind="complete"))
+
+        assert [frame.header["message"] for frame in frames if frame.type == "log"] == ["writing 0 with ****"]
 
     def test_a_route_table_transform_shapes_the_upserts_by_the_datasets_key(self, package: WritePackage) -> None:
         outcomes = answered(host(deliver_task(package(WAREHOUSE + ROUNDED))))
@@ -853,6 +925,7 @@ class TestHowADeliveryEnds:
             "outcome": "passing",
             "reason": "busy with ****",
             "retry_after_s": 90.0,
+            "calls": 0,
         }
 
     def test_a_bare_retry_says_the_destination_asked_to_try_again(self, package: WritePackage) -> None:
@@ -873,7 +946,7 @@ class TestHowADeliveryEnds:
     def test_fail_is_lasting(self, package: WritePackage) -> None:
         end = ending(host(deliver_task(package(failing_destination('fc.Fail("the warehouse is closed")')))))
 
-        assert end == {"type": "end", "outcome": "lasting", "reason": "the warehouse is closed"}
+        assert end == {"type": "end", "outcome": "lasting", "reason": "the warehouse is closed", "calls": 0}
 
     def test_a_programming_error_is_lasting(self, package: WritePackage) -> None:
         end = ending(host(deliver_task(package(failing_destination('KeyError("sku near " + secret)')))))

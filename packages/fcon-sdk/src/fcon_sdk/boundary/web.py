@@ -1,7 +1,7 @@
 """The shared web client, `ctx.http`: how every connector calls a web API, counted for the budgets (R13.10, R13.2; #42 point 7).
 
 Built on the standard library, so a package needs nothing more. Each call adds its declared cost
-to a count the host reports with the next block (`take_calls`), whether or not it succeeds, since
+to a count the host reports with the next block (`CallMeter`), whether or not it succeeds, since
 the other system counted it too. An answer that may change on its own is a passing error,
 raised as `Retry` (#42 point 4): a timeout, a refused connection, 408, 425, 429 and 5xx, with the
 wait the other system asked for in `Retry-After`. Every other answer, 4xx included, is returned
@@ -12,17 +12,28 @@ worker got, never the secrets it got it with (oauth2-tokens, design decision 7).
 sends it as `Authorization: <scheme> <token>`, only to the side's base address's origin over
 https (plain http only with the development setting), follows a redirect only within that
 origin, and raises `TokenRejected` for a 401, which ends the task `token_rejected` (`endings`).
+
+A task whose dataset or route names a budget hands the client a calls asker (call-budgets,
+design decision 6). The client keeps the calls left in its block until they end, by its own
+steady clock less a margin; a call costing more than it has left asks the supervisor for a new
+block first, naming its cost and the calls spent since the last report (`Ask`), one ask at a time
+when a connector calls from several threads. A wait or a
+never is raised in that call as `BudgetWait` or `BudgetNeverFits`, which package code cannot
+catch. Without an asker no call asks anything.
 """
 
+import threading
 import urllib.error
 import urllib.request
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 from email.message import Message
+from time import monotonic, sleep
 from typing import Any, cast
 from urllib.parse import urlsplit
 
+from fcon_sdk.boundary.frames import ProtocolError
 from fcon_sdk.changes import Fail, Retry
 from fcon_sdk.errors import FlowCodeError
 from fcon_sdk.kit.sign_in import ACCESS_TOKEN
@@ -31,6 +42,9 @@ from fcon_sdk.values import is_count
 _PASSING = frozenset({408, 425, 429})
 _REJECTED = 401  # the system turned the access token down
 TIMEOUT_S = 30.0
+BLOCK_CALLS = 50  # the calls a block asks for, the most the supervisor grants (call-budgets, design decision 5)
+CALLS_MARGIN_S = 0.5  # a block's calls are dropped this long before the supervisor said they end
+UNUSABLE_GRANTS = 3  # grants ending before they can be used that a call waits out before it fails (convention 19)
 
 
 @dataclass(frozen=True)
@@ -47,6 +61,56 @@ class TokenRejected(Exception):
 
     def __init__(self) -> None:
         super().__init__("the system turned down the access token")
+
+
+class BudgetStop(BaseException):
+    """A call its task's budget cannot pay for: it waits (`BudgetWait`) or never fits (`BudgetNeverFits`).
+
+    A `BaseException`, as `frames.ProtocolError` is, so package code's own `except Exception`
+    cannot swallow it and carry on calling: the host ends the task with it (`endings`).
+    """
+
+
+class BudgetWait(BudgetStop):
+    """The budget has no calls left until `until`: the task waits for it, spending no try."""
+
+    def __init__(self, budget: str, until: datetime) -> None:
+        super().__init__(f"waiting for budget {budget} until {until.isoformat()}")
+        self.budget = budget
+        self.until = until
+
+
+class BudgetNeverFits(BudgetStop):
+    """The call is over what the budget could ever give: the task fails for good."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+@dataclass(frozen=True)
+class Ask:
+    """What a task asks its supervisor for: the calls it wants, what the asking call costs, the calls spent since the last report.
+
+    `calls` are those counted since the host last reported any, so the supervisor gives back
+    exactly what the block this ask replaces did not spend.
+    """
+
+    want: int
+    cost: int
+    calls: int
+
+
+@dataclass(frozen=True)
+class Grant:
+    """Calls the supervisor granted a task's block, and the seconds they last from when they were asked for."""
+
+    calls: int
+    for_s: float
+
+
+# Asks the supervisor for calls and gives the grant; raises `BudgetStop`.
+type CallsAsker = Callable[[Ask], Grant]
 
 
 @dataclass(frozen=True)
@@ -97,34 +161,144 @@ def _elsewhere(url: str) -> Fail:
     return Fail(f"a signed-in call may go only to the side's base address, not {origin_of(url)}")
 
 
-class _WithinOrigin(urllib.request.HTTPRedirectHandler):
-    """Follows a signed-in call's redirect only within the side's base address's origin; refuses any other."""
+class _CountedRedirects(urllib.request.HTTPRedirectHandler):
+    """Pays for each redirect followed as another call (`pay`); for a signed-in call, only within its `origin`.
 
-    def __init__(self, origin: str) -> None:
+    The system answers each request a redirect makes, so each counts against the budget
+    (adversarial round 3: else one call paid for could reach the system twice, past the limit).
+    """
+
+    def __init__(self, pay: Callable[[], None], origin: str | None = None) -> None:
         super().__init__()
+        self._pay = pay
         self._origin = origin
 
     def redirect_request(  # noqa: PLR0913  # the base class's arguments
         self, req: urllib.request.Request, fp: Any, code: int, msg: str, headers: Any, newurl: str
     ) -> urllib.request.Request | None:  # Any: the base class's file and headers, passed on unread
-        """The request to follow the redirect with, when it stays within the origin; raises `Fail` when it leaves it."""
-        if origin_of(newurl) != self._origin:
+        """The request to follow the redirect with, paid for; raises `Fail` when it leaves the origin, `BudgetStop` when unpaid."""
+        if self._origin is not None and origin_of(newurl) != self._origin:
             raise _elsewhere(newurl)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        followed = super().redirect_request(req, fp, code, msg, headers, newurl)  # a redirect not followed raises
+        fp.read()  # the redirect's own body first, so the call is paid for just before it is made
+        self._pay()  # (adversarial round 4: paid earlier, it could land in the next window on an old grant)
+        return followed
+
+
+class CallMeter:
+    """The cost of the calls one task's web client made since the host last reported them, safe across threads.
+
+    The host keeps it (on its `Wire`) and reports what it takes with each block, ask and end; the
+    package's `ctx.http` offers no public way to take or reset it (adversarial round 2: a connector
+    that did would report its calls unspent and have them given back). This guards against a buggy
+    package, not a hostile one, which could open its own sockets: that is host isolation's job.
+    """
+
+    def __init__(self) -> None:
+        self._calls = 0
+        self._lock = threading.Lock()
+
+    def add(self, cost: int) -> None:
+        """Counts a call of `cost`."""
+        with self._lock:
+            self._calls += cost
+
+    def take(self) -> int:
+        """The cost counted since the last time this was asked, counted from 0 again."""
+        with self._lock:
+            calls, self._calls = self._calls, 0
+        return calls
 
 
 class WebClient:
-    """The client one task's connector calls web APIs through; it counts each call's cost and signs in when it can."""
+    """The client one task's connector calls web APIs through; it counts each call's cost and signs in when it can.
 
-    def __init__(self, sign_in: SignIn | None = None) -> None:
-        self._calls = 0
+    `asker`, given only for a task with a budget, is how it asks the supervisor for calls; `meter`
+    counts what each call cost, for the host to report (a fresh one when none is given).
+    """
+
+    def __init__(
+        self, sign_in: SignIn | None = None, asker: CallsAsker | None = None, meter: CallMeter | None = None
+    ) -> None:
+        self._meter = CallMeter() if meter is None else meter
         self._sign_in = sign_in
-        self._signed_opener = None if sign_in is None else urllib.request.build_opener(_WithinOrigin(sign_in.origin))
+        self._opener = urllib.request.build_opener(_CountedRedirects(self._redirected))
+        self._signed_opener = (
+            None
+            if sign_in is None
+            else urllib.request.build_opener(_CountedRedirects(self._redirected, sign_in.origin))
+        )
+        self._asker = asker
+        self._is_closed = False
+        self._calls_left = 0
+        self._calls_end_at = 0.0  # on the steady clock
+        self._lock = (
+            threading.Lock()
+        )  # held across a call's pay, ask and answer: a connector may call from many threads
 
-    def take_calls(self) -> int:
-        """The cost of the calls made since the last time this was asked, counted from 0 again."""
-        calls, self._calls = self._calls, 0
-        return calls
+    def __copy__(self) -> WebClient:
+        """Refuses: a copy would carry its own count of the block's calls left, and spend them twice (round 5)."""
+        raise TypeError("a task's web client is not copied: call through ctx.http itself")
+
+    def __deepcopy__(self, _memo: dict[int, object]) -> WebClient:
+        """Refuses, as `__copy__` does."""
+        return self.__copy__()
+
+    def close(self) -> None:
+        """Ends the client with its task: what was left of its block is dropped, and it makes no more calls.
+
+        The supervisor gives back what the block did not spend when the task's block ends, so a
+        connector that kept this client must not spend it (adversarial round 3).
+        """
+        with self._lock:
+            self._is_closed = True
+            self._calls_left, self._calls_end_at = 0, 0.0
+
+    def _redirected(self) -> None:
+        """Pays for a redirect followed as another call of cost 1, and counts it."""
+        with self._lock:
+            self._pay(1)
+            self._meter.add(1)
+
+    def _pay(self, cost: int) -> None:
+        """Takes `cost` from the block's calls left, asking for a new block when too few are left or they ended.
+
+        A new block replaces what was left: the supervisor gives back what a block did not spend.
+        A block granted with less time left than the margin is waited out, until its window ends,
+        and asked for again, so no call is paid from a window that has ended; after
+        `UNUSABLE_GRANTS` such waits the call fails, `BudgetNeverFits`, rather than wait for ever.
+        Called with the lock held. Raises `Fail` once the client's task has ended (`close`).
+        """
+        if self._is_closed:
+            raise Fail("this web client's task has ended: call through the ctx.http of the task at hand")
+        asker = self._asker
+        if asker is None or cost == 0:
+            return
+        if monotonic() >= self._calls_end_at:
+            self._calls_left = 0
+        if cost > self._calls_left:
+            self._take_block(asker, Ask(max(cost, BLOCK_CALLS), cost, self._meter.take()))
+        for _ in range(UNUSABLE_GRANTS):  # granted too near its window's end to use: wait for the next
+            if monotonic() < self._calls_end_at:
+                break
+            sleep(max(0.0, self._calls_end_at + CALLS_MARGIN_S - monotonic()))
+            self._take_block(asker, Ask(max(cost, BLOCK_CALLS), cost, self._meter.take()))
+        if monotonic() >= self._calls_end_at:
+            raise BudgetNeverFits(
+                f"{UNUSABLE_GRANTS + 1} grants of calls in a row ended before a call could use them: this worker "
+                "reaches its supervisor too slowly; check the worker's machine, then retry"
+            )
+        self._calls_left -= cost
+
+    def _take_block(self, asker: CallsAsker, ask: Ask) -> None:
+        """Asks the supervisor for a block and keeps the grant; raises `ProtocolError` for fewer calls than the ask's cost."""
+        asked_at = monotonic()
+        self._calls_left = 0  # the supervisor gives back what was left when asked again, granted or not
+        grant = asker(ask)
+        if grant.calls < ask.cost:
+            raise ProtocolError(f"the supervisor granted {grant.calls} calls to a call costing {ask.cost}")
+        self._calls_left = grant.calls
+        self._calls_end_at = asked_at + grant.for_s - CALLS_MARGIN_S
 
     def request(  # noqa: PLR0913  # the parts of a call, each with a default; all but the first two by name
         self,
@@ -139,10 +313,11 @@ class WebClient:
         """Calls `url` and gives the answer; `cost` is what the call counts against the budget (R13.2).
 
         Raises `Retry` for a timeout, a refused connection, 408, 425, 429 and 5xx, and
-        `ValueError` for an address that is not http or https, or a cost below 0.
+        `ValueError` for an address that is not http or https, or a cost below 0; for a task with
+        a budget, `BudgetWait` or `BudgetNeverFits` before a call the budget cannot pay for.
         """
         call = self._counted(method, url, headers, body, cost)
-        return self._sent(urllib.request.urlopen, call, timeout_s)
+        return self._sent(self._opener.open, call, timeout_s)
 
     def signed_in(  # noqa: PLR0913  # the parts of a call, each with a default; all but the first two by name
         self,
@@ -182,13 +357,20 @@ class WebClient:
     def _counted(
         self, method: str, url: str, headers: Mapping[str, str] | None, body: bytes | None, cost: int
     ) -> urllib.request.Request:
-        """The call to make, its cost counted; raises `ValueError` for an address not http or https, or a cost below 0."""
+        """The call to make, paid from the block and its cost counted.
+
+        Raises `ValueError` for an address not http or https, or a cost below 0, and `BudgetStop`
+        for a call the budget cannot pay for, which is neither made nor counted.
+        """
         if urlsplit(url).scheme not in ("http", "https"):
             raise ValueError(f"the shared web client calls only http and https addresses, not {url.split(':')[0]}")
         if not is_count(cost, 0):
             raise ValueError(f"a call's cost is a whole number of 0 or more, not {cost!r}")
-        self._calls += cost
-        return urllib.request.Request(url, data=body, headers=dict(headers or {}), method=method)  # noqa: S310  # http and https only, checked above
+        call = urllib.request.Request(url, data=body, headers=dict(headers or {}), method=method)  # noqa: S310  # http and https only, checked above
+        with self._lock:  # paid for last, just before it is sent (adversarial round 5)
+            self._pay(cost)
+            self._meter.add(cost)
+        return call
 
     @staticmethod
     def _sent(

@@ -49,7 +49,6 @@ from fcon_server.connections.viewing import list_connections as listed_connectio
 
 LIST_HEADINGS = ("CONNECTION", "USED BY", "SETTINGS", "SECRETS", "LAST TEST")
 SHOW_HEADINGS = ("SETTING", "VALUE", "SOURCE", "VERSION")
-NO_LONGER_IN_THE_CODE = "no longer in the code"
 NO_TEST_YET = "no test yet"
 NO_SOURCE = "none"  # the source of a value neither the code nor an operator gives
 TEST_FAILED_EXIT = 1
@@ -110,7 +109,7 @@ def show_list(settings: DatabaseSettings, out: TextIO) -> None:
     rows = [
         (
             shown.name,
-            ", ".join(shown.users) if shown.is_in_code else NO_LONGER_IN_THE_CODE,
+            shown.used_by,
             _counted(shown.settings_set, len(shown.settings)),
             _counted(shown.secrets_set, len(shown.secrets)),
             _last_test(shown.last_test),
@@ -122,9 +121,9 @@ def show_list(settings: DatabaseSettings, out: TextIO) -> None:
 
 def _title(shown: ShownConnection) -> str:
     """The connection and what uses it: "erp-prices, used by shop-flows.prices"."""
-    if not shown.is_in_code:
-        return f"{shown.name}, {NO_LONGER_IN_THE_CODE}"
-    return f"{shown.name}, used by {', '.join(shown.users)}"
+    if not shown.users:
+        return f"{shown.name}, {shown.used_by}"
+    return f"{shown.name}, used by {shown.used_by}"
 
 
 def _changed(by: str | None, at: datetime | None) -> str:

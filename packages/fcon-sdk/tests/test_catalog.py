@@ -109,6 +109,34 @@ def test_a_route_item_holds_its_destination_with_its_settings_schema(orders: fc.
     assert "renamed_from" not in route
 
 
+def test_a_route_item_names_the_budget_it_writes_through(orders: fc.Dataset, crm: fc.Destination):
+    route = item(
+        catalog(fc.Flow("orders-sync", orders, to=[fc.Route(crm, budget="crm-api")])), "routes", "shop-flows.crm"
+    )
+
+    assert route["budget"] == "crm-api"
+
+
+def test_a_route_item_says_what_its_changes_are_shown_by(orders: fc.Dataset, crm: fc.Destination):
+    route = fc.Route(crm, review=fc.Review(title="name", fields=("price",)))
+
+    kept = item(catalog(fc.Flow("orders-sync", orders, to=[route])), "routes", "shop-flows.crm")
+
+    assert kept["review"] == {"title": "name", "fields": ["price"]}
+
+
+def test_a_route_without_a_review_writes_none_so_its_definitions_are_unchanged(orders: fc.Dataset, crm: fc.Destination):
+    kept = item(catalog(fc.Flow("orders-sync", orders, to=[fc.Route(crm)])), "routes", "shop-flows.crm")
+
+    assert "review" not in kept
+
+
+def test_a_route_without_a_budget_writes_none_so_its_definitions_are_unchanged(orders: fc.Dataset, crm: fc.Destination):
+    route = item(catalog(fc.Flow("orders-sync", orders, to=[crm])), "routes", "shop-flows.crm")
+
+    assert "budget" not in route
+
+
 def whole_totals(table: object, ctx: fc.Context) -> object:
     return table
 
@@ -120,6 +148,35 @@ def test_a_route_item_names_its_table_transforms(orders: fc.Dataset, crm: fc.Des
     route = item(catalog(flow), "routes", "shop-flows.crm")
 
     assert route["table_transforms"] == [f"{__name__}.whole_totals"]
+
+
+def is_new(change: fc.Change) -> bool:
+    """A precondition of a route."""
+    return change.maybe_sent
+
+
+def test_a_route_item_holds_what_its_flow_says_about_approval(orders: fc.Dataset, crm: fc.Destination):
+    rules = {"no-free-items": fc.Rule("price below 1.00", required=True)}
+    route = fc.Route(crm, approval=fc.Approval(mode="watch", rules=rules))
+    route.needs_approval(is_new)
+
+    written = item(catalog(fc.Flow("orders-sync", orders, to=[route])), "routes", "shop-flows.crm")
+
+    assert written["settings"] == {
+        "approval": "watch",
+        "approval-rule.no-free-items": "price below 1.00",
+        "approval-rule.is-new": "flow code",
+    }
+    assert written["approval_required"] == {"rules": ["no-free-items"], "mass_delete": False}
+
+
+def test_a_route_that_says_nothing_about_approval_leaves_its_definition_as_it_was(
+    orders: fc.Dataset, crm: fc.Destination
+):
+    written = item(catalog(fc.Flow("orders-sync", orders, to=[crm])), "routes", "shop-flows.crm")
+
+    assert "settings" not in written
+    assert "approval_required" not in written
 
 
 class Remembering(fc.Destination):

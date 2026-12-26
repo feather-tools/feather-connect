@@ -1,0 +1,5 @@
+{#- The list a page under Overview is narrowed to one flow with. -#}
+<label for="flow-filter">Flow</label>
+<select id="flow-filter" name="flow">
+{% for choice in view.flows %}<option value="{{ choice.value }}"{% if choice.is_chosen %} selected{% endif %}>{{ choice.text }}</option>{% endfor %}
+</select>

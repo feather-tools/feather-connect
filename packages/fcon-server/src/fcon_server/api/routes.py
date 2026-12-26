@@ -26,24 +26,26 @@ from starlette.requests import ClientDisconnect, Request
 from fcon_server.api import runs
 from fcon_server.api.access import api_caller, json_body
 from fcon_server.api.check import CheckFinding, ProjectToCheck, check_project
-from fcon_server.api.environment import LONGEST_REASON, Environment, require_a_reason
+from fcon_server.api.environment import LONGEST_REASON, Environment, is_plain_text, require_a_reason
 from fcon_server.api.errors import ApiError, ApiRoute, bad_request
 from fcon_server.api.status import Status, environment_status
+from fcon_server.budgets.limits import ListedBudget, NewLimits, clear_limits, list_budgets, set_limits
 from fcon_server.catalog.definitions import CodeValueError, NotDefinitionsError, read_definitions
-from fcon_server.delivery import holds
+from fcon_server.delivery import deciding, holds
+from fcon_server.delivery.hold_groups import By
+from fcon_server.delivery.parts import Group, Kind, Part, group_of
 from fcon_server.registry.indexes import Fetching
 from fcon_server.registry.installing import InstallAsked, InstallShown, install, wait_for_install
 from fcon_server.registry.publishing import Published, Registry, Upload, publish
 from fcon_server.registry.removing import Removed, uninstall, withdraw
 from fcon_server.registry.switching import PackageShown, cancel_switch, list_packages, restart_switch, switch
-from fcon_server.store.tables import PACKAGE_STATE, PUBLISHED_VERSION
+from fcon_server.store.tables import HOLD, PACKAGE_STATE, PUBLISHED_VERSION
 from fcon_server.store.transaction import Store
 from fcon_server.users.rights import Action, Caller, require, require_hold_approver
 
 logger = logging.getLogger("fcon.api")
 
 PREFIX = "/api/"  # what the gate opens to the API's own check (design decision 2)
-CONTROL = re.compile("[\x00-\x1f]")  # C0 controls: Postgres refuses NUL in a text, and none belongs in a name or reason
 LONGEST_FLOW_NAME = 300  # characters: a flow's full name asked for is never longer
 LONGEST_VERSION = 64  # characters: a package version's number is never longer (package-registry)
 CHECKSUM = re.compile("[0-9a-f]{64}")  # X-Fcon-Checksum: the package file's SHA-256
@@ -71,17 +73,12 @@ def _allowed(action: Action) -> Callable[[Request, Caller], None]:
     return allowed
 
 
-def _row_version(body: dict[str, object]) -> int:
-    """The body's `row_version`, a whole number; raises `ApiError` (422) for anything else."""
+def _row_version(body: dict[str, object], of: str = "the task's row_version, as fcon runs gives it") -> int:
+    """The body's `row_version`, a whole number; raises `ApiError` (422) for anything else, saying what to send."""
     row_version = body.get("row_version")
     if not isinstance(row_version, int) or isinstance(row_version, bool):
-        raise bad_request("row_version is not a whole number", "Send the task's row_version, as fcon runs gives it.")
+        raise bad_request("row_version is not a whole number", f"Send {of}.")
     return row_version
-
-
-def _is_plain_text(value: object, longest: int) -> bool:
-    """Whether `value` is a text of at most `longest` characters, with no control character in it."""
-    return isinstance(value, str) and len(value) <= longest and not CONTROL.search(value)
 
 
 def _with_reason(caller: Caller, body: dict[str, object]) -> Caller:
@@ -91,7 +88,7 @@ def _with_reason(caller: Caller, body: dict[str, object]) -> Caller:
     than `LONGEST_REASON`.
     """
     reason = body.get("reason")
-    if reason is not None and not _is_plain_text(reason, LONGEST_REASON):
+    if reason is not None and not is_plain_text(reason, LONGEST_REASON):
         raise bad_request(
             f"reason is not a text of at most {LONGEST_REASON} characters, with no control character",
             "Say why in a sentence, on one line.",
@@ -124,14 +121,91 @@ def _approver(request: Request, caller: Calling) -> None:
     require_hold_approver(_store(request), caller)
 
 
-def _decide(
-    request: Request, caller: Caller, hold_id: UUID, body: dict[str, object], *, approve: bool
-) -> holds.Decided:
-    """Decides the hold with the body's reason, which a decision needs."""
-    reason = _with_reason(caller, body).context.reason
-    if not reason:
-        raise bad_request("a decision needs a reason", "Say why with --reason.")
-    return holds.decide(_store(request), caller, hold_id, approve=approve, reason=reason)
+def _part(body: dict[str, object]) -> Part:
+    """The part of a hold the body names: a `rule`'s changes, a `group`'s, these `keys`', and of which `kinds`; 422 otherwise."""
+    rule, keys = body.get("rule"), body.get("keys", [])
+    if rule is not None and (not isinstance(rule, str) or not rule):
+        raise bad_request("rule is not a rule's name", "Send the rule as the hold gives it, or leave it out.")
+    if not isinstance(keys, list) or not all(isinstance(key, str) for key in cast(list[object], keys)):
+        raise bad_request("keys is not a list of records' keys", 'Send ["<key>", ...], as the hold gives them.')
+    return Part(rule, frozenset(cast(list[str], keys)), _group(body.get("group")), _kinds(body.get("kinds")))
+
+
+def _group(given: object) -> Group | None:
+    """The group a body names, as a hold shown by its field gives it; 422 for a text that names none."""
+    named = group_of(given) if isinstance(given, str) else None
+    if given is not None and named is None:
+        raise bad_request("group is not a group of a hold", "Send the group as GET /holds/<id>?by=field gives it.")
+    return named
+
+
+def _kinds(given: object) -> frozenset[Kind] | None:
+    """The kinds a body decides, None when it does not say; 422 for anything but `changes`, `deletes` or both."""
+    if given is None:
+        return None
+    named = cast(list[object], given) if isinstance(given, list) else []
+    if not named or any(each not in ("changes", "deletes") for each in named):
+        raise bad_request("kinds is not a list of kinds", 'Send ["changes"], ["deletes"] or ["changes", "deletes"].')
+    return frozenset(cast(list[Kind], named))
+
+
+def _decide(  # noqa: PLR0913  # the request, who asks, of what environment, and what is decided
+    request: Request, caller: Caller, environment: Environment, hold_id: UUID, body: dict[str, object], *, approve: bool
+) -> deciding.Decided:
+    """Decides the hold, or the part the body names, at the row version it names, with its reason where one is needed."""
+    row_version = _row_version(body, "the hold's row_version, as fcon holds --json gives it")
+    part = _part(body)
+    with_reason = _with_reason(caller, body)
+    require_a_reason(_store(request), with_reason, environment, (HOLD, str(hold_id)))
+    reason = with_reason.context.reason
+    return deciding.decide(
+        _store(request), with_reason, hold_id, part, approve=approve, reason=reason, row_version=row_version
+    )
+
+
+def _limits(body: dict[str, object]) -> NewLimits:
+    """The limits the body gives: each window's calls and the reserved percent, whole numbers or left out.
+
+    Raises `ApiError` (422) for a value that is not a whole number; the budget service checks the rest.
+    """
+    values: dict[str, int | None] = {}
+    for column in ("per_second", "per_minute", "per_hour", "per_day", "reserved_percent"):
+        value = body.get(column)
+        if value is not None and (not isinstance(value, int) or isinstance(value, bool)):
+            raise bad_request(f"{column} is not a whole number", "Send each limit as a whole number, or leave it out.")
+        values[column] = value
+    return NewLimits(**values)
+
+
+def _add_budget_routes(routes: APIRouter, environment: Environment) -> None:
+    """Adds the budgets' routes (call-budgets, design decision 2): the list, and an operator's set and clear."""
+
+    @routes.get("/budgets")
+    def budgets(request: Request, caller: Calling) -> dict[str, list[ListedBudget]]:
+        """Every budget the code names, an operator set or a take counted, with its limits and calls used now."""
+        return {"budgets": list_budgets(_store(request), caller)}
+
+    @routes.post("/budgets/{name}")
+    def set_budget(
+        request: Request,
+        caller: Calling,
+        name: str,
+        _: Annotated[None, Depends(_allowed(Action.CHANGE_BUDGETS))],
+        body: Body,
+    ) -> ListedBudget:
+        """Sets the limits the body gives of the budget `name`, with its reason, keeping the others."""
+        return set_limits(_store(request), _with_reason(caller, body), environment, name, _limits(body))
+
+    @routes.post("/budgets/{name}/clear")
+    def clear_budget(
+        request: Request,
+        caller: Calling,
+        name: str,
+        _: Annotated[None, Depends(_allowed(Action.CHANGE_BUDGETS))],
+        body: Body,
+    ) -> ListedBudget:
+        """Clears every limit of the budget `name`, with the body's reason."""
+        return clear_limits(_store(request), _with_reason(caller, body), environment, name)
 
 
 async def _next_chunk(stream: AsyncIterator[bytes]) -> bytes | None:
@@ -199,7 +273,7 @@ def _add_publishing(routes: APIRouter, environment: Environment) -> None:
 
 def _check_address(package: str, version: str = "") -> None:
     """Refuses (422) a package or version in the address longer than a version's number may be, or with a control character."""
-    if not _is_plain_text(package, LONGEST_VERSION) or not _is_plain_text(version, LONGEST_VERSION):
+    if not is_plain_text(package, LONGEST_VERSION) or not is_plain_text(version, LONGEST_VERSION):
         raise bad_request(
             f"the package or version is not a name: at most {LONGEST_VERSION} characters, no control character",
             "Give the package and version as fcon publish showed them.",
@@ -210,7 +284,7 @@ def _install_asked(package: str, body: dict[str, object]) -> InstallAsked:
     """The install the body asks for: a `version` (a text; none or "" for the newest) and `trial`; 422 otherwise."""
     _check_address(package)
     version, trial = body.get("version"), body.get("trial", False)
-    if version is not None and not _is_plain_text(version, LONGEST_VERSION):
+    if version is not None and not is_plain_text(version, LONGEST_VERSION):
         raise bad_request(
             f"version is not a version's number: at most {LONGEST_VERSION} characters, no control character",
             "Give the version as fcon publish showed it, or none for the newest.",
@@ -279,7 +353,7 @@ def _switch_asked(body: dict[str, object]) -> str | None:
     """What a switch's body asks: a `version` to switch to, or `cancel` or `restart` (None); exactly one; 422 otherwise."""
     version = body.get("version")
     cancel, restart = _flag(body, "cancel"), _flag(body, "restart")
-    if version is not None and not (_is_plain_text(version, LONGEST_VERSION) and version):
+    if version is not None and not (is_plain_text(version, LONGEST_VERSION) and version):
         raise bad_request(
             f"version is not a version's number: 1 to {LONGEST_VERSION} characters, no control character",
             "Give the version as fcon install showed it.",
@@ -323,6 +397,43 @@ def _add_switching(routes: APIRouter, environment: Environment) -> None:
         return _switched(_store(request), with_reason, package, body)
 
 
+def _add_holds(routes: APIRouter, environment: Environment) -> None:
+    """Adds what an approver asks of holds: the list, one with what it would change, and its decision, whole or in part."""
+
+    @routes.get("/holds")
+    def listed_holds(request: Request, caller: Calling) -> dict[str, list[holds.HoldShown]]:
+        """The tenant's holds, waiting ones first; for an approver."""
+        return {"holds": holds.list_holds(_store(request), caller)}
+
+    @routes.get("/holds/{hold_id}")
+    def shown_hold(
+        request: Request,
+        caller: Calling,
+        hold_id: UUID,
+        start: Annotated[str | None, Query(alias="from")] = None,
+        by: By | None = None,
+    ) -> dict[str, holds.HoldWithChanges]:
+        """One hold with a page of what it would change, from the place an earlier page's `next` gave; for an approver.
+
+        `by` asks for its groups too, by reason or by the route's group field. The values only with the right to see personal data.
+        """
+        return {"hold": holds.show_hold(_store(request), caller, hold_id, start, by)}
+
+    @routes.post("/holds/{hold_id}/approve")
+    def approve(
+        request: Request, caller: Calling, hold_id: UUID, _: Annotated[None, Depends(_approver)], body: Body
+    ) -> deciding.Decided:
+        """Approves the waiting hold, or the part the body names."""
+        return _decide(request, caller, environment, hold_id, body, approve=True)
+
+    @routes.post("/holds/{hold_id}/reject")
+    def reject(
+        request: Request, caller: Calling, hold_id: UUID, _: Annotated[None, Depends(_approver)], body: Body
+    ) -> deciding.Decided:
+        """Rejects the waiting hold, or the part the body names, with the body's reason."""
+        return _decide(request, caller, environment, hold_id, body, approve=False)
+
+
 def router(environment: Environment) -> APIRouter:
     """The API's routes, for the server's `environment`."""
     routes = APIRouter(prefix="/api/v1", dependencies=[Depends(api_caller)], route_class=ApiRoute)
@@ -340,7 +451,7 @@ def router(environment: Environment) -> APIRouter:
         limit: Annotated[int, Query(ge=1, le=runs.MOST)] = runs.LIMIT,
     ) -> dict[str, list[runs.ListedRun]]:
         """The latest runs, newest first, of every flow or of `flow`; 422 for a `flow` no flow could be named."""
-        if flow is not None and not _is_plain_text(flow, LONGEST_FLOW_NAME):
+        if flow is not None and not is_plain_text(flow, LONGEST_FLOW_NAME):
             raise bad_request(
                 f"flow is not a flow's full name: at most {LONGEST_FLOW_NAME} characters, no control character",
                 "Give the flow's full name, as fcon status shows it.",
@@ -366,25 +477,6 @@ def router(environment: Environment) -> APIRouter:
         with_reason = _with_reason(caller, body)
         return runs.retry(_store(request), with_reason, environment, task_id, row_version, on_switched_on_version=moved)
 
-    @routes.get("/holds")
-    def listed_holds(request: Request, caller: Calling) -> dict[str, list[holds.HoldShown]]:
-        """The tenant's holds, waiting ones first; for an approver."""
-        return {"holds": holds.list_holds(_store(request), caller)}
-
-    @routes.post("/holds/{hold_id}/approve")
-    def approve(
-        request: Request, caller: Calling, hold_id: UUID, _: Annotated[None, Depends(_approver)], body: Body
-    ) -> holds.Decided:
-        """Approves the waiting hold, with the body's reason."""
-        return _decide(request, caller, hold_id, body, approve=True)
-
-    @routes.post("/holds/{hold_id}/reject")
-    def reject(
-        request: Request, caller: Calling, hold_id: UUID, _: Annotated[None, Depends(_approver)], body: Body
-    ) -> holds.Decided:
-        """Rejects the waiting hold, with the body's reason."""
-        return _decide(request, caller, hold_id, body, approve=False)
-
     @routes.post("/check")
     def check(
         request: Request, caller: Calling, _: Annotated[None, Depends(_allowed(Action.CHECK_PROJECT))], body: Body
@@ -392,6 +484,8 @@ def router(environment: Environment) -> APIRouter:
         """What the environment finds wrong with the project the body sends."""
         return {"findings": check_project(_store(request), caller, environment, _project(body))}
 
+    _add_holds(routes, environment)
+    _add_budget_routes(routes, environment)
     _add_publishing(routes, environment)
     _add_installing(routes, environment)
     _add_switching(routes, environment)

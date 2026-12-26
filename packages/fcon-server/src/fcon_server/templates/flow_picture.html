@@ -1,0 +1,8 @@
+{% extends "app.html" %}
+{% block content %}
+<form class="filter" method="get" action="/flow-picture">
+{% include "_flow_choice.html" %}
+<button type="submit">Show</button>
+</form>
+{% if view.picture %}{% set picture = view.picture %}{% include "_picture.html" %}{% else %}<p>{{ view.nothing }}</p>{% endif %}
+{% endblock %}

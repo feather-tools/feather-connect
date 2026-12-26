@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<parameters>
+    <parameter>
+        <name>IFLOW_VERSION</name>
+        <type>xsd:string</type>
+        <isRequired>true</isRequired>
+        <description>The iFlow's version, which its _info answers; set by the package's build. Do not change it.</description>
+    </parameter>
+    <parameter>
+        <name>READ_ALLOW_LIST</name>
+        <type>xsd:string</type>
+        <isRequired>false</isRequired>
+        <description>The calls the read entry point lets through, as "METHOD path", separated by ";"; set by the package's build.</description>
+    </parameter>
+    <parameter>
+        <name>WRITE_ALLOW_LIST</name>
+        <type>xsd:string</type>
+        <isRequired>false</isRequired>
+        <description>The calls the write entry point lets through, as "METHOD path", separated by ";"; set by the package's build.</description>
+    </parameter>
+    <parameter>
+        <name>S4_VIRTUAL_HOST</name>
+        <type>xsd:string</type>
+        <isRequired>true</isRequired>
+        <description>The virtual host of SAP S/4HANA in the Cloud Connector.</description>
+    </parameter>
+    <parameter>
+        <name>S4_VIRTUAL_PORT</name>
+        <type>xsd:string</type>
+        <isRequired>true</isRequired>
+        <description>The virtual port of SAP S/4HANA in the Cloud Connector.</description>
+    </parameter>
+    <parameter>
+        <name>CLOUD_CONNECTOR_LOCATION_ID</name>
+        <type>xsd:string</type>
+        <isRequired>false</isRequired>
+        <description>The Cloud Connector's location id; empty for the subaccount's only one.</description>
+    </parameter>
+    <parameter>
+        <name>S4_CREDENTIAL</name>
+        <type>xsd:string</type>
+        <isRequired>true</isRequired>
+        <description>The name of the user credential, deployed in CPI, of SAP S/4HANA's technical user: display rights only.</description>
+    </parameter>
+    <parameter>
+        <name>SAP_CLIENT</name>
+        <type>xsd:string</type>
+        <isRequired>true</isRequired>
+        <description>The SAP client (sap-client) every call is made in.</description>
+    </parameter>
+</parameters>

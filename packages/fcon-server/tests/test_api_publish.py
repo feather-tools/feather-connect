@@ -17,7 +17,7 @@ from typing import cast
 import httpx2
 import pytest
 from fastapi.testclient import TestClient
-from registry_kit import TIDY_DATES, PackageFile, a_package_file
+from registry_kit import Library, PackageFile, a_package_file
 
 from fcon_server.api.errors import as_api_error
 from fcon_server.app import create_app
@@ -60,6 +60,11 @@ def a_package() -> str:
     return f"shop-{secrets.token_hex(3)}"
 
 
+def a_library() -> Library:
+    """A library no other test publishes: the database is the session's, and a library already in it is kept, not bundled."""
+    return Library(f"tidy-{secrets.token_hex(3)}", "2.1", secrets.token_bytes(20))
+
+
 def put(api: TestClient, token: str, file: PackageFile, package: str, version: str = "1.3") -> httpx2.Response:
     return api.put(
         f"/api/v1/packages/{package}/{version}",
@@ -70,8 +75,8 @@ def put(api: TestClient, token: str, file: PackageFile, package: str, version: s
 
 @pytest.mark.database
 def test_a_publishing_token_publishes_a_version(api: TestClient, make_token: MakeToken, tmp_path: Path):
-    package = a_package()
-    file = a_package_file(tmp_path, package=package, libraries=[TIDY_DATES], bundled=True)
+    package, library = a_package(), a_library()
+    file = a_package_file(tmp_path, package=package, libraries=[library], bundled=True)
 
     answer = put(api, make_token(Role.OPERATOR, may_only_publish=True), file, package)
 
@@ -83,7 +88,7 @@ def test_a_publishing_token_publishes_a_version(api: TestClient, make_token: Mak
             "checksum": file.checksum,
             "already": False,
             "libraries": [
-                {"name": "tidy-dates", "version": "2.1", "filename": TIDY_DATES.wheel.filename, "source": "bundled"}
+                {"name": library.name, "version": "2.1", "filename": library.wheel.filename, "source": "bundled"}
             ],
         },
     )
