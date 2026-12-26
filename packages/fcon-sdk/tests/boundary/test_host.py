@@ -112,6 +112,19 @@ def host(*frames: dict[str, object] | tuple[dict[str, object], bytes]) -> list[F
     return list(iter(lambda: read_frame(outgoing), None))
 
 
+def gives(block: str) -> str:
+    """A package whose source yields one block, made with these arguments."""
+    return f"""
+import fcon_sdk as fc
+
+class Shop(fc.Source):
+    def read(self, ctx, pos, partition=None):
+        yield fc.Block({block})
+
+orders = fc.Dataset("orders", source=Shop(), key="order_id", change=fc.Full())
+"""
+
+
 def without_logs(frames: list[Frame]) -> list[Frame]:
     return [frame for frame in frames if frame.type != "log"]
 
@@ -137,7 +150,7 @@ class TestARead:
                 "amount is a text, not a whole number",
             ),
         ]
-        assert (second.header["deletes"], second.header["last"]) == (1, True)
+        assert (second.header["deletes"], second.header["deleted_keys"], second.header["last"]) == (1, ["9"], True)
         assert end.header == {"type": "end", "outcome": "done", "complete": True, "calls": 0}
 
     def test_the_connectors_log_lines_reach_the_supervisor_with_the_secret_masked(self, package: WritePackage) -> None:
@@ -230,6 +243,30 @@ class TestARead:
         (block, _) = host(read_task(module), ACK)
 
         assert block.header["skipped"] == ["1"]
+
+    def test_a_deleted_key_crosses_masked_as_the_record_it_names_does(self, package: WritePackage) -> None:
+        module = package(gives(f'[], deletes=[fc.Deleted("{TOKEN}")], last=True'))
+
+        (block, _) = host(read_task(module), ACK)
+
+        assert block.header["deleted_keys"] == ["****"]
+
+    def test_a_block_that_gives_a_record_and_deletes_it_fails_the_read(self, package: WritePackage) -> None:
+        module = package(gives('[{"order_id": 1}, {"order_id": 2}], deletes=[fc.Deleted("2")], last=True'))
+
+        assert ending(host(read_task(module)))["reason"] == (
+            "a block both gives and deletes 1 of its records: give each record's last state only, or a block for each"
+        )
+
+    def test_more_deletes_than_a_frame_can_name_fail_the_read_naming_the_fix(self, package: WritePackage) -> None:
+        module = package(gives('[], deletes=[fc.Deleted(f"{n:0100}") for n in range(700)], last=True'))
+
+        end = ending(host(read_task(module)))
+
+        assert (end["outcome"], end["reason"]) == (
+            "lasting",
+            "a block deletes 700 records, more than the 32768 bytes of keys one may name: yield smaller blocks",
+        )
 
     def test_a_record_a_transform_cannot_take_crosses_set_aside_with_the_reason(self, package: WritePackage) -> None:
         module = package("""

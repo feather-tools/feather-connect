@@ -12,7 +12,8 @@ time, as each bucket lists for itself (an event seal's read, of events given
 or keys fetched, is `event_reads.py`'s): a slice of a dataset read from a table
 through its row's source, the table's field set on each record to the row's name (#94). Each block's records go through the
 dataset transforms and the shape check (an invalid record is marked with its reason, not dropped,
-#49 round 5), are masked of the task's secrets and sent beside their source keys (round 6); then
+#49 round 5), are masked of the task's secrets and sent beside their source keys (round 6), with the keys the
+source says are gone (http-connector, design decision 7); then
 the host waits for the supervisor's answer before reading on (decision 3). It ends the task with
 an `end` frame saying how (decision 7), or a `crash` frame when it runs out of memory.
 
@@ -38,6 +39,7 @@ to a block carries `calls`, those counted since the last report, so the supervis
 exactly what a block did not spend (call-budgets, design decisions 6 and 7).
 """
 
+import json
 import os
 import sys
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -51,7 +53,7 @@ from fcon_sdk.boundary.crossing import crossing
 from fcon_sdk.boundary.delivering import decode_changes, encode_outcomes
 from fcon_sdk.boundary.endings import ended
 from fcon_sdk.boundary.event_reads import EventRecord, events_of, read_events, read_fetched
-from fcon_sdk.boundary.frames import BLOCK_CAP, Frame, ProtocolError, read_frame
+from fcon_sdk.boundary.frames import BLOCK_CAP, HEADER_CAP, Frame, ProtocolError, read_frame
 from fcon_sdk.boundary.judging import ShapedBlock, encode_current, encode_shaped
 from fcon_sdk.boundary.secrets import Redactor
 from fcon_sdk.boundary.self_check import CheckTask, run_check
@@ -83,6 +85,7 @@ from fcon_sdk.settings import Settings
 from fcon_sdk.values import JsonValue, Partition, Position
 
 OUT_OF_MEMORY_EXIT = 3  # the host's exit status after it reported running out of memory
+DELETED_KEYS_CAP = HEADER_CAP // 2  # bytes of deleted keys in a block's header: room is left for its other fields
 
 
 @dataclass(frozen=True)
@@ -265,6 +268,26 @@ def _block_body(
     return encode_block([masked_record(redactor, each) for each in crossed]), skipped
 
 
+def _deleted_keys(dataset: Dataset, block: Block) -> list[str]:
+    """The keys the source says are gone in this block; the wire masks them.
+
+    Raises `Fail` for a block that also gives one of them, since nothing says which came last, and
+    for more than a frame can name.
+    """
+    deleted = [each.key for each in block.deletes]
+    if both := set(deleted) & {str(record.get(dataset.key_field)) for record in block.records}:
+        raise Fail(
+            f"a block both gives and deletes {len(both)} of its records: "
+            "give each record's last state only, or a block for each"
+        )
+    if len(json.dumps(deleted)) > DELETED_KEYS_CAP:
+        raise Fail(
+            f"a block deletes {len(deleted)} records, more than the {DELETED_KEYS_CAP} bytes of keys one may name: "
+            "yield smaller blocks"
+        )
+    return deleted
+
+
 def _read(task: ReadTask, dataset: Dataset, ctx: HostContext, wire: Wire) -> dict[str, object] | None:
     """Reads the dataset block by block, waiting for the supervisor's answer after each.
 
@@ -278,14 +301,16 @@ def _read(task: ReadTask, dataset: Dataset, ctx: HostContext, wire: Wire) -> dic
             body, skipped = _block_body(task, dataset, block, ctx, wire.redactor)
             if len(body) > task.block_cap:
                 raise Fail(f"a block of {len(body)} bytes is over the cap of {task.block_cap}: yield smaller blocks")
+            deleted_keys = _deleted_keys(dataset, block)
             wire.send_block(
                 body,
                 cursor=block.cursor,
-                deletes=len(block.deletes),  # a count: the supervisor cannot store them yet (#53)
+                deletes=len(deleted_keys),  # beside the keys, so a supervisor that takes none refuses the block
                 last=block.last,
                 read=len(block.records),
                 # a listing read is one bucket's: its source's word would close the whole dataset (webhooks review 2)
                 **closing(None if task.list_all else block.closed_through),
+                **({"deleted_keys": deleted_keys} if deleted_keys else {}),
                 **({"skipped": skipped} if skipped else {}),
             )
             answer = wire.receive()

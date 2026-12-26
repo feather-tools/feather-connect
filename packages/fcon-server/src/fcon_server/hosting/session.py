@@ -411,15 +411,29 @@ def _asked_keys(request: ReadRequest) -> frozenset[str] | None:
 def _check_asked(asked: frozenset[str] | None, keys: Sequence[str]) -> None:
     """Raises `ProtocolError` for a block naming keys deleted, answered or read that its read did not ask about.
 
-    Only an event seal's read names such keys, and only its own (a forged delete could remove an
+    Only an event seal's read answers keys, and only its own (a forged delete could remove an
     unrelated record). The key is not named: a reason is kept and logged.
     """
     if not keys:
         return
     if asked is None:
-        raise ProtocolError("only an event seal's read names keys deleted or answered")
+        raise ProtocolError("only an event seal's read answers keys")
     if not asked.issuperset(keys):
         raise ProtocolError("a block names a key deleted, answered or read that the read did not ask about")
+
+
+def _check_reported(dataset: Dataset, read_keys: Sequence[str], deleted: Sequence[str]) -> None:
+    """Checks the deletes a plain read's block reports: `read_keys` are the keys it read.
+
+    Raises `_Lasting` for a dataset split in slices, and `ProtocolError` for a key both read and deleted.
+    """
+    if deleted and dataset.scheme.fields:
+        raise _Lasting(
+            "the source reported deletes in a dataset split in slices, where one could remove another slice's "
+            "record: read the dataset in one slice, or leave the deletes out"
+        )
+    if not set(deleted).isdisjoint(read_keys):
+        raise ProtocolError("a block both gives and deletes a record")
 
 
 class _Session:
@@ -474,14 +488,18 @@ class _Session:
     def write_block(self, dataset: Dataset, checks: DatasetChecks, frame: Frame) -> None:
         """Checks a block again and writes what passes, fenced by the task's lease; answers the host with the cancel flag.
 
-        An event seal's block also names the keys it deletes, written as deletes, and the keys it
-        answers, kept on the ending (events-and-readiness, decision 4), with the fetch batch that
+        A block also names the keys the source says are gone, written as deletes: an event seal's of
+        those it asked about, a plain read's as `_check_reported` allows. An event seal's names the keys it
+        answers too, kept on the ending (events-and-readiness, decision 4), with the fetch batch that
         raised, when one did (`FailedFetch`), and its records, each of a key its read asked about. A
         block saying its source closed through a time has it kept on the read (`closed_through`). Raises `LeaseLostError` (nothing written), `_Lasting`, and `ProtocolError` for a
         block that does not decode or names, or holds a record of, a key its read did not ask about.
         """
-        if frame.header.get("deletes"):
-            raise _Lasting("the source reported deletes; storing them from a read is not built yet")
+        if frame.header.get("deletes") and not frame.header.get("deleted_keys"):  # an fcon-sdk before they crossed
+            raise _Lasting(
+                "the source reported deletes without saying of which records: "
+                "install the package again with a newer fcon-sdk"
+            )
         records = [
             masked_record(self.redactor, each) for each in decode_block(frame.body, DECODED_PER_BODY * self.block_cap)
         ]
@@ -496,15 +514,22 @@ class _Session:
         cursor = frame.header.get("cursor")
         if "\\u0000" in json.dumps(cursor):
             raise _Lasting("the read cursor holds a NUL character, which the store cannot keep")
-        deleted, answered = _keys(frame, "deleted_keys"), _keys(frame, "answered")
+        answered = _keys(frame, "answered")
+        deleted = [self.redactor.text(key) for key in _keys(frame, "deleted_keys") if "\x00" not in key]
         failed = _failed_fetch(frame, self.redactor)
-        _check_asked(self.asked, deleted + answered + sorted(failed.keys if failed else ()))
+        asked_about = deleted if self.asked is not None else []
+        _check_asked(self.asked, asked_about + answered + sorted(failed.keys if failed else ()))
         crossed = [each.source_key for each in records if each.source_key]  # those set aside included
         read_keys = [key for key in crossed + _keys(frame, "skipped") if "\x00" not in key]  # skipped: by a transform
+        if self.asked is None:
+            _check_reported(dataset, read_keys, deleted)
+            # before the block's own transaction, which may seal part of the way and move the position past them
+            self.read.add_deletes(deleted, fence)
         refused = self.read.add_block(
             passing, cursor, cursor, fence, closed_through=_closed_through(frame), read_keys=read_keys
         )
-        self.read.add_deletes(deleted, fence)
+        if self.asked is not None:
+            self.read.add_deletes(deleted, fence)
         if refused and checks.fail_version:  # a key another store holds is a misfit too (slice-table, decision 2)
             raise _Lasting(f"the read failed: record {refused[0].key}: {refused[0].reason}", refused[0].key)
         set_aside += [SetAside(_storable(each.key), _storable(each.reason)) for each in refused]
