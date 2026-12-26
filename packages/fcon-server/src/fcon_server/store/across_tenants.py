@@ -48,7 +48,8 @@ type AcrossTenants = Literal[
 # Of one flow's tasks of a priority, those started by hand go first, then an event's, the poll's and
 # the comparison's (ADR 0056). Two rules keep each from shutting the others out. A turn: the task of a
 # trigger that has waited longest, when that is `turn_after` or more and none of its trigger was claimed
-# since then, goes before the order. A kept place: the tasks not `urgent` (by hand or an event's) are
+# since then, goes before the order; of two such turns, the trigger claimed longest ago goes first, so
+# tasks longer than a minute, which leave both due at every claim, can't keep one waiting. A kept place: the tasks not `urgent` (by hand or an event's) are
 # ranked among themselves, after those claimed, and take at most all but one of the flow's places (all of
 # one); the others are left out before the places are given, so they never hide an urgent task. With
 # `only_urgent`, they are left out altogether. It is set claimed
@@ -117,31 +118,34 @@ _CLAIM = """
         ) AS place_in_trigger
         FROM claimable
     ),
-    in_turn AS (
-        SELECT waited.*, CASE
-            WHEN place_in_trigger > 1 OR trigger_rank = 0 OR not_before > statement_timestamp() - %(turn_after)s THEN 1
-            WHEN EXISTS (
-                SELECT FROM fcon.task AS sooner
-                WHERE sooner.tenant_id = waited.tenant_id AND sooner.flow_id = waited.flow_id
-                    AND sooner.trigger = waited.trigger
-                    AND sooner.last_claimed_at > statement_timestamp() - %(turn_after)s
-            ) THEN 1
-            ELSE 0
-        END AS turn_rank
+    served AS (
+        SELECT waited.*, CASE WHEN place_in_trigger = 1 AND trigger_rank > 0 THEN (
+            SELECT coalesce(max(sooner.last_claimed_at), '-infinity')
+            FROM fcon.task AS sooner
+            WHERE sooner.tenant_id = waited.tenant_id AND sooner.flow_id = waited.flow_id
+                AND sooner.trigger = waited.trigger AND sooner.last_claimed_at IS NOT NULL
+        ) END AS last_served
         FROM waited
+    ),
+    in_turn AS (
+        SELECT served.*, CASE
+            WHEN greatest(not_before, last_served) <= statement_timestamp() - %(turn_after)s THEN last_served
+        END AS turn_due_since
+        FROM served
     ),
     of_its_sort AS (
         SELECT in_turn.*, coalesce(busy.claimed, 0) AS claimed,
             coalesce(busy.claimed_scheduled, 0) + row_number() OVER (
                 PARTITION BY in_turn.tenant_id, in_turn.flow_id, in_turn.is_urgent
-                ORDER BY priority_rank, turn_rank, trigger_rank, created_at, id
+                ORDER BY priority_rank, turn_due_since NULLS LAST, trigger_rank, created_at, id
             ) AS place_if_scheduled
         FROM in_turn
         LEFT JOIN claimed_per_flow AS busy ON busy.tenant_id = in_turn.tenant_id AND busy.flow_id = in_turn.flow_id
     ),
     placed AS (
         SELECT tenant_id, id, created_at, priority_rank, claimed + row_number() OVER (
-            PARTITION BY tenant_id, flow_id ORDER BY priority_rank, turn_rank, trigger_rank, created_at, id
+            PARTITION BY tenant_id, flow_id
+            ORDER BY priority_rank, turn_due_since NULLS LAST, trigger_rank, created_at, id
         ) AS place_in_flow
         FROM of_its_sort
         WHERE is_urgent OR place_if_scheduled <= greatest(%(cap_per_flow)s - 1, 1)

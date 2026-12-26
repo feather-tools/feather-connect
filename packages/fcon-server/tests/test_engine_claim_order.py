@@ -178,6 +178,19 @@ def test_a_trigger_gets_another_turn_a_minute_after_its_last_claim(flow: Flow, t
     assert flow.claims() == "poll"
 
 
+def test_of_two_overdue_turns_the_trigger_served_longest_ago_goes_first(
+    flow: Flow, tenant: Context, force_task: ForceTask
+):
+    """Tasks longer than a minute leave both turns overdue at every claim: the tie must not always go to the event."""
+    served = flow.waits("event")
+    flow.claims()
+    force_task(tenant, served, last_claimed_at=ago(seconds=61))
+    flow.waits("event", waited=timedelta(minutes=2))
+    flow.waits("comparison", waited=timedelta(minutes=5))
+
+    assert flow.claims() == "comparison"
+
+
 def test_a_turn_goes_to_the_task_that_waited_longest(flow: Flow, store: Store, tenant: Context):
     flow.waits("poll", waited=timedelta(minutes=2))
     longest = flow.waits("poll", waited=timedelta(minutes=9))

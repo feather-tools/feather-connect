@@ -3,6 +3,7 @@
 from collections.abc import Iterator, Mapping, Sequence
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from typing import cast
 
 import pytest
 
@@ -239,6 +240,17 @@ class SpellsTotalsOtherwise(Fetches):
             )
 
 
+class ScalesTotalsOtherwise(Fetches):
+    """Gives each record's total to one place, 12.0 where its read gives 12.00: equal numbers, another fingerprint."""
+
+    def fetch(self, ctx: fc.Context, keys: Sequence[str]) -> Iterator[fc.Block]:
+        for block in super().fetch(ctx, keys):
+            records = [
+                {**each, "total": cast(Decimal, each["total"]).quantize(Decimal("0.1"))} for each in block.records
+            ]
+            yield fc.Block(records, deletes=block.deletes, last=True)
+
+
 class LeavesOutTheMissing(Fetches):
     """Never says a key is not there."""
 
@@ -259,6 +271,7 @@ class NeverEnds(Fetches):
         (DeletesAll, r"1001 is at the source, and fetch\(\) said Deleted"),
         (SaysNothingOfAny, r"1001 is at the source, and fetch\(\) gave no record"),
         (SpellsTotalsOtherwise, "1001 is not fetched as it is read"),
+        (ScalesTotalsOtherwise, "1001 is not fetched as it is read"),
         (LeavesOutTheMissing, r"9999 is not at the source, and fetch\(\) did not say Deleted"),
         (NeverEnds, "the fetch did not end with a last block"),
     ],

@@ -484,7 +484,7 @@ def test_scheduled_reads_leave_a_workers_last_place_to_an_events_work(
     code = record_package(DATASETS)
     hung = queue_read(store, tenant, code.hosted.package, "hung")
     scheduled = queue_read(store, tenant, code.hosted.package)
-    settings = replace(QUICK, tasks_at_once=2, read_time_limit_s=3.0)
+    settings = replace(QUICK, tasks_at_once=2, read_time_limit_s=10.0)  # outlasts the event's read when busy
 
     with worker_running(store, tenant, code, settings=settings):
         assert wait_for(lambda: task_state(store, tenant, hung) == "claimed")

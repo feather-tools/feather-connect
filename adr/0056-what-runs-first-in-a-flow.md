@@ -29,7 +29,9 @@ Chosen option: "each task carries its trigger". `manual` and `event` are *urgent
    nothing changes: high priority first, then each flow's first task, then each flow's second.
 2. **A turn for each.** Once a minute, for each trigger of a flow but the first, the task that has
    waited longest goes ahead of the order if it has waited a minute and no task of its trigger was
-   claimed in that minute. The claim's time is kept on the task (`last_claimed_at`).
+   claimed in that minute. Of two such turns, the trigger claimed longest ago goes first: tasks longer
+   than a minute leave both due at every claim, and a fixed order would keep the last one waiting. The
+   claim's time is kept on the task (`last_claimed_at`).
 3. **A place kept.** Scheduled work takes at most all but one of a flow's places, and all but one of a
    worker's tasks at once. A flow or a worker with one place keeps none: the order and the turns do it.
 4. **A share of the calls kept.** In a budget named by a dataset whose source can fetch by key,

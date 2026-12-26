@@ -66,10 +66,16 @@ _STARTED_BY = """
 """
 
 # The scheduled deliver tasks not yet claimed of the same route and slice, their delivery before this
-# one. One held by a claim right now is left out, not waited for: it is about to run.
+# one. One held by a claim right now is left out, not waited for: it is about to run. One parked on its
+# budget's scheduled share is queued, so its next claim tries the urgent share.
 _LEND = """
     UPDATE fcon.task AS task
-    SET trigger = %(trigger)s, updated_at = %(now)s, updated_by = %(engine)s, row_version = task.row_version + 1
+    SET trigger = %(trigger)s,
+        state = CASE WHEN task.waiting_reason = 'budget' THEN 'queued' ELSE task.state END,
+        not_before = CASE WHEN task.waiting_reason = 'budget' THEN statement_timestamp() ELSE task.not_before END,
+        waits_for_budget = CASE WHEN task.waiting_reason = 'budget' THEN NULL ELSE task.waits_for_budget END,
+        waiting_reason = CASE WHEN task.waiting_reason = 'budget' THEN NULL ELSE task.waiting_reason END,
+        updated_at = %(now)s, updated_by = %(engine)s, row_version = task.row_version + 1
     FROM (
         SELECT ahead_task.id
         FROM fcon.delivery AS urgent

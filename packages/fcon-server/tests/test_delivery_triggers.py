@@ -27,6 +27,12 @@ class _Id:
 
 
 @dataclass(frozen=True)
+class _Task:
+    id: UUID
+    state: str
+
+
+@dataclass(frozen=True)
 class _Started:
     trigger: Trigger
 
@@ -36,6 +42,10 @@ _FLOW = """
     JOIN fcon.catalog_entry AS route ON route.tenant_id = flow.tenant_id AND route.package = flow.package
     WHERE flow.tenant_id = %(tenant_id)s AND route.tenant_id = %(tenant_id)s AND route.id = %(route_id)s
         AND flow.kind = 'flow'
+"""
+_PARKED = """
+    SELECT id, state FROM fcon.task WHERE tenant_id = %(tenant_id)s AND delivery_id = %(delivery_id)s
+    ORDER BY created_at DESC, id DESC LIMIT 1
 """
 _NEWEST = """
     SELECT trigger FROM fcon.task WHERE tenant_id = %(tenant_id)s AND delivery_id = %(delivery_id)s
@@ -96,6 +106,20 @@ def test_an_events_delivery_lends_its_urgency_to_those_in_front_of_it(warehouse:
     sealed(warehouse, "event", an_order(1, amount="99.00"))
 
     assert started_by(warehouse, in_front) == "event"
+
+
+def test_a_delivery_lent_urgency_while_parked_on_the_budget_is_queued_to_try_the_urgent_share(
+    warehouse: Ledger, force_task: Callable[..., None]
+):
+    in_front = sealed(warehouse, "comparison", an_order(1))
+    parked = warehouse.run(lambda tx: tx.fetch_one(_Task, _PARKED, {"delivery_id": in_front}))
+    assert parked is not None
+    force_task(warehouse.tenant, parked.id, state="waiting", waiting_reason="budget", waits_for_budget="shop")
+
+    sealed(warehouse, "event", an_order(1, amount="99.00"))
+
+    now = warehouse.run(lambda tx: tx.fetch_one(_Task, _PARKED, {"delivery_id": in_front}))
+    assert now is not None and now.state == "queued"
 
 
 def test_a_scheduled_delivery_lends_nothing(warehouse: Ledger):

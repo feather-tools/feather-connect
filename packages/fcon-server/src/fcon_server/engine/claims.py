@@ -69,8 +69,9 @@ def claim(  # noqa: PLR0913  # the transaction and settings, and what the worker
 
     Of one flow's tasks, those a person started go first, then an event's, then the poll's, then the
     comparison's; but once a minute, a trigger with a task that waited so long gets a turn before
-    them. The last two take all but one of the flow's places. With `only_urgent`, the first two are
-    claimed alone, for a worker's last free place (ADR 0056).
+    them, the trigger claimed longest ago first when two are due. The last two take all but one of
+    the flow's places. With `only_urgent`, the first two are claimed alone, for a worker's last free
+    place (ADR 0056).
     """
     params = {
         "packages": None if hosted is None else [package for package, _ in hosted],
