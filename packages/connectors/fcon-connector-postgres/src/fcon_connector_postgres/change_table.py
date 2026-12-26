@@ -13,7 +13,7 @@ The operator creates the table from `change_table.sql`. Called by the writers
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Literal, cast
 
 from psycopg import sql
@@ -22,12 +22,11 @@ from psycopg.types.json import Jsonb
 from fcon_connector_postgres.connecting import Connection, identifier
 from fcon_connector_postgres.settings import PostgresSettings
 from fcon_sdk.changes import ChangeBlock, Fail
-from fcon_sdk.core.keys import block_key
+from fcon_sdk.kit.tables import KEPT_FOR, removed_ref
 
 type Op = Literal["written", "added", "changed", "deleted", "marked", "appended", "removed"]
 type Row = Mapping[str, object]  # a table's row, as `to_jsonb` gives it
 
-KEPT_FOR = timedelta(days=30)  # how long a delivery can be reversed (ADR 0042)
 # The most blocks past KEPT_FOR a block's write removes, each whole: more than the one it adds, so
 # the record keeps up, and each no bigger than one transaction already wrote (design 7).
 PRUNED_PER_BLOCK = 2
@@ -107,11 +106,6 @@ def set_after(writing: Writing, change_ref: str, after: Row) -> None:
 def record_block(writing: Writing, target: str) -> None:
     """Records that the block was written, whatever its changes were: a reverse looks for it."""
     record(writing, Recorded(writing.block.block_key, target, {}, "written"))
-
-
-def removed_ref(block: ChangeBlock, row_key: str) -> str:
-    """The reference of a row the delivery's first block removed from its slice."""
-    return f"{block_key(block.delivery_id, 0)}:removed:{row_key}"
 
 
 def removed_row(writing: Writing, row_key: str) -> Row | None:

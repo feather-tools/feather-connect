@@ -26,9 +26,7 @@ from fcon_connector_postgres.errors import Where, message
 from fcon_connector_postgres.values import written
 from fcon_sdk.changes import Change, ChangeBlock, Fail, Outcome, Outcomes, Record
 from fcon_sdk.connectors import Context, Deletes, Destination, RepeatSafe
-
-# The slice values a time field gives its slice (`ByDay`, `ByMonth`): matched by the slice's time range, not by a column.
-TIME_SLICE_VALUES = frozenset({"day", "month"})
+from fcon_sdk.kit.tables import removed_ref, slice_columns
 
 
 class TableWriter(Destination):
@@ -234,23 +232,21 @@ class SliceReplacer(TableWriter):
         )
         for value, before in writing.connection.execute(statement, params).fetchall():
             key = str(value)
-            ref = change_table.removed_ref(writing.block, key)
+            ref = removed_ref(writing.block, key)
             recorded = Recorded(ref, self.table, {self.key: key}, "removed", cast(Row, before))
             change_table.record(writing, recorded)
 
     def _slice(self, block: ChangeBlock) -> tuple[list[sql.Composable], list[object]]:
         """The conditions that pick the slice's rows, and their parameters; `TRUE` for the one slice of a dataset not split."""
         partition = block.partition
-        values: Mapping[str, object] = partition.values
         conditions: list[sql.Composable] = [sql.SQL("TRUE")]
         params: list[object] = []
         if partition.starts_at is not None:
             if self.time_column is None:
                 raise Fail("the slice has a time range: name the table's time column with time_column=")
-            values = {name: value for name, value in values.items() if name not in TIME_SLICE_VALUES}
             conditions.append(sql.SQL("r.{0} >= %s AND r.{0} < %s").format(sql.Identifier(self.time_column)))
             params += [partition.starts_at, partition.ends_at]
-        for name, value in values.items():
+        for name, value in slice_columns(partition).items():
             conditions.append(sql.SQL("r.{} IS NOT DISTINCT FROM %s").format(sql.Identifier(name)))
             params.append(value)
         return conditions, params
