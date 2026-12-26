@@ -1,6 +1,6 @@
 # 0056. A flow's waiting work is claimed by what started it, with room kept for urgent work and turns for the rest
 
-- Status: proposed
+- Status: accepted (the owner, 26-Dec-2026)
 - Date: 2026-12-25
 - Decision-makers: the project owner
 - Decided in: issue #164, design point 5; built in issue #205

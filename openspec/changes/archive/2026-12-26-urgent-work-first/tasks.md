@@ -23,6 +23,6 @@
 
 - [x] 4.1 The checks for the files touched: ruff, pyright strict, vulture, deptry; the full suite runs in the merge queue
 - [x] 4.2 Docs: `docs/architecture.md`, `docs/runbook.md`, `docs/deploy.md`, the connector's README
-- [ ] 4.3 The code review, its findings triaged
-- [ ] 4.4 The review videos of the new scenarios
-- [ ] 4.5 `docs/requirements.md` § 7 and the change archived, after the owner's OK
+- [x] 4.3 The code review, its findings triaged
+- [x] 4.4 The review videos of the new scenarios
+- [x] 4.5 `docs/requirements.md` § 7 and the change archived, after the owner's OK
