@@ -1,12 +1,12 @@
 """The in-memory engine's read and seal (engine/reading.py, engine/sealing.py): slices, incomplete reads, transforms, failures, deletes."""
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from decimal import Decimal
 
 import fcon_sdk as fc
 from fcon_sdk.engine import ControlledClock, Killed, MemoryEngine, RunResult, SetAside
 from fcon_sdk.engine.context import RunContext
-from fcon_sdk.testing import MemoryDestination, MemorySource
+from fcon_sdk.testing import FetchingMemorySource, MemoryDestination, MemorySource
 
 
 def _order(order_id: int, *, shop: int = 1, updated_at: int = 1) -> dict[str, object]:
@@ -36,6 +36,12 @@ class ShopSlices(fc.Source):
     ) -> Iterator[fc.Block]:
         assert partition is not None
         yield fc.Block(self.by_shop[int(str(partition.values["shop"]))], last=True)
+
+    def fetch(self, ctx: fc.Context, keys: Sequence[str]) -> Iterator[fc.Block]:
+        held = {str(each["order_id"]): each for orders in self.by_shop.values() for each in orders}
+        yield fc.Block(
+            [held[key] for key in keys if key in held], deletes=[fc.Deleted(key) for key in keys if key not in held]
+        )
 
 
 class CrashesInShopTwo(ShopSlices):
@@ -91,6 +97,59 @@ def test_a_full_read_split_by_the_sources_slices_reads_each_and_deletes_within_t
     assert _sent(engine.run(flow, destinations={"dw": dw})) == [("upsert", "1001"), ("upsert", "1002")]
     source.by_shop[2] = []
     assert _sent(engine.run(flow, destinations={"dw": dw})) == [("delete", "1002")]
+
+
+class ListsSome(FetchingMemorySource):
+    """A memory source whose list leaves out the keys it names, which it still fetches."""
+
+    def __init__(self, *orders: dict[str, object]) -> None:
+        super().__init__(orders, key="order_id")
+        self.unlisted: set[str] = set()
+
+    def read(
+        self, ctx: fc.Context, pos: fc.Position | None, partition: fc.Partition | None = None
+    ) -> Iterator[fc.Block]:
+        yield fc.Block([each for key, each in self.records.items() if key not in self.unlisted], last=True)
+
+
+class SaysNothing(MemorySource):
+    """A memory source that fetches, and says nothing of any key it is asked for."""
+
+    def fetch(self, ctx: fc.Context, keys: Sequence[str]) -> Iterator[fc.Block]:
+        yield fc.Block(last=True)
+
+
+def test_a_record_a_complete_read_lacked_whose_source_cannot_fetch_it_is_kept() -> None:
+    source, engine = MemorySource([_order(1001), _order(1002)], key="order_id"), MemoryEngine(ControlledClock())
+    flow = _flow(source, fc.Full(delete_cap=1))
+    engine.run(flow)
+    source.remove("1002")
+    assert engine.run(flow).counts.deleted == 0
+
+
+def test_a_record_a_complete_read_lacked_that_its_source_says_nothing_of_is_kept() -> None:
+    source, engine = SaysNothing([_order(1001), _order(1002)], key="order_id"), MemoryEngine(ControlledClock())
+    flow = _flow(source, fc.Full(delete_cap=1))
+    engine.run(flow)
+    source.remove("1002")
+    assert engine.run(flow).counts.deleted == 0
+
+
+def test_a_record_a_complete_read_lacked_that_its_source_still_has_goes_on_as_read() -> None:
+    source, engine = ListsSome(_order(1001), _order(1002)), MemoryEngine(ControlledClock())
+    flow = _flow(source, fc.Full(delete_cap=1))
+    engine.run(flow)
+    source.unlisted.add("1002")
+    source.put({**_order(1002), "total": Decimal("13.00")})
+    assert _sent(engine.run(flow)) == [("upsert", "1002")]
+
+
+def test_a_slice_a_split_read_no_longer_reads_is_not_checked() -> None:
+    source, engine = ShopSlices(), MemoryEngine(ControlledClock())
+    flow = _flow(source, fc.Full(delete_cap=1), partition=fc.ByValue("shop"))
+    engine.run(flow)
+    del source.by_shop[2]
+    assert engine.run(flow).counts.deleted == 0
 
 
 def test_a_split_read_that_crashed_resumes_with_the_slices_it_had_not_finished() -> None:
@@ -174,7 +233,7 @@ def test_a_shape_check_that_fails_the_version_seals_nothing() -> None:
 
 def test_an_empty_complete_read_fails_unless_the_dataset_allows_it() -> None:
     for allow_empty, failed in ((False, True), (True, False)):
-        source, engine = MemorySource([_order(1001)], key="order_id"), MemoryEngine(ControlledClock())
+        source, engine = FetchingMemorySource([_order(1001)], key="order_id"), MemoryEngine(ControlledClock())
         flow = _flow(source, fc.Full(delete_cap=1), allow_empty=allow_empty)
         engine.run(flow)
         source.remove("1001")

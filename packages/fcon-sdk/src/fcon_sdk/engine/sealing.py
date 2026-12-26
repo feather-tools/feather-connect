@@ -5,8 +5,9 @@ dataset's exclusions) is compared with its key's record state: a new or returnin
 a different fingerprint or a different slice is changed (a record that moved slices is one
 change, in its new slice, and its old slice gets a version too, so a route that replaces slices
 whole drops it there, R3.10), the rest unchanged and left out (R3.8). Deletes are the keys the
-source said are gone, and, after a complete `Full()` read, the keys it no longer found; those
-above the dataset's cap are held for approval (#49 round 3). Then each slice with changes gets a
+source said are gone, and, after a complete `Full()` read, the keys it lacked that its source,
+asked by key, said are gone (newest-version-wins, design decision 7); those above the dataset's
+cap are held for approval (#49 round 3). Then each slice with changes gets a
 version, its changes cut into blocks that never change, and the position moves, all at once.
 """
 
@@ -76,14 +77,6 @@ def _compare(store: Store, dataset: Dataset, read: ReadOutcome, outcome: SealOut
         new_state = KeyState(fingerprint, each.partition_key, present=True, version_id="")
         draft.add(Entry("upsert", each.key, each.record), each.partition, each.partition_key, new_state)
     return draft
-
-
-def _missing_keys(store: Store, dataset: Dataset, read: ReadOutcome) -> list[str]:
-    """The stored keys a complete `Full()` read no longer found, in the order they were stored."""
-    if not (isinstance(dataset.change, Full) and read.complete):
-        return []
-    state = store.dataset_state(dataset.name)
-    return [key for key, each in state.items() if each.present and key not in read.read_keys]
 
 
 def _held(dataset: Dataset, missing: Sequence[str], present: int) -> list[Hold]:
@@ -162,7 +155,7 @@ def seal(store: Store, dataset: Dataset, read: ReadOutcome, block_size: int) -> 
         )
     outcome = SealOutcome()
     draft = _compare(store, dataset, read, outcome)
-    missing = _missing_keys(store, dataset, read)
+    missing = list(read.checked_deletes)
     outcome.held = _held(dataset, missing, present)
     held = {each.key for each in outcome.held}
     deletes = [*read.deleted_keys, *(key for key in missing if key not in held)]

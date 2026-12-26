@@ -37,7 +37,7 @@
 - [ ] 3.10 A switch, or a switch back, that takes `fetch` away from a pushed dataset refused, at the switch-on check and at recording, against the dataset's last definition
 - [ ] 3.11 The missing records and their fetches in a complete read; taken over by the next attempt from what is stored, a try spared only when more answers are stored than at its start, and a budget wait then counted as progress, as the list's end and any answer of the source, an error included, are; a batch one budget window can't pay for fails the read, naming the budget and `fetch-batch-size`; what has no answer after the last try kept, the rest sealed; a fresh sign-in for each fetch; the early stop, judged once 100 answers are stored; no answer set aside
 - [x] 3.12 The host fetches for one slice of a table; the catalog says so; a package built earlier counts as having no fetch
-- [ ] 3.13 The in-memory engine, `MemorySource` and `fcon data read` in full delete by the same rule
+- [x] 3.13 The in-memory engine, `MemorySource` and `fcon data read` in full delete by the same rule
 - [ ] 3.14 A comparison of a million unchanged records sealed: its time measured, noted in this file
 - [ ] 3.15 `comparison-without-fetch` and `full-read-without-fetch` in the flow library, and the plan's lasting failure in the same words; `fcon data read` refused for a dataset a flow reads, at its start and at its seal
 - [ ] 3.16 Every fault test of 3.1 passes, none still marked expected to fail

@@ -216,6 +216,8 @@ def read(settings: DatabaseSettings, options: ReadOptions, out: TextIO) -> None:
         raise ProblemError(problems.slice_read_already(err.slice_name, err.version_id)) from None
     try:
         started.add(record for _, record in records)
+        if complete is not None:  # the file is the whole source: what it lacks is not there
+            started.delete_missing()
         results = _seal(started)
     except ReadInProgressError as err:
         started.clean_up()

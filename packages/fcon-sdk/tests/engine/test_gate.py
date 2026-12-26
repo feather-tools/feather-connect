@@ -16,7 +16,7 @@ import fcon_sdk as fc
 from fcon_sdk.changes import Record
 from fcon_sdk.connectors import Deletes
 from fcon_sdk.engine import ControlledClock, EngineSettings, MemoryEngine, RunResult
-from fcon_sdk.testing import MemoryDestination, MemorySource
+from fcon_sdk.testing import FetchingMemorySource, MemoryDestination, MemorySource
 
 
 def _item(item: int, price: str = "100.00", *, store: int = 12, changed: int = 1, **more: object) -> dict[str, object]:
@@ -853,7 +853,7 @@ def test_part_of_a_delivery_that_waits_whole_cannot_be_decided() -> None:
 
 
 def test_deletes_held_as_the_dataset_was_read_cannot_be_decided_here() -> None:
-    source = MemorySource([_item(1001), _item(1002)], key="item")
+    source = FetchingMemorySource([_item(1001), _item(1002)], key="item")
     flow = fc.Flow(
         "price-sync",
         fc.Dataset("prices", source=source, key="item", change=fc.Full()),

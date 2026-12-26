@@ -8,7 +8,10 @@ point 8). Then, over what was read: the last copy of a key counts, each dataset 
 (a record it cannot take is set aside with the reason, design decision 7), the shape check runs
 — a dataset read from a table first sets aside a record whose key another row holds (#94) —
 (`fcon_sdk.core.shape`), and each record is routed to its slice (`fcon_sdk.core.partitions`).
-Comparing with record state and sealing are `sealing.py`'s.
+A complete `Full()` read asks its source, by key, for each stored record it no longer found, as a
+worker does (newest-version-wins, design decision 7): one found goes on as read, one the source
+says is gone is a checked delete, and one it says nothing about is kept; a source that can't
+fetch deletes nothing. Comparing with record state and sealing are `sealing.py`'s.
 """
 
 import json
@@ -47,8 +50,8 @@ class ReadOutcome:
     """What a read gave: the records that go on, the keys the source said are gone, and what was set aside.
 
     `read_keys` are every key read, kept or not, so a `Full()` read deletes none of them.
-    `complete` is true when every slice's read ended with its last block, so a `Full()` read may
-    decide deletes. `positions` are where each slice's read got to, moved at sealing. `failure`
+    `complete` is true when every slice's read ended with its last block, so a `Full()` read
+    checked what it lacked: `checked_deletes` are the stored keys its source said are gone then. `positions` are where each slice's read got to, moved at sealing. `failure`
     says why the read failed; then nothing is sealed.
     """
 
@@ -60,6 +63,7 @@ class ReadOutcome:
     read_count: int = 0
     positions: tuple[tuple[str, Position], ...] = ()
     failure: str | None = None
+    checked_deletes: tuple[str, ...] = ()
 
 
 type Readers = Callable[[Partition | None], tuple[Source, Context]]
@@ -106,6 +110,33 @@ def _read_blocks(store: Store, dataset: Dataset, readers: Readers) -> OpenRead:
                 break
         open_read.finished[slice_key] = saw_last
     return open_read
+
+
+def _check_missing(store: Store, dataset: Dataset, readers: Readers, open_read: OpenRead) -> list[str]:
+    """Asks the source for each stored record a complete `Full()` read lacked; gives the keys it said are gone.
+
+    The records it found are added to the read's records, each set to its row for a table's slice.
+    A key of a slice this read did not read, or whose source can't fetch, is left as it is.
+    """
+    if not (isinstance(dataset.change, Full) and open_read.finished and all(open_read.finished.values())):
+        return []
+    read = {str(record.get(dataset.key_field)) for record in open_read.records}
+    slices = dict(_slices(dataset, readers))
+    lacked: dict[str, list[str]] = {}
+    for key, state in store.dataset_state(dataset.name).items():
+        slice_key = WHOLE if WHOLE in slices else state.partition_key
+        if state.present and key not in read and slice_key in slices:
+            lacked.setdefault(slice_key, []).append(key)
+    gone: list[str] = []
+    for slice_key, keys in lacked.items():
+        source, ctx = readers(slices[slice_key])
+        if not implements(source, "fetch"):
+            continue
+        for block in source.fetch(ctx, keys):
+            found = [record for record in block.records if str(record.get(dataset.key_field)) in keys]
+            open_read.records.extend(_owned(dataset, slices[slice_key], found))
+            gone += [each.key for each in block.deletes if each.key in keys]
+    return gone
 
 
 def _keyed(records: Iterable[Record], key_field: str) -> tuple[list[Record], list[SetAside]]:
@@ -212,6 +243,7 @@ def read_dataset(store: Store, dataset: Dataset, readers: Readers, ctx: Context)
     """
     try:
         open_read = _read_blocks(store, dataset, readers)
+        checked_deletes = _check_missing(store, dataset, readers, open_read)
     except Killed:
         return ReadOutcome(failure="the read crashed; the next run resumes it from its last block")
     except Exception as err:  # noqa: BLE001  # any error of the source fails the read, with its traceback
@@ -238,4 +270,5 @@ def read_dataset(store: Store, dataset: Dataset, readers: Readers, ctx: Context)
         complete=all(open_read.finished.values()),
         read_count=len(open_read.records),
         positions=tuple(open_read.cursors.items()),
+        checked_deletes=tuple(checked_deletes),
     )

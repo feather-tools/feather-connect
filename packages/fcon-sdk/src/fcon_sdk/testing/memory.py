@@ -2,6 +2,8 @@
 
 - `MemorySource`: records a test puts in and takes out between runs, read in blocks, by a cursor
   field or whole, with a read cursor after each block so a read resumes.
+- `FetchingMemorySource`: the same, which also fetches a record by its key, so a complete read
+  deletes a record taken out (newest-version-wins, design decision 7).
 - `MemoryDestination`: keeps each key's latest record (repeat-safe by updating by key).
 - `RecordingDestination`: keeps every block it was sent, failed attempts included, and recognises
   an idempotency key it already applied.
@@ -10,7 +12,7 @@
   again, crash mid-write, fail for good, leave a change without an outcome.
 """
 
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import ClassVar
@@ -51,7 +53,8 @@ class MemorySource(Source):
     """Sample records, by key, read in blocks of `block_size`: from the position by the `cursor` field, else whole.
 
     `put` adds or replaces records; `remove` takes one out silently (a `Full()` read finds it
-    missing); `delete` takes one out and reports it as `Deleted` on the next read.
+    missing, and keeps it, as this source can't fetch it by key: `FetchingMemorySource` can);
+    `delete` takes one out and reports it as `Deleted` on the next read.
     """
 
     def __init__(
@@ -75,7 +78,7 @@ class MemorySource(Source):
             self.records[record_key(record, self.key)] = dict(record)
 
     def remove(self, key: str) -> None:
-        """Takes the record out without a word: only a complete read can see it is gone."""
+        """Takes the record out without a word: only a complete read whose source fetches by key can see it is gone."""
         del self.records[key]
 
     def delete(self, key: str) -> None:
@@ -108,6 +111,18 @@ class MemorySource(Source):
                 cursor = {"offset": offset + at + len(chunk)}
             deletes, self._deleted = (self._deleted, []) if last else ([], self._deleted)
             yield Block(chunk, cursor=cursor, deletes=deletes, last=last)
+
+
+class FetchingMemorySource(MemorySource):
+    """A memory source that also fetches records by key: a key it no longer holds is `Deleted`.
+
+    So a complete `Full()` read that no longer finds a record asks for it, and deletes it.
+    """
+
+    def fetch(self, ctx: Context, keys: Sequence[str]) -> Iterator[Block]:
+        """The records it holds of `keys`, and a delete of each it does not, in one last block."""
+        found = [self.records[key] for key in keys if key in self.records]
+        yield Block(found, deletes=[Deleted(key) for key in keys if key not in self.records], last=True)
 
 
 @dataclass
