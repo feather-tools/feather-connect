@@ -24,6 +24,8 @@ _MESSAGE_FIELDS = ("message", "detail", "title", "error_description", "error", "
 # The fields in which an answer commonly says there is another page, at its top or under one of _ABOUT_PAGES.
 _MORE_FIELDS = ("next", "next_page", "nextPage", "next_url", "nextLink", "@odata.nextLink",
                 "next_cursor", "nextCursor", "next_page_token", "nextPageToken", "has_more", "hasMore")  # fmt: skip
+PARTIAL = 206  # a part of what was asked for: the rest is there
+_RANGE = re.compile(r"\w+ (?P<first>\d+)-(?P<last>\d+)/(?P<total>\d+|\*)")  # Content-Range: "items 0-99/500"
 _MORE_FLAGS = ("has_more", "hasMore")  # of `_MORE_FIELDS`, those that are true or false, not a cursor
 _ABOUT_PAGES = ("links", "_links", "meta", "paging", "pagination")
 _LINK = re.compile(r"<([^<>]*)>([^<]*)")  # each address a `Link` header gives, and what it says of it
@@ -135,11 +137,19 @@ def next_link(headers: Mapping[str, str]) -> str | None:
 
 
 def says_more(answer: Answer) -> bool:
-    """Whether the answer itself says there is another page: in its `Link` header, or in a field commonly used for it."""
-    if next_link(answer.headers) is not None:
+    """Whether the answer itself says there is another page: in its `Link` header, as a part (206), or in a field commonly used for it."""
+    if next_link(answer.headers) is not None or _is_part(answer):
         return True
     about = [answer.body, *(value_at(answer.body, name) for name in _ABOUT_PAGES)]
     return any(_is_more(name, value_at(each, name)) for each in about for name in _MORE_FIELDS)
+
+
+def _is_part(answer: Answer) -> bool:
+    """Whether a 206 answer gives a part of the list that doesn't reach its end, as its `Content-Range` says, if it says."""
+    if answer.status != PARTIAL:
+        return False
+    found = _RANGE.fullmatch(answer.headers.get("content-range", "").strip())
+    return found is None or found["total"] == "*" or int(found["last"]) + 1 < int(found["total"])
 
 
 def _is_more(name: str, value: object) -> bool:

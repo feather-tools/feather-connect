@@ -98,6 +98,20 @@ def test_an_answer_that_names_no_next_page_says_no_more(body: object, headers: d
     assert not says_more(answer_in(answer_of(body, headers=headers), "/orders"))
 
 
+@pytest.mark.parametrize(
+    ("headers", "is_more"),
+    [
+        ({"Content-Range": "items 0-99/500"}, True),
+        ({"Content-Range": "items 0-99/*"}, True),
+        ({}, True),
+        ({"Content-Range": "items 400-499/500"}, False),
+    ],
+    ids=["part-of-500", "part-of-unknown", "no-range", "the-last-part"],
+)
+def test_a_partial_answer_says_there_is_more_unless_its_range_reaches_the_end(headers: dict[str, str], is_more: bool):
+    assert says_more(answer_in(answer_of([], 206, headers=headers), "/orders")) is is_more
+
+
 def test_records_are_found_wherever_the_answer_holds_them():
     body = {"id": "envelope", "data": {"orders": [{"id": 1001, "lines": [{"id": 1001}]}, {"id": 1002}]}}
 
