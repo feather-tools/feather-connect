@@ -21,7 +21,7 @@ from fcon_cli.main import main
 from fcon_server.catalog.definitions import PackageDefinitions, read_definitions
 from fcon_server.catalog.recording import record, record_definitions
 from fcon_server.data.partitions import parse_scheme
-from fcon_server.data.reading import BLOCK_SIZE, start_read
+from fcon_server.data.reading import BLOCK_SIZE, ReadSettings, start_read
 from fcon_server.data.versions import Dataset
 from fcon_server.store.clock import SystemClock
 from fcon_server.store.context import Context
@@ -643,15 +643,34 @@ def test_18_a_read_into_a_dataset_a_flow_came_to_read_meanwhile_is_refused_at_it
     """Fault test 18 (newest-version-wins): a switch records a flow over the dataset while the command reads."""
 
     def recorded_meanwhile(
-        store: Store, context: Context, dataset: Dataset, complete: list[dict[str, object]] | None
+        store: Store, context: Context, dataset: Dataset, complete: list[dict[str, object]] | None, **given: object
     ) -> object:
-        opened = start_read(store, context, dataset, complete)
+        opened = start_read(store, context, dataset, complete, **given)
         a_flow_reads_the_orders(database)  # as a switch would, while the command reads
         return opened
 
     monkeypatch.setattr("fcon_cli.data.start_read", recorded_meanwhile)
 
     code, _, err = fcon(capsys, "data", "read", DATASET, a_file(tmp_path, an_order(1)), *BY_SHOP_AND_DAY)
+
+    assert (code, "run the flow instead" in err, kept_versions(database)) == (2, True, [])
+
+
+def test_18_a_changes_only_read_sealing_part_way_after_a_flow_came_to_read_the_dataset_commits_nothing(
+    database: str, capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Review 2.1 (newest-version-wins): the check before a seal fences the seals part way too, not only the last."""
+
+    def recorded_meanwhile(
+        store: Store, context: Context, dataset: Dataset, complete: list[dict[str, object]] | None, **given: object
+    ) -> object:
+        opened = start_read(store, context, dataset, complete, settings=ReadSettings(seal_every=1), **given)
+        a_flow_reads_the_orders(database)  # as a switch would, before the read's first seal part way
+        return opened
+
+    monkeypatch.setattr("fcon_cli.data.start_read", recorded_meanwhile)
+
+    code, _, err = fcon(capsys, "data", "read", DATASET, a_file(tmp_path, an_order(1), an_order(2)), *BY_SHOP_AND_DAY)
 
     assert (code, "run the flow instead" in err, kept_versions(database)) == (2, True, [])
 

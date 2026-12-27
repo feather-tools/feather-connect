@@ -222,6 +222,8 @@ class Read:
         self.asked: int | None = None
         # A complete read's list's asked ticket, once its list ended: its checks then go on from what is stored (decision 7).
         self.list_asked: int | None = None
+        # Called first in each of the read's seals, part way or last, whose raise rolls it back: a command's check.
+        self.seal_fence: Callable[[Transaction], object] | None = None
         self._store = store
         self._context = context
         self._dataset = dataset
@@ -450,26 +452,21 @@ class Read:
         """The read's counts so far, from its start in this process: a worker writes them on its task."""
         return ReadCounts(self._records_read, self._unchanged, len(self._candidates))
 
-    def seal(
-        self, position: object = None, fence: Callable[[Transaction], object] | None = None
-    ) -> list[sealing.SliceResult]:
+    def seal(self, position: object = None) -> list[sealing.SliceResult]:
         """Seals the read's open versions in one transaction; gives every seal's results of the read.
 
         `position`, when given, is the dataset position the read brings; else the last block's.
-        `fence`, when given, is called first in the seal's transaction, whose raise rolls it back:
-        a command's last check. Raises `EmptySliceError` when a complete read returned nothing for
-        a slice that may not be emptied; the read stays open, for `clean_up`.
+        Raises `EmptySliceError` when a complete read returned nothing for a slice that may not be
+        emptied; the read stays open, for `clean_up`; and what `seal_fence` raises.
         """
-        self.results += self._seal(position, read_through=True, fence=fence)
+        self.results += self._seal(position, read_through=True)
         return self.results
 
     def clean_up(self) -> None:
         """Ends the read without sealing it: its open versions cleaned up and their blocks removed."""
         clean_up_read(self._store, self._context, self.read_id)
 
-    def _seal(
-        self, position: object, *, read_through: bool, fence: Callable[[Transaction], object] | None = None
-    ) -> list[sealing.SliceResult]:
+    def _seal(self, position: object, *, read_through: bool) -> list[sealing.SliceResult]:
         """Seals the open versions in one transaction, then forgets their candidates: a new version starts from none.
 
         `read_through` is false for a seal partway through the read: the read's last seal keeps
@@ -480,8 +477,8 @@ class Read:
         """
         sealed_before = [result.partition_id for result in self.results]
         with self._transaction() as tx:
-            if fence is not None:
-                fence(tx)
+            if self.seal_fence is not None:
+                self.seal_fence(tx)
             self._still_held(tx, locked=True)
             results = sealing.seal_in(
                 tx,
@@ -781,15 +778,18 @@ def start_read(  # noqa: PLR0913  # a read task gives its own id and its way bes
     settings: ReadSettings = ReadSettings(),  # frozen, so one shared default is safe
     read_id: UUID | None = None,
     way: Way = "read",
+    seal_fence: Callable[[Transaction], object] | None = None,
 ) -> Read:
     """Starts a read of the dataset in `way`: a complete read of `slices`, or a changes-only read when None.
 
     A complete read opens a version of each slice it covers at once, so a slice read already in
     that way is refused before anything is read (`ReadInProgressError`). Its versions are kept
     under `read_id`, a read task's own id (engine-tasks, decision 2), or a new one. The ticket of
-    its first question is drawn last, committed before the source is asked.
+    its first question is drawn last, committed before the source is asked. `seal_fence` is
+    called first in every seal of the read (`Read.seal_fence`).
     """
     read = Read(store, context, dataset, new_id() if read_id is None else read_id, settings, way)
+    read.seal_fence = seal_fence
     if slices is not None:
         read.open_slices(slices)
     read.ask()
