@@ -142,6 +142,14 @@ empty, there is no other to find, and the "not found" stands; testing the connec
 works before that (below). An empty first page that others follow shows nothing, and the fetch fails. An error, a refusal, a web page, an
 answer without the record or a "not found" after a redirect is never taken for a delete.
 
+A list with both `changed` and `one=` stays a read of what changed: it is never read whole. Read
+whole, the list would give only what changed since the last read, so every record that did not
+change would look missing, and each read would fetch every one of them by its path.
+
+The hub's scheduled comparison of data told of changes by events (a source's `list_all`, which
+lists the source to find what the events missed) is not offered by this connector yet, even for a
+stream with `one=`; it comes later.
+
 ## Writing: the operation `records`
 
 Each record is one call. `key` is the field that holds the record's key. A flow gives:
