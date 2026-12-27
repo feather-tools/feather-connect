@@ -184,6 +184,13 @@ def step_test_warns_shared_key(context):
     _ok(context.connections.test_warned(cc.NOT_SEPARATED))
 
 
+@then("the test says OK on both sides, with no warning that writes are not separated from reads")
+def step_test_ok_unwarned(context):
+    commands = context.connections
+    _ok(commands.test_said_ok_with({commands.side_part(side): cc.LINE_OK for side in cc.SIDES}))
+    _ok(commands.test_not_warned(cc.NOT_SEPARATED))
+
+
 # -- a read given only its side ---------------------------------------------------------------
 
 

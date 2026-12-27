@@ -97,7 +97,8 @@ class SignInChoice:
     `kind` names the connection's setting that holds the choice, a `Literal` whose options are
     exactly the keys of `kinds`; `base_url` the setting of the side's base address, the only
     origin a signed-in call may go to. Raises `FlowCodeError` when made with no way, something
-    that is no way, an `OAuth2` naming another base address, or two options an operator would read
+    that is no way, an `OAuth2` naming another base address or using the read side's client for
+    the write side, or two options an operator would read
     as the same: of one way, unless both are `OAuth2` of different grants.
     """
 
@@ -122,14 +123,30 @@ class SignInChoice:
                     f"the option {option!r} is given {way!r}",
                     "Give NoSignIn(), ApiKey(...), UserPassword(...) or OAuth2(...).",
                 )
-            if isinstance(way, OAuth2) and way.base_url != self.base_url:
-                raise FlowCodeError(
-                    "sign-in-base-address-differs",
-                    _WHERE,
-                    f"the option {option!r} has the base address {way.base_url}, and the choice {self.base_url}",
-                    "Name one field for the base address: a side has one, whichever way it signs in.",
-                )
+            if isinstance(way, OAuth2):
+                self._check_oauth2(str(option), way)
         _refuse_alike(self.kinds)
+
+    def _check_oauth2(self, option: str, way: OAuth2) -> None:
+        """Refuses an `OAuth2` option naming another base address, or whose write side uses the read side's client.
+
+        The read side's client is offered only for a sign-in declared alone (issue 218): each side
+        of a choice may sign in another way.
+        """
+        if way.base_url != self.base_url:
+            raise FlowCodeError(
+                "sign-in-base-address-differs",
+                _WHERE,
+                f"the option {option!r} has the base address {way.base_url}, and the choice {self.base_url}",
+                "Name one field for the base address: a side has one, whichever way it signs in.",
+            )
+        if way.write_uses_read_client:
+            raise FlowCodeError(
+                "write-read-client-in-choice",
+                _WHERE,
+                f"the option {option!r} has the write side use the read side's client, and a choice can't offer it",
+                "Leave write_uses_read_client out, or declare the OAuth2 sign-in alone.",
+            )
 
     @classmethod
     def from_json(cls, spelled: object, where: str) -> SignInChoice:

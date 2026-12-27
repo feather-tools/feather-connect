@@ -19,6 +19,9 @@
   signs in, another kind removes the old one's secrets too, and a setting it can't sign in with is
   refused (`choice_edits`). `choosing` saves a whole choice in one transaction through
   `run_change`, `write_setting`, `erase_setting` and `set_secret_in`.
+- A secret is cleared only where the write side then takes the read side's: the write side's
+  client secret of a package that declares it (`clear_secret`; write-side-read-client design
+  decision 4); the side starts afresh, and the row's removal is audited with the reason.
 """
 
 import logging
@@ -36,6 +39,7 @@ from fcon_sdk.settings import environment_value
 from fcon_server.api.environment import LONGEST_REASON
 from fcon_server.connections.choice_edits import HeldChoice, hold_choice
 from fcon_server.connections.named import NamedConnection, as_text, settable_connections
+from fcon_server.connections.read_client import takes_read_client
 from fcon_server.connections.refusals import (
     BadValueError,
     ChangedSinceReadError,
@@ -45,6 +49,7 @@ from fcon_server.connections.refusals import (
     NoEncryptionKeyError,
     NoSuchConnectionError,
     RefreshTokenInUseError,
+    SecretNotClearableError,
     SecretTooShortError,
     UnknownSecretError,
     UnknownSettingError,
@@ -118,11 +123,18 @@ class Kind:
 SET = Kind(CONNECTION_SETTING, "setting", _SETTING_HELD, "set the setting")
 _CLEARED = Kind(CONNECTION_SETTING, "setting", _SETTING_HELD, "cleared the setting")
 _SET_SECRET = Kind(CONNECTION_SECRET, "secret", _SEALED_HELD, "set the secret")
+_CLEARED_SECRET = Kind(CONNECTION_SECRET, "secret", _SEALED_HELD, "cleared the secret")
 
 
 # The refusals of a secret that come after its name was found among the connection's secrets:
 # only they may repeat the name given.
-_AFTER_THE_NAME = (ChangedSinceReadError, SecretTooShortError, NoEncryptionKeyError, RefreshTokenInUseError)
+_AFTER_THE_NAME = (
+    ChangedSinceReadError,
+    SecretTooShortError,
+    NoEncryptionKeyError,
+    RefreshTokenInUseError,
+    SecretNotClearableError,
+)
 
 
 def _shown(kind: Kind, target: Target, refused: Exception | None) -> Target:
@@ -131,7 +143,7 @@ def _shown(kind: Kind, target: Target, refused: Exception | None) -> Target:
     A secret's name is shown only once it is known to be one of the connection's secrets: before
     that it may be the value typed in the name's place, so it shows as `UNKNOWN_SECRET`.
     """
-    if kind is _SET_SECRET and not isinstance(refused, _AFTER_THE_NAME):
+    if kind in (_SET_SECRET, _CLEARED_SECRET) and not isinstance(refused, _AFTER_THE_NAME):
         return replace(target, name=UNKNOWN_SECRET)
     return target
 
@@ -360,6 +372,47 @@ def set_secret(store: Store, caller: Caller, target: Target, value: str, *, key:
         return set_secret_in(tx, target, value, tenant_id=caller.context.tenant_id, key=key)
 
     return run_change(store, caller, target, _SET_SECRET, work)
+
+
+def _clearable(held: HeldSide | HeldChoice | None) -> HeldSide | None:
+    """The side held when its secret is the write side's client secret of a package whose write side takes the read side's; else None."""
+    if not isinstance(held, HeldSide):
+        return None
+    side, part = held.edited.side, held.edited.part
+    return held if part == "client_secret" and takes_read_client(side.side, side.declaration) else None
+
+
+def _clear_secret_in(tx: Transaction, target: Target, reason: str | None) -> Changed:
+    """Removes the secret in `tx`, its side started afresh, audited with `reason`; writes nothing for one not set."""
+    connection = named_in(tx, target.connection)
+    if target.name not in connection.secrets:
+        raise UnknownSecretError(target.connection, connection.secrets)
+    held = _clearable(_held_sign_in(tx, connection, target.name))
+    if held is None:
+        raise SecretNotClearableError
+    row = _held_row(tx, _CLEARED_SECRET, target)
+    if row is not None:
+        held.secret_cleared(tx)
+        tx.delete(CONNECTION_SECRET, {"id": row.id}, reason=reason)
+    return Changed(target.connection, target.name, 0)
+
+
+def clear_secret(store: Store, caller: Caller, target: Target) -> Changed:
+    """Clears the write side's own client secret, so it takes the read side's again, for a caller who may change connections.
+
+    Allowed only for the write side's client secret of a package whose write side takes the read
+    side's client (`read_client`): any other secret would be left with no value at all. Raises
+    `NotAllowedError`, or a `ConnectionRefusedError` once audited: no reason, an unknown connection
+    or secret, a secret that can't be cleared, a stale version. The version given back is 0: the
+    secret has no row.
+    """
+
+    def work(tx: Transaction) -> Changed:
+        """The change, its reason checked first."""
+        check_reason(caller.context)
+        return _clear_secret_in(tx, target, caller.context.reason)
+
+    return run_change(store, caller, target, _CLEARED_SECRET, work)
 
 
 def record_test(

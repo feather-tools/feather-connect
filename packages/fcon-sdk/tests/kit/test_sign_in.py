@@ -245,3 +245,29 @@ def test_the_worker_alone_is_given_every_field_of_the_sign_in_but_the_base_addre
     assert by_refresh_token(scope="page_size").worker_only() == frozenset(
         {"token_url", "client_id", "client_secret", "refresh_token", "page_size"}
     )
+
+
+def test_a_write_side_using_the_read_sides_client_is_kept_in_the_catalog():
+    assert by_refresh_token(write_uses_read_client=True).as_json()["write_uses_read_client"] is True
+
+
+def test_a_sign_in_whose_sides_keep_their_own_clients_is_kept_as_before():
+    assert "write_uses_read_client" not in by_refresh_token().as_json()
+
+
+def test_a_write_side_using_the_read_sides_client_is_read_back_from_the_catalog():
+    sign_in = by_refresh_token(write_uses_read_client=True)
+
+    assert OAuth2.from_json(sign_in.as_json(), "shop-flows.invoices") == sign_in
+
+
+@pytest.mark.parametrize("value", ["yes", None, 1])
+def test_a_write_side_using_the_read_sides_client_spelled_as_no_yes_or_no_is_refused(value: object):
+    spelled = by_refresh_token().as_json() | {"write_uses_read_client": value}
+
+    assert refusal(lambda: OAuth2.from_json(spelled, "shop-flows.invoices")).code == "bad-sign-in"
+
+
+@pytest.mark.parametrize("value", ["false", 1, None])
+def test_a_write_side_using_the_read_sides_client_given_as_no_yes_or_no_is_refused_when_declared(value: object):
+    assert refusal(lambda: by_refresh_token(write_uses_read_client=value)).code == "bad-write-uses-read-client"

@@ -15,7 +15,8 @@ signed in before the host starts, as a task's is (`signing_in`; an OAuth2 side l
 row), and the host is handed only what its calls send; a side not set (no value handed, none of
 its sign-in's stored) is skipped before any call, and a side whose sign-in failed or must wait is
 handed only why, which its line says. Both sides signing in with one client id, one key or as one
-user, compared here, are warned about (oauth2-tokens, design decision 10; issue 88, A14). It logs one line on
+user, compared here, are warned about (oauth2-tokens, design decision 10; issue 88, A14), except one
+client id where the package has the write side take the read side's client (issue 218). It logs one line on
 `fcon.connectors`: the tenant, the connection and each line's outcome, never a value.
 
 The host is started here and closed after; one with no answer within the time limit is
@@ -35,6 +36,7 @@ from fcon_sdk.kit.sides import is_side_set
 from fcon_server.connections.changing import record_test
 from fcon_server.connections.for_tasks import TaskValues, task_values
 from fcon_server.connections.named import SIDES, Use, connection_of, connector_of, connector_package_of, uses
+from fcon_server.connections.read_client import takes_read_client
 from fcon_server.connections.refusals import NoTestError, NotUsedByPackageError
 from fcon_server.connections.sealing import EncryptionKey
 from fcon_server.connections.self_check import SAME_CLIENT_ID, SHARED_CREDENTIALS, shared_credentials, summary
@@ -185,12 +187,19 @@ def _is_signing_in_set(test: _Test, connector: Mapping[str, Any], values: TaskVa
 
 
 def _shared_warning(test: _Test, sides: Mapping[str, Mapping[str, Any]]) -> CheckLine | None:
-    """The warning that writes are not separated from reads: both set sides sign in as one client, with one key, or as one user (A14)."""
+    """The warning that writes are not separated from reads: both set sides sign in as one client, with one key, or as one user (A14).
+
+    None for one client id where the package has the write side take the read side's client by
+    design (issue 218).
+    """
     context = test.caller.context
     read, write = (identity(test.store, context, sides[side], test.key) for side in SIDES)
     if read is None or read != write:
         return None
-    return SAME_CLIENT_ID if read.what == "client id" else SHARED_CREDENTIALS
+    if read.what != "client id":
+        return SHARED_CREDENTIALS
+    fixed = side_sign_in(sides["write"])
+    return None if fixed is not None and takes_read_client("write", fixed.declaration) else SAME_CLIENT_ID
 
 
 def _sides(test: _Test, connector: Mapping[str, Any]) -> tuple[dict[str, SideValues], CheckLine | None]:
