@@ -10,12 +10,14 @@ which a connection that signs in may therefore not declare (issue 88, A1).
 The rules are checked on the connection's JSON Schema (`check_fields`), the same one the catalog
 keeps, so the server checks a recorded declaration (`from_json`) by the same rules. The catalog
 keeps the declaration as names only (`as_json`) and marks the named fields in the connection's
-schema (`marked`). Never imports the server or the command line.
+schema (`marked`). A package whose operator chooses how a side signs in declares a
+`SignInChoice` (`fcon_sdk.kit.sign_in_choice`), whose ways may be an `OAuth2` each. Never imports
+the server or the command line.
 """
 
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Literal, cast
 
 from fcon_sdk.errors import FlowCodeError
@@ -41,18 +43,22 @@ PARTS = {
     "scope": "scope",
     "base_url": "base address",
 }
-_SECRET_PARTS = ("client_secret", "refresh_token")  # parts kept only as a secret
+# The parts of the other ways a choice offers (`sign_in_choice`), as people read them.
+CHOICE_PARTS = {"header": "header", "key": "API key", "user": "user", "password": "password"}
+_WORDS = PARTS | CHOICE_PARTS
+_SECRET_PARTS = ("client_secret", "refresh_token", "key", "password")  # parts kept only as a secret
 _OPTIONAL_PARTS = ("refresh_token", "scope")  # parts a sign-in may leave out
 _WHERE = "OAuth2"
 
 
 @dataclass(frozen=True)
 class ConnectionField:
-    """One field of a connection's schema as a sign-in sees it: its name, whether it is text or a secret, a secret's name."""
+    """One field of a connection's schema as a sign-in sees it: its name, whether it is text, a secret's name, a choice's options."""
 
     name: str
     is_text: bool
     secret: str | None
+    options: tuple[object, ...] = ()
 
 
 def fields_of_schema(schema: object) -> dict[str, ConnectionField]:
@@ -70,8 +76,61 @@ def fields_of_schema(schema: object) -> dict[str, ConnectionField]:
             described = cast(Schema, given)
             secret = described.get("x-fcon-secret")
             is_text = described.get("type") in ("string", ["string", "null"]) and secret is None
-            fields[str(name)] = ConnectionField(str(name), is_text, secret if isinstance(secret, str) else None)
+            fields[str(name)] = ConnectionField(
+                str(name), is_text, secret if isinstance(secret, str) else None, _options(described.get("enum"))
+            )
     return fields
+
+
+def _options(enum: object) -> tuple[object, ...]:
+    """The options a choice's schema gives, None (not set) left out; none for a field that is no choice."""
+    return tuple(each for each in cast(list[object], enum) if each is not None) if isinstance(enum, list) else ()
+
+
+def field_named(name: object, words: str, fields: Mapping[str, ConnectionField], where: str) -> ConnectionField:
+    """The connection's field of that `name`; `words` say what of the sign-in it holds.
+
+    Raises `FlowCodeError` (`sign-in-field-unknown`) when the connection has none, or the name is no text.
+    """
+    field = fields.get(name) if isinstance(name, str) else None  # the code that gave it is not type-checked
+    if field is None:
+        raise FlowCodeError(
+            "sign-in-field-unknown",
+            where,
+            f"the {words} of the sign-in is {name!r}, which is no field of the connection",
+            f"Name one of its fields: {', '.join(fields) or 'it has none'}.",
+        )
+    return field
+
+
+def check_parts(parts: Mapping[str, str], fields: Mapping[str, ConnectionField], where: str) -> None:
+    """Refuses a sign-in one of whose `parts` (a part and its field's name) is no field, or one of the wrong kind."""
+    for part, name in parts.items():
+        _check_kind(part, field_named(name, _WORDS[part], fields, where), where)
+
+
+def check_reserved(fields: Mapping[str, ConnectionField], reserved: str, words: str, where: str) -> None:
+    """Refuses a connection with a field or secret named `reserved`, the secret (`words`) the hub gives a host."""
+    for each in fields.values():
+        if reserved in (each.name, each.secret):
+            raise FlowCodeError(
+                f"{words.replace(' ', '-')}-reserved",
+                where,
+                f"the {words} is the hub's to give and can't be declared, and the connection declares {each.name}",
+                f"Remove {each.name}: a signed-in call sends the {words} the hub gives.",
+            )
+
+
+def marked_schema(schema: Schema, named: frozenset[str]) -> dict[str, Any]:
+    """The connection's JSON Schema with each `named` field marked `x-fcon-sign-in`, the worker's only."""
+    properties = cast(Schema, schema["properties"])
+    return {
+        **schema,
+        "properties": {
+            name: {**described, SIGN_IN_MARK: True} if name in named else described
+            for name, described in properties.items()
+        },
+    }
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -82,7 +141,9 @@ class OAuth2:
     `scope` and `base_url` each name a field of the package's connection; `base_url` is the field
     of the side's base address, the only origin a signed-in call may go to. `client_auth` says
     whether the client's details go in a basic header or in the form; `auth_scheme` is the word
-    the access token is sent after in the `Authorization` header. Raises `FlowCodeError` when
+    the access token is sent after in the `Authorization` header. Inside a `SignInChoice` only,
+    `client_auth_from` may name the setting the operator chooses the client authentication with,
+    `client_auth` standing until it is set. Raises `FlowCodeError` when
     made with a grant, client authentication or scheme the hub does not know, or a refresh-token
     grant without a refresh token.
     """
@@ -96,6 +157,7 @@ class OAuth2:
     scope: str | None = None
     client_auth: ClientAuth = "basic"
     auth_scheme: str = "Bearer"
+    client_auth_from: str | None = None
 
     def __post_init__(self) -> None:
         if self.grant not in GRANTS:
@@ -134,7 +196,7 @@ class OAuth2:
         None for an optional part; and as `OAuth2` does.
         """
         given: Schema = cast(Schema, spelled) if isinstance(spelled, Mapping) else {}
-        keys = {"grant", *PARTS, "client_auth", "auth_scheme"}
+        keys = {"grant", *PARTS, "client_auth", "auth_scheme"} | ({"client_auth_from"} & set(given))
         is_text = all(
             isinstance(value, str) or (value is None and key in _OPTIONAL_PARTS) for key, value in given.items()
         )
@@ -152,12 +214,24 @@ class OAuth2:
         named = {part: cast(object, getattr(self, part)) for part in PARTS}
         return {part: cast(str, field) for part, field in named.items() if field is not None}
 
+    def named_fields(self) -> frozenset[str]:
+        """Every field of the connection the sign-in names."""
+        setting = () if self.client_auth_from is None else (self.client_auth_from,)
+        return frozenset([*self.fields().values(), *setting])
+
     def worker_only(self) -> frozenset[str]:
         """The connection's fields only the worker is given: every one the sign-in names but the base address.
 
         A package's code builds its calls' addresses on the base address, so its host is given it.
         """
-        return frozenset(self.fields().values()) - {self.base_url}
+        return self.named_fields() - {self.base_url}
+
+    def in_force(self, settings: Mapping[str, object]) -> OAuth2:
+        """This sign-in with its client authentication as the side's `settings` (by field name) choose it."""
+        if self.client_auth_from is None:
+            return self
+        chosen = settings.get(self.client_auth_from) or self.client_auth
+        return replace(self, client_auth=cast(ClientAuth, chosen), client_auth_from=None)
 
     def check_fields(self, schema: Schema, where: str) -> None:
         """Refuses a sign-in that does not fit the connection whose JSON Schema is `schema`; `where` names the package.
@@ -166,50 +240,35 @@ class OAuth2:
         not one of its fields, a client secret or refresh token is not a secret, or another part
         is not a plain text setting (a client id may be either).
         """
+        if self.client_auth_from is not None:
+            raise FlowCodeError(
+                "client-auth-outside-choice",
+                where,
+                "client_auth_from names a setting, and the sign-in is no choice",
+                "Give client_auth, or offer the sign-in in a SignInChoice.",
+            )
         fields = fields_of_schema(schema)
-        for each in fields.values():
-            if ACCESS_TOKEN in (each.name, each.secret):
-                raise FlowCodeError(
-                    "access-token-reserved",
-                    where,
-                    f"the access token is the hub's to give and can't be declared, and the connection declares {each.name}",
-                    f"Remove {each.name}: a signed-in call sends the access token the hub gives.",
-                )
-        for part, name in self.fields().items():
-            field = fields.get(name) if isinstance(cast(object, name), str) else None  # the code is not type-checked
-            if field is None:
-                raise FlowCodeError(
-                    "sign-in-field-unknown",
-                    where,
-                    f"the {PARTS[part]} of the sign-in is {name!r}, which is no field of the connection",
-                    f"Name one of its fields: {', '.join(fields) or 'it has none'}.",
-                )
-            _check_kind(part, field, where)
+        check_reserved(fields, ACCESS_TOKEN, "access token", where)
+        check_parts(self.fields(), fields, where)
 
     def as_json(self) -> dict[str, object]:
         """The declaration as the catalog keeps it: the grant, how the client and the token are sent, and the names."""
+        setting = {} if self.client_auth_from is None else {"client_auth_from": self.client_auth_from}
         return {
             "grant": self.grant,
             **{part: getattr(self, part) for part in PARTS},
             "client_auth": self.client_auth,
             "auth_scheme": self.auth_scheme,
+            **setting,
         }
 
     def marked(self, schema: Schema) -> dict[str, Any]:
         """The connection's JSON Schema with each field the sign-in names marked `x-fcon-sign-in`, the worker's only."""
-        named = set(self.fields().values())
-        properties = cast(Schema, schema["properties"])
-        return {
-            **schema,
-            "properties": {
-                name: {**described, SIGN_IN_MARK: True} if name in named else described
-                for name, described in properties.items()
-            },
-        }
+        return marked_schema(schema, self.named_fields())
 
 
 def _check_kind(part: str, field: ConnectionField, where: str) -> None:
-    """Refuses a field of the wrong kind for its part: a client secret or refresh token is a secret, any other part text.
+    """Refuses a field of the wrong kind for its part: `_SECRET_PARTS` are secrets, any other part text.
 
     A client id may be a secret as well.
     """
@@ -218,7 +277,7 @@ def _check_kind(part: str, field: ConnectionField, where: str) -> None:
             raise FlowCodeError(
                 "sign-in-secret-not-secret",
                 where,
-                f"the {PARTS[part]} of the sign-in must be a secret, and {field.name} is a plain setting",
+                f"the {_WORDS[part]} of the sign-in must be a secret, and {field.name} is a plain setting",
                 f'Declare it as a secret, such as {field.name}: Secret = Secret("{field.name}").',
             )
         return
@@ -227,6 +286,6 @@ def _check_kind(part: str, field: ConnectionField, where: str) -> None:
     raise FlowCodeError(
         "sign-in-field-not-text",
         where,
-        f"the {PARTS[part]} of the sign-in is {field.name}, which is not a text setting",
+        f"the {_WORDS[part]} of the sign-in is {field.name}, which is not a text setting",
         f"Declare {field.name} as a str setting.",
     )

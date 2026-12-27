@@ -146,7 +146,7 @@ def _operation_line(operation: OperationInUse) -> OperationLine:
     return OperationLine(
         name=operation.name,
         key=key_text(operation.key, general=operation.general),
-        safe_to_repeat=repeat_text(operation.repeat_safe),
+        safe_to_repeat=repeat_text(operation.repeat_safe, general=operation.general),
         deletes=deletes_text(operation.deletes),
         may_set=_may_set(operation.overridable),
     )
@@ -156,13 +156,14 @@ def _about(package: PackageInUse) -> tuple[AboutLine, ...]:
     """The rows of a package's "About": its version and name, connections, limits, reads and writes, what uses it."""
     capabilities = package.capabilities
     links = tuple(Link(name, connection_path(name)) for name in package.connections)
+    repeats = safe_to_repeat_text(capabilities.repeat_safe, general=package.leaves_repeats_to_flows)
     return (
         AboutLine("Version", package.version),
         AboutLine("Package", package.name),
         AboutLine("Connections" if len(links) > 1 else "Connection", "" if links else "none", links),
         AboutLine("Limits", limits_text(capabilities)),
         AboutLine("Reads by", reads_text(capabilities)),
-        AboutLine("Writes", safe_to_repeat_text(capabilities.repeat_safe) if package.operations else "nothing"),
+        AboutLine("Writes", repeats if package.operations else "nothing"),
         AboutLine("Deletes", deletes_text(capabilities.deletes)),
         AboutLine("Used by", used_by_text(package)),
         AboutLine("Flows", ", ".join(package.flows) or "none yet"),

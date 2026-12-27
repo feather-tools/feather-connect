@@ -12,7 +12,7 @@ from fcon_sdk.approval import Approval, MassDelete, Rule
 from fcon_sdk.catalog import catalog_definitions, write_catalog
 from fcon_sdk.change_detection import Cursor, Events, Full
 from fcon_sdk.changes import Block, Change, ChangeBlock, Fail, Outcome, Outcomes, Retry, SourceChange
-from fcon_sdk.connectors import Context, Destination, Lookup, Source, implements
+from fcon_sdk.connectors import CheckNote, Context, Destination, Lookup, Source, implements
 from fcon_sdk.contract import CONTRACT, SUPPORTED_CONTRACTS, check_contract
 from fcon_sdk.declarations import Dataset, Delivered, Flow, ParentRoute, Ready, Route, Slice, Slices
 from fcon_sdk.errors import FlowCodeError
@@ -33,6 +33,7 @@ __all__ = [
     "ByValue",
     "Change",
     "ChangeBlock",
+    "CheckNote",
     "Context",
     "Cursor",
     "Dataset",

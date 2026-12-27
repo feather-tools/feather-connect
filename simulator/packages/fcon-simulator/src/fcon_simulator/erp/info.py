@@ -20,7 +20,7 @@ from fcon_simulator.erp.odata import (
 from fcon_simulator.kit import Scenario
 
 INFO = "_info"  # its path under each iFlow
-VERSION = "1.0.0"  # the iFlow's version, as the connector's package needs it
+VERSION = "1.1.0"  # the iFlow's version, as the connector's package needs it (sap-s4-cpi-writes, design 7)
 OLD_VERSION = "0.9.0"  # the version the old iFlow says
 OLD_IFLOW = Scenario("old-iflow", "Old iFlow", description="_info says version 0.9.0")  # applied by iflows.py
 READ_CALLS = (  # the connector's reads first, then the documents a program posted

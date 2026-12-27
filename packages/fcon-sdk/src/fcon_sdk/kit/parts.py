@@ -7,7 +7,7 @@ class's constructor keywords, code-level; the connection's settings are what an 
 (design decision 1). A flow's own stream or operation may be built on the package's
 (`based_on`), keeping what it does not give itself. A *general* stream or operation (`general=`)
 takes its key, and a stream how change is found, from the options a flow binds it with, and may
-name the options it can't do without (`needs=`) (connector-postgres, design decision 1). An operation may name a write that changes
+name the options it can't do without (`needs=`), and why (`why_needed=`) (connector-postgres, design decision 1). An operation may name a write that changes
 nothing (`check_write`), which the self-check runs on the connection's write side; it must leave
 the other system as it was (design decision 5). `ConnectorPackage` binds them
 (`fcon_sdk.kit.package`). Never imports the server or the command line.
@@ -174,7 +174,8 @@ class Stream:
     keeps that one's key, change, shape and defaults unless it gives its own (design decision 3).
     A general stream gives `general`, which makes its key and change from its defaults and the
     flow's options when it is bound, and may leave both out here; `needs` are the options binding
-    it can't do without, each one a flow may set.
+    it can't do without, each one a flow may set, and `why_needed` says why one is, for the
+    refusal of a flow that leaves it out.
     """
 
     name: str
@@ -187,6 +188,7 @@ class Stream:
     based_on: str | None = None
     general: MakeGeneral | None = None
     needs: tuple[str, ...] = ()
+    why_needed: Mapping[str, str] = field(default_factory=dict[str, str])
 
     def __post_init__(self) -> None:
         _check_part("stream", self, Source)
@@ -233,7 +235,7 @@ class Operation:
     its options as keywords. `defaults`, `overridable` and `based_on` are as a `Stream`'s.
     `check_write`, when given, tries a write that changes nothing on the other system with the
     write side's settings (`ctx.settings`), and raises with why it could not; an operation
-    without one is "not tried" by the self-check. `general` and `needs` are as a `Stream`'s; an
+    without one is "not tried" by the self-check. `general`, `needs` and `why_needed` are as a `Stream`'s; an
     operation's `General` gives only its key.
     """
 
@@ -247,6 +249,7 @@ class Operation:
     check_write: Check | None = None
     general: MakeGeneral | None = None
     needs: tuple[str, ...] = ()
+    why_needed: Mapping[str, str] = field(default_factory=dict[str, str])
 
     def __post_init__(self) -> None:
         _check_part("operation", self, Destination)

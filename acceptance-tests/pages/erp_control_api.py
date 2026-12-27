@@ -21,6 +21,13 @@ the value the scenarios also set in the hub), the failure scenarios "old iFlow" 
 the products", a product renamed or deleted (`PUT`/`DELETE entries/products/<number>`), a price
 deleted (`DELETE entries/prices/<condition record>`), a price found by its sales area, and the
 key a push names a price by: `<Material>|<SalesOrganization>|<DistributionChannel>|<ConditionType>|<start day>`.
+
+For the SAP S4 CPI connector's postings (openspec/changes/sap-s4-cpi-writes, design decision 9): the
+failure scenarios "answer lost after posting" (`answer-lost`) and "security token expires once"
+(`csrf-token-expired-once`), each switching itself off once it has acted; what ERP 1 holds of the
+sales orders by their `PurchaseOrderByCustomer` and the material documents by their
+`ReferenceDocument`, with the items it was sent; and the calls of a posting in its call log: a
+token fetched (a GET through the write iFlow of the entity set) before each POST.
 """
 
 import time
@@ -54,6 +61,7 @@ VALID_FROM, VALID_TO = "ConditionValidityStartDate", "ConditionValidityEndDate"
 CURRENCY, CUSTOMER = "ConditionCurrency", "Customer"  # a customer's own price names it; the general one does not
 TOKEN_PATH_END = "oauth/token"  # a sign-in's path, under ERP 1's address
 READ_IFLOW_PATH = "http/fcon/read/"  # a read's path, under ERP 1's address, before the ERP path
+WRITE_IFLOW_PATH = "http/fcon/write/"  # a posting's path, and its token's fetch, under ERP 1's address
 KEY_SEPARATOR = "|"  # between the parts of the key a push names a price by
 # A push, as the hub's webhook receiver takes it: {"id", "key", "time", "source", "type"}.
 PUSH_ID, PUSH_KEY, PUSH_TIME, PUSH_SOURCE, PUSH_TYPE = "id", "key", "time", "source", "type"
@@ -69,7 +77,16 @@ SCENARIOS = {
     "the allow-list refusing every call": "allow-list-refused",
     "the old iFlow": "old-iflow",
     "the ERP refusing the products": "erp-refuses-products",
+    "the answer lost after posting": "answer-lost",
+    "the security token expiring once": "csrf-token-expired-once",
 }
+# A sales order and a material document as ERP 1 holds them, and their items as it was sent them.
+SALES_ORDER, ORDERED_AS = "SalesOrder", "PurchaseOrderByCustomer"
+ORDERED_QUANTITY, ORDERED_UNIT = "RequestedQuantity", "RequestedQuantityUnit"
+MATERIAL_DOCUMENT, DOCUMENT_YEAR, REFERENCE_DOCUMENT = "MaterialDocument", "MaterialDocumentYear", "ReferenceDocument"
+GOODS_MOVEMENT_CODE, GOODS_ISSUE = "GoodsMovementCode", "03"
+MOVED_QUANTITY, MOVED_UNIT = "QuantityInEntryUnit", "EntryUnit"
+PLANT, STORAGE_LOCATION, MOVEMENT_TYPE = "Plant", "StorageLocation", "GoodsMovementType"
 EVERY_CALL = 100  # per cent
 POLL_S = 0.2  # how often a read that waits for an event asks again
 
@@ -124,6 +141,31 @@ class ErpControlApi:
     def sent(self, kind):
         """The entries of `kind` ERP 1 was sent (`sales-order-items`, ...), in the kit's form."""
         return self.state()["received"][kind]
+
+    def sales_orders_for(self, reference):
+        """The numbers of the sales orders ERP 1 holds ordered under `reference`, in order."""
+        return sorted(str(one.get(SALES_ORDER)) for one in self.held(SALES_ORDERS) if one.get(ORDERED_AS) == reference)
+
+    def order_lines(self, number):
+        """The (quantity as a Decimal, unit, product) of each item ERP 1 was sent for sales order `number`."""
+        return [(Decimal(str(one.get(ORDERED_QUANTITY))), one.get(ORDERED_UNIT), one.get(MATERIAL))
+                for one in self.sent(SALES_ORDER_ITEMS) if str(one.get(SALES_ORDER)) == number]  # fmt: skip
+
+    def material_documents_for(self, reference):
+        """The material documents ERP 1 holds posted with the reference document `reference`, as it holds them."""
+        return [one for one in self.held(MATERIAL_DOCUMENTS) if one.get(REFERENCE_DOCUMENT) == reference]
+
+    def movement_lines(self, number):
+        """(quantity as a Decimal, unit, product, plant, storage location, movement type) of each item ERP 1 was
+        sent for material document `number`."""
+        return [(Decimal(str(one.get(MOVED_QUANTITY))), one.get(MOVED_UNIT), one.get(MATERIAL), one.get(PLANT),
+                 one.get(STORAGE_LOCATION), one.get(MOVEMENT_TYPE))
+                for one in self.sent(MATERIAL_DOCUMENT_ITEMS) if str(one.get(MATERIAL_DOCUMENT)) == number]  # fmt: skip
+
+    @staticmethod
+    def is_goods_issue(document):
+        """Whether a material document ERP 1 holds is a goods issue."""
+        return document.get(GOODS_MOVEMENT_CODE) == GOODS_ISSUE
 
     def product_named(self, name):
         """The product number of the product described as `name` ("Espresso machine")."""
@@ -274,6 +316,26 @@ class ErpControlApi:
         _, through_read, erp_path = path.partition(READ_IFLOW_PATH)
         return call.get("method") == "GET" and bool(through_read) and any(
             erp_path == one or erp_path.startswith(one + "(") for one in erp_paths)
+
+    @staticmethod
+    def through_write(call):
+        """Whether the call went through the write iFlow."""
+        return WRITE_IFLOW_PATH in unquote(str(call.get("path", "")))
+
+    @staticmethod
+    def _write_path(call):
+        """The ERP path a call through the write iFlow named, without its query ("" for any other call)."""
+        path = unquote(str(call.get("path", ""))).split("?", 1)[0]
+        _, through_write, erp_path = path.partition(WRITE_IFLOW_PATH)
+        return erp_path if through_write else ""
+
+    def is_post_to(self, call, erp_path):
+        """Whether the call was a POST through the write iFlow to the entity set `erp_path`."""
+        return call.get("method") == "POST" and self._write_path(call) == erp_path
+
+    def is_token_fetch_on(self, call, erp_path):
+        """Whether the call was a GET through the write iFlow of the entity set `erp_path`: a security token's fetch."""
+        return call.get("method") == "GET" and self._write_path(call) == erp_path
 
     @staticmethod
     def source_of(call):

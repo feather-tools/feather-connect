@@ -264,8 +264,9 @@ _TRY_NOW = """
     UPDATE fcon.task SET not_before = statement_timestamp() WHERE id = %(id)s AND state = 'queued' RETURNING id
 """
 
-# "Time passes" for a whole run: the wait before each of its queued tasks' next try, skipped.
-_RUN_TRY_NOW = """
+# "Time passes" for a whole run: the wait before each of its queued tasks' next try, skipped. A try
+# that made progress spends none, so its wait is skipped too.
+_TRY_RUN_NOW = """
     UPDATE fcon.task SET not_before = statement_timestamp()
     WHERE run_id = %(id)s AND state = 'queued' AND not_before > statement_timestamp() RETURNING id
 """
@@ -596,6 +597,12 @@ class Workers:
         else:
             os.killpg(self.process.pid, signal.SIGTERM)
         self.world.screen.note("the worker asked to stop")
+
+    def stop(self):
+        """The latest worker stopped, its process ended: the next one started takes its place."""
+        self.ask_to_stop()
+        if self._ended(stack.COMMAND_TIMEOUT_S) is None:
+            raise AssertionError("the worker did not stop when asked to:\n%s" % self.output())
 
     def close(self):
         """Every worker of the scenario stopped, its package folders removed."""
@@ -962,8 +969,9 @@ class Workers:
         """The run's state once it ended, succeeded or not, or once RUN_ENDS_WITHIN_S or the worker ran out."""
         return self._run_ended(run_id)
 
-    def run_tried_until_ended(self, run_id):
-        """The run's state once it ended, each wait before a try of its tasks skipped, as if time passed.
+    def run_ended_waits_skipped(self, run_id):
+        """The run's state once it ended, each wait before a task's next try skipped ("time passes"), its tries all its own;
+        or once the worker ran out, or after RUN_ENDS_WITHIN_S for each of CRASHES_TO_FAIL tries.
 
         For a run whose task fails for now try after try: the engine's waits add up to about 30 minutes.
         """
@@ -971,7 +979,7 @@ class Workers:
         while self.run_state(run_id) not in RUN_ENDED_STATES and time.monotonic() < deadline:
             if self.process is not None and self.process.poll() is not None:
                 break
-            self._select(_RUN_TRY_NOW, id=run_id)
+            self._rows(_TRY_RUN_NOW, run_id)
             time.sleep(POLL_S)
         return self.run_state(run_id)
 

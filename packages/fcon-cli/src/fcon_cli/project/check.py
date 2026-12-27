@@ -75,8 +75,11 @@ def check_into(report: Report, start: Path) -> tuple[Project, Declarations | Non
         for finding in declared_checks.declared_findings(declared, settings_tables(project.project_file)):
             report.add(finding)
         if named:  # else there is no catalog to compare the transforms in
-            for finding in transform_versions.transform_findings(project, declared):
-                report.add(finding)
+            try:
+                for finding in transform_versions.transform_findings(project, declared):
+                    report.add(finding)
+            except FlowCodeError as err:  # what the catalog refuses, such as a Full() read that deletes unasked
+                report.add_error(err)
     return project, declared
 
 
@@ -89,12 +92,19 @@ def _closing(report: Report) -> str:
 
 
 def _check_against(report: Report, project: Project, declared: Declarations, environment: Environment) -> None:
-    """Adds what `environment` finds wrong with the project to `report`; a call that fails stops the report there."""
+    """Adds what `environment` finds wrong with the project to `report`; a call that fails stops the report there.
+
+    Nothing is asked for a package the catalog refuses, which is a finding of the report already.
+    """
+    try:
+        catalog = catalog_definitions(declared, package=project.package, version=project.version)
+    except FlowCodeError:
+        return
     given = {
         f"{project.package}.{name}": sorted(values) for name, values in settings_tables(project.project_file).items()
     }
     body: dict[str, object] = {
-        "catalog": catalog_definitions(declared, package=project.package, version=project.version),
+        "catalog": catalog,
         "settings": given,
     }
     try:
@@ -122,8 +132,7 @@ def check(start: Path, against: Environment | None = None) -> Report:
     }
     if declared is not None:
         report.lines.append(f"checked {project.package} {project.version}: {_named('flow', flows)}.")
-    named = not any(each.code == "bad-package-name" for each in report.findings)  # else no catalog can be sent
-    if against is not None and declared is not None and named:
+    if against is not None and declared is not None:
         _check_against(report, project, declared, against)
     report.closing = _closing(report)
     return report

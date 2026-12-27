@@ -45,7 +45,7 @@ class HostAsked:
     @property
     def mask(self) -> Redactor:
         """What masks the connection's secrets."""
-        return Redactor(self.request.secrets.values())
+        return Redactor(self.request.hidden_values())
 
     def _asked[Answer](self, ask: Callable[[], Answer | DeliverEnding]) -> Answer | DeliverEnding:
         """The host's answer within a block's time limit; a host that ended or was stopped takes no other task."""

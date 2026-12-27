@@ -22,6 +22,7 @@ COPY pyproject.toml uv.lock ./
 COPY packages/fcon-sdk/pyproject.toml packages/fcon-sdk/README.md packages/fcon-sdk/
 COPY packages/fcon-server/pyproject.toml packages/fcon-server/README.md packages/fcon-server/
 COPY packages/fcon-cli/pyproject.toml packages/fcon-cli/README.md packages/fcon-cli/
+COPY packages/connectors/fcon-connector-http/pyproject.toml packages/connectors/fcon-connector-http/README.md packages/connectors/fcon-connector-http/
 COPY packages/connectors/fcon-connector-postgres/pyproject.toml packages/connectors/fcon-connector-postgres/README.md packages/connectors/fcon-connector-postgres/
 COPY packages/connectors/fcon-connector-sap-s4-cpi/pyproject.toml packages/connectors/fcon-connector-sap-s4-cpi/README.md packages/connectors/fcon-connector-sap-s4-cpi/
 COPY packages/templates/fcon-template-sap-product-feed/pyproject.toml packages/templates/fcon-template-sap-product-feed/README.md packages/templates/fcon-template-sap-product-feed/

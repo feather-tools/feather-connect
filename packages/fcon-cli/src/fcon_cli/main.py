@@ -293,9 +293,11 @@ def _connections_command(args: argparse.Namespace) -> int:
         name = args.secret if command == "set-secret" else args.setting
         change = connection_commands.Change(args.name, name, args.reason, args.version)
         if command == "set":
-            connection_commands.set_value(settings, change, args.value, sys.stdout)
+            allow_http = load_sign_in_allow_http(os.environ, Path.cwd())
+            connection_commands.set_value(settings, change, args.value, allow_http, sys.stdout)
         elif command == "clear":
-            connection_commands.clear(settings, change, sys.stdout)
+            allow_http = load_sign_in_allow_http(os.environ, Path.cwd())
+            connection_commands.clear(settings, change, allow_http, sys.stdout)
         else:
             key = load_encryption_key(os.environ, Path.cwd())
             connection_commands.set_secret_value(settings, change, key, sys.stdin, sys.stdout)

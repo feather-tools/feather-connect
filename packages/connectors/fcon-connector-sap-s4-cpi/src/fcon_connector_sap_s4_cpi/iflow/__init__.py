@@ -24,7 +24,8 @@ CONFIGURED = {
     "S4_VIRTUAL_HOST": "s4hana",
     "S4_VIRTUAL_PORT": "443",
     "CLOUD_CONNECTOR_LOCATION_ID": "",
-    "S4_CREDENTIAL": "FCON_S4_READ",
+    "S4_CREDENTIAL": "FCON_S4_READ",  # the read entry point's SAP user: display only
+    "S4_WRITE_CREDENTIAL": "FCON_S4_WRITE",  # the write entry point's: create and display the documents posted
     "SAP_CLIENT": "100",
 }
 DATED = (1980, 1, 1, 0, 0, 0)  # every entry's date, so the same source makes the same zip

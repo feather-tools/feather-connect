@@ -10,6 +10,7 @@ resolution-markers = [
 [manifest]
 members = [
     "fcon-cli",
+    "fcon-connector-http",
     "fcon-connector-postgres",
     "fcon-connector-sap-s4-cpi",
     "fcon-sdk",
@@ -397,6 +398,17 @@ requires-dist = [
 ]
 
 [[package]]
+name = "fcon-connector-http"
+version = "0.1.0"
+source = { editable = "packages/connectors/fcon-connector-http" }
+dependencies = [
+    { name = "fcon-sdk" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "fcon-sdk", editable = "packages/fcon-sdk" }]
+
+[[package]]
 name = "fcon-connector-postgres"
 version = "0.1.0"
 source = { editable = "packages/connectors/fcon-connector-postgres" }
@@ -500,6 +512,7 @@ dependencies = [
 dev = [
     { name = "beautifulsoup4" },
     { name = "deptry" },
+    { name = "fcon-connector-http" },
     { name = "fcon-connector-postgres" },
     { name = "fcon-connector-sap-s4-cpi" },
     { name = "fcon-template-sap-product-feed" },
@@ -522,6 +535,7 @@ requires-dist = [
 dev = [
     { name = "beautifulsoup4", specifier = ">=4.15.0" },
     { name = "deptry" },
+    { name = "fcon-connector-http", editable = "packages/connectors/fcon-connector-http" },
     { name = "fcon-connector-postgres", editable = "packages/connectors/fcon-connector-postgres" },
     { name = "fcon-connector-sap-s4-cpi", editable = "packages/connectors/fcon-connector-sap-s4-cpi" },
     { name = "fcon-template-sap-product-feed", editable = "packages/templates/fcon-template-sap-product-feed" },

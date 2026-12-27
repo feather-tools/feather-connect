@@ -7,9 +7,16 @@ Testing the connection is a step shared with the connections scenarios (connecti
 which hands "shop-erp" to the SAP project once the scenario has set its read side; switching on
 one of ERP 1's failure scenarios is the ERP 1 simulator's step (erp_steps.py).
 
+The postings (openspec/changes/sap-s4-cpi-writes): the flow that posts the sales of "shop-erp"
+sends a dataset of sales the scenario fills to the package's operations "sales_orders" and
+"goods_movements" (pages/sap_project.py); what ERP 1 holds is read through its control API, and the
+prices of a sales order's items through a program's read (pages/erp_program.py).
+
 Every quoted value is a SapText: text with no quote in it. A sales area ("1000/10") is a
 SapSalesArea; an amount ("349.00"), a SapAmount; a product number, a SapProduct; a day ("31
-December 2029"), a SapDay; a code of digits kept as text (a barcode, "02"), a SapDigits."""
+December 2029"), a SapDay; a code of digits kept as text (a barcode, "02"), a SapDigits; a sale's
+invoice number ("INV-000001"), a SapInvoice; a unit of measure ("PC"), a SapUnit; a storage location
+("101A"), a SapPlace; a condition type ("PPR0"), a SapCode."""
 
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -18,6 +25,7 @@ import parse
 from behave import given, register_type, then, when
 
 from pages import connection_commands as cc
+from pages import erp_control_api as api
 from pages import erp_program as erp
 from pages import sap_project as sp
 
@@ -70,8 +78,33 @@ def _version(text):
     return text
 
 
+@parse.with_pattern(r"INV-\d+")
+def _invoice(text):
+    """A sale's invoice number: "INV-000001"."""
+    return text
+
+
+@parse.with_pattern(r"[A-Z]{1,3}")
+def _unit(text):
+    """A unit of measure: "PC"."""
+    return text
+
+
+@parse.with_pattern(r"[0-9A-Z]{1,4}")
+def _place(text):
+    """A plant or a storage location: "1010", "101A"."""
+    return text
+
+
+@parse.with_pattern(r"[0-9A-Z]{4}")
+def _code(text):
+    """A condition type: "PPR0"."""
+    return text
+
+
 register_type(SapText=_text, SapSalesArea=_sales_area, SapAmount=_amount, SapProduct=_product, SapDay=_day,
-              SapDigits=_digits, SapVersion=_version)  # fmt: skip
+              SapDigits=_digits, SapVersion=_version, SapInvoice=_invoice, SapUnit=_unit, SapPlace=_place,
+              SapCode=_code)  # fmt: skip
 
 
 def _ok(problem):
@@ -181,7 +214,10 @@ def step_products_read(context, name, count):
 
 @when("the next run of that flow ends")
 def step_next_products_run(context):
-    _project(context).run(sp.PRODUCTS)
+    if _project(context).posts_sales:  # the flow that posts the sales
+        _project(context).post_sales()
+    else:
+        _project(context).run(sp.PRODUCTS)
 
 
 @when('a run of the flow that reads the products of "{name:SapText}" ends, and then a run of the flow that reads its '
@@ -390,7 +426,8 @@ def step_test_fails_old_iflow(context, have, need):
 @when("the developer builds the iFlow archive of the SAP S4 CPI package")
 def step_builds_archive(context):
     project = _project(context)
-    context.sap_allow_lists = project.allow_lists(project.build_iflow())
+    context.sap_archive = project.build_iflow()
+    context.sap_allow_lists = project.allow_lists(context.sap_archive)
 
 
 @then("the archive's read entry point lets through the products, the prices and SAP's account of what each API holds")
@@ -403,3 +440,241 @@ def step_archive_read_list(context):
 def step_archive_write_list(context):
     listed = context.sap_allow_lists[sp.WRITE_ALLOW_LIST]
     assert not listed, "the write entry point lets through %r" % sorted(listed)
+
+
+# -- the postings: the write side, the sales to post, runs -------------------------------------------
+
+
+def _held_order(context, number, invoice):
+    """Fails the step unless ERP 1 holds sales order `number`, and no other, for the sale `invoice`."""
+    held = context.erp_api.sales_orders_for(invoice)
+    assert held == [number], "expected sales order %s for %s, ERP 1 holds %r" % (number, invoice, held)
+
+
+def _lines_are(context, number, quantity, unit, product):
+    """Fails the step unless ERP 1 was sent sales order `number`'s items as one for `quantity` `unit` of `product`."""
+    lines = context.erp_api.order_lines(number)
+    assert lines == [(Decimal(quantity), unit, product)], "sales order %s's items are %r" % (number, lines)
+
+
+@given('the write side of "{name:SapText}" has been set with client details ERP 1 accepts')
+def step_write_side_set(context, name):
+    _is(name, sp.CONNECTION, "connection")
+    _project(context).use_write_side()
+
+
+@given("the sales to post hold the sale {invoice:SapInvoice} of {quantity:d} {unit:SapUnit} of {product:SapProduct}")
+def step_sales_hold(context, invoice, quantity, unit, product):
+    _project(context).hold_sales(sp.sale(invoice, [(quantity, unit, product)]))
+
+
+@given("the sales to post hold the sale {invoice:SapInvoice} of {quantity:d} {unit:SapUnit} of {product:SapProduct}, "
+       "charged {price:SapAmount} rupees each as the condition {condition:SapCode}")  # fmt: skip
+def step_sales_hold_charged(context, invoice, quantity, unit, product, price, condition):  # noqa: PLR0913 - the words' parts
+    _project(context).hold_sales(sp.sale(invoice, [(quantity, unit, product)], price=(price, condition)))
+
+
+@given("the sales to post hold the sale {invoice:SapInvoice} of {quantity:d} {unit:SapUnit} of {product:SapProduct}, "
+       "from plant {plant:SapPlace}, storage location {location:SapPlace}")  # fmt: skip
+def step_sales_hold_from(context, invoice, quantity, unit, product, plant, location):  # noqa: PLR0913 - the words' parts
+    _project(context).hold_sales(sp.sale(invoice, [(quantity, unit, product)], place=(plant, location)))
+
+
+@given("the sales to post hold the sale {invoice:SapInvoice} of {quantity:d} {unit:SapUnit} of {product:SapProduct}, "
+       "and the sale {other:SapInvoice} of {other_quantity:d} {other_unit:SapUnit} of {other_product:SapProduct}")  # fmt: skip
+def step_sales_hold_two(context, invoice, quantity, unit, product, other, other_quantity, other_unit, other_product):  # noqa: PLR0913 - the words' parts
+    _project(context).hold_sales(sp.sale(invoice, [(quantity, unit, product)]),
+                                 sp.sale(other, [(other_quantity, other_unit, other_product)]))  # fmt: skip
+
+
+@given('a test has posted sales order {number:SapDigits} for "{invoice:SapText}" in ERP 1')
+def step_test_posted_order(context, number, invoice):
+    _project(context).simulator.start()
+    _ok(erp.ErpProgram(context.simulator).posted_sales_order(number, sp.TEST_ORDER_LINES, invoice))
+
+
+@given('a run of the flow that posts the sales of "{name:SapText}" has posted the sale {invoice:SapInvoice} of '
+       "{quantity:d} {unit:SapUnit} of {product:SapProduct} as sales order {number:SapDigits}")  # fmt: skip
+def step_sale_posted(context, name, invoice, quantity, unit, product, number):  # noqa: PLR0913 - the words' parts
+    _is(name, sp.CONNECTION, "connection")
+    project = _project(context)
+    project.hold_sales(sp.sale(invoice, [(quantity, unit, product)]))
+    project.post_sales()
+    _ok(project.posted_as(invoice, number))
+
+
+@given("the sale {invoice:SapInvoice} has since changed to {quantity:d} {unit:SapUnit} of {product:SapProduct}")
+def step_sale_changed(context, invoice, quantity, unit, product):
+    _project(context).hold_sales(sp.sale(invoice, [(quantity, unit, product)]))
+
+
+@when('a run of the flow that posts the sales of "{name:SapText}" ends')
+def step_posting_run(context, name):
+    _is(name, sp.CONNECTION, "connection")
+    _project(context).post_sales()
+
+
+# -- the postings: what ERP 1 holds ------------------------------------------------------------------
+
+
+@then('ERP 1 holds sales order {number:SapDigits} for "{invoice:SapText}", with {quantity:d} {unit:SapUnit} of '
+      "{product:SapProduct}")  # fmt: skip
+def step_holds_order(context, number, invoice, quantity, unit, product):
+    _held_order(context, number, invoice)
+    _lines_are(context, number, quantity, unit, product)
+
+
+@then('ERP 1 holds sales order {number:SapDigits} for "{invoice:SapText}", still with {quantity:d} {unit:SapUnit} of '
+      "{product:SapProduct}")  # fmt: skip
+def step_holds_order_still(context, number, invoice, quantity, unit, product):
+    _held_order(context, number, invoice)
+    _lines_are(context, number, quantity, unit, product)
+
+
+@then('ERP 1 holds sales order {number:SapDigits} for "{invoice:SapText}", its item for {quantity:d} {unit:SapUnit} of '
+      "{product:SapProduct} priced {price:SapAmount} rupees by the condition {condition:SapCode}")  # fmt: skip
+def step_holds_order_priced(context, number, invoice, quantity, unit, product, price, condition):  # noqa: PLR0913 - the words' parts
+    _held_order(context, number, invoice)
+    reader = erp.ErpProgram(context.simulator)
+    reader.sign_in()
+    answer = reader.read_sales_order_with_prices(number)
+    order = answer.entity() if answer.status == erp.OK else None
+    assert order is not None, "sales order %s could not be read: %r" % (number, answer)
+    items = [(erp.amount_of(item.get(erp.ORDERED_QUANTITY)), item.get(erp.ORDERED_UNIT), item.get(erp.MATERIAL),
+              erp.pricing_of(item)) for item in (order.get(erp.ORDER_ITEMS) or {}).get("results") or []]  # fmt: skip
+    wanted = [(Decimal(quantity), unit, product, [(condition, Decimal(price), RUPEES)])]
+    assert items == wanted, "sales order %s's items are %r" % (number, items)
+
+
+@then('ERP 1 holds sales order {number:SapDigits} for "{invoice:SapText}", and none for "{other:SapText}"')
+def step_holds_order_and_none(context, number, invoice, other):
+    _held_order(context, number, invoice)
+    held = context.erp_api.sales_orders_for(other)
+    assert not held, "expected no sales order for %s, ERP 1 holds %r" % (other, held)
+
+
+@then('ERP 1 holds one sales order for "{invoice:SapText}", sales order {number:SapDigits}')
+def step_holds_one_order(context, invoice, number):
+    _held_order(context, number, invoice)
+
+
+@then('ERP 1 holds one sales order for "{invoice:SapText}", sales order {number:SapDigits}, and one material document '
+      "for it, {document:SapDigits}")  # fmt: skip
+def step_holds_one_order_and_document(context, invoice, number, document):
+    _held_order(context, number, invoice)
+    documents = [one.get(api.MATERIAL_DOCUMENT) for one in context.erp_api.material_documents_for(invoice)]
+    assert documents == [document], "expected material document %s for %s, ERP 1 holds %r" % (document, invoice, documents)
+
+
+@then('ERP 1 holds material document {number:SapDigits} for "{invoice:SapText}", a goods issue of {quantity:d} '
+      "{unit:SapUnit} of {product:SapProduct} from plant {plant:SapPlace}, storage location {location:SapPlace}, with "
+      "movement type {movement:SapDigits}")  # fmt: skip
+def step_holds_document(context, number, invoice, quantity, unit, product, plant, location, movement):  # noqa: PLR0913 - the words' parts
+    documents = context.erp_api.material_documents_for(invoice)
+    numbers = [one.get(api.MATERIAL_DOCUMENT) for one in documents]
+    assert numbers == [number], "expected material document %s for %s, ERP 1 holds %r" % (number, invoice, documents)
+    assert context.erp_api.is_goods_issue(documents[0]), "material document %s is no goods issue: %r" % (
+        number, documents[0])  # fmt: skip
+    lines = context.erp_api.movement_lines(number)
+    wanted = [(Decimal(quantity), unit, product, plant, location, movement)]
+    assert lines == wanted, "material document %s's items are %r" % (number, lines)
+
+
+@then("ERP 1 holds no sales order")
+def step_holds_no_order(context):
+    held = context.erp_api.held(api.SALES_ORDERS)
+    assert not held, "expected no sales order, ERP 1 holds %r" % held
+
+
+@then("ERP 1 holds no material document")
+def step_holds_no_document(context):
+    held = context.erp_api.held(api.MATERIAL_DOCUMENTS)
+    assert not held, "expected no material document, ERP 1 holds %r" % held
+
+
+# -- the postings: what the deliveries say ------------------------------------------------------------
+
+
+@then("the delivery says {invoice:SapInvoice} was posted as sales order {number:SapDigits}")
+def step_delivery_posted(context, invoice, number):
+    _ok(_project(context).posted_as(invoice, number))
+
+
+@then("the delivery says {invoice:SapInvoice} was refused, with SAP's message that the material {product:SapProduct} "
+      "does not exist")  # fmt: skip
+def step_delivery_refused_material(context, invoice, product):
+    _ok(_project(context).refused_saying(invoice, (product, sp.NO_SUCH_MATERIAL)))
+
+
+@then("the delivery says {invoice:SapInvoice} was refused, because it was posted as sales order {number:SapDigits} and "
+      "is changed or cancelled in SAP")  # fmt: skip
+def step_delivery_refused_posted(context, invoice, number):
+    _ok(_project(context).refused_saying(invoice, (sp.POSTED_ALREADY % number,)))
+
+
+@then("the delivery of the goods movements says {invoice:SapInvoice} was refused, because SAP's reference document "
+      "holds at most 16 characters")  # fmt: skip
+def step_delivery_refused_reference(context, invoice):
+    _ok(_project(context).refused_saying(invoice, (sp.REFERENCE_TOO_LONG,), route=sp.GOODS_MOVEMENT_ROUTE))
+
+
+@then("the posting fails, saying SAP holds two sales orders for {invoice:SapInvoice}, {first:SapDigits} and "
+      "{second:SapDigits}")  # fmt: skip
+def step_posting_fails_two(context, invoice, first, second):
+    _ok(_project(context).posting_failed_saying(sp.TWO_FOUND % (invoice, first, second)))
+
+
+@then("the posting fails, saying SAP refused the security token for posting the sales orders, after fetching it again")
+def step_posting_fails_token(context):
+    _ok(_project(context).posting_failed_saying(sp.TOKEN_REFUSED_TWICE % sp.POSTING_WHAT[sp.SALES_ORDER_ROUTE]))
+
+
+@then("the posting fails, saying SAP Integration Suite refused posting the sales orders, because its allow-list does not "
+      "let the call through")  # fmt: skip
+def step_posting_fails_cpi(context):
+    _ok(_project(context).posting_failed_saying(sp.CPI_REFUSED_POSTING % sp.POSTING_WHAT[sp.SALES_ORDER_ROUTE]))
+
+
+@then("every call ERP 1 answered for that run went through the write iFlow: the sales order posted after a security "
+      "token fetched for it, and the goods movement after its own")  # fmt: skip
+def step_posting_calls(context):
+    calls = list(reversed(context.erp_api.calls_since(_project(context).posting_started_at)))  # oldest first
+    data_calls = [call for call in calls if not context.erp_api.is_sign_in(call)]
+    others = [call for call in data_calls if not context.erp_api.through_write(call)]
+    assert data_calls and not others, "ERP 1 answered calls not through the write iFlow: %r" % (others or calls)
+    for entity_set in (erp.SALES_ORDERS, erp.MATERIAL_DOCUMENTS):
+        posts = [at for at, call in enumerate(data_calls) if context.erp_api.is_post_to(call, entity_set)]
+        fetches = [at for at, call in enumerate(data_calls) if context.erp_api.is_token_fetch_on(call, entity_set)]
+        assert len(posts) == 1 and fetches and fetches[0] < posts[0], (
+            "expected one post to %s after a token fetched on it; the calls: %r" % (entity_set, data_calls))  # fmt: skip
+
+
+# -- the postings: the connection's test, the archive ---------------------------------------------------
+
+
+@then("the test says OK on the write side, signed in, ERP 1's call log shows SAP's security token fetched for the "
+      "sales orders and the goods movements through the write iFlow, and nothing is posted in ERP 1")  # fmt: skip
+def step_test_ok_write(context):
+    commands = context.connections
+    _ok(commands.test_said_ok_with({commands.side_part(sp.WRITE): cc.LINE_OK}))
+    calls = [call for call in context.erp_api.calls() if not context.erp_api.is_sign_in(call)]
+    for entity_set in (erp.SALES_ORDERS, erp.MATERIAL_DOCUMENTS):
+        fetched = [call for call in calls if context.erp_api.is_token_fetch_on(call, entity_set)]
+        assert fetched and all(context.erp_api.through_write(call) for call in fetched), (
+            "no security token fetched on %s through the write iFlow; the calls: %r" % (entity_set, calls))  # fmt: skip
+    posted = context.erp_api.held(api.SALES_ORDERS) + context.erp_api.held(api.MATERIAL_DOCUMENTS)
+    assert not posted, "the test posted in ERP 1: %r" % posted
+
+
+@then("its write entry point lets through the sales orders and the goods movements, to post them and to look them up, "
+      "and nothing else")  # fmt: skip
+def step_archive_write_calls(context):
+    listed = context.sap_allow_lists[sp.WRITE_ALLOW_LIST]
+    assert listed == sp.WRITE_CALLS, "the write entry point lets through %r, not %r" % (sorted(listed), sorted(sp.WRITE_CALLS))
+
+
+@then("the archive's write entry point calls SAP as the write user, and its read entry point as the read user")
+def step_archive_users(context):
+    users = _project(context).users(context.sap_archive)
+    wanted = {sp.WRITE_ENTRY_POINT: sp.WRITE_USER, sp.READ_ENTRY_POINT: sp.READ_USER}
+    assert users == wanted, "the entry points call SAP as %r, not %r" % (users, wanted)

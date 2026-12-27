@@ -3,7 +3,8 @@
 The flow package reads the till package's stream "invoices" and writes its operation "prices"
 through the connection `shop-till`; the till package, installed beside it with its
 `fcon.connectors` entry point, signs in with a key it accepts, reads a block, checks a price
-without keeping it, and has no write that changes nothing for its operation "stock". The
+without keeping it, and has no write that changes nothing for its operation "stock"; the flow's
+dataset "invoices" checks its own reads (http-connector, "Testing the connection"). The
 self-check is handed both sides' values; its lines are kept with the connection's last test.
 """
 
@@ -55,6 +56,9 @@ class Invoices(fc.Source):
     def read(self, ctx, pos, partition=None):
         _signed_in(ctx)
         yield fc.Block([{"invoice_id": "1"}], last=True)
+
+    def check_read(self, ctx):
+        _signed_in(ctx)
 
 
 class Prices(fc.Destination):
@@ -117,6 +121,7 @@ def test_both_sides_set_give_a_line_each(store: Store, tenant: Context, code: Ho
             CheckLine("stream", "invoices", "ok"),
             CheckLine("operation", "prices", "ok"),
             CheckLine("operation", "stock", "not_tried", "it can't be checked without writing"),
+            CheckLine("dataset", "invoices", "ok"),
         ),
     )
 
@@ -167,6 +172,6 @@ def test_one_line_is_logged_per_self_check_with_each_lines_outcome_never_a_value
     assert line == (
         f"tenant {tenant.tenant_id}: {tenant.actor} self-checked shop-till with fcon-connector-till: failed: "
         "read side failed, write side not_configured, stream invoices not_tried, "
-        "operation prices not_configured, operation stock not_configured"
+        "operation prices not_configured, operation stock not_configured, dataset invoices not_tried"
     )
     assert "a-wr0ng-key-0f-the-till" not in caplog.text

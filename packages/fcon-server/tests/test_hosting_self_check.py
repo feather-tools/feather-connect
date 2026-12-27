@@ -55,6 +55,23 @@ def test_the_check_frame_carries_both_sides_values():
     )
 
 
+def test_the_check_frame_names_the_flows_modules_and_its_datasets_that_use_the_connection():
+    host = answered(READ_OK)
+
+    run_self_check(host, replace(REQUEST, modules=("shop_flows",), datasets=("orders",)))
+
+    (told,) = host.told()
+    assert (told.header["modules"], told.header["datasets"]) == (["shop_flows"], ["orders"])
+
+
+def test_a_datasets_line_may_be_a_warning():
+    line = {"part": "dataset", "name": "orders", "outcome": "warning", "reason": "the list is empty"}
+
+    ending = run_self_check(answered(READ_OK, line), REQUEST)
+
+    assert ending.lines[1] == CheckLine("dataset", "orders", "warning", "the list is empty")
+
+
 def test_the_check_gives_the_hosts_lines():
     ending = run_self_check(
         answered(READ_OK, {"part": "stream", "name": "invoices", "outcome": "not_configured"}), REQUEST
@@ -78,6 +95,7 @@ def test_a_lines_reason_is_masked_of_both_sides_secrets():
     [
         {"part": "warning", "name": "shared", "outcome": "warning"},
         {"part": "side", "name": "read", "outcome": "fine"},
+        {"part": "side", "name": "read", "outcome": "warning"},
         {"part": "side", "name": "", "outcome": "ok"},
         {"part": "side", "name": "read", "outcome": "ok", "reason": 7},
         "read side ok",
@@ -87,6 +105,7 @@ def test_a_lines_reason_is_masked_of_both_sides_secrets():
     ids=[
         "a warning",
         "an outcome",
+        "a warning of a side",
         "no name",
         "a reason not a text",
         "not an object",

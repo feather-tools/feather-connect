@@ -40,7 +40,13 @@
         <name>S4_CREDENTIAL</name>
         <type>xsd:string</type>
         <isRequired>true</isRequired>
-        <description>The name of the user credential, deployed in CPI, of SAP S/4HANA's technical user: display rights only.</description>
+        <description>The name of the user credential, deployed in CPI, of SAP S/4HANA's technical user the read entry point calls as: display rights only.</description>
+    </parameter>
+    <parameter>
+        <name>S4_WRITE_CREDENTIAL</name>
+        <type>xsd:string</type>
+        <isRequired>true</isRequired>
+        <description>The name of the user credential, deployed in CPI, of SAP S/4HANA's technical user the write entry point calls as: the rights to create and display sales orders and material documents only.</description>
     </parameter>
     <parameter>
         <name>SAP_CLIENT</name>

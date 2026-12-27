@@ -526,7 +526,7 @@ def step_run_of_orders_ends(context):
     context.asks_before = _shop(context).all_asks()
     context.orders_run = context.scenario_engine.queue_run(dp.ORDERS_FLOW)
     if getattr(context, "waits_skipped", False):
-        _workers(context).run_tried_until_ended(context.orders_run)
+        _workers(context).run_ended_waits_skipped(context.orders_run)
     else:
         _workers(context).run_ended(context.orders_run)
     _ok(context.scenario_engine.deliveries_settled(_shop(context).full_name(dp.WAREHOUSE), WITHIN_A_RUN_S))

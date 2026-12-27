@@ -35,6 +35,7 @@ from pages.project_commands import ProjectCommands
 from pages.readiness import Readiness
 from pages.form_expired_page import FormExpiredPage
 from pages.host_isolation import HostIsolation
+from pages.http_project import HttpProject
 from pages.monitor import Monitor
 from pages.not_found_page import NotFoundPage
 from pages.oauth2_project import OAuth2Project
@@ -62,6 +63,7 @@ from pages.retired_role import RetiredRole
 from pages.scheduling import Scheduling
 from pages.server_log import ServerLog
 from pages.shop_webhook import ShopWebhook
+from pages.sign_in_card import SignInCard
 from pages.sign_in_page import SignInPage
 from pages.simulator_control_api import SimulatorControlApi
 from pages.simulator_control_page import SimulatorControlPage
@@ -101,6 +103,7 @@ SCREEN_FEATURES = (
     "Postgres Connector",
     "Call Budgets",
     "SAP S4 CPI Connector",
+    "http-connector",
     "Package Registry",
     "Package Install",
     "Package Switch",
@@ -198,11 +201,13 @@ def before_scenario(context, scenario):
                                        context.connections, context.event_commands, context.server_log)  # fmt: skip
     context.connector_project = ConnectorProject(context.world, context.catalog, context.workers, context.connections)
     context.postgres_project = PostgresProject(context.world, context.catalog, context.workers, context.connections)
+    context.http_project = HttpProject(context.world, context.catalog, context.workers, context.connections)
     context.dashboard = Dashboard(context.world, context.user_commands)
     context.connections_list = ConnectionsListPage(context.world)
     context.connector_listing = ConnectorListing(context.world, context.connections, context.dashboard,
                                                  context.accessibility)  # fmt: skip
     context.connection_page = ConnectionPage(context.world)
+    context.sign_in_card = SignInCard(context.world)
     context.packages_page = PackagesPage(context.world)
     context.package_page = PackagePage(context.world)
     context.flows_page = FlowsPage(context.world)
@@ -302,6 +307,9 @@ def after_scenario(context, scenario):
     postgres_project = getattr(context, "postgres_project", None)
     if postgres_project is not None:
         postgres_project.close()  # the scenario's flow package, and its shop database with its users
+    http_project = getattr(context, "http_project", None)
+    if http_project is not None:
+        http_project.close()  # the scenario's flow package, its shops and their accounts server
     package_publishing = getattr(context, "package_publishing", None)
     if package_publishing is not None:
         package_publishing.close()  # the team's own package index stops, the copies of package files go

@@ -153,7 +153,11 @@ def test_a_price_is_not_made_while_no_product_is_held(erp: SimulatedSystem, cloc
 
 def test_the_posted_documents_are_served_kinds_and_their_items_kinds_received(erp: SimulatedSystem):
     assert [kind.label for kind in erp.serves] == ["Products", "Prices", "Sales orders", "Material documents"]
-    assert [kind.label for kind in erp.receives] == ["Sales order items", "Material document items"]
+    assert [kind.label for kind in erp.receives] == [
+        "Sales order items",
+        "Sales order item prices",
+        "Material document items",
+    ]
 
 
 def test_the_starting_set_holds_no_document(state: SystemState):
@@ -172,7 +176,7 @@ def test_automatic_mode_makes_documents_without_items_in_their_own_number_ranges
     assert (orders[0]["SalesOrderDate"], orders[1]["PurchaseOrderByCustomer"]) == ("2027-01-31", "MADE-000006")
     assert state.entries("material-documents") == [
         {"MaterialDocument": number, "MaterialDocumentYear": "2027", "GoodsMovementCode": "03",
-         "PostingDate": "2027-01-31"}
+         "PostingDate": "2027-01-31", "ReferenceDocument": ""}
         for number in ("4910000001", "4910000002")
     ]  # fmt: skip
     assert state.received("sales-order-items") == state.received("material-document-items") == []
