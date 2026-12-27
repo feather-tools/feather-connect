@@ -14,6 +14,7 @@ from datetime import timedelta
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -243,6 +244,37 @@ class TestARead:
         (block, _) = host(read_task(module), ACK)
 
         assert block.header["skipped"] == ["1"]
+
+    SKIPS_LONG_KEYS = """
+        import fcon_sdk as fc
+        class Shop(fc.Source):
+            def read(self, ctx, pos, partition=None):
+                yield fc.Block([{"order_id": f"{n:03}" + "k" * 127} for n in range(500)], cursor=7, last=True)
+        orders = fc.Dataset("orders", source=Shop(), key="order_id", change=fc.Full())
+        @orders.transform
+        def skip_every_order(change, ctx):
+            return fc.Skip
+    """
+
+    def test_skipped_keys_more_than_a_header_takes_cross_in_frames_before_the_blocks_own(
+        self, package: WritePackage
+    ) -> None:
+        """Check of round 5, level 2.2: whatever key a dataset gives, the host splits what its header can't take."""
+        frames = host(read_task(package(self.SKIPS_LONG_KEYS)), *[ACK] * 5)
+
+        blocks = [frame.header for frame in frames if frame.type == "block"]
+        assert (
+            [key for each in blocks for key in cast(list[str], each.get("skipped", []))],
+            [(each["cursor"], each["last"]) for each in blocks][-2:],
+            frames[-1].header["outcome"],
+        ) == ([f"{n:03}" + "k" * 127 for n in range(500)], [(None, False), (7, True)], "done")
+
+    def test_a_stop_after_a_frame_of_skipped_keys_ends_the_read(self, package: WritePackage) -> None:
+        frames = without_logs(
+            host(read_task(package(self.SKIPS_LONG_KEYS)), {"type": "stop", "reason": "the lease was lost"})
+        )
+
+        assert [frame.type for frame in frames] == ["block"]
 
     @pytest.mark.parametrize(
         ("records", "crossed", "skipped"),

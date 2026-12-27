@@ -1,7 +1,8 @@
 """A list read through the real package host: every block it gives fits a frame, however the transforms leave its records.
 
 Review 5, level 2.2 and test weakness 4: the host names each record a dataset transform skips in its
-block's header, so a block of records whose every one is skipped must keep their keys within it.
+block's header, by the dataset's key, which may not be the stream's (check of round 5, level 2.2);
+the host splits what one header can't take.
 A local web API answers the list; the supervisor's answers are written into the host's input
 before it runs, as in the SDK's own host tests.
 """
@@ -30,7 +31,7 @@ import fcon_connector_http as http
 orders = fc.Dataset(
     "orders",
     source=http.package.stream("records", connection="shop-api", path="/orders", key="id"),
-    key="id",
+    key="external_id",
     change=fc.Full(),
 )
 
@@ -41,10 +42,10 @@ def skip_every_order(change, ctx):
 
 
 class _Orders(BaseHTTPRequestHandler):
-    """Answers the list with one page of the orders of `LONG_KEYS`."""
+    """Answers the list with one page of 500 orders: a short id, the stream's key, and one of `LONG_KEYS`, the dataset's."""
 
     def do_GET(self) -> None:
-        body = json.dumps([{"id": key} for key in LONG_KEYS]).encode()
+        body = json.dumps([{"id": n, "external_id": key} for n, key in enumerate(LONG_KEYS)]).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
@@ -97,12 +98,12 @@ def host_read(module: str, web_api: str, acks: int) -> list[Frame]:
     return list(iter(lambda: read_frame(outgoing), None))
 
 
-def test_a_block_whose_every_record_a_transform_skips_fits_its_frame(package: str, web_api: str):
-    frames = host_read(package, web_api, acks=3)
+def test_a_block_whose_every_record_a_transform_skips_fits_its_frames_by_the_datasets_key(package: str, web_api: str):
+    frames = host_read(package, web_api, acks=5)
 
     blocks = [frame.header for frame in frames if frame.type == "block"]
     assert (
         frames[-1].header["outcome"],
         [key for block in blocks for key in cast(list[str], block["skipped"])],
         [block["last"] for block in blocks],
-    ) == ("done", LONG_KEYS, [False, False, True])
+    ) == ("done", LONG_KEYS, [False, False, False, False, True])

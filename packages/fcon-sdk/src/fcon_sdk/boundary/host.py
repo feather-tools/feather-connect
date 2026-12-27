@@ -302,6 +302,44 @@ def _deleted_keys(dataset: Dataset, block: Block) -> list[str]:
     return deleted
 
 
+def _in_headers(keys: list[str]) -> list[list[str]]:
+    """The keys, in order, in runs whose list takes at most half of `DELETED_KEYS_CAP`, as `json.dumps` spells it; one run at least.
+
+    A block's skipped keys are its dataset's, whatever key its source measured its blocks by
+    (check of round 5, level 2.2): the last run rides with the block, beside its deletes.
+    """
+    runs: list[list[str]] = [[]]
+    size = 2
+    for key in keys:
+        more = len(json.dumps(key)) + 2
+        if runs[-1] and size + more > DELETED_KEYS_CAP // 2:
+            runs.append([])
+            size = 2
+        runs[-1].append(key)
+        size += more
+    return runs
+
+
+_GO_ON: dict[str, object] = {"outcome": "go on"}  # a block's answer that lets the read go on
+
+
+def _answered(wire: Wire, ctx: HostContext) -> dict[str, object] | None:
+    """The supervisor's answer to a block: None for `stop`, the end of a cancelled read, else `_GO_ON`.
+
+    Raises `ProtocolError` for an answer that is neither.
+    """
+    answer = wire.receive()
+    if answer.type == "stop":
+        return None
+    if answer.type != "ack":
+        raise ProtocolError(f"a block was answered with {answer.type}")
+    ctx.next_block()
+    if answer.header.get("cancel") is True:
+        ctx.cancelled = True
+        return {"outcome": "cancelled", "complete": False}
+    return _GO_ON
+
+
 def _read(task: ReadTask, dataset: Dataset, ctx: HostContext, wire: Wire) -> dict[str, object] | None:
     """Reads the dataset block by block, waiting for the supervisor's answer after each.
 
@@ -316,6 +354,11 @@ def _read(task: ReadTask, dataset: Dataset, ctx: HostContext, wire: Wire) -> dic
             if len(body) > task.block_cap:
                 raise Fail(f"a block of {len(body)} bytes is over the cap of {task.block_cap}: yield smaller blocks")
             deleted_keys = _deleted_keys(dataset, block)
+            *earlier, skipped = _in_headers(skipped)
+            for keys in earlier:  # more skipped keys than the block's header takes: theirs cross first
+                wire.send_block(b"", cursor=None, deletes=0, last=False, read=0, skipped=keys)
+                if (end := _answered(wire, ctx)) is not _GO_ON:
+                    return end
             wire.send_block(
                 body,
                 cursor=block.cursor,
@@ -327,15 +370,8 @@ def _read(task: ReadTask, dataset: Dataset, ctx: HostContext, wire: Wire) -> dic
                 **({"deleted_keys": deleted_keys} if deleted_keys else {}),
                 **({"skipped": skipped} if skipped else {}),
             )
-            answer = wire.receive()
-            if answer.type == "stop":
-                return None
-            if answer.type != "ack":
-                raise ProtocolError(f"a block was answered with {answer.type}")
-            ctx.next_block()
-            if answer.header.get("cancel") is True:
-                ctx.cancelled = True
-                return {"outcome": "cancelled", "complete": False}
+            if (end := _answered(wire, ctx)) is not _GO_ON:
+                return end
             if block.last:
                 return {"outcome": "done", "complete": True}
         return {"outcome": "done", "complete": False}
