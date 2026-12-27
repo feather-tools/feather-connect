@@ -73,6 +73,15 @@ When the program reads the invoices with its access token
 Then it gets the 5 invoices, among them "INV-000001" for 1250.00
 ```
 
+#### Scenario: Saving the failure scenarios again leaves the new access token working
+
+```gherkin
+Given a test has made a program's access token for POS 1 expire now
+And the program has then got a new access token with its refresh token
+When a test gives every failure scenario of POS 1 a quarter of the calls, in one step, leaving each on or off as it was
+Then the program reading the invoices with its new access token gets the 5 invoices
+```
+
 ### Requirement: A refused refresh token gives no access token
 The system SHALL, while a test has the refresh token refused, refuse it the way POS 1 refuses an invalid refresh token, and give no access token.
 

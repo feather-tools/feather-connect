@@ -142,6 +142,16 @@ When a test switches on duplicated entries, for every call of ERP 1
 Then a program reading the prices gets the price of "FG-1002" twice
 ```
 
+#### Scenario: The Coffee grinder's price changed a moment ago is not found alone
+
+```gherkin
+Given a test has switched on late rows (an entry changed in the last 30 seconds is held back from reads), for every call of ERP 1
+And the test has then changed the price of "FG-1002" to 135.00
+When a program reads the Coffee grinder's price alone
+Then it is told the price is not there
+And a program reading the prices does not get the price of "FG-1002"
+```
+
 ### Requirement: Every failure scenario of a system set at once
 The system SHALL let every failure scenario of a simulated system be switched on or off, or given one share of calls, in one step.
 

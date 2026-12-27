@@ -27,7 +27,7 @@
 
 ## 4. Finish
 
-- [ ] 4.1 Review videos recorded and watched by the owner
+- [x] 4.1 Review videos recorded and watched by the owner (accepted by the owner, 26-Dec-2026)
 - [x] 4.2 Code review (Codex or another Claude model), findings triaged, at most three rounds
 - [x] 4.3 PR body lists what was deliberately not handled
-- [ ] 4.4 Specs synced and the change archived, as the branch's last commit
+- [x] 4.4 Specs synced and the change archived, as the branch's last commit
