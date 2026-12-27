@@ -136,7 +136,7 @@ def test_the_list_is_under_connectors_in_the_menu() -> None:
     shell = list_view(WHO, []).shell
 
     configure = next(group for group in shell.groups if group.heading == "Configure")
-    assert [item.text for item in configure.items] == ["Connections", "Connectors"]
+    assert [item.text for item in configure.items] == ["Flows", "Routes", "Packages", "Connections", "Connectors"]
     assert [item.text for group in shell.groups for item in group.items if item.is_current] == ["Connectors"]
     assert (shell.heading, shell.title, shell.reload_path) == (
         "Connectors",

@@ -131,6 +131,8 @@ def test_a_revoke_is_confirmed_first_and_then_final(site: Site, client: TestClie
     token = made(site)
     [link] = page(client, "/tokens").select("tbody a[href$=revoke]")
     confirm = page(client, str(link["href"]))
+    for shown in (page(client, "/tokens"), confirm):
+        assert words(shown, ".sidebar [aria-current=page]") == ["API tokens"]
     assert words(confirm, "main > p") == [
         "Whatever uses the token ci stops working at once. This can't be undone.",
         "It was never used.",

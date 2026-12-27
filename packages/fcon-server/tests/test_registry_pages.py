@@ -182,6 +182,11 @@ def test_an_index_s_address_that_holds_no_id_is_not_found(site: Site, client: Te
     assert (client.get(path).status_code, client.post(path, data=sent).status_code) == (404, 404)
 
 
+def test_the_menu_marks_the_registry_on_its_page_and_on_an_index_s_removal(site: Site, client: TestClient):
+    for path in ("/registry", listed(site)):
+        assert words(page(client, path), ".sidebar [aria-current=page]") == ["Registry"]
+
+
 def test_an_index_with_no_address_says_that_it_is_needed(client: TestClient):
     answer = send(client, page(client, "/registry?add=yes"), "Add index")
 
