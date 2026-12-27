@@ -188,14 +188,16 @@ class _Checking:
         """The task parked for its budget, a wait without progress unless answers were stored; None when it did not wait.
 
         None too for what would be its `MOST_WAITS_WITHOUT_PROGRESS`-th wait without progress in a
-        row: the checks end, what has no answer kept (`_ended`), so the three waits' failure never comes.
+        row, counted as the budget service does (`Calls.waits_after`): the checks end, what has no
+        answer kept (`_ended`), so the three waits' failure never comes.
         """
         if self.waited is None:
             return None
         calls = cast(Calls, self.checks.calls)  # only a budgeted task's host waits
-        if not self.got_on and calls.waits_without_progress + 1 >= MOST_WAITS_WITHOUT_PROGRESS:
+        waited = cast(MustWait, self.waited.waited)
+        if not self.got_on and calls.waits_after(waited.until) >= MOST_WAITS_WITHOUT_PROGRESS:
             return None
-        waited = replace(cast(MustWait, self.waited.waited), progressed=self.got_on)
+        waited = replace(waited, progressed=self.got_on)
         return Checked(replace(self.waited, waited=waited), self.got_on, self.handed)
 
     def _ended(self) -> Checked:

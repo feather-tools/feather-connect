@@ -183,14 +183,20 @@ class Calls:
         same end as its last is that same wait, woken early by calls given back (adversarial round 4).
         """
         budget = waited.budget
-        if self.made_progress or self.waits_without_progress < MOST_WAITS_WITHOUT_PROGRESS:
-            return None
-        if self.waited_until is not None and waited.until == self.waited_until:
+        if self.made_progress or self.waits_after(waited.until) <= MOST_WAITS_WITHOUT_PROGRESS:
             return None
         return (
             f"made no progress through budget {budget} in {self.waits_without_progress} waits: other work takes "
             "its calls, or each try replays the same calls; raise the limit, give this work a reserved share, or retry"
         )
+
+    def waits_after(self, until: datetime) -> int:
+        """The task's waits without progress in a row once it parks until `until`, as the budget service counts them.
+
+        A wait until the same end as its last is that wait, woken early by calls given back: not
+        one more (`fcon_server.engine.waits`).
+        """
+        return self.waits_without_progress + (until != self.waited_until)
 
     def _taken(self, want: int, cost: int) -> Granted | MustWait | NeverFits:
         """A take, a short wait (a second's window, say) slept through and tried again, up to `SHORT_WAIT_TRIES` times.
