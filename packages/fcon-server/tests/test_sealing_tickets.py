@@ -470,8 +470,11 @@ def test_a_later_set_aside_answer_keeps_the_record_a_changed_copy_said(store: St
 def test_a_later_skipped_answer_of_a_changes_only_read_keeps_the_record_a_delete_said_gone(
     store: Store, tenant: Context
 ):
-    """Review 4, level 1.1: a dataset that is not pushed keeps the later answer of a key it already has a candidate of."""
-    dataset = orders(is_pushed=False)
+    """Review 4, level 1.1: a dataset that is not pushed keeps the later answer of a key it already has a candidate of.
+
+    Unsliced, as a reported delete is refused for a sliced dataset (review 5, test weakness 1).
+    """
+    dataset = Dataset(id=new_id(), key_field="order_id", scheme=Scheme(), is_pushed=False)
     kept_as(store, tenant, dataset, an_order("new"))
     read = changes(store, tenant, dataset, "read")
     read.add_deletes(["1001"])
@@ -488,9 +491,33 @@ def test_a_later_set_aside_answer_of_a_changes_only_read_keeps_the_record_a_chan
     dataset = orders(is_pushed=False)
     kept_as(store, tenant, dataset, an_order("new"))
     read = changes(store, tenant, dataset, "read")
-    read.add_block([an_order("paid")])
+    read.add_block([an_order("paid")], read_keys=["1001"])
     read.add_block([], read_keys=["1001"])  # 1001 read again, and set aside
 
     read.seal()
 
     assert status(store, tenant, dataset) == "new"
+
+
+BY_SHOP = Scheme((Field("shop", "value", "shop"),))
+
+
+@pytest.mark.parametrize("first_shop", ["A", "B"])
+def test_a_later_passing_copy_that_moved_slice_wins_over_its_earlier_copy(
+    store: Store, tenant: Context, first_shop: str
+):
+    """Review 5, level 1.1: a passing copy is never taken as unusable, whichever slice the read opened first."""
+    dataset = Dataset(id=new_id(), key_field="order_id", scheme=BY_SHOP, is_pushed=False)
+    kept_as(store, tenant, dataset, {"order_id": 1001, "shop": "A", "status": "new"})
+    read = changes(store, tenant, dataset, "read")
+    read.add_block([{"order_id": 2002, "shop": first_shop, "status": "new"}], read_keys=["2002"])
+    read.add_block([{"order_id": 1001, "shop": "A", "status": "paid"}], read_keys=["1001"])
+    read.add_block([{"order_id": 1001, "shop": "B", "status": "shipped"}], read_keys=["1001"])
+
+    sealed = read.seal()
+
+    found = record_now(store, tenant, dataset, "1001")
+    stored = [each.name for each in sealed if each.version_id is not None]
+    assert (
+        found is not None and (found.fields["status"], found.slice_name) == ("shipped", "Shop B") and "Shop B" in stored
+    )

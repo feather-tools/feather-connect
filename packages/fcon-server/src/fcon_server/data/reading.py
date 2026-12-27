@@ -317,7 +317,7 @@ class Read:
             for partition_id in (Counter(every_slice) - Counter(partition_ids)).elements():
                 slices[partition_id].refused += 1  # read, and refused: never kept, nor counted as read
             new_candidates = self._sort(rows, partition_ids, slices, states)
-            self._keep_read_keys(tx, slices, read_keys)
+            self._keep_read_keys(tx, slices, set(read_keys) - {row.key for row in rows})
             answered = draw_ticket(tx)
             for part in slices.values():
                 part.blocks = self._new_blocks(part, answered)
@@ -679,17 +679,18 @@ class Read:
             part.candidates.append(BlockRecord(dict(row.fields), moved_from=moved_from, fingerprint=row.fingerprint))
         return new_candidates
 
-    def _keep_read_keys(self, tx: Transaction, slices: dict[UUID, _SliceOfBlock], read_keys: Sequence[str]) -> None:
-        """Adds the keys read but not kept to a key list, with no fingerprint: a record set aside, never taken as different.
+    def _keep_read_keys(self, tx: Transaction, slices: dict[UUID, _SliceOfBlock], unusable: set[str]) -> None:
+        """Adds the keys the block read and kept no record of to a key list, with no fingerprint: never taken as different.
 
-        A complete read lists them in its version; a pushed dataset's other reads in the slice of each
-        key, so its seal notes their tickets (newest-version-wins, design decision 3); another read
-        those it already has a candidate of, in the candidate's slice, so this later answer
-        supersedes it (decision 2, review 4 level 1.1).
+        `unusable` is the block's read keys less those of its passing records (review 5, level 1.1):
+        a record set aside or skipped. A complete read lists them in its version; a pushed
+        dataset's other reads in the slice of each key, so its seal notes their tickets
+        (newest-version-wins, design decision 3); another read those it already has a candidate
+        of, in the candidate's slice, so this later answer supersedes it (decision 2, review 4
+        level 1.1).
         """
-        listed = {key for part in slices.values() for key, _ in part.keys}
         complete = next((part for part in slices.values() if part.version.kind == "complete"), None)
-        for key in sorted(set(read_keys) - listed):
+        for key in sorted(unusable):
             if complete is not None:
                 complete.keys.append((key, _NO_FINGERPRINT))
             elif self._dataset.is_pushed or key in self._candidates:
