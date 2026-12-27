@@ -465,6 +465,7 @@ class _Session:
         # Whether a wait keeps the blocks written: a plain read's, yes; an event seal's or a listing's start over.
         self.resumes = request.events is None and request.fetch is None and not request.list_all
         self.keeps_answers = request.keeps_answers
+        self.fetches = request.fetch is not None
         self.position = request.position  # where a try after a wait would start: moved on by each block's cursor
         if calls is not None:
             self.outcomes |= _BUDGETED_ENDS
@@ -527,6 +528,7 @@ class _Session:
         asked_about = deleted if self.asked is not None else []
         _check_asked(self.asked, asked_about + answered + sorted(failed.keys if failed else ()))
         crossed = [each.source_key for each in records if each.source_key]  # those set aside included
+        self._check_one_answer_each(crossed, _keys(frame, "skipped"), deleted)
         if self.asked is None:
             read_keys = [
                 key for key in crossed + _keys(frame, "skipped") if "\x00" not in key
@@ -570,6 +572,16 @@ class _Session:
         )
         self.send("ack", cancel=cancel[0])
 
+    def _check_one_answer_each(self, crossed: Sequence[str], skipped: Sequence[str], deleted: Sequence[str]) -> None:
+        """Raises `_Lasting` for a block of an earlier host that gives a key it also skips, or a fetch's it also deletes.
+
+        A plain read's or a listing's block may give a record and delete it no more than a fetch's:
+        the host refuses it (`_deleted_keys`); an event's own record and delete each cross as sent.
+        """
+        _check_one_answer_each(crossed, skipped, "skips")
+        if self.fetches:
+            _check_one_answer_each(crossed, deleted, "deletes")
+
     def answer_lookup(self, lookups: Lookups, frame: Frame) -> None:
         """Answers a lookup (`lookup_answer`); raises `ProtocolError` for a malformed one, `_Lasting` for one over the cap."""
         kind, body, fields = lookup_answer(lookups, frame, self.block_cap)
@@ -607,6 +619,20 @@ class _Session:
             failing_key=_failing_key(frame, self.redactor),
             calls=self.done.calls + reported,
             waited=waited,
+        )
+
+
+def _check_one_answer_each(given: Sequence[str], other: Sequence[str], verb: str) -> None:
+    """Raises `_Lasting` for a block that gives a record of a key it also `verb` (skips, deletes), before any of it is written.
+
+    A host since fcon-sdk kept each key's last answer sends one answer per key; an earlier one sent
+    them all apart, so which came last is lost and either could win (review 5, level 1.2). Counts
+    only: a key can hold personal data.
+    """
+    if both := set(given) & set(other):
+        raise _Lasting(
+            f"a block both gives and {verb} {len(both)} of its records, "
+            "so which came last is lost: install the package again with a newer fcon-sdk"
         )
 
 

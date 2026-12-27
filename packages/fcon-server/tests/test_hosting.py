@@ -175,6 +175,19 @@ def stored(store: Store, tenant: Context, read: Read) -> list[dict[str, object]]
     return [record.fields for row in rows for record in decode_records(row.data)]
 
 
+def written(store: Store, tenant: Context, read: Read) -> int:
+    """How many blocks, of records, keys or deletes, the read has written."""
+    with store.transaction(tenant) as tx:
+        rows = tx.fetch_all(
+            Data,
+            "SELECT b.data FROM fcon.record_block b WHERE b.tenant_id = %(tenant_id)s"
+            " AND b.version_id IN (SELECT v.id FROM fcon.version v"
+            " WHERE v.tenant_id = %(tenant_id)s AND v.read_id = %(read_id)s)",
+            {"read_id": read.read_id},
+        )
+    return len(rows)
+
+
 @dataclass(frozen=True)
 class Data:
     data: bytes
@@ -596,6 +609,42 @@ class TestAHostThatBreaksTheRules:
         assert (ending.outcome, ending.reason) == (
             "lasting",
             "the source reported deletes without saying of which records: install the package again with a newer fcon-sdk",
+        )
+
+    def test_an_earlier_hosts_block_giving_and_skipping_one_key_fails_the_read_writing_none_of_it(
+        self, store: Store, tenant: Context, claimed: ClaimedTask, read: Read, package: Package
+    ) -> None:
+        """Review 5, level 1.2: a host before fcon-sdk kept each key's last copy loses which answer came last."""
+        host = ScriptedHost(block(CrossingRecord("1", {"order_id": 1, "amount": 10}), skipped=["1"]))
+
+        ending = run_read(host, claimed, ENGINE, read, package.request(), CHECKS, Customers())
+
+        assert (ending.outcome, ending.reason, written(store, tenant, read)) == (
+            "lasting",
+            (
+                "a block both gives and skips 1 of its records, so which came last is lost: "
+                "install the package again with a newer fcon-sdk"
+            ),
+            0,
+        )
+
+    def test_an_earlier_hosts_fetch_block_giving_and_deleting_one_key_fails_the_read_writing_none_of_it(
+        self, store: Store, tenant: Context, claimed: ClaimedTask, read: Read, package: Package
+    ) -> None:
+        """Review 5, level 1.2: a host before fcon-sdk kept each key's last answer loses which answer came last."""
+        host = ScriptedHost(
+            block(CrossingRecord("1", {"order_id": 1, "amount": 10}), answered=["1"], deletes=1, deleted_keys=["1"])
+        )
+
+        ending = run_read(host, claimed, ENGINE, read, package.request(fetch=("1",)), CHECKS, NoCustomers())
+
+        assert (ending.outcome, ending.reason, written(store, tenant, read)) == (
+            "lasting",
+            (
+                "a block both gives and deletes 1 of its records, so which came last is lost: "
+                "install the package again with a newer fcon-sdk"
+            ),
+            0,
         )
 
     def test_deletes_of_a_dataset_split_in_slices_fail_the_read(
