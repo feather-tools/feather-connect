@@ -33,6 +33,7 @@ def test_the_connection_signs_in_with_client_credentials_sent_to_its_base_addres
         client_id="client_id",
         client_secret="client_secret",
         base_url="base_url",
+        write_uses_read_client=True,
     )
 
 
