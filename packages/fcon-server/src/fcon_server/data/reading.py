@@ -135,12 +135,19 @@ _OPEN_OF_PARTITION = f"""
     WHERE version.tenant_id = %(tenant_id)s AND version.partition_id = %(partition_id)s AND version.state = 'open'
         AND version.way = %(way)s
 """  # noqa: S608  # the text put in is the module's own
-# Every open version of a read, locked in slice order, as a seal locks them, and whether each is abandoned.
-_OPEN_OF_READ_LOCKED = f"""
+# The other reads of the way, abandoned, holding one of the slices.
+_ABANDONED_ON = f"""
     SELECT version.id, version.read_id, {_IS_ABANDONED}
     FROM fcon.version AS version
-    WHERE version.tenant_id = %(tenant_id)s AND version.read_id = %(read_id)s AND version.state = 'open'
-    ORDER BY version.partition_id
+    WHERE version.tenant_id = %(tenant_id)s AND version.partition_id = ANY(%(partition_ids)s)
+        AND version.state = 'open' AND version.way = %(way)s AND version.read_id <> %(read_id)s
+"""  # noqa: S608  # the text put in is the module's own
+# Every open version of the reads, locked in slice order, as a seal locks them, and whether each is abandoned.
+_OPEN_OF_READS_LOCKED = f"""
+    SELECT version.id, version.read_id, {_IS_ABANDONED}
+    FROM fcon.version AS version
+    WHERE version.tenant_id = %(tenant_id)s AND version.read_id = ANY(%(read_ids)s) AND version.state = 'open'
+    ORDER BY version.partition_id, version.id
     FOR UPDATE OF version
 """  # noqa: S608  # the text put in is the module's own
 _LEASE = "SELECT statement_timestamp() + make_interval(secs => %(seconds)s) AS at"
@@ -299,6 +306,8 @@ class Read:
             if fence is not None:
                 fence(tx)
             slices = {each.partition_id: _SliceOfBlock(each) for each in self._still_held(tx)}
+            met = {values_key(row.values): row.values for row in rows}  # every slice the block may open, at once
+            self._take_over(tx, [self._partition(tx, values) for values in met.values()])
             partition_ids = [self._version_for(tx, row.values, slices).version.partition_id for row in rows]
             brings_more = closed_through is not None or position is not None  # than records
             if brings_more and not slices and self.home is not None:
@@ -520,8 +529,10 @@ class Read:
         """
         self._is_complete = True
         with self._transaction() as tx:
-            for values in slices:
-                self._open_version(tx, self._partition(tx, values), "complete")
+            opening = [self._partition(tx, values) for values in slices]
+            self._take_over(tx, opening)
+            for partition in opening:
+                self._open_version(tx, partition, "complete")
 
     def open_changes(self, values: Values) -> None:
         """Opens the read's changes-only version of the slice of `values` now, before anything is read: its read lock.
@@ -568,8 +579,9 @@ class Read:
         A command's read of the way whose lease ran out is cleaned up first (design decision 5).
         Raises `ReadInProgressError`, naming the open version, when the slice has another of the way.
         """
+        self._take_over(tx, [partition])
         found = tx.fetch_one(_Open, _OPEN_OF_PARTITION, {"partition_id": partition.id, "way": self.way})
-        if found is not None and not (found.is_abandoned and _taken_over(tx, found.read_id)):
+        if found is not None:
             name = business_name(self._dataset.scheme, partition.values, partition.labels)
             raise ReadInProgressError(name, found.id)
         dataset = self._dataset
@@ -591,6 +603,23 @@ class Read:
             raise LookupError(key["id"])
         self._held[version.id] = partition
         return version
+
+    def _take_over(self, tx: Transaction, opening: Sequence[Partition]) -> None:
+        """Cleans up the abandoned commands holding any of the slices about to open, their versions all locked at once first.
+
+        Locked in one slice order, whichever slices each read meets first, two reads taking over
+        the same commands never wait each for the other (adversarial review 1.8, review 2.1). A
+        command none of whose versions is abandoned any more once locked, such as renewed by the
+        command come back, is left as it is.
+        """
+        params = {"partition_ids": [each.id for each in opening], "way": self.way, "read_id": self.read_id}
+        abandoned = {each.read_id for each in tx.fetch_all(_Open, _ABANDONED_ON, params) if each.is_abandoned}
+        if not abandoned:
+            return
+        locked = tx.fetch_all(_Open, _OPEN_OF_READS_LOCKED, {"read_ids": sorted(abandoned)})
+        for read_id in sorted(abandoned):
+            if all(each.is_abandoned for each in locked if each.read_id == read_id):
+                clean_up_in(tx, read_id)
 
     def _partition(self, tx: Transaction, values: Values) -> Partition:
         """The slice's row for `values`, made the first time any read sees them, then kept by the read."""
@@ -691,20 +720,6 @@ class Read:
 
 
 _BY_ID = "FROM fcon.version WHERE tenant_id = %(tenant_id)s AND id = %(id)s"
-
-
-def _taken_over(tx: Transaction, read_id: UUID) -> bool:
-    """Cleans up the abandoned command's read `read_id`, its versions locked in slice order first; whether it did.
-
-    Two reads meeting different slices of it so lock them in one order, never each the other's
-    (adversarial review 1.8). None of them abandoned any more once locked, such as renewed by the
-    command come back, nothing is cleaned up.
-    """
-    versions = tx.fetch_all(_Open, _OPEN_OF_READ_LOCKED, {"read_id": read_id})
-    if not all(version.is_abandoned for version in versions):
-        return False
-    clean_up_in(tx, read_id)
-    return True
 
 
 def clean_up_read(store: Store, context: Context, read_id: UUID) -> None:

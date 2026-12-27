@@ -16,6 +16,7 @@ import pytest
 
 from fcon_sdk.core.fingerprints import record_fingerprint
 from fcon_sdk.core.partitions import Field, Scheme, Values
+from fcon_server.data import reading
 from fcon_server.data.blocks import BlockRecord, decode_records
 from fcon_server.data.reading import (
     Read,
@@ -33,7 +34,7 @@ from fcon_server.engine.tasks import NewTask, add_task
 from fcon_server.store.clock import FixedClock
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
-from fcon_server.store.transaction import ConnectionSource, Store
+from fcon_server.store.transaction import ConnectionSource, Store, Transaction
 
 pytestmark = pytest.mark.database
 
@@ -728,6 +729,62 @@ def test_two_reads_meeting_different_slices_of_one_abandoned_command_both_take_i
     meets_second.join(20)
 
     assert raised == []
+
+
+def read_in_full(store: Store, tenant: Context, dataset: Dataset, slices: list[Values]) -> None:
+    """A complete read of the slices, opening them all at once."""
+    start_read(store, tenant, dataset, slices)
+
+
+def read_changes(store: Store, tenant: Context, dataset: Dataset, slices: list[Values]) -> None:
+    """A changes-only read of a block of an order on each slice, in their order."""
+    days = [str(values["day"]) for values in slices]
+    start_read(store, tenant, dataset).add_block([an_order(1001 + at, day=day) for at, day in enumerate(days)])
+
+
+@pytest.mark.parametrize("read", [read_in_full, read_changes], ids=["complete", "changes-only"])
+def test_two_reads_meeting_two_abandoned_commands_in_opposite_orders_lock_them_in_one_order(
+    store: Store,
+    tenant: Context,
+    monkeypatch: pytest.MonkeyPatch,
+    read: Callable[[Store, Context, Dataset, list[Values]], None],
+):
+    """Review 2, level 2.1: each would clean up the command it met first, then wait for the other's; they never deadlock."""
+    dataset, monday = orders(), {"shop": 12, "day": "2026-10-19"}
+    for values in (SHOP_12_ON_18_OCT, monday):  # two commands, a slice each, both gone silent
+        lease_runs_out(store, tenant, start_read(store, tenant, dataset, [values]).read_id)
+    both_cleaned_one = threading.Barrier(2, timeout=3)  # each read has cleaned up a command, before the next
+    cleaned = reading.clean_up_in
+
+    def cleaning_up(tx: Transaction, read_id: UUID) -> None:
+        cleaned(tx, read_id)
+        try:
+            both_cleaned_one.wait()
+        except threading.BrokenBarrierError:  # the other read waits for a lock this one holds
+            pass
+
+    monkeypatch.setattr(reading, "clean_up_in", cleaning_up)
+    raised: list[BaseException] = []
+
+    def reading_slices(slices: list[Values]) -> threading.Thread:
+        def run() -> None:
+            try:
+                read(store, tenant, dataset, slices)
+            except BaseException as err:  # noqa: BLE001  # handed to the test's thread
+                raised.append(err)
+
+        started = threading.Thread(target=run)
+        started.start()
+        return started
+
+    readers = [reading_slices([SHOP_12_ON_18_OCT, monday]), reading_slices([monday, SHOP_12_ON_18_OCT])]
+    for each in readers:
+        each.join(20)
+
+    assert ([each.is_alive() for each in readers], [type(each) for each in raised]) == (
+        [False, False],
+        [ReadInProgressError],
+    )
 
 
 def test_a_read_sealed_in_parts_holds_its_slice_between_its_parts(store: Store, tenant: Context):
