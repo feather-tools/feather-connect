@@ -49,6 +49,7 @@ _WORDS = PARTS | CHOICE_PARTS
 _SECRET_PARTS = ("client_secret", "refresh_token", "key", "password")  # parts kept only as a secret
 _OPTIONAL_PARTS = ("refresh_token", "scope")  # parts a sign-in may leave out
 _WHERE = "OAuth2"
+_WRITE_USES_READ_CLIENT = "write_uses_read_client"  # the catalog's key, kept only when true (issue 218)
 
 
 @dataclass(frozen=True)
@@ -143,7 +144,9 @@ class OAuth2:
     whether the client's details go in a basic header or in the form; `auth_scheme` is the word
     the access token is sent after in the `Authorization` header. Inside a `SignInChoice` only,
     `client_auth_from` may name the setting the operator chooses the client authentication with,
-    `client_auth` standing until it is set. Raises `FlowCodeError` when
+    `client_auth` standing until it is set. Outside a choice only, `write_uses_read_client` says
+    the write side signs in with the read side's client id and client secret while the operator
+    has not set its own (issue 218). Raises `FlowCodeError` when
     made with a grant, client authentication or scheme the hub does not know, or a refresh-token
     grant without a refresh token.
     """
@@ -158,6 +161,7 @@ class OAuth2:
     client_auth: ClientAuth = "basic"
     auth_scheme: str = "Bearer"
     client_auth_from: str | None = None
+    write_uses_read_client: bool = False
 
     def __post_init__(self) -> None:
         if self.grant not in GRANTS:
@@ -193,14 +197,13 @@ class OAuth2:
 
         A definitions file is written by code that is not trusted: raises `FlowCodeError`
         (`bad-sign-in`) for one that is not an object of the declaration's keys, each a text, or
-        None for an optional part; and as `OAuth2` does.
+        None for an optional part, `write_uses_read_client` true or false; and as `OAuth2` does.
         """
         given: Schema = cast(Schema, spelled) if isinstance(spelled, Mapping) else {}
-        keys = {"grant", *PARTS, "client_auth", "auth_scheme"} | ({"client_auth_from"} & set(given))
-        is_text = all(
-            isinstance(value, str) or (value is None and key in _OPTIONAL_PARTS) for key, value in given.items()
-        )
-        if set(given) != keys or not is_text:
+        optional_keys = {"client_auth_from", _WRITE_USES_READ_CLIENT} & set(given)
+        keys = {"grant", *PARTS, "client_auth", "auth_scheme"} | optional_keys
+        is_spelled = all(_is_spelled(key, value) for key, value in given.items())
+        if set(given) != keys or not is_spelled:
             raise FlowCodeError(
                 "bad-sign-in",
                 where,
@@ -252,19 +255,32 @@ class OAuth2:
         check_parts(self.fields(), fields, where)
 
     def as_json(self) -> dict[str, object]:
-        """The declaration as the catalog keeps it: the grant, how the client and the token are sent, and the names."""
+        """The declaration as the catalog keeps it: the grant, how the client and the token are sent, and the names.
+
+        `write_uses_read_client` is kept only when true.
+        """
         setting = {} if self.client_auth_from is None else {"client_auth_from": self.client_auth_from}
+        # Kept only when true, so every declaration recorded before keeps its JSON (issue 218).
+        fallback = {_WRITE_USES_READ_CLIENT: True} if self.write_uses_read_client else {}
         return {
             "grant": self.grant,
             **{part: getattr(self, part) for part in PARTS},
             "client_auth": self.client_auth,
             "auth_scheme": self.auth_scheme,
             **setting,
+            **fallback,
         }
 
     def marked(self, schema: Schema) -> dict[str, Any]:
         """The connection's JSON Schema with each field the sign-in names marked `x-fcon-sign-in`, the worker's only."""
         return marked_schema(schema, self.named_fields())
+
+
+def _is_spelled(key: str, value: object) -> bool:
+    """Whether a catalog's `sign_in` spells the value of `key` as the kit writes it."""
+    if key == _WRITE_USES_READ_CLIENT:
+        return isinstance(value, bool)
+    return isinstance(value, str) or (value is None and key in _OPTIONAL_PARTS)
 
 
 def _check_kind(part: str, field: ConnectionField, where: str) -> None:
