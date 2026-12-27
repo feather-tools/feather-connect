@@ -10,9 +10,12 @@ that records the delivery's (decision 6's table):
 | tried again (a passing error) | queued, spending no try, after a wait that grows with the delivery's tries |
 | waiting behind an earlier delivery, paused, being delivered | queued, no try spent: a minute, the pause, a lease |
 | it cannot start (held, skipped, superseded, lost) | cancelled; done if applied or reversed |
+| its route left the code | cancelled, the delivery skipped, saying why (`delivery.left_behind`) |
 
 A failed delivery whose task an operator retried (`fcon retry`) is moved to waiting first, with
-fresh tries. Each block not done is marked started, its changes read (children split out, unless
+fresh tries. What waits for a person is judged before anything is sent (`fcon_server.delivery.gate`,
+reaching the host through `judging`): a delivery held whole ends its task done. Where nothing is
+judged, each block not done is marked started, its changes read (children split out, unless
 reversing), sent in one `deliver` frame (`session.run_deliver`), the route's transforms' lookups
 answered as the delivery pinned them (route-transforms, decision 4), while a timer keeps the attempt's
 lease alive, and its answers recorded. A host crash ends the attempt with a passing error and is
@@ -25,8 +28,13 @@ delivery and the task, lasting; one to wait for queues the task again, no delive
 and no try spent (oauth2-tokens, design decisions 5, 6 and 8). A token the system turned down
 ends the attempt kept but spending no try, and runs the task again at once; turned down again
 after a newer token, it fails the delivery and the task, and the side pauses (design decision 8;
-C5). One line is logged per ending, naming the tenant, task, delivery and route, never the
-claim's token or a record.
+C5). A route that names a budget asks for its calls through the session: a block that reaches a
+limit ends the attempt kept but spending no try, moves the delivery from applying back to waiting
+and parks the task waiting for the budget, in one transaction; its next start sends the block
+again, its changes' idempotency keys making that harmless (call-budgets, design decision 6); a scheduled
+task with an event's delivery behind it takes that urgency and is queued at once, to try the urgent
+share (ADR 0056). One line is logged per ending, naming
+the tenant, task, delivery and route, never the claim's token or a record.
 """
 
 import logging
@@ -39,15 +47,22 @@ from uuid import UUID
 from fcon_sdk.boundary.delivering import SentPiece
 from fcon_sdk.boundary.secrets import Redactor
 from fcon_sdk.changes import Outcomes
+from fcon_server import budgets
 from fcon_server.connections.for_tasks import TaskValues
 from fcon_server.connections.tokens import PAUSED, HandedToken, SignInFailed, WaitForSignIn
 from fcon_server.data import lookups
 from fcon_server.data.lookups import PinnedLookups
 from fcon_server.data.snapshot import SnapshotError
-from fcon_server.delivery import ledger, operating, order, outgoing, parents, recording, sending
+from fcon_server.delivery import gate, ledger, operating, order, outgoing, parents, recording, sending
+from fcon_server.delivery.deliver_tasks import borrow_urgency
+from fcon_server.delivery.gate import CannotKeepError, ShapedOtherwiseError
+from fcon_server.delivery.gate_host import CannotReadError
 from fcon_server.delivery.ledger import StateMoveError
+from fcon_server.delivery.left_behind import end_without_route
 from fcon_server.delivery.order import BeingDelivered, Paused, Started, WaitingBehind
 from fcon_server.delivery.recording import ErrorKind
+from fcon_server.delivery.routes import RouteNotInCodeError
+from fcon_server.delivery.routes import route as route_in_code
 from fcon_server.engine.attempts import (
     LastingError,
     PassingError,
@@ -61,13 +76,17 @@ from fcon_server.engine.attempts import (
 )
 from fcon_server.engine.claims import ClaimedTask
 from fcon_server.engine.errors import LeaseLostError
+from fcon_server.engine.triggers import URGENT
+from fcon_server.engine.waits import wake_budget_waiters
 from fcon_server.hosting import session
+from fcon_server.hosting.calls import Calls
 from fcon_server.hosting.session import DeliverEnding, DeliverRequest, PackageLog
 from fcon_server.store.context import Context
 from fcon_server.store.errors import StoreError
 from fcon_server.store.transaction import Store, Transaction
 from fcon_server.worker.handing import connection_values
 from fcon_server.worker.hosts import Host, HostedCode, stopped_past
+from fcon_server.worker.judging import HostAsked, UnansweredError
 from fcon_server.worker.log_lines import TaskLogLines
 from fcon_server.worker.reads import (
     CRASHED,
@@ -75,6 +94,7 @@ from fcon_server.worker.reads import (
     TOKEN_REJECTED,
     WAITING_FOR_SIGN_IN,
     RunningTask,
+    calls_of,
     end_rejected,
     rejection_of,
 )
@@ -133,6 +153,8 @@ class _Sending:
     package_log: PackageLog  # one per task, so the cap on its package's lines counts across its blocks
     lookups: PinnedLookups  # one per attempt, so each looked-up dataset is read once
     handed: HandedToken | None  # the token the host was handed, None when its connection signs in no way
+    calls: Calls | None  # one per task, keeping its block of calls across its blocks; None without a budget
+    split: budgets.BatchLimit | None  # why this start cut the delivery's blocks to fit its budget; None when it did not
 
     @property
     def claimed(self) -> ClaimedTask:
@@ -170,10 +192,12 @@ def _request(
 
     The values are its destination's connection's settings and secrets (`handing.connection_values`),
     or why its connection gave it no token. Whether to reverse is set once the delivery has
-    started, from the state it started in.
+    started, from the state it started in. Raises `RouteNotInCodeError` for a route that left the
+    code: nothing of its old connection is asked for.
     """
     with store.transaction(context) as tx:
         route_id = ledger.read(tx, _delivery_of(task.claimed)).route_id
+        route_in_code(tx, route_id)
         found = tx.fetch_one(_Route, _ROUTE, {"id": route_id, "version": task.claimed.package_version})
     assert found is not None  # noqa: S101 - a delivery's route is in its tenant's catalog at the task's version
     local = found.name.removeprefix(f"{found.package}.")
@@ -211,15 +235,19 @@ def _was_retried(tx: Transaction, claimed: ClaimedTask) -> bool:
     return last is not None and last.outcome == "failed"
 
 
-def _start(tx: Transaction, claimed: ClaimedTask) -> Started | WaitingBehind | Paused | BeingDelivered:
+def _start(
+    tx: Transaction, claimed: ClaimedTask, limit: budgets.BatchLimit | None
+) -> Started | WaitingBehind | Paused | BeingDelivered:
     """Starts the task's delivery; a failed one goes back to waiting first (fresh tries) only when the task was retried.
 
     A delivery failed by another sender while this task waited is not sent again: the ledger
     refuses to start it, and the task ends cancelled. The route and slice's lock is taken before
-    the delivery's row, as every path takes them (#36).
+    the delivery's row, as every path takes them (#36). A first start through a limited budget
+    cuts its blocks to `limit`'s calls, one call a change, so each block can finish in one window
+    (call-budgets, design decision 9).
     """
     _back_to_waiting_if_retried(tx, claimed)
-    return order.start(tx, _delivery_of(claimed))
+    return order.start(tx, _delivery_of(claimed), most_block_size=None if limit is None else limit.calls)
 
 
 def _back_to_waiting_if_retried(tx: Transaction, claimed: ClaimedTask) -> None:
@@ -263,6 +291,9 @@ def run_deliver(  # noqa: PLR0913  # what one deliver task needs, its blocks' ti
             ended = _without_sign_in(store, context, task, request, jitter)
     except LeaseLostError:
         raise
+    except RouteNotInCodeError as err:  # found before its connection is asked for a token, or as the delivery starts
+        host.is_spent = True  # it may be waiting for an answer that never comes
+        ended = _without_route(store, context, task, err.route_id, jitter)
     except StoreError as err:  # busy, or out of reach: tried again, as a seal is
         with store.transaction(context) as tx:
             error = PassingError(_database_failed(err), spends_try=False)
@@ -283,7 +314,8 @@ def _delivered(  # noqa: PLR0913  # the task, where it runs, its host, what the 
     """
     try:
         with store.transaction(context) as tx:
-            answer = _start(tx, task.claimed)
+            limit = budgets.batch_limit(tx, task.claimed.id)
+            answer = _start(tx, task.claimed, limit)
             started_state = ledger.read(tx, _delivery_of(task.claimed)).state
     except StateMoveError:
         return _not_startable(store, context, task, timing.jitter)
@@ -295,7 +327,11 @@ def _delivered(  # noqa: PLR0913  # the task, where it runs, its host, what the 
         )
         request = replace(handed.request, reverse=started_state == "reversing")  # as it started, not as first read
         pinned = PinnedLookups(store, context, request.package, lookups.of_delivery(answer.delivery_id))
-        sending_ = _Sending(store, context, task, host, request, answer, timing, package_log, pinned, handed.handed)
+        calls = calls_of(store, context, task.claimed)
+        split = limit if answer.is_cut_to_fit else None
+        sending_ = _Sending(
+            store, context, task, host, request, answer, timing, package_log, pinned, handed.handed, calls, split
+        )
         try:
             return _send(sending_)
         finally:  # the package's log lines are kept however the task ends
@@ -359,6 +395,23 @@ def _not_startable(store: Store, context: Context, task: RunningTask, jitter: Ji
         return "cancelled"
 
 
+def _without_route(store: Store, context: Context, task: RunningTask, gone: UUID, jitter: Jitter) -> str:
+    """Ends the delivery whose route, `gone`, left the code, saying why, and cancels the task; gives the task's state after.
+
+    While another sender is sending it, or when the route is back in the code by now, the task is
+    queued again instead, spending no try, and settled or sent then.
+    Another route gone is an error of the hub's own, not this delivery's end: the task is left to the sweeper.
+    """
+    with store.transaction(context) as tx:
+        if ledger.read(tx, _delivery_of(task.claimed)).route_id != gone:
+            return _given_up(task.claimed, f"another route, {gone}, is not in the code")
+        if end_without_route(tx, _delivery_of(task.claimed)):
+            finish_cancelled(tx, task.claimed)
+            return "cancelled"
+        error = PassingError("its route left the code, or is sent by another", order.LEASE, spends_try=False)
+        return retry(tx, task.claimed, task.settings, error, jitter)
+
+
 def _wait(
     store: Store, context: Context, task: RunningTask, answer: WaitingBehind | Paused | BeingDelivered, jitter: Jitter
 ) -> str:
@@ -383,18 +436,18 @@ def _wait(
 def _send(sending_: _Sending) -> str:
     """Sends the started delivery's blocks not done and ends it with the task; gives the task's state after.
 
-    Records that can no longer be read fail the attempt and the task as lasting. A lost attempt
+    One held whole for approval has ended already, its task done. Records that can no longer be read,
+    and a slice's replacement that needs approval but can't be kept, fail the attempt and the task as lasting. A lost attempt
     lease records nothing more of the attempt, whose next start ends it crashed; the task is
     queued again, spending no try.
     """
     store, context, attempt = sending_.store, sending_.context, sending_.attempt
     try:
-        with store.transaction(context) as tx:
-            blocks = sending.blocks_to_send(tx, attempt)
-        for block in blocks:
-            ending = _send_block(sending_, block)
-            if ending is not None:
-                return _ended_early(sending_, ending)
+        ending = _send_blocks(sending_)
+        if ending == "held":
+            return "done"
+        if ending is not None:
+            return _ended_early(sending_, ending)
         with store.transaction(context) as tx:
             if sending_.request.reverse:
                 operating.end_reverse(tx, attempt)
@@ -405,7 +458,7 @@ def _send(sending_: _Sending) -> str:
         with store.transaction(context) as tx:
             error = PassingError(ATTEMPT_LEASE_LOST, spends_try=False)
             return retry(tx, sending_.claimed, sending_.task.settings, error, sending_.jitter)
-    except (sending.RecordsGoneError, SnapshotError) as err:
+    except (sending.RecordsGoneError, SnapshotError, CannotKeepError, ShapedOtherwiseError) as err:
         try:
             with store.transaction(context) as tx:
                 return _failed(tx, sending_, "lasting", str(err), None)
@@ -416,6 +469,54 @@ def _send(sending_: _Sending) -> str:
     except StoreError as err:
         return _after_database_error(sending_, err)
     return "done"
+
+
+def _send_blocks(sending_: _Sending) -> DeliverEnding | gate.Held | None:
+    """Sends each block not done through the route's approval gate, or in one go where it judges nothing.
+
+    Gives "held" when the whole delivery waits, how the first block that did not go ended, else None.
+    A destination that could not be read before its changes are judged is a passing error. Raises
+    what sending a block raises otherwise.
+    """
+    host = HostAsked(
+        sending_.host,
+        sending_.claimed,
+        sending_.request,
+        sending_.package_log,
+        sending_.lookups,
+        sending_.timing.block_time_limit_s,
+        sending_.calls,
+    )
+    try:
+        judged = gate.judged(
+            sending_.store, sending_.context, sending_.attempt, host, lambda tx: finish(tx, sending_.claimed)
+        )
+        return "held" if judged == "held" else _send_each(sending_, judged)
+    except UnansweredError as err:
+        return err.ending
+    except CannotReadError as err:
+        return DeliverEnding("passing", reason=err.reason, retry_after=err.retry_after)
+
+
+def _send_each(sending_: _Sending, judged: gate.Sender | None) -> DeliverEnding | None:
+    """Sends the started delivery's blocks not done, in order, each as `judged` where the gate judges; gives how the first that did not go ended.
+
+    A budgeted delivery says in its task's log why its blocks were cut to fit, and each block's
+    progress (call-budgets, design decision 9). Raises what sending a block raises.
+    """
+    with sending_.store.transaction(sending_.context) as tx:
+        blocks = sending.blocks_to_send(tx, sending_.attempt)
+        total = 0 if sending_.calls is None else sending.block_count(tx, sending_.attempt)
+    if sending_.split is not None and total > 1:  # cut to blocks it would not have had
+        sending_.package_log.note(budgets.LOGGER, f"{sending_.split.reason}; {total} blocks")
+    for block in blocks:
+        if judged is not None:
+            judged.send(block)
+        elif (ending := _send_block(sending_, block)) is not None:
+            return ending
+        if total > 1:
+            sending_.package_log.note(budgets.LOGGER, f"block {block.number + 1} of {total} sent")
+    return None
 
 
 def _after_database_error(sending_: _Sending, err: StoreError) -> str:
@@ -456,22 +557,30 @@ def _send_block(sending_: _Sending, block: sending.BlockToSend) -> DeliverEnding
         of = sending.block_changes(tx, attempt, block.number)
         changes = of.changes if reversing else parents.split_children(tx, attempt, of.changes)
         to_send = outgoing.change_block(tx, delivery, block.number, block.maybe_sent, changes)
+        is_sent = bool(changes) or outgoing.clears_slice(tx, delivery, of)
     outcomes: Outcomes = Outcomes()
     pieces: tuple[SentPiece, ...] = ()
-    if to_send.changes:
+    undeleted: tuple[str, ...] = ()
+    if is_sent:
         host = sending_.host
         with stopped_past(host, sending_.timing.block_time_limit_s), sending.KeptAlive(store, context, attempt):
             ending = session.run_deliver(
-                host.process, sending_.claimed, sending_.request, to_send, sending_.package_log, sending_.lookups
+                host.process,
+                sending_.claimed,
+                sending_.request,
+                to_send,
+                sending_.package_log,
+                sending_.lookups,
+                sending_.calls,
             )
         if ending.crash is not None or sending_.host.process.stopped_for is not None:
             sending_.host.is_spent = True  # it ended, or the session stopped it
         if ending.outcome != "done":
             return ending
-        outcomes, pieces = ending.outcomes, ending.pieces
+        outcomes, pieces, undeleted = ending.outcomes, ending.pieces, ending.undeleted
     if reversing:  # a reverse records no block: it is sent whole again when cut short
         return None
-    answers = outgoing.answers(changes, pieces, outcomes)
+    answers = outgoing.answers(changes, pieces, outcomes) + outgoing.undeleted_answers(changes, undeleted)
     with store.transaction(context) as tx:
         recording.block_done(tx, attempt, block.number, answers, replaced_before=of.replaced, mask=sending_.mask)
     return None
@@ -491,6 +600,8 @@ def _ended_early(sending_: _Sending, ending: DeliverEnding) -> str:
             return _crashed(tx, sending_)
         if ending.outcome == TOKEN_REJECTED:
             return _rejected(tx, sending_, ending.reason or "")
+        if ending.waited is not None:
+            return _waiting(tx, sending_, ending.waited, ending.reason or "")
         kind: ErrorKind = "lasting" if ending.outcome == "lasting" else "passing"
         reason = OVER_TIME if crash is not None else ending.reason or ""
         return _failed(tx, sending_, kind, reason, ending.retry_after)
@@ -525,6 +636,33 @@ def _rejected(tx: Transaction, sending_: _Sending, reason: str) -> str:
     recording.fail(tx, sending_.attempt, "passing", reason, mask=sending_.mask, chargeable=False)
     end_rejected(tx, task, rejection, sending_.mask(reason))
     return "queued"
+
+
+def _waiting(tx: Transaction, sending_: _Sending, waited: budgets.MustWait, reason: str) -> str:
+    """Ends the attempt kept but spending no try, the delivery back to waiting, and parks the task for its budget; how the park ended.
+
+    `reason`, the session's, names the budget and the time. The delivery's next start, when the
+    task is woken, sends the block again (`order.start`). In the caller's transaction.
+    """
+    recording.fail(tx, sending_.attempt, "passing", reason, mask=sending_.mask, chargeable=False)
+    delivery = ledger.read(tx, sending_.attempt.delivery_id, held=True)
+    if delivery.state == "applying":  # a reverse stays reversing: its next attempt reverses it again
+        ledger.wait_for_budget(tx, delivery)
+    parked = budgets.park(  # "queued" when calls were given back since the take: its delivery waits all the same
+        tx,
+        sending_.claimed,
+        waited.budget,
+        waited.until,
+        window=waited.window,
+        calls=waited.calls,
+        priority=waited.priority,
+        progressed=waited.progressed,
+    )
+    claimed = sending_.claimed
+    if claimed.trigger not in URGENT and borrow_urgency(tx, claimed.id, delivery.id):
+        wake_budget_waiters(tx, waited.budget, only=claimed.id)  # an event's delivery waits behind: try its share
+        return "queued"
+    return parked
 
 
 def _crashed(tx: Transaction, sending_: _Sending) -> str:

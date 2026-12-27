@@ -25,7 +25,6 @@ from fcon_server.run_views import CONNECTIONS_PATH, Link, Shell, Who, address, s
 EDIT_FIELD, SECRET_FIELD, CHANGED_FIELD = "edit", "secret", "changed"
 # What a setting's form posts in its field `change`, beside the reason and the version: set the value typed, or clear it.
 SET_CHANGE, CLEAR_CHANGE = "set", "clear"
-NOT_IN_CODE = "no longer in the code"
 COUNT = "{} of {} set"
 NO_TEST_YET = "No test yet"
 
@@ -48,11 +47,6 @@ def test_path(connection: str) -> str:
 def secret_path(connection: str, secret: str) -> str:
     """Where a secret's form posts."""
     return f"{connection_path(connection)}/secrets/{quote(secret, safe='')}"
-
-
-def _used_by(connection: ShownConnection) -> str:
-    """What uses the connection, or that the code no longer names it."""
-    return ", ".join(connection.users) if connection.is_in_code else NOT_IN_CODE
 
 
 # -- the list ------------------------------------------------------------------------------
@@ -94,7 +88,7 @@ def list_view(who: Who, connections: list[ShownConnection]) -> ListView:
         ListLine(
             name=each.name,
             href=connection_path(each.name),
-            used_by=_used_by(each),
+            used_by=each.used_by,
             settings=COUNT.format(each.settings_set, len(each.settings)),
             secrets=COUNT.format(each.secrets_set, len(each.secrets)),
             last_test=last_test_text(each.last_test),
@@ -285,7 +279,7 @@ def connection_view(who: Who, connection: ShownConnection, asked: Asked, refused
             path=path,
             crumbs=(Link("Connections", CONNECTIONS_PATH), Link(name, path)),
         ),
-        used_by=_used_by(connection),
+        used_by=connection.used_by,
         settings=tuple(_setting_line(name, each, asked) for each in connection.settings),
         secrets=tuple(_secret_line(name, each, asked) for each in connection.secrets),
         notice=_notice(connection, asked.changed),

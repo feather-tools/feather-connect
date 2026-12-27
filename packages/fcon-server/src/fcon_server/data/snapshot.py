@@ -264,6 +264,40 @@ def slice_records_as_of(
     return _as_of(tx, dataset, _partition(tx, dataset, partition_id), commit_number, set(keys))
 
 
+BASE_BLOCK_READS = 10  # a base's block holds as many records as this many of a read's (`BASE_BLOCK_ROWS`)
+MOST_BLOCKS = 200  # blocks of a read's size a page has read of slices' states: a million records
+
+
+@dataclass(frozen=True)
+class _Blocks:
+    """How many blocks of a read's size a slice's state is read from."""
+
+    count: int
+
+
+_COUNT_BLOCKS = """
+    WITH base AS (
+        SELECT commit_number, block_count FROM fcon.snapshot_base
+        WHERE tenant_id = %(tenant_id)s AND partition_id = %(partition_id)s AND state <> 'building'
+            AND commit_number <= %(up_to)s
+        ORDER BY commit_number DESC LIMIT 1)
+    SELECT (coalesce((SELECT block_count FROM base), 0) * %(base_block)s + coalesce(sum(v.block_count), 0))::bigint AS count
+    FROM fcon.version v
+    WHERE v.tenant_id = %(tenant_id)s AND v.dataset_id = %(dataset_id)s
+        AND v.commit_number > coalesce((SELECT commit_number FROM base), 0) AND v.commit_number <= %(up_to)s
+        AND (v.partition_id = %(partition_id)s OR %(partition_id)s = ANY(v.moved_from_partition_ids))
+"""
+
+
+def blocks_as_of(tx: Transaction, dataset: Dataset, partition_id: UUID, commit_number: int) -> int:
+    """How many blocks reading the slice as of the commit takes, before any is read: for a page to stay under `MOST_BLOCKS`."""
+    params = {"dataset_id": dataset.id, "partition_id": partition_id, "up_to": commit_number}
+    found = tx.fetch_one(_Blocks, _COUNT_BLOCKS, {**params, "base_block": BASE_BLOCK_READS})
+    if found is None:  # pragma: no cover - an aggregate gives one row
+        raise LookupError(partition_id)
+    return found.count
+
+
 def record_as_of(store: Store, context: Context, dataset: Dataset, key: str, commit_number: int) -> RecordAsOf | None:
     """The record of this key as it was at the dataset's commit `commit_number`; None when not in it then.
 

@@ -158,6 +158,15 @@ def test_a_project_with_no_description_builds_nothing(project: Path) -> None:
     assert not (project / "dist").exists()
 
 
+def test_a_pyproject_saved_with_a_byte_order_mark_gives_the_summary(project: Path) -> None:
+    pyproject = project / "pyproject.toml"
+    pyproject.write_text(pyproject.read_text(encoding="utf-8"), encoding="utf-8-sig")
+    report = build(project, runner=uv_answering(HEADER))
+    assert report.ok, report.findings
+    with zipfile.ZipFile(project / "dist/shop-flows-0.1.0.fcon") as archive:
+        assert read_manifest(archive).summary == "Flows and connectors for Feather Connect."
+
+
 def test_a_catalog_too_large_for_the_manifest_builds_nothing(project: Path) -> None:
     pyproject = project / "pyproject.toml"
     text = pyproject.read_text(encoding="utf-8")

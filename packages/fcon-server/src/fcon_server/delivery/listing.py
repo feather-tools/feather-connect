@@ -13,7 +13,7 @@ up: each dataset's version and commit, pinned at its first lookup (route-transfo
 import json
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import Any, LiteralString
 from uuid import UUID
 
 from fcon_sdk.core.order import DONE_FOR_ORDERING
@@ -23,7 +23,6 @@ from fcon_server.data.blocks import decode_records
 from fcon_server.data.lookups import LookedUp
 from fcon_server.data.snapshot import SnapshotError, content_as_of
 from fcon_server.data.versions import Dataset
-from fcon_server.delivery import routes
 from fcon_server.delivery.routes import dataset_of
 from fcon_server.store.transaction import Transaction
 
@@ -80,7 +79,7 @@ def route_name(tx: Transaction, route_id: UUID) -> str:
 
 @dataclass(frozen=True)
 class Counts:
-    """A delivery's counts of changes, as `block_done` added them up."""
+    """A delivery's counts of changes, as `block_done` added them up; of those that wait or are set aside, how many are now (`OPEN_NOW`)."""
 
     applied: int = 0
     already_current: int = 0
@@ -88,6 +87,7 @@ class Counts:
     set_aside: int = 0
     waiting_approval: int = 0
     waiting_parent: int = 0
+    waiting_earlier: int = 0
     replaced: int = 0
 
 
@@ -106,7 +106,8 @@ class DeliveryShown:
     """One delivery as `fcon data deliveries` shows it.
 
     `version` and `waits_behind` and `superseded_by` are version numbers in the slice, or None;
-    `records` is how many records a state delivery sends, None for another or one that cannot be read.
+    `records` is how many records a state delivery sends, None for another or one that cannot be read;
+    `matched_by_rule` is how many of its changes each rule matched, held or only watched, by its name.
     """
 
     id: UUID
@@ -122,6 +123,7 @@ class DeliveryShown:
     replay_of: UUID | None
     records: int | None
     counts: Counts
+    matched_by_rule: dict[str, int]
     attempts: list[AttemptShown] = field(default_factory=list[AttemptShown])
     lookups: list[LookedUp] = field(default_factory=list[LookedUp])  # its transforms' lookup pins
 
@@ -166,19 +168,42 @@ class _DeliveryRow:
     set_aside: int
     waiting_for_approval: int
     waiting_for_parent: int
+    waiting_for_earlier: int
     replaced: int
+    matched_by_rule: dict[str, int]
 
 
-_DELIVERIES = """
+# What of a delivery's records is set aside now, or waits, and for what: its own counts say how many ever were.
+# All that a delivery held whole keeps to be decided waits for approval, though none was taken out.
+OPEN_NOW: LiteralString = """
+    (SELECT count(*) FROM fcon.set_aside_record s WHERE s.tenant_id = %(tenant_id)s AND s.delivery_id = d.id
+        AND s.state = 'open') AS set_aside,
+    (SELECT count(*) FROM fcon.waiting_record w WHERE w.tenant_id = %(tenant_id)s AND w.delivery_id = d.id
+        AND w.state = 'waiting' AND w.waits_for = 'approval')
+    + CASE WHEN d.state <> 'held' THEN 0 ELSE (
+        SELECT coalesce(sum(k.new_count + k.update_count + k.delete_count), 0)::bigint FROM fcon.kept_change_block k
+        WHERE k.tenant_id = %(tenant_id)s AND k.delivery_id = d.id AND NOT EXISTS (
+            SELECT FROM fcon.waiting_record w WHERE w.tenant_id = %(tenant_id)s AND w.kept_block_id = k.id)
+    ) END AS waiting_for_approval,
+    (SELECT count(*) FROM fcon.waiting_record w WHERE w.tenant_id = %(tenant_id)s AND w.delivery_id = d.id
+        AND w.state = 'waiting' AND w.waits_for = 'parent') AS waiting_for_parent,
+    (SELECT count(*) FROM fcon.waiting_record w WHERE w.tenant_id = %(tenant_id)s AND w.delivery_id = d.id
+        AND w.state = 'waiting' AND w.waits_for = 'earlier') AS waiting_for_earlier
+"""
+_DELIVERIES_READ: LiteralString = """
     SELECT d.id, d.partition_id, p."values", p.labels, v.number AS version, d.commit_number, d.kind, d.content,
-        d.state, d.reason, d.replay_of_id, d.superseded_by_id, d.applied, d.already_current, d.refused, d.set_aside,
-        d.waiting_for_approval, d.waiting_for_parent, d.replaced
+        d.state, CASE WHEN d.state = 'held' THEN coalesce(d.verdict ->> 'why', d.reason) ELSE d.reason END AS reason,
+        d.replay_of_id, d.superseded_by_id, d.applied, d.already_current, d.refused, d.replaced,
+        d.matched_by_rule,
+"""
+_DELIVERIES_OF: LiteralString = """
     FROM fcon.delivery d
     JOIN fcon.partition p ON p.tenant_id = %(tenant_id)s AND p.id = d.partition_id
     LEFT JOIN fcon.version v ON v.tenant_id = %(tenant_id)s AND v.id = d.version_id
     WHERE d.tenant_id = %(tenant_id)s AND d.route_id = %(route_id)s
     ORDER BY p.starts_at NULLS FIRST, p.values_key, d.commit_number, d.id
 """
+_DELIVERIES = _DELIVERIES_READ + OPEN_NOW + _DELIVERIES_OF
 
 
 @dataclass(frozen=True)
@@ -203,13 +228,11 @@ _STARTS = """
 """
 
 
-NO_LONGER_HELD = "approval no longer required"  # a held delivery's reason once its route's approval is no longer always
-
-
 def deliveries(tx: Transaction, name: str) -> RouteDeliveries:
     """The route's starting points and deliveries; raises `LookupError` for a route the catalog has none of.
 
-    A held delivery whose route no longer needs approval says so as its reason (round 11).
+    A held delivery says why it waits, as it was judged, whatever the route's approval is now
+    (approval-gate, decision 9); one held by a version before the gate keeps the reason it had.
     """
     route = _route(tx, name)
     dataset = dataset_of(tx, route.dataset_id)
@@ -220,7 +243,6 @@ def deliveries(tx: Transaction, name: str) -> RouteDeliveries:
         attempts.setdefault(attempt.delivery_id, []).append(shown)
     versions = {row.id: row.version for row in rows}
     pins = lookups.looked_up(tx, "delivery_id", [row.id for row in rows])
-    needs_approval = routes.route(tx, route.id).needs_approval
     shown = [
         DeliveryShown(
             id=row.id,
@@ -230,7 +252,7 @@ def deliveries(tx: Transaction, name: str) -> RouteDeliveries:
             kind=row.kind,
             content=row.content,
             state=row.state,
-            reason=NO_LONGER_HELD if row.state == "held" and not needs_approval else row.reason,
+            reason=row.reason,
             waits_behind=_waits_behind(rows, index),
             superseded_by=None if row.superseded_by_id is None else versions.get(row.superseded_by_id),
             replay_of=row.replay_of_id,
@@ -242,8 +264,10 @@ def deliveries(tx: Transaction, name: str) -> RouteDeliveries:
                 row.set_aside,
                 row.waiting_for_approval,
                 row.waiting_for_parent,
+                row.waiting_for_earlier,
                 row.replaced,
             ),
+            matched_by_rule=row.matched_by_rule,
             attempts=attempts.get(row.id, []),
             lookups=pins.get(row.id, []),
         )

@@ -193,8 +193,7 @@ def _sent(
         body = _body(dataset, answer.records, ctx, wire)
         if len(body) > wire.body_cap:
             raise Fail(f"a block of {len(body)} bytes is over the cap of {wire.body_cap}: records are too large")
-        wire.send(
-            "block",
+        wire.send_block(
             body,
             cursor=None,
             deletes=0,
@@ -203,7 +202,6 @@ def _sent(
             failed=answer.failed,
             last=number == blocks,
             read=len(answer.records),
-            calls=ctx.http.take_calls(),
             **closing(answer.closed_through),
         )
         reply = wire.receive()

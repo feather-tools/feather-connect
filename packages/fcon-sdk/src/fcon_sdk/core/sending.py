@@ -5,7 +5,8 @@ whatever ended it: a crash, a lost lease, a `Retry` or an exception (round 6). B
 the hub asks a "search_first" destination's `find()` about each maybe-sent change, in the
 block's order; what it finds is that change's outcome, and `write` gets only the changes still to
 send. A change the destination gives no outcome for makes the block a `Retry`. `outcomes_of` puts
-them together, as the deliver task and `fcon data deliver` send a block.
+them together, as the deliver task and `fcon data deliver` send a block; a slice left with no
+records is written as one empty complete block, so a destination that replaces slices clears it.
 """
 
 from dataclasses import replace
@@ -50,11 +51,13 @@ def outcomes_of(destination: Destination, ctx: Context, block: ChangeBlock, *, r
     """The destination's outcomes for the block: found for maybe-sent changes, else written; or all reversed.
 
     A reverse never asks `find()`: what it would find is what the delivery wrote, still to be
-    undone. Raises `Retry` when an answer leaves a change out, and what the destination raises.
+    undone. A block with nothing to send is not written, unless it says the slice has no records
+    (a complete one, or a route's starting one). Raises `Retry` when an answer leaves a change out, and what the destination raises.
     """
     if reversing:
         return outcomes_or_retry(block, destination.reverse(ctx, block))
     found, rest = find_before_write(destination, ctx, block)
-    if not rest.changes:
+    says_the_slice_is_empty = block.kind in {"complete", "starting"} and not block.changes
+    if not rest.changes and not says_the_slice_is_empty:
         return found
     return Outcomes({**found, **outcomes_or_retry(rest, destination.write(ctx, rest))})

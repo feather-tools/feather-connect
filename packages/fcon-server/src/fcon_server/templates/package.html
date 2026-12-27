@@ -1,0 +1,47 @@
+{#- A package's page: what is switched on, its switch in progress or failed, and its versions with
+    Install and Switch (packages-flows-workers-pages, design decisions 2 to 4). -#}
+{% extends "app.html" %}
+{#- No script: the content policy allows a refresh by meta, while an install or a switch is in progress. -#}
+{% block head %}{% if view.refresh %}<meta http-equiv="refresh" content="{{ view.refresh }}">{% endif %}{% endblock %}
+{% block content %}
+{% include "_alert.html" %}
+{% if view.notice %}<p class="notice" role="status">{{ view.notice }}</p>{% endif %}
+<dl class="facts">
+<div><dt>Switched on</dt><dd>{{ view.switched_on }}{% if view.withdrawn %} <span class="badge level-warning">{{ view.withdrawn }}</span>{% endif %}</dd></div>
+<div><dt>Checksum</dt><dd>{% if view.checksum %}<code title="{{ view.checksum }}">{{ view.checksum_shown }}</code>{% else %}{{ view.checksum_shown }}{% endif %}</dd></div>
+<div><dt>Switch</dt><dd>{{ view.switch }}</dd></div>
+</dl>
+{% if view.panel %}
+<section class="switching" aria-label="Switch">
+<p class="{{ 'alert' if view.panel.has_failed else 'notice' }}" role="status">{{ view.panel.text }}{% if view.panel.then %} <span class="detail">{{ view.panel.then }}</span>{% endif %}</p>
+<div class="actions">
+{% for form in view.panel.actions %}{% include "_action_form.html" %}
+{% endfor %}
+</div>
+</section>
+{% endif %}
+<table class="compact values">
+<caption>Versions</caption>
+<thead><tr><th scope="col">Version</th><th scope="col">State</th><th scope="col">Published</th><th scope="col">Published by</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
+<tbody>
+{% for line in view.versions %}
+<tr>
+<th scope="row">{{ line.version }}</th>
+<td>{% for badge in line.badges %}<span class="badge {{ badge.style }}">{{ badge.text }}</span> {% endfor %}
+{% if line.problem %}<span class="detail problem">{{ line.problem }}</span>
+{% if line.fix %}<span class="detail">{{ line.fix }}</span>{% endif %}{% endif %}</td>
+<td class="time">{{ line.published_at }}</td>
+<td>{{ line.published_by }}</td>
+<td class="row-actions">
+{% if line.install %}{% set form = line.install %}{% include "_action_form.html" %}{% endif %}
+{% if line.switch %}<a class="button" href="{{ line.switch.href }}">{{ line.switch.text }}</a>{% endif %}
+</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% if view.older or view.newest %}
+<p class="paging">{% if view.newest %}<a href="{{ view.newest.href }}">{{ view.newest.text }}</a>{% endif %}
+{% if view.older %}<a href="{{ view.older.href }}">{{ view.older.text }}</a>{% endif %}</p>
+{% endif %}
+{% endblock %}

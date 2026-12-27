@@ -64,7 +64,7 @@ def flows_in_catalog(database_url: str, context: Context) -> list[tuple[object, 
 
 def record_definitions_of(store: Store, context: Context, answer: bytes) -> None:
     """The package version recorded in the catalog, its entries moved to it, as `fcon catalog record` does."""
-    record(store, Caller(context, Role.DEVELOPER), read_definitions(json.loads(answer)))
+    record(store, Caller(context, Role.OPERATOR), read_definitions(json.loads(answer)))
 
 
 def in_code(database_url: str, context: Context) -> list[tuple[object, ...]]:

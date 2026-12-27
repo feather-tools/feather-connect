@@ -119,6 +119,13 @@ def test_a_local_file_that_is_not_toml_is_refused(tmp_path: Path):
     assert refusal("staging", tmp_path, {})[0] == "bad-toml"
 
 
+def test_a_local_file_saved_with_a_byte_order_mark_is_read(tmp_path: Path):
+    text = f'[environments.staging]\nurl = "{URL}"\ntoken = "{TOKEN}"\n'
+    (tmp_path / "fcon.local.toml").write_text(text, encoding="utf-8-sig")
+
+    assert environment("staging", tmp_path, {}) == Environment("staging", URL, TOKEN)
+
+
 def test_the_token_is_never_shown_in_the_environments_text(tmp_path: Path):
     environ = {"FCON_ENV_STAGING_URL": URL, "FCON_ENV_STAGING_TOKEN": TOKEN}
 

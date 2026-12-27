@@ -3,7 +3,8 @@
 `definitions_of`: a load check's answer for a version of a package, its flows, datasets and
 routes given. `installed`: a version published, installed and finished with that answer, its
 definitions kept in the catalog. `switched_on`: a version switched on, the switch taken live as a
-worker takes it. `state_of`: the package's state row as the tests read it.
+worker takes it. `state_of`: the package's state row as the tests read it. `WAITING`: a flow of
+shop-flows waiting for the data of `STOCK`'s, of stock-flows; `switch_on_flow`: a flow on, whatever it waits for.
 """
 
 import json
@@ -18,6 +19,7 @@ from fcon_server.registry.going_live import take_live
 from fcon_server.registry.installing import InstallAsked, finish_install, install
 from fcon_server.registry.switching import switch
 from fcon_server.store.context import Context
+from fcon_server.store.tables import OPERATOR_SETTING
 from fcon_server.store.transaction import Store
 from fcon_server.users.rights import Caller, Role
 
@@ -92,3 +94,28 @@ def switched_on(store: Store, context: Context, version: str, *, package: str = 
     state = state_of(store, context, package)
     assert state.target_version_id is not None
     assert take_live(store, context, state.package_id, state.target_version_id)
+
+
+@dataclass(frozen=True)
+class _Id:
+    id: UUID
+
+
+STOCK = [{"name": "stock-flows.stock-feed", "dataset": "stock-flows.stock"}]
+WAITING = [
+    {
+        "name": "shop-flows.orders-sync",
+        "dataset": "shop-flows.orders",
+        "ready": {"datasets": [{"dataset": "stock-flows.stock", "route": None}], "period": "day"},
+    }
+]
+
+
+def switch_on_flow(store: Store, context: Context, flow: str) -> None:
+    """The operator's value `on` for the flow, written through the store as the settings service writes it."""
+    with store.transaction(context) as tx:
+        entry = tx.fetch_one(
+            _Id, "SELECT id FROM fcon.catalog_entry WHERE tenant_id = %(tenant_id)s AND name = %(name)s", {"name": flow}
+        )
+        assert entry is not None
+        tx.insert(OPERATOR_SETTING, {"entry_id": entry.id, "setting": "on", "value": "on"})

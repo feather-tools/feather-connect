@@ -292,7 +292,9 @@ def cancel_run(tx: Transaction, run_id: UUID, row_version: int, *, by_overlap: b
     tx.update(RUN, {"id": run_id}, {"state": "cancelled"}, row_version)
     for task in tx.fetch_all(_OpenTask, _OPEN_TASKS, {"id": run_id}):
         values = (
-            {"is_cancel_requested": True} if task.state == "claimed" else {"state": "cancelled", "waiting_reason": None}
+            {"is_cancel_requested": True}
+            if task.state == "claimed"
+            else {"state": "cancelled", "waiting_reason": None, "waits_for_budget": None}
         )
         tx.update(TASK, {"id": task.id}, values, task.row_version)
     if run.state == "running":

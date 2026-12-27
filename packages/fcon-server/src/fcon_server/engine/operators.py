@@ -83,7 +83,9 @@ def cancel_task(tx: Transaction, task_id: UUID, row_version: int) -> None:
     run_id = run_held_open(task.kind, task.run_id)
     if run_id is not None:
         lock_run(tx, run_id)
-    tx.update(TASK, {"id": task_id}, {"state": "cancelled", "waiting_reason": None}, row_version)
+    tx.update(
+        TASK, {"id": task_id}, {"state": "cancelled", "waiting_reason": None, "waits_for_budget": None}, row_version
+    )
     if run_id is not None:
         finish_run(tx, run_id)
 
@@ -121,6 +123,7 @@ def retry_task(tx: Transaction, task_id: UUID, row_version: int) -> None:
             "is_cancel_requested": False,
             "host_crash_count": 0,
             "sign_in_rerun_used": False,
+            "budget_waits_without_progress": 0,  # the retry a never-progressing wait advises waits afresh
         },
         row_version,
     )

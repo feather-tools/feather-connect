@@ -43,15 +43,20 @@ def shown_bytes(size: int) -> str:
     return f"{size} bytes"
 
 
-def check_file_size(length: int, limits: Limits) -> None:
-    """Refuses a file of `length` bytes over the file cap (check "size")."""
-    if length <= limits.file_bytes:
-        return
-    raise PublishRefusedError(
+def oversized(length: int, limits: Limits) -> PublishRefusedError:
+    """The refusal of a file of `length` bytes, over the file cap (check "size")."""
+    return PublishRefusedError(
         "size",
         f"the file has {shown_bytes(length)}, and a file may have at most {shown_bytes(limits.file_bytes)}",
         f"Leave the libraries out of the file, or ask an administrator: {RAISE_IT}.",
     )
+
+
+def check_file_size(length: int, limits: Limits) -> None:
+    """Refuses a file of `length` bytes over the file cap (check "size")."""
+    if length <= limits.file_bytes:
+        return
+    raise oversized(length, limits)
 
 
 def check_rate(published: int, limits: Limits, actor: str) -> None:
@@ -159,9 +164,13 @@ def lock_and_measure(tx: Transaction) -> tuple[Limits, int]:
     The row is added first if it is missing, so two publishes measuring at once take turns, and
     the second sees the first's file.
     """
-    limits = lock_limits(tx)
+    return lock_limits(tx), stored_bytes(tx)
+
+
+def stored_bytes(tx: Transaction) -> int:
+    """The bytes the tenant keeps, incomplete files' included, read under no lock: to show, not to check."""
     measured = tx.fetch_one(_Stored, _STORED)
-    return limits, 0 if measured is None else measured.stored
+    return 0 if measured is None else measured.stored
 
 
 def kept_under(tx: Transaction, sha256: str) -> int:
@@ -179,3 +188,15 @@ def publishes_in_the_last_hour(tx: Transaction, actor: str) -> int:
     """How many publishes `actor` attempted in the hour before the store's time, by the store's clock."""
     found = tx.fetch_one(_Count, _ATTEMPTS, {"actor": actor, "since": tx.now() - _HOUR})
     return 0 if found is None else found.count
+
+
+def admit(tx: Transaction, length: int, actor: str) -> Limits:
+    """Lets `actor` try to publish a file of `length` bytes, and notes the attempt; gives the limits.
+
+    Raises `PublishRefusedError` for a file over the cap, or an actor over the hour's rate.
+    """
+    limits = lock_limits(tx)
+    check_file_size(length, limits)
+    check_rate(publishes_in_the_last_hour(tx, actor), limits, actor)
+    note_attempt(tx)
+    return limits

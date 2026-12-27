@@ -24,11 +24,13 @@ from fcon_server.data.blocks import (
     PERSON_KEY,
     BlockFormatError,
     BlockRecord,
+    decode_column,
     decode_fingerprints,
     decode_keys,
     decode_records,
     encode_keys,
     encode_records,
+    read_columns,
 )
 
 OLD_SLICE = UUID("01900000-0000-7000-8000-0000000000aa")
@@ -71,6 +73,13 @@ def test_times_dates_and_flags_keep_their_types():
     )
 
     assert decode_records(encode_records([record])) == [record]
+
+
+def test_a_block_of_no_records_has_no_value_in_any_column():
+    empty = encode_records([])
+
+    assert (decode_records(empty), decode_column(empty, "key"), decode_fingerprints(empty, "key")) == ([], [], [])
+    assert read_columns(empty, ["key", "outcome"]).to_pylist() == []
 
 
 def test_a_field_with_mixed_types_comes_back_as_it_went_in():

@@ -2,8 +2,8 @@
 
 `ApiRoute` is the route class of every API route: whatever a route or its dependencies raise
 that the services define (not allowed, no reason, not found, changed by someone else, a task that
-cannot move, a refused publish, install, withdraw, uninstall or switch, a retry of a version no longer
-installed, the database out of reach) or FastAPI's own refusal of a parameter becomes that form,
+cannot move, a budget's limits refused, a refused publish, install, withdraw, uninstall or switch, a retry of a
+version no longer installed, the database out of reach) or FastAPI's own refusal of a parameter becomes that form,
 with its status code, in this one place. A bug stays a bug: it reaches the server's error page.
 """
 
@@ -16,7 +16,15 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from fcon_server.api.environment import NeedsAReasonError
-from fcon_server.delivery.holds import HoldDecidedError, NoSuchHoldError
+from fcon_server.budgets.limits import LimitsRefusedError
+from fcon_server.delivery.deciding import (
+    DecisionNeedsReasonError,
+    HoldDecidedError,
+    MixedApprovalError,
+    NoSuchHoldError,
+    NotDecidedInPartError,
+)
+from fcon_server.delivery.parts import NothingOfItWaitsError
 from fcon_server.engine.errors import StateMoveError
 from fcon_server.registry.install_refusals import VersionActionRefusedError
 from fcon_server.registry.refusals import PublishRefusedError
@@ -53,15 +61,46 @@ def _parameter_refused(err: RequestValidationError) -> ApiError:
     return bad_request(f"{where}: {first['msg']}", "See docs/server-commands.md for the API's parameters.")
 
 
-def _hold_error(err: GrantMissingError | NoSuchHoldError | HoldDecidedError) -> ApiError:
-    """The API's refusal of a hold's decision: no right to decide, no such hold, or decided already."""
+_HOLD_ERRORS = (
+    GrantMissingError,
+    NoSuchHoldError,
+    NothingOfItWaitsError,
+    NotDecidedInPartError,
+    DecisionNeedsReasonError,
+    MixedApprovalError,
+    HoldDecidedError,
+)
+
+
+def _hold_error(err: Exception) -> ApiError:
+    """The API's refusal of a hold's decision, one of `_HOLD_ERRORS`: no right, no such hold, no such part, or decided already."""
     if isinstance(err, GrantMissingError):
         return ApiError(
             403, "not-allowed", str(err), "Ask an administrator for a token with the right to decide holds."
         )
     if isinstance(err, NoSuchHoldError):
         return ApiError(404, "not-found", str(err), "Check the id: fcon holds lists them.")
+    if isinstance(err, NothingOfItWaitsError):
+        return ApiError(404, "nothing-waits", str(err), "See what waits: fcon holds show <hold>.")
+    if isinstance(err, NotDecidedInPartError):
+        return ApiError(422, "decided-whole", str(err), "Decide it without --rule, --group, --key or --kind.")
+    if isinstance(err, DecisionNeedsReasonError):
+        return ApiError(422, "needs-a-reason", str(err), "Say why with --reason.")
+    if isinstance(err, MixedApprovalError):
+        return ApiError(
+            422,
+            "mixed-approval",
+            str(err),
+            "Approve --kind changes, then --kind deletes, or name both: --kind changes --kind deletes.",
+        )
     return ApiError(409, "hold-decided", str(err), "See the holds: fcon holds.")
+
+
+def _change_refused(err: NeedsAReasonError | LimitsRefusedError) -> ApiError:
+    """The API's refusal of a change: no reason in a protected environment, or a budget's limits not taken."""
+    if isinstance(err, NeedsAReasonError):
+        return ApiError(422, "needs-a-reason", str(err), "Say why with --reason.")
+    return ApiError(422, "limits-refused", str(err), "See fcon budgets set --help for the names and limits taken.")
 
 
 def _not_allowed(err: NotAllowedError) -> ApiError:
@@ -80,13 +119,18 @@ def _store_error(err: StoreError) -> ApiError:
     return ApiError(503, "database-unavailable", "the server cannot reach its database", "Try again later.")
 
 
-# A refused publish's status by its check (package-registry, design decision 3); any other check is 422.
+# A refused publish's status by its check (package-registry, design decision 3).
 _PUBLISH_STATUS = {"size": 413, "quota": 413, "rate": 429, "version": 409, "index": 502}
+
+
+def publish_status(err: PublishRefusedError) -> int:
+    """The status of a refused publish, by its check: the API's, and the Packages page's."""
+    return _PUBLISH_STATUS.get(err.check, 422)
 
 
 def _publish_refused(err: PublishRefusedError) -> ApiError:
     """The API's refusal of a publish: the status its check takes, the code `publish-<check>`, the problem and fix."""
-    return ApiError(_PUBLISH_STATUS.get(err.check, 422), f"publish-{err.check}", err.problem, err.fix)
+    return ApiError(publish_status(err), f"publish-{err.check}", err.problem, err.fix)
 
 
 def _version_refused(err: VersionActionRefusedError) -> ApiError:
@@ -113,10 +157,10 @@ def as_api_error(err: Exception) -> ApiError | None:
         return _not_allowed(err)
     if isinstance(err, (PublishRefusedError, VersionActionRefusedError, NotInstalledError)):
         return _registry_refused(err)
-    if isinstance(err, (GrantMissingError, NoSuchHoldError, HoldDecidedError)):
+    if isinstance(err, _HOLD_ERRORS):
         return _hold_error(err)
-    if isinstance(err, NeedsAReasonError):
-        return ApiError(422, "needs-a-reason", str(err), "Say why with --reason.")
+    if isinstance(err, (NeedsAReasonError, LimitsRefusedError)):
+        return _change_refused(err)
     if isinstance(err, StateMoveError):
         return ApiError(409, "not-retryable", str(err), "See the task's run: fcon runs.")
     if isinstance(err, StoreError):

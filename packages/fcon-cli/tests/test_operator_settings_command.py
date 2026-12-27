@@ -81,7 +81,7 @@ def test_show_gives_every_setting_in_force_by_layer(database: str, capsys: pytes
     lines = run(capsys, "show", ORDERS)[1].splitlines()
 
     assert (lines[1], lines[2], lines[4], lines[5]) == (
-        "SETTING                   VALUE  SET BY   CHANGED",
+        "SETTING                   VALUE  SET BY   CHANGED  NOTE",
         "look-back                 1d     code",
         "batch-size                5000   code",
         "tries                     6      default",
@@ -93,8 +93,10 @@ def test_show_gives_who_changed_an_operators_value_and_when(database: str, capsy
 
     lines = run(capsys, "show", ORDERS)[1].splitlines()
 
-    assert lines[1] == "SETTING                   VALUE  SET BY    CHANGED"
-    assert re.fullmatch(r"look-back {17}3d {5}operator  system:cli, \d{4}-\d\d-\d\d \d\d:\d\d UTC", lines[2])
+    assert re.fullmatch(r"SETTING {19}VALUE  SET BY    CHANGED +NOTE", lines[1])
+    assert re.fullmatch(
+        r"look-back {17}3d {5}operator  system:cli, \d{4}-\d\d-\d\d \d\d:\d\d UTC  the code's is 1d", lines[2]
+    )
 
 
 def test_show_gives_each_rows_schedule_of_a_flow_over_a_table(database: str, capsys: pytest.CaptureFixture[str]):
@@ -327,4 +329,112 @@ def test_switching_on_a_flow_waiting_for_another_packages_off_flow_names_it(
             "error: shop-flows.daily waits for the data of stock-flows.stock-feed, which is off.",
             "  Switch on the flow it waits for first, or leave this flow off.",
         ],
+    )
+
+
+# -- a route's approval (approval-gate, design decision 5) -------------------
+
+TILLS = "shop-flows.tills"
+FREE = "approval-rule.no-free-items"
+
+
+def tills(
+    version: str = "1.1", *, free: str = "price below 1.00", write_mode: str = "upsert", **rules: str
+) -> dict[str, Any]:
+    """A package version whose route requires approval of free items; `rules` are more of its rules, by name."""
+    route = {
+        "name": TILLS,
+        "dataset": ORDERS,
+        "write_mode": write_mode,
+        "settings": {FREE: free, "approval-rule.price-moves": "price moves over 30%"}
+        | {f"approval-rule.{name}": rule for name, rule in rules.items()},
+        "approval_required": {"rules": ["no-free-items"], "mass_delete": False},
+    }
+    return shop(version, routes=[route])
+
+
+def note_of(capsys: pytest.CaptureFixture[str], setting: str) -> list[str]:
+    """The columns `fcon settings show` prints of the route's setting, after its name."""
+    lines = run(capsys, "show", TILLS)[1].splitlines()
+    return next(re.split(r" {2,}", line)[1:] for line in lines if line.startswith(f"{setting} "))
+
+
+def test_show_gives_the_flows_own_limit_beside_the_operators(database: str, capsys: pytest.CaptureFixture[str]):
+    record(tills())
+    run(capsys, "set", TILLS, "approval-rule.price-moves", "price moves over 20%")
+
+    shown = note_of(capsys, "approval-rule.price-moves")
+
+    assert (shown[0], shown[1], shown[-1]) == (
+        "price moves over 20%",
+        "operator",
+        "the code's is price moves over 30%",
+    )
+
+
+def test_show_says_which_rule_the_code_requires(database: str, capsys: pytest.CaptureFixture[str]):
+    record(tills())
+
+    assert note_of(capsys, FREE) == ["price below 1.00", "code", "required by the code"]
+
+
+def test_show_says_when_an_operators_value_is_too_loose_to_apply(database: str, capsys: pytest.CaptureFixture[str]):
+    record(tills())
+    run(capsys, "set", TILLS, FREE, "price below 2.00")
+    record(tills("1.2", free="price below 5.00"))
+
+    assert note_of(capsys, FREE) == [
+        "price below 5.00",
+        "code",
+        "required by the code; the operator's, price below 2.00, is looser",
+    ]
+
+
+def test_show_says_when_an_operators_change_to_a_precondition_lapsed_with_it(
+    database: str, capsys: pytest.CaptureFixture[str]
+):
+    record(tills(clearance="flow code"))
+    run(capsys, "set", TILLS, "approval-rule.clearance", "flow code, hold group")
+    record(tills("1.2"))
+
+    assert note_of(capsys, "approval-rule.clearance") == [
+        "off",
+        "default",
+        "the operator's, flow code, hold group, no longer applies: the flow has no such precondition now",
+    ]
+
+
+def test_show_says_a_route_that_replaces_slices_waits_whole(database: str, capsys: pytest.CaptureFixture[str]):
+    record(tills(write_mode="replace_slice"))
+
+    assert note_of(capsys, "approval") == [
+        "exceptions",
+        "default",
+        "the whole delivery waits when anything in it must: the route replaces whole slices",
+    ]
+
+
+def test_set_refuses_to_loosen_what_the_code_requires(database: str, capsys: pytest.CaptureFixture[str]):
+    record(tills())
+
+    code, _, err = run(capsys, "set", TILLS, FREE, "price below 0.50")
+
+    assert (code, err.splitlines()) == (
+        2,
+        [
+            f"error: the {FREE} cannot be 'price below 0.50': the flow requires at least 'price below 1.00'.",
+            "  Give one at least as strict; asking for less needs a new version of the flow.",
+        ],
+    )
+
+
+def test_a_routes_settings_name_the_rules_an_operator_may_add(database: str, capsys: pytest.CaptureFixture[str]):
+    record(tills())
+
+    _, _, err = run(capsys, "set", TILLS, "approval-rule.Price", "any new")
+
+    assert err.splitlines()[0] == "error: a route has no setting named approval-rule.Price."
+    assert err.splitlines()[1].endswith(
+        "keep-answers, call-priority, and approval-rule.<name>, its name a letter, then up to 63 of a-z, 0-9 and -,"
+        " such as price-moves"
     )

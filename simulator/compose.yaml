@@ -40,6 +40,9 @@ services:
       # compose runs in, for example the product's service in the same network:
       #   FCON_SIMULATOR_ERP_1_WEBHOOK_URL=http://app:8080/webhooks/erp-1
       FCON_SIMULATOR_ERP_1_WEBHOOK_URL: ${FCON_SIMULATOR_ERP_1_WEBHOOK_URL:-}
+      # The key each push is signed with (X-Fcon-Signature), the hub's webhook
+      # secret; unset, pushes go unsigned.
+      FCON_SIMULATOR_ERP_1_WEBHOOK_SECRET: ${FCON_SIMULATOR_ERP_1_WEBHOOK_SECRET:-}
       # Each system's state, kept across a restart in the volume below; remove
       # the volume (docker compose down -v) to start every system afresh.
       FCON_SIMULATOR_DATABASE: /data/fcon-simulator.sqlite3

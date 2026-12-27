@@ -13,7 +13,7 @@ from dataclasses import dataclass
 import psycopg
 import pytest
 from bs4 import BeautifulSoup, Tag
-from connections_kit import API_KEY, CODE_BASE_ADDRESS, ERP, ERP_ORDERS, KEY_TEXT, SECRET_VALUE, developer, shop
+from connections_kit import API_KEY, CODE_BASE_ADDRESS, ERP, ERP_ORDERS, KEY_TEXT, SECRET_VALUE, recorder, shop
 from connections_kit import operator as operator_of
 from fastapi.testclient import TestClient
 
@@ -94,7 +94,7 @@ def site(empty_database_url: str) -> Site:
     add_user(store, admin, NewUser("vera", PASSWORD, Role.VIEWER))
     with psycopg.connect(url) as connection:
         connection.execute("UPDATE fcon.user SET must_choose_password = false")
-    record(store, developer(context), shop())
+    record(store, recorder(context), shop())
     return Site(url)
 
 
@@ -355,7 +355,7 @@ def test_the_page_shows_each_line_of_the_last_test(operator: TestClient, site: S
 def test_the_page_of_a_connection_that_signs_in_shows_each_set_sides_sign_in(operator: TestClient, site: Site) -> None:
     store = Store(OneConnectionEach(site.url, "fcon-test"), SystemClock(), new_id)
     context = Context(tenant_id=request_tenant(), actor="system:test", request_id="test-sign-in")
-    record(store, developer(context), signing_in_shop())
+    record(store, recorder(context), signing_in_shop())
     set_setting(store, operator_of(context), Target("shop-pos", "read.client_id"), "shop-client")
 
     shown = page(operator, "/connections/shop-pos")

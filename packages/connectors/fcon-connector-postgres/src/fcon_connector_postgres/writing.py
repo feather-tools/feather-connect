@@ -5,11 +5,13 @@ A block is written on the write side in one transaction: its rows and the record
 savepoint, so a row Postgres refuses for its data comes back `refused` with Postgres's message
 and the block's other rows are written. A delete removes the row, or marks it in `soft_column`
 with the time of the delivery, as the flow chose (`deletes`), or leaves it when the flow skips
-deletes. Every table and column is a quoted identifier, every value a parameter (Threats).
+deletes. A table written by its key can be read too (`current`): what it has now for a block's
+changes, before the hub sends them. Every table and column is a quoted identifier, every value a
+parameter (Threats).
 Bound through the package's `upsert`, `replace_slice` and `append` operations.
 """
 
-from collections.abc import Generator, Mapping
+from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
 from typing import ClassVar, cast
 
@@ -19,6 +21,7 @@ from psycopg import sql
 from fcon_connector_postgres import change_table
 from fcon_connector_postgres.change_table import Recorded, Row, Writing
 from fcon_connector_postgres.connecting import connected, identifier, side_settings
+from fcon_connector_postgres.current import rows_now
 from fcon_connector_postgres.errors import Where, message
 from fcon_connector_postgres.values import written
 from fcon_sdk.changes import Change, ChangeBlock, Fail, Outcome, Outcomes, Record
@@ -63,6 +66,23 @@ class TableWriter(Destination):
             change_table.require(connection, settings)
             return Outcome("applied") if change_table.holds(connection, settings, change.idem_key) else None
 
+    def current(self, ctx: Context, changes: Sequence[Change]) -> Mapping[str, Record | None]:
+        """What the table has now for each change: the fields the change carries, or None when there is no such row.
+
+        Only those fields, since the table may hold more than this route may show an approver; a
+        field that is no column is left out. A row marked deleted is not there, where the flow has
+        deletes mark rows. Changes nothing. Raises `Retry` or `Fail` for what Postgres said.
+        """
+        with connected(ctx, Where("write", side_settings(ctx), self.table, self.key)) as connection:
+            rows = rows_now(connection, self.table, self.key, [self._key_of(change) for change in changes])
+        return {change.change_id: self._carried(change, rows.get(self._key_of(change))) for change in changes}
+
+    def _carried(self, change: Change, row: Mapping[str, object] | None) -> Record | None:
+        """The row's values of the fields the change carries, its key's alone when it carries none; None for no row, or one marked deleted."""
+        if row is None or (self.deletes == "soft" and row.get(self.soft_column) is not None):
+            return None
+        return {name: row[name] for name in change.record or (self.key,) if name in row}
+
     def reverse(self, ctx: Context, block: ChangeBlock) -> Outcomes:
         """Undoes what the block wrote, from the record of changes, in one transaction; safe to repeat.
 
@@ -100,8 +120,8 @@ class TableWriter(Destination):
     def _delete(self, writing: Writing, change: Change) -> Outcome:
         """Writes a delete as the flow chose: removes the row, marks it, or leaves it (already current).
 
-        A worker's delivery sends a destination that skips deletes its deletes too, so a skipped one
-        is answered here, writing nothing.
+        The hub sends no deletes to a destination that skips them (#146); one that comes all the
+        same is answered here, writing nothing.
         """
         if self.deletes == "skip":
             return Outcome("already_current")
@@ -249,6 +269,9 @@ class Appender(TableWriter):
 
     repeat_safe: ClassVar[RepeatSafe | None] = "same_transaction"
     deletes: Deletes = "skip"  # the class's, so the catalog lists it too
+    # Not read: a key may have many rows and nothing says which is the newest, so a change is
+    # compared with the last value sent, which is the last row this route added.
+    current = Destination.current
 
     def __init__(self, name: str, *, table: str, key: str) -> None:
         super().__init__(name, table=table, key=key, deletes="skip")

@@ -115,7 +115,7 @@ def test_a_delete_marks_the_row_with_the_time_of_the_delivery_when_the_flow_chos
 
 
 def test_a_delete_leaves_the_row_when_the_flow_chose_to_skip_deletes(shop: Shop, context: MakeContext):
-    # A worker's delivery sends a skipping destination its deletes too (only the in-memory engine drops them).
+    # The hub sends a destination that skips deletes none (issue #146); the writer answers one all the same.
     _ready(shop, "INSERT INTO order_copy VALUES (1001, 20), (1002, 50)")
     writer = TableWriter("upsert", table=shop.table("order_copy"), key="order_id", deletes="skip")
 
@@ -362,7 +362,7 @@ def test_an_append_postgres_refuses_is_set_aside(shop: Shop, context: MakeContex
 
 
 def test_a_delete_sent_to_an_append_leaves_the_rows(shop: Shop, context: MakeContext):
-    # An append skips deletes, and a worker's delivery sends it them too (issue #146).
+    # An append skips deletes, so the hub sends it none (issue #146); it answers one all the same.
     _ready(shop, ORDER_LOG, "INSERT INTO order_log VALUES (1002, 50)")
     appender = Appender("append", table=shop.table("order_log"), key="order_id")
 

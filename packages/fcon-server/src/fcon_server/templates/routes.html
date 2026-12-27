@@ -1,0 +1,39 @@
+{#- The Routes page: each route in the code, how it stands, what is open on it and its last delivery (dashboard-pages, #174). -#}
+{% extends "app.html" %}
+{% macro number(each) %}<td class="number">{% if each.href %}<a href="{{ each.href }}">{{ each.text }}</a>{% else %}{{ each.text }}{% endif %}</td>{% endmacro %}
+{% block content %}
+{% if view.lines %}
+<table class="compact wide">
+<caption class="visually-hidden">Routes</caption>
+<thead><tr><th scope="col">Route</th><th scope="col">Dataset</th><th scope="col">Destination</th><th scope="col">State</th><th scope="col" class="number">Waiting</th><th scope="col" class="number">Holds</th><th scope="col" class="number">Failed</th><th scope="col" class="number">Set aside</th><th scope="col">Last delivery</th></tr></thead>
+<tbody>
+{% for line in view.lines %}
+<tr>
+<th scope="row" class="long"><a href="{{ line.href }}">{{ line.name | with_breaks }}</a></th>
+<td class="long"><a href="{{ line.dataset.href }}">{{ line.dataset.text | with_breaks }}</a></td>
+<td class="long">{% if line.destination %}{% set link = line.destination %}{% include "_link.html" %}{% endif %}</td>
+<td>{% set standing = line.standing %}{% include "_route_state.html" %}</td>
+<td class="number">{{ line.waiting }}</td>
+{{ number(line.holds) }}
+{{ number(line.failed) }}
+{{ number(line.set_aside) }}
+<td class="time">{% if line.last %}<a href="{{ line.last.href }}">{{ line.last.made_at }}</a> <span class="badge state-{{ line.last.state }}">{{ line.last.state }}</span>{% else %}{{ view.never }}{% endif %}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% else %}
+<p>{{ view.empty }}</p>
+{% endif %}
+{% if view.at_read %}
+<section id="set-aside-at-read" aria-labelledby="at-read-heading">
+<h2 id="at-read-heading">Set aside as they were read</h2>
+<p>These records are on no route: each route that sends their dataset lists them under Set aside.</p>
+<ul>
+{% for line in view.at_read %}<li>{% set link = line.dataset %}{% include "_link.html" %}: {{ line.says }}</li>
+{% endfor %}
+</ul>
+</section>
+{% endif %}
+{% if view.next or view.first %}<p class="paging">{% if view.first %}<a href="{{ view.first.href }}">{{ view.first.text }}</a>{% endif %}{% if view.next %}<a href="{{ view.next.href }}" rel="next">{{ view.next.text }}</a>{% endif %}</p>{% endif %}
+{% endblock %}

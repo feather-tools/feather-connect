@@ -45,6 +45,12 @@ class Shop(fc.Source):
             raise fc.Retry(after=timedelta(hours=2))
         if "20" in keys:
             raise fc.Retry(reason="the shop is busy")
+        if "22" in keys:  # a call counted (the shop is unreachable), then a failure whose reason no frame can spell
+            try:
+                ctx.http.request("GET", "http://127.0.0.1:1/", timeout_s=1)
+            except fc.Retry:
+                pass
+            raise fc.Fail(ValueError("bad response"))
         unasked = [{"order_id": 99, "status": "paid"}] if "16" in keys else []
         yield fc.Block([{"order_id": int(key), "status": "paid"} for key in keys if key not in ("12", "15")] + unasked,
                        deletes=[fc.Deleted(key) for key in keys if key == "12"]
@@ -224,6 +230,12 @@ class TestAFetchRead:
         (block,) = blocks(host(read_task(package(PUSHED), fetch=["17"], fetch_batch_size=10), ACK))
 
         assert failure(block) == ("lasting", "the order is archived")
+
+    def test_a_fetch_whose_block_cannot_be_sent_still_reports_its_calls(self, package: WritePackage) -> None:
+        """Adversarial round 8, L1-1: else its end reports none, and the supervisor gives back a call made."""
+        frames = host(read_task(package(PUSHED), fetch=["22"], fetch_batch_size=10))  # its block never goes
+
+        assert ending(frames)["calls"] == 1
 
     def test_a_batch_failing_with_a_programming_error_failed_for_good(self, package: WritePackage) -> None:
         (block,) = blocks(host(read_task(package(PUSHED), fetch=["18"], fetch_batch_size=10), ACK))

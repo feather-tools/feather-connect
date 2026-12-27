@@ -89,6 +89,7 @@ def _delivery_lines(found: listing.RouteDeliveries) -> list[str]:
     return [
         f"{each.id}  {each.slice}  commit {each.commit_number}  {each.kind}  {each.state}"
         + (f"  ({each.reason})" if each.reason else "")
+        + "".join(f"  {rule}: {count} matched" for rule, count in sorted(each.matched_by_rule.items()))
         for each in found.deliveries
     ]
 

@@ -9,20 +9,24 @@ budgets, leases, workers or cancel flags (#49 round 3). The engine is called by 
 beyond what the connectors do.
 """
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 
 from fcon_sdk.boundary.web import SignIn
 from fcon_sdk.connectors import Destination, Source
+from fcon_sdk.core.gate_policy import policy_in_force
 from fcon_sdk.core.route_pieces import RouteShaping
 from fcon_sdk.declarations import Dataset, Flow, Route
 from fcon_sdk.engine.clock import ControlledClock
 from fcon_sdk.engine.context import Datasets, RunContext, context_for, pinned
-from fcon_sdk.engine.delivering import RetryPolicy, RouteReport, Sending, add_deliveries, deliver_route
+from fcon_sdk.engine.deciding import approve, reject
+from fcon_sdk.engine.delivering import add_deliveries, deliver_route
 from fcon_sdk.engine.reading import Readers, read_dataset
 from fcon_sdk.engine.results import Counts, DeliveryView, RunResult
+from fcon_sdk.engine.route_work import RetryPolicy, RouteReport, Sending
 from fcon_sdk.engine.sealing import SealOutcome, seal
 from fcon_sdk.engine.store import RouteId, Store
+from fcon_sdk.engine.waiting import holds_of
 from fcon_sdk.errors import FlowCodeError
 from fcon_sdk.values import Partition
 
@@ -48,7 +52,6 @@ class EngineSettings:
 
 def _checked_names(flow: Flow, sources: Mapping[str, Source], destinations: Mapping[str, Destination]) -> None:
     """Refuses a replacement for a dataset or a route the flow does not have."""
-    routes = [route.local_name for route in flow.routes]
     if unknown := sorted(set(sources) - {flow.dataset.name}):
         raise FlowCodeError(
             "no-such-dataset",
@@ -56,11 +59,17 @@ def _checked_names(flow: Flow, sources: Mapping[str, Source], destinations: Mapp
             f"the flow has no dataset {unknown[0]} to give a source",
             f"Give sources={{{flow.dataset.name!r}: ...}}.",
         )
-    if unknown := sorted(set(destinations) - set(routes)):
+    _check_routes(flow, destinations)
+
+
+def _check_routes(flow: Flow, names: Iterable[str]) -> None:
+    """Refuses a route's name the flow does not have."""
+    routes = [route.local_name for route in flow.routes]
+    if unknown := sorted(set(names) - set(routes)):
         raise FlowCodeError(
             "no-such-route",
             f"flow {flow.name}",
-            f"the flow has no route {unknown[0]} to give a destination",
+            f"the flow has no route {unknown[0]}",
             f"Use one of: {', '.join(routes)}.",
         )
 
@@ -123,10 +132,32 @@ class MemoryEngine:
             read_failure=sealed.failure,
             by_route_received={name: report.received for name, report in reports.items()},
             by_route_set_aside={name: [*read.set_aside, *report.set_aside] for name, report in reports.items()},
-            by_route_holds={name: self.store.holds.get((flow.name, name), []) for name in reports},
+            by_route_holds={name: holds_of(self.store, (flow.name, name)) for name in reports},
             by_route_ledger={name: report.ledger for name, report in reports.items()},
             by_route_deliveries={name: self._views((flow.name, name)) for name in reports},
         )
+
+    def approve(self, flow: Flow, route: str, *keys: str) -> None:
+        """Approves what waits on the route of the records `keys`, or all of it: the next run sends it as it was shown.
+
+        As an approver does on the server, in a flow's test, which asks for no reason. Raises
+        `FlowCodeError` for a key nothing waits of, or for part of a delivery that waits whole.
+        """
+        approve(self.store, self._route_id(flow, route), keys, self.settings.block_size)
+
+    def reject(self, flow: Flow, route: str, *keys: str, reason: str) -> None:
+        """Rejects what waits on the route of the records `keys`, or all of it: it is never sent.
+
+        The next run's result has the records in `set_aside`, with the reason; a delivery that
+        waited whole is skipped instead. Raises `FlowCodeError` as `approve` does, and for no reason.
+        """
+        reject(self.store, self._route_id(flow, route), keys, reason, self.settings.block_size)
+
+    @staticmethod
+    def _route_id(flow: Flow, route: str) -> RouteId:
+        """The flow's route of that name in the store; refused when it has none."""
+        _check_routes(flow, {route})
+        return flow.name, route
 
     def _readers(self, dataset: Dataset, given: Source | None, datasets: Datasets) -> tuple[Readers, RunContext]:
         """The source each slice is read through with its context, made now; and the dataset transforms' context.
@@ -164,15 +195,20 @@ class MemoryEngine:
         holds = self.store.holds.setdefault(route_id, [])
         holds += [hold for hold in sealed.held if hold not in holds]
         add_deliveries(self.store, route_id, route, sealed.versions, self.settings.block_size)
-        report = RouteReport()
+        report = RouteReport(set_aside=self.store.rejected.pop(route_id, []))
         destination, ctx = writer
-        shaping = RouteShaping(route.transforms, route.table_transforms, flow.dataset.key_field)
-        deliver_route(Sending(self.store, route_id, shaping, destination, ctx, self.clock, self.settings.retry, report))
+        shaping = RouteShaping.of(route, destination, flow.dataset.key_field)
+        approval = policy_in_force(route.approval_settings, {}, route.approval_required)
+        retry = self.settings.retry
+        work = Sending(self.store, route_id, route, shaping, approval, destination, ctx, self.clock, retry, report)
+        deliver_route(work)
         return report
 
     def _views(self, route_id: RouteId) -> list[DeliveryView]:
         """The route's deliveries as the result shows them."""
         return [
-            DeliveryView(each.id, each.version.partition_key, each.version.number, each.state, each.reason)
+            DeliveryView(
+                each.id, each.version.partition_key, each.version.number, each.state, each.reason, dict(each.matched)
+            )
             for each in self.store.deliveries.get(route_id, [])
         ]

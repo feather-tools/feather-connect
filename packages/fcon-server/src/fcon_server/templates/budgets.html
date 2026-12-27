@@ -1,0 +1,23 @@
+{% extends "app.html" %}
+{% block content %}
+{% if view.lines %}
+<table class="compact" id="budgets">
+<caption class="visually-hidden">Budgets</caption>
+<thead><tr><th scope="col">Budget</th><th scope="col">Connection</th><th scope="col">Limits</th><th scope="col">Kept for high priority</th><th scope="col">Used now</th><th scope="col">Free again</th><th scope="col">Used by</th><th scope="col" class="number">Tasks waiting</th></tr></thead>
+<tbody>
+{% for line in view.lines %}
+<tr>
+<th scope="row">{{ line.name }}</th>
+<td>{% for link in line.connections %}<div>{% include "_link.html" %}</div>{% endfor %}</td>
+<td>{% for limit in line.limits %}<div>{{ limit }}</div>{% endfor %}</td>
+<td>{{ line.reserved }}</td>
+<td>{% for window in line.windows %}<div>{{ window.used }}</div>{% endfor %}</td>
+<td class="time">{% for window in line.windows %}<div>{{ window.free_again }}</div>{% endfor %}</td>
+<td>{% for link in line.users %}<div>{% include "_link.html" %}</div>{% endfor %}</td>
+<td class="number">{{ line.tasks_waiting }}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% else %}<p>{{ view.empty }}</p>{% endif %}
+{% endblock %}

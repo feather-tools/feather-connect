@@ -26,8 +26,8 @@ from fcon_server.users.rights import Caller, Role
 pytestmark = pytest.mark.database
 
 
-def developer(context: Context) -> Caller:
-    return Caller(context, Role.DEVELOPER)
+def recorder(context: Context) -> Caller:
+    return Caller(context, Role.OPERATOR)
 
 
 def viewer(context: Context) -> Caller:
@@ -35,7 +35,7 @@ def viewer(context: Context) -> Caller:
 
 
 def test_a_package_in_use_is_read_with_what_it_can_do(store: Store, tenant: Context):
-    record(store, developer(tenant), shop())
+    record(store, recorder(tenant), shop())
 
     [till] = in_use(store, viewer(tenant))
 
@@ -50,7 +50,7 @@ def test_a_package_in_use_is_read_with_what_it_can_do(store: Store, tenant: Cont
 
 
 def test_its_streams_and_operations_come_with_their_keys(store: Store, tenant: Context):
-    record(store, developer(tenant), shop())
+    record(store, recorder(tenant), shop())
 
     [till] = in_use(store, viewer(tenant))
 
@@ -73,7 +73,7 @@ def test_a_general_stream_or_operation_comes_marked_general(store: Store, tenant
     upsert = {"name": "upsert", "key": None, "shape": None, "repeat_safe": "update_by_key", "deletes": "apply"}
     general = {"general": True, "needs": ["table", "key"]}
     till = TILL_ITEM | {"streams": [table | general], "operations": [upsert | general, *TILL_ITEM["operations"]]}
-    record(store, developer(tenant), shop(till=till))
+    record(store, recorder(tenant), shop(till=till))
 
     [package] = in_use(store, viewer(tenant))
 
@@ -86,7 +86,7 @@ def test_a_general_stream_or_operation_comes_marked_general(store: Store, tenant
 
 
 def test_it_comes_with_what_uses_it(store: Store, tenant: Context):
-    record(store, developer(tenant), shop())
+    record(store, recorder(tenant), shop())
 
     [till] = in_use(store, viewer(tenant))
 
@@ -102,7 +102,7 @@ def test_a_bound_connector_naming_no_connection_adds_none(store: Store, tenant: 
         "datasets": [{"name": "shop-flows.invoices", "source": unnamed}],
         "connector_packages": [TILL_ITEM],
     }
-    record(store, developer(tenant), read_definitions(definitions))
+    record(store, recorder(tenant), read_definitions(definitions))
 
     [till] = in_use(store, viewer(tenant))
 
@@ -110,21 +110,21 @@ def test_a_bound_connector_naming_no_connection_adds_none(store: Store, tenant: 
 
 
 def test_none_is_in_use_before_any_code_uses_one(store: Store, tenant: Context):
-    record(store, developer(tenant), shop(till=None))
+    record(store, recorder(tenant), shop(till=None))
 
     assert in_use(store, viewer(tenant)) == []
 
 
 def test_a_package_the_latest_version_no_longer_uses_is_not_in_use(store: Store, tenant: Context):
-    record(store, developer(tenant), shop("1.0"))
-    record(store, developer(tenant), shop("1.1", till=None))
+    record(store, recorder(tenant), shop("1.0"))
+    record(store, recorder(tenant), shop("1.1", till=None))
 
     assert in_use(store, viewer(tenant)) == []
 
 
 def test_the_latest_version_s_package_version_is_the_one_in_use(store: Store, tenant: Context):
-    record(store, developer(tenant), shop("1.0"))
-    record(store, developer(tenant), shop("1.1", till={**TILL_ITEM, "version": "1.3"}))
+    record(store, recorder(tenant), shop("1.0"))
+    record(store, recorder(tenant), shop("1.1", till={**TILL_ITEM, "version": "1.3"}))
 
     assert [(each.version, each.used_by) for each in in_use(store, viewer(tenant))] == [
         ("1.3", (UsedBy("shop-flows", "1.1"),))
@@ -132,8 +132,8 @@ def test_the_latest_version_s_package_version_is_the_one_in_use(store: Store, te
 
 
 def test_two_flow_packages_using_one_package_version_share_its_line(store: Store, tenant: Context):
-    record(store, developer(tenant), shop(package="shop-flows"))
-    record(store, developer(tenant), shop(package="back-office"))
+    record(store, recorder(tenant), shop(package="shop-flows"))
+    record(store, recorder(tenant), shop(package="back-office"))
 
     [till] = in_use(store, viewer(tenant))
 
@@ -142,8 +142,8 @@ def test_two_flow_packages_using_one_package_version_share_its_line(store: Store
 
 
 def test_two_versions_in_use_are_two_lines(store: Store, tenant: Context):
-    record(store, developer(tenant), shop(package="shop-flows"))
-    record(store, developer(tenant), shop(package="back-office", till={**TILL_ITEM, "version": "1.3"}))
+    record(store, recorder(tenant), shop(package="shop-flows"))
+    record(store, recorder(tenant), shop(package="back-office", till={**TILL_ITEM, "version": "1.3"}))
 
     assert [(each.version, each.used_by) for each in in_use(store, viewer(tenant))] == [
         ("1.2", (UsedBy("shop-flows", "1.0"),)),
@@ -152,7 +152,7 @@ def test_two_versions_in_use_are_two_lines(store: Store, tenant: Context):
 
 
 def test_one_package_in_use_is_read_by_its_name_and_version(store: Store, tenant: Context):
-    record(store, developer(tenant), shop())
+    record(store, recorder(tenant), shop())
 
     till = package_in_use(store, viewer(tenant), TILL, "1.2")
 
@@ -161,7 +161,7 @@ def test_one_package_in_use_is_read_by_its_name_and_version(store: Store, tenant
 
 @pytest.mark.parametrize(("name", "version"), [("fcon-connector-other", "1.2"), (TILL, "1.3")])
 def test_a_package_not_in_use_is_not_found(store: Store, tenant: Context, name: str, version: str):
-    record(store, developer(tenant), shop())
+    record(store, recorder(tenant), shop())
 
     with pytest.raises(NoSuchConnectorPackageError):
         package_in_use(store, viewer(tenant), name, version)
@@ -171,7 +171,7 @@ def test_another_tenant_s_packages_in_use_are_never_read(
     store: Store, tenant: Context, new_tenant: Callable[[], Context]
 ):
     other = new_tenant()
-    record(store, developer(other), shop())
+    record(store, recorder(other), shop())
 
     assert in_use(store, viewer(tenant)) == []
     with pytest.raises(NoSuchConnectorPackageError):
@@ -181,8 +181,8 @@ def test_another_tenant_s_packages_in_use_are_never_read(
 def test_another_tenant_s_flows_never_show_as_using_a_package(
     store: Store, tenant: Context, new_tenant: Callable[[], Context]
 ):
-    record(store, developer(tenant), shop())
-    record(store, developer(new_tenant()), shop(package="back-office"))
+    record(store, recorder(tenant), shop())
+    record(store, recorder(new_tenant()), shop(package="back-office"))
 
     [till] = in_use(store, viewer(tenant))
 
@@ -191,7 +191,7 @@ def test_another_tenant_s_flows_never_show_as_using_a_package(
 
 def test_a_description_missing_its_parts_reads_as_offering_nothing(store: Store, tenant: Context):
     bare = {"name": TILL, "version": "1.2"}
-    record(store, developer(tenant), shop(till=bare))
+    record(store, recorder(tenant), shop(till=bare))
 
     [till] = in_use(store, viewer(tenant))
 

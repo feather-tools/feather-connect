@@ -534,6 +534,8 @@ def _number(tx: Transaction, sealing: _Sealing) -> None:
     Every slice of the read keeps when the read started, whether its version is stored or not: a
     read that found nothing new still read the slice through (events-and-readiness, decision 6);
     so do the slices its earlier seals sealed. A seal partway through a read keeps none (#37 review C9).
+    Each version's slice takes the position its last block brought, stored or not: the slice's next
+    changes-only read starts there. A read that brings none leaves the slice's as it was.
     The slices' rows are locked in one statement, in id order.
     """
     unchanged = [version.id for version in sealing.versions if not _has_changes(sealing.counts(version))]
@@ -545,6 +547,8 @@ def _number(tx: Transaction, sealing: _Sealing) -> None:
     for partition in tx.fetch_all(_Counter, _COUNTERS, {"ids": ids}):
         values = _slice_read_at(partition, sealing.read_started_at) if sealing.read_through else {}
         version = of_versions.get(partition.id)
+        if version is not None and version.position is not None:
+            values["position"] = Jsonb(version.position)
         if version is not None and version.id not in unchanged:
             number = partition.last_version_number + 1
             values["last_version_number"] = number

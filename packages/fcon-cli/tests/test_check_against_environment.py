@@ -60,9 +60,9 @@ def package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fcon: Fcon) -> str:
 
 @pytest.fixture
 def staging(serve: Serve, make_token: Callable[..., str], monkeypatch: pytest.MonkeyPatch) -> None:
-    """The environment "staging", and a developer's token for it."""
+    """The environment "staging", and an operator's token for it."""
     monkeypatch.setenv("FCON_ENV_STAGING_URL", serve())
-    monkeypatch.setenv("FCON_ENV_STAGING_TOKEN", make_token(Role.DEVELOPER))
+    monkeypatch.setenv("FCON_ENV_STAGING_TOKEN", make_token(Role.OPERATOR))
 
 
 def declared(store: Store, package: str, name: str) -> UUID:

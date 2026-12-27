@@ -138,7 +138,7 @@ def record_package(store: Store, tenant: Context, tmp_path: Path) -> Callable[[s
             sys.path.remove(str(tmp_path))
             for name in [each for each in sys.modules if each.startswith(module)]:
                 del sys.modules[name]
-        record(store, Caller(tenant, Role.DEVELOPER), read_definitions(definitions))
+        record(store, Caller(tenant, Role.OPERATOR), read_definitions(definitions))
         return HostedCode(Hosted(package, "1.0"), tmp_path, module)
 
     return make

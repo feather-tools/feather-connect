@@ -79,6 +79,9 @@ CROSS_REFERENCE = Table("fcon.cross_reference", key=("tenant_id", "id"), changes
 HOLD = Table("fcon.hold", key=("tenant_id", "id"), changes=True)
 SET_ASIDE_RECORD = Table("fcon.set_aside_record", key=("tenant_id", "id"), changes=True)
 WAITING_RECORD = Table("fcon.waiting_record", key=("tenant_id", "id"), changes=True)
+# The changes waiting for approval, as they would be sent (approval-gate; ADR 0049): written and
+# deleted set-based, never through the store's helpers, whose audit record would hold the records.
+KEPT_CHANGE_BLOCK = Table("fcon.kept_change_block", key=("tenant_id", "id"), changes=False)
 DELIVERY_LEDGER = (
     ROUTE_START,
     DELIVERY,
@@ -89,6 +92,7 @@ DELIVERY_LEDGER = (
     HOLD,
     SET_ASIDE_RECORD,
     WAITING_RECORD,
+    KEPT_CHANGE_BLOCK,
 )
 
 # A lookup pin (route-transforms, design decision 4): the commit of a dataset a delivery's or a read's
@@ -167,9 +171,19 @@ REGISTRY = (
 # forward when a read saying it seals, through the store's helpers, audited (webhooks decision 7).
 DATASET_CLOSURE = Table("fcon.dataset_closure", key=("tenant_id", "dataset_id"), changes=True)
 
+# Call budgets (call-budgets, design decisions 2 and 3): an operator's limits, written through the
+# store's helpers and audited; each window's calls, written by fcon_server.budgets alone, stamped
+# and not audited (ADR 0048).
+BUDGET = Table("fcon.budget", key=("tenant_id", "id"), changes=True)
+BUDGET_WINDOW = Table("fcon.budget_window", key=("tenant_id", "id"), changes=True)
+
 # The tables whose rows the engine adds as its own work, without an audit record (ADR 0030): its
 # runs and tasks, and the readiness periods its checks make (events-and-readiness, decision 6).
 ENGINE_WORK = (*ENGINE, READINESS_PERIOD)
+
+# No table, but a name in the audit log: a run of `fcon secrets reseal` is recorded once against the key
+# secrets are sealed under, not once per row (ADR 0051).
+ENCRYPTION_KEY = Table("fcon.encryption_key", key=("tenant_id",), changes=True)
 
 TABLES = (
     TENANT,
@@ -191,5 +205,7 @@ TABLES = (
     *CONNECTIONS,
     *EVENTS_AND_READINESS,
     DATASET_CLOSURE,
+    BUDGET,
+    BUDGET_WINDOW,
     *REGISTRY,
 )

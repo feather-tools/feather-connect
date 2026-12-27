@@ -4,14 +4,17 @@ Settings: each connector's settings class resolved with the project's values (`f
 secrets given placeholder values so none is read; a setting with no value anywhere is a warning,
 since each environment may give it. Then what the declarations alone cannot refuse: one name
 used by two kinds, parent routes the parent dataset does not have and cycles of parents,
-personal fields against the shape, a dataset two flows share, change-stamp reads, deletes a
+personal fields against the shape, an approval rule about a number on a field that is none, a dataset two flows share, change-stamp reads, deletes a
 destination skips. Issues 50 and 51 left the parent route and personal field checks here.
 """
 
 from fcon_cli.problems import Level
 from fcon_cli.project.findings import Finding
 from fcon_cli.project.layout import PROJECT_FILE, Table
-from fcon_sdk import Cursor, Dataset, Declarations, Destination, FlowCodeError, Route, Secret, Source
+from fcon_sdk import Cursor, Dataset, Declarations, Destination, Flow, FlowCodeError, Route, Secret, Source
+from fcon_sdk.core.gate import Moves, OutOfBounds
+from fcon_sdk.core.gate_policy import policy_in_force
+from fcon_sdk.core.shape import FieldKind, said_kind
 
 
 def connectors(declared: Declarations) -> dict[str, Source | Destination]:
@@ -177,6 +180,38 @@ def personal_findings(dataset: Dataset) -> list[Finding]:
     return findings
 
 
+_NUMBERS = ("integer", "number", "decimal")  # a shape's kinds that are numbers
+
+
+def _rule_findings_of(flow: Flow, route: Route) -> list[Finding]:
+    """The route's rules about a number on a field its dataset's shape says is none.
+
+    A route with transforms may send the field as something else than the shape says, so its rules pass.
+    """
+    if route.transforms or route.table_transforms:
+        return []
+    others: dict[str, FieldKind] = {
+        each.name: each.kind for each in flow.dataset.declared_shape or () if each.kind not in _NUMBERS
+    }
+    rules = policy_in_force(route.approval_settings, {}, route.approval_required).rules
+    return [
+        Finding(
+            Level.ERROR,
+            "rule-not-on-a-number",
+            f"route {route.local_name}",
+            f'the rule {name}, "{each.rule}", is about a number, and {each.rule.field} is {said_kind(others[each.rule.field])}',
+            f"Name a field that is a number, or hold any change of it: {each.rule.field} changes.",
+        )
+        for name, each in rules.items()
+        if isinstance(each.rule, Moves | OutOfBounds) and each.rule.field in others
+    ]
+
+
+def rule_findings(declared: Declarations) -> list[Finding]:
+    """The approval rules about a number on a field that is none."""
+    return [finding for flow in declared.flows for route in flow.routes for finding in _rule_findings_of(flow, route)]
+
+
 def dataset_findings(declared: Declarations) -> list[Finding]:
     """For each dataset: its personal fields, two flows sending it, and a change-stamp read that misses deletes."""
     findings: list[Finding] = []
@@ -228,6 +263,7 @@ def declared_findings(declared: Declarations, tables: dict[str, Table]) -> list[
         *shared_name_findings(declared),
         *settings_findings(declared, tables),
         *parent_findings(declared),
+        *rule_findings(declared),
         *dataset_findings(declared),
         *delete_findings(declared),
     ]

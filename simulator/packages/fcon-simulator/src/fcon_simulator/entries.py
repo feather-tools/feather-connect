@@ -20,6 +20,7 @@ type Entry = dict[str, Value]
 type FieldKind = Literal["text", "integer", "decimal", "date"]
 type Maker = Callable[[random.Random, int], Mapping[str, object]]
 type SeeingMaker = Callable[[random.Random, int, Making], Mapping[str, object]]  # a maker that sees its system
+type Filler = Callable[[Mapping[str, object]], Mapping[str, object]]  # an old saved entry's missing values
 
 MAX_TEXT = 200  # characters in a text value: a simulated system's fields are short
 MAX_DIGITS = 18  # digits in a whole number, so it fits the 64-bit integers outside systems use
@@ -79,12 +80,16 @@ class Making:
 
 @dataclass(frozen=True)
 class Field:
-    """One field of a kind of entry: its name in JSON, its label on the page, and what it holds."""
+    """One field of a kind of entry: its name in JSON, its label on the page, and what it holds.
+
+    An `optional` text field may be empty, and an entry given without it has it empty.
+    """
 
     name: str
     label: str
     kind: FieldKind = "text"
     places: int = 2  # a decimal's places
+    optional: bool = False
 
     def parse(self, value: object) -> Value:
         """The value in its canonical form, or a Refusal saying why it cannot be kept."""
@@ -101,7 +106,7 @@ class Field:
         if not isinstance(value, str):
             raise Refusal(f"{self.label} must be text.", self.name)
         text = value.strip()
-        if not text:
+        if not text and not self.optional:
             raise Refusal(f"{self.label} must not be empty.", self.name)
         if len(text) > MAX_TEXT:
             raise Refusal(f"{self.label} must be at most {MAX_TEXT} characters.", self.name)
@@ -155,6 +160,10 @@ class EntryKind:
     issue 132). Without either, each field makes its own value, and the key is made by its type:
     `<name>-<number>` for text, the next number after those taken for a whole number, else the
     value its field makes.
+
+    `saved_before(values)` gives the values of the fields added to the kind after a state file
+    saved the entry `values` holds, so a file saved before them still loads; None when the kind
+    has always had every field.
     """
 
     name: str
@@ -163,6 +172,7 @@ class EntryKind:
     fields: tuple[Field, ...]
     maker: Maker | None = None
     seeing_maker: SeeingMaker | None = None
+    saved_before: Filler | None = None
 
     def __post_init__(self) -> None:
         """Refuse a kind whose key is not one of its fields, or with two makers: a mistake in the system."""
@@ -194,6 +204,8 @@ class EntryKind:
         A key of "." or ".." is refused: in an entry's address a browser resolves it away.
         """
         entry = {name: self.field(name).parse(value) for name, value in values.items()}
+        if not partial:
+            entry |= {field.name: "" for field in self.fields if field.optional and field.name not in entry}
         if str(entry.get(self.key)) in DOT_SEGMENTS:
             raise Refusal(f"{self.field(self.key).label} cannot be '.' or '..'.", self.key)
         missing = [field.name for field in self.fields if field.name not in entry]

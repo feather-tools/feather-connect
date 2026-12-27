@@ -1,0 +1,2 @@
+{#- A name, as a link when it has an address. The page sets `link` to a Link. -#}
+{% if link.href %}<a href="{{ link.href }}">{{ link.text }}</a>{% else %}{{ link.text }}{% endif %}

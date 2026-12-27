@@ -3,16 +3,19 @@
 A read runs on the read side, in a read-only, repeatable-read transaction, through a named
 server-side cursor, `block_size` rows per block. With a cursor column it reads the rows whose
 value is at or after the last position less the look-back, in the order of that column and the
-key, each block's position its last cursor value; the hub's fingerprints drop the rows read
-again. Without one it reads every row, in the key's order. A query is read as a subquery, so the
+key, each block's position its last cursor value (a first read takes the rows without one first,
+so a read the hub saves part way leaves none behind); the hub's fingerprints drop the rows read
+again. Without one it reads every row, in the key's order. `fetch` reads the rows of some keys
+instead, as they are now, for an event that only names its record (urgent-work-first, 3). A query is read as a subquery, so the
 same filter and order apply. The table's and columns' names are quoted; the query is the flow's
 own code, trusted like the rest of it (Threats). Bound through the package's `table` and `query`
 streams.
 """
 
 from abc import ABC, abstractmethod
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from datetime import timedelta
+from itertools import batched
 from typing import LiteralString, cast
 
 from psycopg import sql
@@ -20,12 +23,13 @@ from psycopg.cursor import Cursor
 from psycopg.rows import DictRow, dict_row
 
 from fcon_connector_postgres.connecting import connected, identifier, side_settings
+from fcon_connector_postgres.current import rows_by_key
 from fcon_connector_postgres.errors import Where
 from fcon_connector_postgres.values import kept, position_of, resumed_at
 from fcon_sdk.changes import Block
 from fcon_sdk.connectors import Context, Source
 from fcon_sdk.errors import FlowCodeError
-from fcon_sdk.values import Partition, Position, is_count
+from fcon_sdk.values import Deleted, Partition, Position, is_count
 
 BLOCK_SIZE = 500  # rows per block unless the flow sets it (design decision 5)
 
@@ -76,13 +80,29 @@ class _RowSource(Source, ABC):
             rows.execute(*self._statement(pos))
             yield from self._blocks(rows, pos)
 
+    def fetch(self, ctx: Context, keys: Sequence[str]) -> Iterator[Block]:
+        """The rows of `keys` as they are now, `block_size` keys a query and a block, all of one moment; the last has `last=True`.
+
+        A key with no row, or one its column can't hold, is `Deleted`. A row whose key is spelled
+        otherwise than it was asked (1001 for `01001`) is given, and nothing is said of the key asked
+        for. Raises `Retry` or `Fail` for what Postgres said: an error is never "not there".
+        """
+        batches = list(batched(dict.fromkeys(keys), self.block_size, strict=False)) or [()]
+        with connected(ctx, self._where(ctx)) as connection:
+            for number, batch in enumerate(batches, start=1):
+                found = rows_by_key(connection, self._rows(), self.key, batch, fetching=True) if batch else []
+                there = {asked for asked, _ in found}
+                gone = [Deleted(key) for key in batch if key not in there]
+                yield Block([record for _, record in found], deletes=gone, last=number == len(batches))
+
     def _statement(self, pos: Position | None) -> tuple[sql.Composed, tuple[object, ...]]:
         """The read's statement and its parameters: from the position less the look-back, or every row."""
-        order = [identifier(self.key)]
+        order: list[sql.Composable] = [identifier(self.key)]
         filtered = sql.SQL("")
         params: tuple[object, ...] = ()
         if self.cursor is not None:
-            order.insert(0, identifier(self.cursor))
+            by_change = identifier(self.cursor)
+            order.insert(0, by_change if pos is not None else sql.SQL("{} NULLS FIRST").format(by_change))
             if pos is not None:
                 filtered = sql.SQL(" WHERE {} >= %s").format(identifier(self.cursor))
                 params = (resumed_at(pos, self.overlap),)

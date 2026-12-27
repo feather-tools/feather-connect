@@ -43,3 +43,23 @@ def renew(tx: Transaction, claimed: ClaimedTask, settings: Settings) -> bool:
     if renewed is None:
         raise LeaseLostError
     return renewed.is_cancel_requested
+
+
+# Read without moving the lease, fenced by the claim's token as the renewal is; the row stays locked, so a
+# cancel committed meanwhile is seen, not lost by a park that follows (adversarial round 1).
+_CANCEL_REQUESTED = """
+    SELECT is_cancel_requested FROM fcon.task
+    WHERE tenant_id = %(tenant_id)s AND id = %(id)s AND state = 'claimed' AND claim_token = %(claim_token)s
+    FOR UPDATE
+"""
+
+
+def is_cancel_requested(tx: Transaction, claimed: ClaimedTask) -> bool:
+    """Whether a cancel was asked for the claimed task, as a renewal would give it, leaving the lease as it is.
+
+    Locks the task's row for the rest of the caller's transaction. Raises `LeaseLostError` when the claim's token is no longer the task's.
+    """
+    found = tx.fetch_one(_Renewed, _CANCEL_REQUESTED, {"id": claimed.id, "claim_token": claimed.claim_token})
+    if found is None:
+        raise LeaseLostError
+    return found.is_cancel_requested

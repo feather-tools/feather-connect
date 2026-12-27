@@ -64,7 +64,7 @@ def store(empty_database_url: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
     source = {"class": "pos.Invoices", "described": {}, "settings_schema": schema, "connection": POS, "side": "read"}
     datasets = [{"name": "shop-flows.invoices", "key": ["id"], "source": source | {"sign_in": SIGN_IN.as_json()}}]
     definitions = read_definitions({"package": "shop-flows", "version": "1.0", "datasets": datasets})
-    record(store, Caller(DEFAULT, Role.DEVELOPER), definitions)
+    record(store, Caller(DEFAULT, Role.OPERATOR), definitions)
     return store
 
 

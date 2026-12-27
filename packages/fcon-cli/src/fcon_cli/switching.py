@@ -16,6 +16,7 @@ from fcon_cli.api_client import call
 from fcon_cli.environments import Environment
 from fcon_cli.project.findings import Report, UsedWronglyError
 from fcon_cli.table import print_table
+from fcon_server.registry.state_words import state_words
 
 HEADINGS = ("PACKAGE", "SWITCHED ON", "CHECKSUM", "STATE")
 
@@ -73,13 +74,14 @@ def switch(  # noqa: PLR0913  # where, what to say, the package, and one of a ve
 
 
 def _state(listed: Json) -> str:
-    """A package's state in words: running a withdrawn version, its switch in progress, or its failed switch."""
-    said: list[str] = ["running a withdrawn version"] if listed["live_withdrawn"] else []
-    if listed["state"] == "switching":
-        said.append(f"switching to {listed['target']}")
-    elif listed["state"] == "failed":
-        said.append(f"failed to switch to {listed['target']}: {listed['last_error']}")
-    return "; ".join(said)
+    """A package's state in words, as the dashboard's Packages page says it too."""
+    said = state_words(
+        state=listed["state"],
+        target=listed["target"],
+        last_error=listed["last_error"],
+        live_withdrawn=listed["live_withdrawn"],
+    )
+    return "; ".join(each.text if each.error is None else f"{each.text}: {each.error}" for each in said)
 
 
 def packages(env: Environment, report: Report) -> None:

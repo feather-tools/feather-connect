@@ -14,7 +14,7 @@ from typing import cast
 
 import pytest
 
-from fcon_sdk.boundary.web import SignIn, TokenRejected, WebClient, origin_of
+from fcon_sdk.boundary.web import CallMeter, SignIn, TokenRejected, WebClient, origin_of
 from fcon_sdk.changes import Fail, Retry
 from fcon_sdk.errors import FlowCodeError
 
@@ -95,8 +95,8 @@ def apis(servers: tuple[_Api, _Api]) -> tuple[Api, Api]:
     return Api(servers[0]), Api(servers[1])
 
 
-def client(api: Api, *, allow_http: bool = True) -> WebClient:
-    return WebClient(SignIn(TOKEN, "Zoho-oauthtoken", origin_of(api.address), allow_http=allow_http))
+def client(api: Api, *, allow_http: bool = True, meter: CallMeter | None = None) -> WebClient:
+    return WebClient(SignIn(TOKEN, "Zoho-oauthtoken", origin_of(api.address), allow_http=allow_http), meter=meter)
 
 
 @pytest.mark.parametrize(
@@ -131,11 +131,12 @@ def test_a_signed_in_call_takes_a_body_and_headers(apis: tuple[Api, Api]):
 
 def test_a_signed_in_call_is_counted(apis: tuple[Api, Api]):
     side, _ = apis
-    signed = client(side)
+    meter = CallMeter()
+    signed = client(side, meter=meter)
 
     signed.signed_in("GET", f"{side.address}/ok")
 
-    assert signed.take_calls() == 1
+    assert meter.take() == 1
 
 
 def test_a_signed_in_call_to_another_address_is_refused_sending_nothing(apis: tuple[Api, Api]):
@@ -171,6 +172,16 @@ def test_a_redirect_within_the_base_address_is_followed(apis: tuple[Api, Api]):
     answer = client(side).signed_in("GET", f"{side.address}/here")
 
     assert (answer.status, [path for path, _ in side.asked]) == (200, ["/here", "/ok"])
+
+
+def test_a_redirect_followed_is_counted_as_another_call(apis: tuple[Api, Api]):
+    """Adversarial round 3, L1-6: the system answers two requests, so the budget counts two."""
+    side, _ = apis
+    meter = CallMeter()
+
+    client(side, meter=meter).signed_in("GET", f"{side.address}/here")
+
+    assert meter.take() == 2
 
 
 def test_a_turned_down_token_is_rejected(apis: tuple[Api, Api]):

@@ -13,7 +13,7 @@ import logging
 import re
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from typing import Any, Literal, cast
 from uuid import UUID
@@ -47,7 +47,8 @@ type EventKind = Literal["full", "trigger"]
 class Event:
     """One event as a source sends it: its id, and either the record (a full event) or the key it names (a trigger).
 
-    A full event may say the record was deleted (`is_deleted`). `sequence` is the source's own
+    A full event may say the record was deleted (`is_deleted`). To a dataset whose source fetches,
+    any event is kept by its key alone, its own or its record's. `sequence` is the source's own
     number, when it numbers its events; the rest is the CloudEvents-style envelope, kept apart from
     the record.
     """
@@ -168,15 +169,21 @@ class _Accepted:
     values: Values
 
 
+def _key_of(dataset: PushedDataset, record: Mapping[str, object]) -> str:
+    """A record's key, from the dataset's key field; raises `ValueError` for a broken rule."""
+    key = record_key(record, dataset.key_field)
+    if type(record[dataset.key_field]) not in (str, int):  # else the database may spell it otherwise (A14)
+        raise ValueError(f"a record's {dataset.key_field}, the dataset's key, is a text or a whole number")
+    return key
+
+
 def _full_key(dataset: PushedDataset, event: Event) -> tuple[str, str]:
     """A full event's key, from its record's key field, and its payload's JSON; raises `ValueError` for a broken rule."""
     if event.record is None:
         raise ValueError("a full event needs its record")
     if event.key is not None:
         raise ValueError("a full event's key is its record's key field: give the record only")
-    key = record_key(event.record, dataset.key_field)
-    if type(event.record[dataset.key_field]) not in (str, int):  # else the database may spell it otherwise (A14)
-        raise ValueError(f"a record's {dataset.key_field}, the dataset's key, is a text or a whole number")
+    key = _key_of(dataset, event.record)
     refuse_hub_names(list(event.record))  # the crossing to the host refuses them, so the event never could seal
     try:
         payload = exact_json(event.record)  # decimals as the numbers they spell, never floats (owner, 18-Dec-2026)
@@ -187,13 +194,22 @@ def _full_key(dataset: PushedDataset, event: Event) -> tuple[str, str]:
     return key, payload
 
 
-def _trigger_key(event: Event) -> str:
-    """A trigger event's key; raises `ValueError` for a broken rule."""
-    if event.record is not None or event.is_deleted:
-        raise ValueError("a trigger event only names its key: give the key, with no record")
-    if event.key is None:
-        raise ValueError("a trigger event names the key of the record to fetch")
-    return event.key
+def _trigger_key(dataset: PushedDataset, event: Event) -> str:
+    """The key of an event to a dataset whose source fetches: its own, else its record's; raises `ValueError` for a broken rule.
+
+    Whatever else came, a record or a delete, is dropped: the source is asked for the record as it
+    is now (the owner, 26-Dec-2026).
+    """
+    record = event.record or {}
+    from_record = None if record.get(dataset.key_field) is None else _key_of(dataset, record)
+    if event.key is not None and from_record is not None and event.key != from_record:
+        raise ValueError(f"the event's key is not its record's {dataset.key_field}: give one, or the same in both")
+    key = event.key if event.key is not None else from_record
+    if key is None:
+        raise ValueError(
+            f"an event names the record to fetch: give its key, or the record with its {dataset.key_field}"
+        )
+    return key
 
 
 def _accepted(dataset: PushedDataset, number: int, event: Event) -> _Accepted:
@@ -204,7 +220,8 @@ def _accepted(dataset: PushedDataset, number: int, event: Event) -> _Accepted:
         if dataset.event_kind == "full":
             key, payload = _full_key(dataset, event)
         else:
-            key, payload = _trigger_key(event), None
+            key, payload = _trigger_key(dataset, event), None
+            event = replace(event, record=None, key=key, is_deleted=False)  # never stored nor logged
         if not 1 <= len(key) <= LONGEST_KEY:
             raise ValueError(f"a key is 1 to {LONGEST_KEY} characters")
         _refuse_unstorable(event, key, payload)
@@ -494,6 +511,7 @@ def ensure_seal_tasks(
             partition_id=partition_id,
             is_hosted=True,
             delay=delay,
+            trigger="event",
         )
         task_id = add_seal_task(tx, task)
         params = {"id": task_id, "partition_id": partition_id, "seal_at": SEAL_AT, "now": tx.now(), "engine": ENGINE}

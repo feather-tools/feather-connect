@@ -1,0 +1,2 @@
+{#- The links of a list paged by key: back to the newest, and on to the older ones. -#}
+{% if view.newest or view.older %}<p class="paging">{% if view.newest %}<a href="{{ view.newest.href }}">{{ view.newest.text }}</a>{% endif %}{% if view.older %}<a href="{{ view.older.href }}" rel="next">{{ view.older.text }}</a>{% endif %}</p>{% endif %}

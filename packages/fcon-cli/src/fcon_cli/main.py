@@ -1,9 +1,9 @@
 """The `fcon` command.
 
 The operator commands (`server`, `db`, `users`, `tokens`, `registry`, `catalog`, `settings`, `connections`,
-`connectors`, `data`, `worker`, `workers`) say every problem they stop for through the error helper (fcon_cli.problems)
+`connectors`, `secrets`, `data`, `worker`, `workers`) say every problem they stop for through the error helper (fcon_cli.problems)
 on stderr, with exit code 2; a connection's test that failed ends with 1. The project commands (`new`, `check`, `run`,
-`test`, `build`, fcon_cli.project) and the server commands (`status`, `runs`, `retry`, `holds`, `publish`,
+`test`, `build`, fcon_cli.project) and the server commands (`status`, `runs`, `retry`, `holds`, `budgets`, `publish`,
 `install`, `withdraw`, `uninstall`, `switch`, `packages`, fcon_cli.server_commands) print a report, as text or
 `--json`, and end with 0, 1 or 2.
 """
@@ -22,7 +22,7 @@ from fcon_cli import connections as connection_commands
 from fcon_cli import connectors as connector_commands
 from fcon_cli import data as data_commands
 from fcon_cli import deliveries as ledger_commands
-from fcon_cli import delivering, problems, pushing, server_commands
+from fcon_cli import delivering, problems, pushing, server_commands, stored_secrets
 from fcon_cli import operator_settings as settings_commands
 from fcon_cli import readiness as readiness_commands
 from fcon_cli import registry as registry_commands
@@ -46,7 +46,8 @@ from fcon_cli.settings import (
 )
 from fcon_server.store.clock import Clock, SystemClock
 from fcon_server.users.accounts import NewUser
-from fcon_server.users.rights import Role
+from fcon_server.users.managing import Grants
+from fcon_server.users.rights import RetiredRoleError, Role, role_given
 from fcon_server.users.tokens import NewToken
 
 PROBLEM_EXIT = 2  # a mistake only a person can fix
@@ -61,6 +62,9 @@ class Formatter(argparse.HelpFormatter):
 
     def __init__(self, prog: str) -> None:
         super().__init__(prog, width=TEXT_WIDTH)
+
+
+YES_NO = {"yes": True, "no": False}  # whether a user has a grant, as the command line writes it
 
 
 class Parser(argparse.ArgumentParser):
@@ -80,6 +84,59 @@ class Parser(argparse.ArgumentParser):
         raise ProblemError(problems.usage(message, self.format_usage()))
 
 
+def _role_text(text: str) -> str:
+    """The role typed, as it was: one that is none is left to argparse, which lists the choices.
+
+    Raises ProblemError for a retired role, which argparse would only call an invalid choice.
+    """
+    try:
+        role_given(text)
+    except RetiredRoleError as err:
+        raise ProblemError(problems.role_retired(str(err))) from None
+    except ValueError:
+        pass  # argparse says so, with the choices
+    return text
+
+
+def _add_user_parsers(commands: Any) -> None:
+    """Adds `fcon users` and its commands to the command line's subcommands."""
+    users = commands.add_parser("users", help="add the people who sign in to the dashboard")
+    users_commands = users.add_subparsers(dest="users_command", required=True, metavar="command")
+    add = users_commands.add_parser(
+        "add", help="add a user; the password is asked for, or read as one line of stdin when not a terminal"
+    )
+    add.add_argument("name", help="1 to 64 lowercase letters, digits and . _ - @ +; an email address works")
+    role = add.add_mutually_exclusive_group()
+    role.add_argument("--admin", action="store_true", help="an administrator (the first user always is)")
+    role.add_argument(
+        "--role", type=_role_text, choices=[r.value for r in Role], help="the user's role (default viewer)"
+    )
+    add.add_argument("--display-name", help="the name shown beside the user name")
+    add.add_argument("--approver", action="store_true", help="they may decide holds, from an operator up")
+    add.add_argument(
+        "--personal-data", action="store_true", help="they may see personal data unmasked on the dashboard"
+    )
+    users_commands.add_parser("list", help="list the users, with their role, state and grants")
+    disable = users_commands.add_parser("disable", help="disable a user: every session of theirs ends at once")
+    disable.add_argument("name", help="the user's name")
+    enable = users_commands.add_parser("enable", help="let a disabled user sign in again")
+    enable.add_argument("name", help="the user's name")
+    set_role = users_commands.add_parser("set-role", help="give a user another role, from their next page")
+    set_role.add_argument("name", help="the user's name")
+    set_role.add_argument("role", type=_role_text, choices=[r.value for r in Role], help="the new role")
+    set_grants = users_commands.add_parser(
+        "set-grants", help="give a user a right besides their role, or take it back; with none given, show them"
+    )
+    set_grants.add_argument("name", help="the user's name")
+    set_grants.add_argument("--approver", choices=YES_NO, help="whether they may decide holds, from an operator up")
+    set_grants.add_argument("--personal-data", choices=YES_NO, help="whether they may see personal data unmasked")
+    reset = users_commands.add_parser(
+        "reset-password",
+        help="give a user who lost their password one that works for one sign-in; every session of theirs ends",
+    )
+    reset.add_argument("name", help="the user's name")
+
+
 def _parser() -> argparse.ArgumentParser:
     """The command line's parser: the operator commands, each with its own commands, and the project commands."""
     parser = Parser(prog="fcon", description="Feather Connect's command line.")
@@ -93,25 +150,7 @@ def _parser() -> argparse.ArgumentParser:
         "upgrade", help="apply every waiting upgrade (FCON_MIGRATION_DATABASE_URL, else FCON_DATABASE_URL)"
     )
     db_commands.add_parser("status", help="list the upgrades applied, with when they ran, and those waiting")
-    users = commands.add_parser("users", help="add the people who sign in to the dashboard")
-    users_commands = users.add_subparsers(dest="users_command", required=True, metavar="command")
-    add = users_commands.add_parser(
-        "add", help="add a user; the password is asked for, or read as one line of stdin when not a terminal"
-    )
-    add.add_argument("name", help="1 to 64 lowercase letters, digits and . _ - @ +; an email address works")
-    role = add.add_mutually_exclusive_group()
-    role.add_argument("--admin", action="store_true", help="an administrator (the first user always is)")
-    role.add_argument("--role", choices=[r.value for r in Role], help="the user's role (default viewer)")
-    add.add_argument("--display-name", help="the name shown beside the user name")
-    add.add_argument("--approver", action="store_true", help="they may decide holds, with an approver's token")
-    users_commands.add_parser("list", help="list the users, with their role and state")
-    disable = users_commands.add_parser("disable", help="disable a user: every session of theirs ends at once")
-    disable.add_argument("name", help="the user's name")
-    enable = users_commands.add_parser("enable", help="let a disabled user sign in again")
-    enable.add_argument("name", help="the user's name")
-    set_role = users_commands.add_parser("set-role", help="give a user another role, from their next page")
-    set_role.add_argument("name", help="the user's name")
-    set_role.add_argument("role", choices=[r.value for r in Role], help="the new role")
+    _add_user_parsers(commands)
     catalog = commands.add_parser("catalog", help="record what a package version declares, or list the catalog")
     catalog_commands_parser = catalog.add_subparsers(dest="catalog_command", required=True, metavar="command")
     record = catalog_commands_parser.add_parser(
@@ -126,6 +165,7 @@ def _parser() -> argparse.ArgumentParser:
     _add_data_commands(commands)
     _add_tokens_parser(commands)
     registry_commands.add_parsers(commands)
+    stored_secrets.add_parsers(commands)
     worker = commands.add_parser("worker", help="run a worker: it runs the work of the package versions it hosts")
     worker.add_argument(
         "--package",
@@ -270,7 +310,11 @@ def _add_tokens_parser(commands: Any) -> None:
     add.add_argument("name", help="1 to 64 of a-z, 0-9, . _ and -, such as ci")
     add.add_argument("--user", required=True, help="the user it belongs to: it never acts above them")
     add.add_argument(
-        "--role", required=True, choices=[role.value for role in token_commands.TOKEN_ROLES], help="the token's role"
+        "--role",
+        required=True,
+        type=_role_text,
+        choices=[role.value for role in token_commands.TOKEN_ROLES],
+        help="the token's role",
     )
     add.add_argument("--personal-data", action="store_true", help="it may see personal data unmasked")
     add.add_argument("--approver", action="store_true", help="it may decide holds, when its user may too")
@@ -455,7 +499,7 @@ def _users_command(args: argparse.Namespace) -> None:
     match args.users_command:
         case "add":
             role = Role.ADMINISTRATOR if args.admin else Role(args.role or Role.VIEWER)
-            new = NewUser(args.name, "", role, args.display_name, args.approver)
+            new = NewUser(args.name, "", role, args.display_name, args.approver, args.personal_data)
             user_commands.add(settings, new, sys.stdin, sys.stdout)
         case "list":
             user_commands.show_list(settings, sys.stdout)
@@ -463,8 +507,13 @@ def _users_command(args: argparse.Namespace) -> None:
             user_commands.disable(settings, args.name, sys.stdout)
         case "enable":
             user_commands.enable(settings, args.name, sys.stdout)
-        case _:
+        case "set-role":
             user_commands.change_role(settings, args.name, Role(args.role), sys.stdout)
+        case "reset-password":
+            user_commands.reset(settings, args.name, sys.stdin, sys.stdout)
+        case _:
+            grants = Grants(YES_NO.get(args.approver), YES_NO.get(args.personal_data))
+            user_commands.change_grants(settings, args.name, grants, sys.stdout)
 
 
 def _catalog_command(args: argparse.Namespace) -> None:
@@ -508,11 +557,18 @@ def _registry_command(args: argparse.Namespace) -> None:
     registry_commands.run_command(args, sys.stdin, sys.stdout)
 
 
-# The commands an administrator runs on the server's machine: the people, their API tokens, the registry's indexes and limits.
-_ADMINISTRATION_COMMANDS: dict[str, Callable[[argparse.Namespace], None]] = {
+def _secrets_command(args: argparse.Namespace) -> int:
+    """Run the `fcon secrets` command in `args` with the database and the keys the settings give; gives its exit code."""
+    return stored_secrets.run_command(args, sys.stdout)
+
+
+# The commands an administrator runs on the server's machine: the people, their API tokens, the registry's indexes and
+# limits, the key of the stored secrets. One that gives no exit code ends with 0.
+_ADMINISTRATION_COMMANDS: dict[str, Callable[[argparse.Namespace], int | None]] = {
     "users": _users_command,
     "tokens": _tokens_command,
     "registry": _registry_command,
+    "secrets": _secrets_command,
 }
 
 # The commands on the catalog's entries: what the code declares, their settings, a waiting flow's periods.
@@ -526,14 +582,14 @@ _CATALOG_COMMANDS: dict[str, Callable[[argparse.Namespace], None]] = {
 def _operator_command(args: argparse.Namespace, clock: Clock | None) -> int | None:
     """Runs an operator command: `fcon db`, `users`, `tokens`, `registry`, `data`, `catalog`, `settings` or `readiness`.
 
-    Or `connections`, `connectors`, `worker` or `workers`. Gives its exit code; None for
+    Or `connections`, `connectors`, `secrets`, `worker` or `workers`. Gives its exit code; None for
     `fcon server`, which `main` starts.
     """
     match args.command:
         case "db":
             _database_command(args.db_command, clock or SystemClock())
-        case "users" | "tokens" | "registry":
-            _ADMINISTRATION_COMMANDS[args.command](args)
+        case "users" | "tokens" | "registry" | "secrets":
+            return _ADMINISTRATION_COMMANDS[args.command](args) or 0
         case "data":
             return _data_command(args)
         case "catalog" | "settings" | "readiness":

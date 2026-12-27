@@ -18,7 +18,11 @@ LARGEST_JSON = 16_384  # bytes: the size cap of a position or a partition, set i
 
 type JsonValue = None | bool | int | float | str | list[JsonValue] | dict[str, JsonValue]
 type Position = JsonValue
-"""Where a read got to: the connector's own JSON value (a stamp and a key, a page token...)."""
+"""Where a read got to: the connector's own JSON value (a stamp and a key, a page token...).
+
+The hub starts the next read the dataset's look-back earlier when it is a time or a day (ISO 8601),
+or an object whose `at` is one.
+"""
 
 
 def _is_plain_json(value: object) -> bool:

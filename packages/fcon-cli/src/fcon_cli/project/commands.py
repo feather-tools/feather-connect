@@ -14,6 +14,7 @@ from fcon_cli.environments import environment
 from fcon_cli.project.build import build
 from fcon_cli.project.check import check
 from fcon_cli.project.findings import Report, UsedWronglyError
+from fcon_cli.project.from_template import from_template, installed_templates
 from fcon_cli.project.new import new
 from fcon_cli.project.run import run
 from fcon_cli.project.tests_command import run_tests
@@ -24,9 +25,14 @@ JSON_HELP = "answer with one JSON object (docs/project-commands.md)"
 
 def add_parsers(commands: Any) -> None:
     """Adds `new`, `check`, `run`, `test` and `build` to the command line's subcommands."""
-    new_parser = commands.add_parser("new", help="start a new flow or connector, and the project when there is none")
-    new_parser.add_argument("kind", choices=["flow", "connector"], help="what to start")
-    new_parser.add_argument("name", help="its name: a letter, then up to 63 of a-z, 0-9, - and _")
+    new_parser = commands.add_parser(
+        "new", help="start a new flow or connector, and the project when there is none; or a project from a template"
+    )
+    new_parser.add_argument("kind", nargs="?", choices=["flow", "connector"], help="what to start")
+    new_parser.add_argument("name", nargs="?", help="its name: a letter, then up to 63 of a-z, 0-9, - and _")
+    new_parser.add_argument(
+        "--template", help="start the project from this template instead, such as sap-product-feed (no kind or name)"
+    )
     new_parser.add_argument("--package", help="the new project's package name (default: the folder's name)")
     check_parser = commands.add_parser(
         "check", help="check the project without running it: every finding, with how to fix it"
@@ -47,11 +53,25 @@ def add_parsers(commands: Any) -> None:
         commands.choices[name].add_argument("--json", action="store_true", help=JSON_HELP)
 
 
+def _new(args: argparse.Namespace, cwd: Path) -> Report:
+    """`fcon new flow|connector <name>`, or `fcon new --template <name>`; `UsedWronglyError` for anything between."""
+    if args.template is not None and args.kind is None:
+        return from_template(cwd, args.template, args.package, installed_templates())
+    if args.template is None and args.name is not None:
+        return new(cwd, args.kind, args.name, args.package)
+    raise UsedWronglyError(
+        "usage",
+        "fcon new",
+        "fcon new takes what to start and its name, or --template alone",
+        "Give either: fcon new flow|connector <name>, or: fcon new --template <name>.",
+    )
+
+
 def _report(args: argparse.Namespace, pytest_args: Sequence[str], cwd: Path, environ: Mapping[str, str]) -> Report:
     """The report of the project command in `args`, run from `cwd`."""
     match args.command:
         case "new":
-            return new(cwd, args.kind, args.name, args.package)
+            return _new(args, cwd)
         case "check":
             return check(cwd, environment(args.env, cwd, environ) if args.env else None)
         case "run":

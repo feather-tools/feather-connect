@@ -12,7 +12,7 @@ carries its `binding` (ADR 0041).
 """
 
 import re
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from datetime import datetime, timedelta
 from logging import Logger
 from typing import TYPE_CHECKING, ClassVar, Literal, Protocol
@@ -170,6 +170,18 @@ class Destination(_Connector):
         `already_current` when the record is gone. Search by `change_id`, never by `key`: the
         pieces of a record a route transform split share its key (`1001#0`, `1001#1`), so a search
         by key would answer for a piece never sent. The connector kit's checks catch it.
+        """
+        raise NotImplementedError
+
+    def current(self, ctx: Context, changes: Sequence[Change]) -> Mapping[str, Record | None]:
+        """The record the destination has now for each change, by `change_id`; None for one it lacks (optional).
+
+        Asked before a change goes that a route's approval rules compare, and shown to the approver
+        of one that waits, so it reads and never writes. Give the fields by the names the route
+        sends them under, or the two can't be compared. A change it can't say anything of is left
+        out: it then counts as not known. The changes are a whole block: read them in one query
+        where the destination can. Raise `Retry` when it can't be read for now; the delivery is
+        tried again. Without this method, a change is compared with the last value sent.
         """
         raise NotImplementedError
 

@@ -27,13 +27,42 @@ Under the system's address /systems/erp-1/:
   year and its number.
 - A path off the allow-list: 403 in the integration layer's plain-text answer.
 - Each entity read carries its own link, `__metadata.uri`: the full address of its read alone.
+
+What the SAP S4 CPI connector's postings need of it (openspec/changes/sap-s4-cpi-writes, design
+decision 9):
+
+- The security token's fetch sets a session cookie (`SAP_SESSIONID_ERP1_100`), which the program
+  sends back with its postings in `Cookie`.
+- A sales order item takes its pricing conditions under `to_PricingElement`
+  (`ConditionType`, `ConditionRateValue`, `ConditionCurrency`), served with the item by
+  `$expand=to_Item/to_PricingElement`.
+- A goods movement takes its `ReferenceDocument`.
+- Through the write iFlow, `$filter=PurchaseOrderByCustomer eq '<reference>'` on the sales orders
+  and `$filter=ReferenceDocument eq '<reference>'` on the material documents.
+- While the answer is lost after posting, the document is made and the integration layer answers
+  504, as when the ERP did not answer in time.
+
+What the SAP S4 CPI connector needs of it (openspec/changes/connector-sap-s4-cpi, design
+decision 10):
+
+- `GET http/fcon/read/<ERP path to one product>?$expand=to_Description,to_SalesDelivery,
+  to_SalesTax,to_ProductUnitsOfMeasure/to_InternationalArticleNumber`: the product with its
+  related records, each a list in `results` (the barcodes nested under each unit of measure).
+  The tax classifications are `to_ProductSalesTax`, as in SAP's API (`to_SalesTax` is refused).
+- The prices' condition records, `API_SLSPRICINGCONDITIONRECORD_SRV/A_SlsPrcgConditionRecord`,
+  which the SAP S4 CPI connector reads its prices from (with their validities expanded).
+- Each price names its `SalesOrganization` and `DistributionChannel`.
+- `$filter=Product gt 'FG-1003'&$orderby=Product`: the entries after a key, in that order.
+- `GET http/fcon/<iflow>/_info`: `{"version", "entry_point", "allow_list": ["GET <path>", ...]}`.
+- Every answer says who gave it in `X-Fcon-Source`: `cpi` (the integration layer) or `sap` (the
+  ERP, its refusals included).
 """
 
 import base64
 import json
 import re
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from urllib.parse import quote
 
@@ -45,6 +74,7 @@ READ_IFLOW = ADDRESS + "http/fcon/read/"
 WRITE_IFLOW = ADDRESS + "http/fcon/write/"
 PRODUCTS = "sap/opu/odata/sap/API_PRODUCT_SRV/A_Product"
 PRICES = "sap/opu/odata/sap/API_SLSPRICINGCONDITIONRECORD_SRV/A_SlsPrcgCndnRecdValidity"
+PRICE_RECORDS = "sap/opu/odata/sap/API_SLSPRICINGCONDITIONRECORD_SRV/A_SlsPrcgConditionRecord"
 SALES_ORDERS = "sap/opu/odata/sap/API_SALES_ORDER_SRV/A_SalesOrder"
 MATERIAL_DOCUMENTS = "sap/opu/odata/sap/API_MATERIAL_DOCUMENT_SRV/A_MaterialDocumentHeader"
 # An API no iFlow lets through (its allow-list holds products, prices and the two postings).
@@ -58,8 +88,27 @@ CSRF_HEADER = "X-CSRF-Token"
 CSRF_FETCH = "Fetch"
 CSRF_REQUIRED = "Required"
 CSRF_REFUSED_MESSAGE = "CSRF token validation failed"
+SESSION_COOKIE = "SAP_SESSIONID_ERP1_100"  # the session a token's fetch comes with (design decision 9)
+SET_COOKIE, COOKIE = "Set-Cookie", "Cookie"
 JSON = "application/json"
 PLAIN_TEXT = "text/plain"
+
+# A product's details, as SAP's related records (design decision 10).
+DETAILS = ("to_Description", "to_SalesDelivery", "to_ProductSalesTax", "to_ProductUnitsOfMeasure",
+           "to_ProductUnitsOfMeasure/to_InternationalArticleNumber")  # fmt: skip
+NAMES, SALES_AREAS, TAXES, UNITS, BARCODES = DETAILS[0], DETAILS[1], DETAILS[2], DETAILS[3], "to_InternationalArticleNumber"
+LANGUAGE, ENGLISH = "Language", "EN"
+SALES_ORG, CHANNEL, SALES_STATUS = "ProductSalesOrg", "ProductDistributionChnl", "ProductSalesStatus"
+TAX_CLASS, BARCODE = "TaxClassification", "ProductStandardID"
+# A price's sales area (design decision 10).
+PRICE_SALES_ORG, PRICE_CHANNEL = "SalesOrganization", "DistributionChannel"
+# An iFlow describing itself, and who gave an answer.
+READ_ENTRY, WRITE_ENTRY = "read", "write"
+INFO = "_info"
+VERSION, ALLOW_LIST = "version", "allow_list"
+FROM_CPI, FROM_SAP = "cpi", "sap"  # X-Fcon-Source on an answer
+READ_CALL = "GET %s"  # an entry of an iFlow's allow-list, by its ERP path
+NO_AUTHORIZATION = "No authorization for API_PRODUCT_SRV"  # the ERP refusing the products
 
 # The OData V2 fields read (design decision 2).
 PRODUCT, DESCRIPTION = "Product", "ProductDescription"
@@ -73,6 +122,12 @@ MATERIAL_DOCUMENT, DOCUMENT_YEAR, DOCUMENT_ITEM = "MaterialDocument", "MaterialD
 DOCUMENT_ITEMS, MOVED_QUANTITY, MOVED_UNIT = "to_MaterialDocumentItem", "QuantityInEntryUnit", "EntryUnit"
 MOVEMENT_TYPE, PLANT, STORAGE_LOCATION = "GoodsMovementType", "Plant", "StorageLocation"
 GOODS_ISSUE = "03"  # the ERP's goods movement code for a goods issue
+GOODS_MOVEMENT_CODE, POSTING_DATE, REFERENCE_DOCUMENT = "GoodsMovementCode", "PostingDate", "ReferenceDocument"
+# An item's pricing conditions (writes' design decision 9).
+PRICING, CONDITION_TYPE = "to_PricingElement", "ConditionType"
+ITEMS_AND_PRICES = ORDER_ITEMS + "/" + PRICING  # the `$expand` of a sales order's items with their prices
+DEFAULT_PLACE = ("1010", "101A")  # the plant and storage location a goods issue the words place nowhere is from
+DEFAULT_MOVEMENT_TYPE = "251"  # a sale's goods issue
 # The sales area and customer every sales order of these scenarios is for (the ERP's usual examples).
 SALES_AREA = {"SalesOrderType": "OR", "SalesOrganization": "1010", "DistributionChannel": "10",
               "OrganizationDivision": "00", "SoldToParty": "10100001"}  # fmt: skip
@@ -81,6 +136,7 @@ ODATA_DATE = re.compile(r"/Date\((-?\d+)(?:[+-]\d{4})?\)/")
 
 OK, CREATED, NO_CONTENT, BAD_REQUEST = 200, 201, 204, 400
 UNAUTHORIZED, FORBIDDEN, PRECONDITION_FAILED, SERVER_ERROR = 401, 403, 412, 500
+GATEWAY_TIMEOUT = 504  # the integration layer, when the ERP did not answer in time
 CALL_TIMEOUT_MS = 15_000  # no slow call is on in these scenarios: an answer comes at once
 
 
@@ -89,7 +145,8 @@ def odata_date(value):
     found = ODATA_DATE.fullmatch(value or "") if isinstance(value, str) else None
     if found is None:
         return None
-    return datetime.fromtimestamp(int(found.group(1)) / 1000, tz=UTC).date()
+    # Counted from the epoch rather than by fromtimestamp, which Windows refuses past the year 3000 (9999-12-31).
+    return (datetime(1970, 1, 1, tzinfo=UTC) + timedelta(milliseconds=int(found.group(1)))).date()
 
 
 def amount_of(value):
@@ -175,6 +232,40 @@ class PriceRead:
     version: str | None
 
 
+def _related(entity, navigation):
+    """The related records an OData V2 entity holds under `navigation` (`{"results": [...]}`), or []."""
+    value = (entity or {}).get(navigation)
+    results = value.get("results") if isinstance(value, dict) else None
+    return [one for one in results if isinstance(one, dict)] if isinstance(results, list) else []
+
+
+@dataclass
+class ProductDetails:
+    """What a product read with its details holds: its names by language, its barcodes, its tax
+    classifications and the sales status of each sales area it is sold in ("1000/10": "")."""
+
+    names: dict
+    barcodes: list
+    tax_classes: list
+    sales_areas: dict
+
+    @classmethod
+    def of(cls, entity):
+        """The details of a product entity read with `$expand` of its related records."""
+        names = {one.get(LANGUAGE): one.get(DESCRIPTION) for one in _related(entity, NAMES)}
+        barcodes = [code.get(BARCODE) for unit in _related(entity, UNITS) for code in _related(unit, BARCODES)]
+        taxes = [one.get(TAX_CLASS) for one in _related(entity, TAXES)]
+        areas = {"%s/%s" % (one.get(SALES_ORG), one.get(CHANNEL)): one.get(SALES_STATUS) or ""
+                 for one in _related(entity, SALES_AREAS)}  # fmt: skip
+        return cls(names=names, barcodes=barcodes, tax_classes=taxes, sales_areas=areas)
+
+
+def prices_by_sales_area(answer, product):
+    """{(sales area "1000/10", amount as a Decimal), ...} of `product`'s prices a read of the prices answered."""
+    return {("%s/%s" % (price.get(PRICE_SALES_ORG), price.get(PRICE_CHANNEL)), amount_of(price.get(AMOUNT)))
+            for price in answer.results() if price.get(MATERIAL) == product}  # fmt: skip
+
+
 class ErpProgram:
     """A program calling ERP 1 on the scenario's simulator; keeps its
     sign-in, its security token, the price it read and its last answer.
@@ -184,6 +275,7 @@ class ErpProgram:
         self.simulator = simulator
         self.access_token = None
         self.security_token = None
+        self.session = None  # the cookies the token's fetch set ("name=value; name=value"), sent back with postings
         self.price = None  # the PriceRead the program changes
         self.last = None  # the last Answer
         self.changed_since = None  # the time a test noted, for a read of changes
@@ -259,7 +351,12 @@ class ErpProgram:
         answer = self._call("GET", WRITE_IFLOW + path, headers={CSRF_HEADER: CSRF_FETCH})
         token = answer.header(CSRF_HEADER)
         self.security_token = token if answer.status == OK and token and token != CSRF_REQUIRED else None
+        self.session = session_of(answer.header(SET_COOKIE)) if self.security_token else None
         return answer
+
+    def has_session_cookie(self):
+        """Whether the token's fetch came with the ERP's session cookie."""
+        return any(part.split("=", 1)[0] == SESSION_COOKIE for part in (self.session or "").split("; "))
 
     def read_products(self, source=DEFAULT_SOURCE):
         """Reads every product through the read iFlow."""
@@ -279,6 +376,20 @@ class ErpProgram:
         if not link:
             raise AssertionError("the products read hold no link to %s: %r" % (product, read))
         return self._call("GET", link)
+
+    def read_product_with_details(self, product):
+        """Reads one product through the read iFlow, with its related records (its details)."""
+        query = "$expand=%s&$format=json" % ",".join(DETAILS)
+        return self._call("GET", READ_IFLOW + "%s(%s)?%s" % (PRODUCTS, _key(product), query))
+
+    def read_products_after(self, product):
+        """Reads the products whose number comes after `product`, in the order of their numbers."""
+        query = "$filter=%s&$orderby=%s&$format=json" % (quote("%s gt %s" % (PRODUCT, _key(product)), safe="'"), PRODUCT)
+        return self._call("GET", READ_IFLOW + PRODUCTS + "?" + query)
+
+    def ask_iflow_about_itself(self, entry=READ_ENTRY):
+        """Asks the read (or write) iFlow about itself: its version and its allow-list."""
+        return self._call("GET", ADDRESS + "http/fcon/%s/%s" % (entry, INFO))
 
     def read_prices(self):
         """Reads every price through the read iFlow."""
@@ -312,34 +423,68 @@ class ErpProgram:
         path = "%s(%s)?$expand=%s&$format=json" % (MATERIAL_DOCUMENTS, key, DOCUMENT_ITEMS)
         return self._call("GET", READ_IFLOW + path)
 
-    def post_sales_order(self, lines, ordered_as, with_token=True):
+    def post_sales_order(self, lines, ordered_as, with_token=True, price=None):
         """Posts a sales order through the write iFlow: one item per (quantity, unit, product)
-        of `lines`, ordered as `ordered_as`, sending its security token when `with_token`.
+        of `lines`, ordered as `ordered_as`, sending its security token when `with_token`; each item
+        priced at `price`, (amount "340.00", condition type), in rupees, when one is given.
         """
         items = [{MATERIAL: product, ORDERED_QUANTITY: str(quantity), ORDERED_UNIT: unit}
                  for quantity, unit, product in lines]  # fmt: skip
+        if price is not None:
+            amount, condition = price
+            for item in items:
+                item[PRICING] = [{CONDITION_TYPE: condition, AMOUNT: amount, CURRENCY: RUPEES}]
         body = {**SALES_AREA, ORDERED_AS: ordered_as, ORDER_ITEMS: items}
         return self._post(SALES_ORDERS, body, with_token)
 
-    def post_goods_issue(self, quantity, unit, product, where, movement_type):
+    def post_goods_issue(self, quantity, unit, product, where, movement_type, reference=None):  # noqa: PLR0913 - a goods issue's parts
         """Posts a goods issue of `quantity` `unit` of `product` from `where` (plant, storage
-        location) with `movement_type`, dated today, through the write iFlow with its security token.
+        location) with `movement_type`, dated today, through the write iFlow with its security token;
+        with the reference document `reference` when one is given.
         """
         plant, location = where
         item = {MATERIAL: product, PLANT: plant, STORAGE_LOCATION: location, MOVEMENT_TYPE: movement_type,
                 MOVED_QUANTITY: str(quantity), MOVED_UNIT: unit}  # fmt: skip
-        body = {"GoodsMovementCode": GOODS_ISSUE, "PostingDate": odata_date_of(datetime.now(UTC).date()),
+        body = {GOODS_MOVEMENT_CODE: GOODS_ISSUE, POSTING_DATE: odata_date_of(datetime.now(UTC).date()),
                 DOCUMENT_ITEMS: [item]}  # fmt: skip
+        if reference is not None:
+            body[REFERENCE_DOCUMENT] = reference
         return self._post(MATERIAL_DOCUMENTS, body, with_token=True)
 
     def _post(self, path, body, with_token):
-        """Posts `body` as JSON to the entity set at `path` through the write iFlow."""
+        """Posts `body` as JSON to the entity set at `path` through the write iFlow, with the token's session."""
         headers = {"Content-Type": JSON}
         if with_token:
             if self.security_token is None:
                 raise RuntimeError("the program has fetched no security token")
             headers[CSRF_HEADER] = self.security_token
+        if self.session:
+            headers[COOKIE] = self.session
         return self._call("POST", WRITE_IFLOW + path, headers=headers, data=json.dumps(body))
+
+    def posted_sales_order(self, number, lines, ordered_as):
+        """Why a sales order for `lines`, ordered as `ordered_as`, was not posted as `number`, signing in and
+        fetching a token first, if it was not (a test posting one as setup)."""
+        self.sign_in()
+        self.fetch_security_token()
+        answer = self.post_sales_order(lines, ordered_as)
+        order = answer.entity() if answer.status == CREATED else None
+        if order is None or order.get(SALES_ORDER) != number:
+            return "expected the new sales order %s (201), the test got %r" % (number, answer)
+        return None
+
+    def read_sales_orders_ordered_as(self, reference):
+        """Reads the sales orders ordered under `reference` through the write iFlow."""
+        return self._call("GET", WRITE_IFLOW + SALES_ORDERS + "?" + _filter_by(ORDERED_AS, reference))
+
+    def read_material_documents_with_reference(self, reference):
+        """Reads the material documents posted with the reference document `reference` through the write iFlow."""
+        return self._call("GET", WRITE_IFLOW + MATERIAL_DOCUMENTS + "?" + _filter_by(REFERENCE_DOCUMENT, reference))
+
+    def read_sales_order_with_prices(self, number):
+        """Reads one sales order with its items and their pricing conditions through the read iFlow."""
+        path = "%s(%s)?$expand=%s,%s&$format=json" % (SALES_ORDERS, _key(number), ORDER_ITEMS, ITEMS_AND_PRICES)
+        return self._call("GET", READ_IFLOW + path)
 
     def change_price(self, amount, with_token=True):
         """Changes the price the program read to `amount` ("359.00") through the write
@@ -383,6 +528,29 @@ class ErpProgram:
 def _key(text):
     """An OData key literal: 'FG-1001', its quotes doubled."""
     return "'%s'" % text.replace("'", "''")
+
+
+def _filter_by(field, value):
+    """The query of the entries whose `field` is `value`: "$filter=ReferenceDocument eq 'INV-000001'&$format=json"."""
+    return "$filter=%s&$format=json" % quote("%s eq %s" % (field, _key(value)), safe="'")
+
+
+def session_of(set_cookie):
+    """The cookies a `Set-Cookie` answer sets, as a `Cookie` header sends them back: "name=value; name=value".
+
+    Several cookies come in one header joined by line breaks (as Playwright gives them); of each,
+    the part before its first `;` is kept.
+    """
+    parts = [line.split(";", 1)[0].strip() for line in (set_cookie or "").splitlines()]
+    return "; ".join(part for part in parts if "=" in part) or None
+
+
+def pricing_of(item):
+    """An item's pricing conditions, (condition type, amount as a Decimal, currency) each, as a read served them."""
+    value = (item or {}).get(PRICING)
+    results = value.get("results") if isinstance(value, dict) else value
+    return [(one.get(CONDITION_TYPE), amount_of(one.get(AMOUNT)), one.get(CURRENCY))
+            for one in results if isinstance(one, dict)] if isinstance(results, list) else []  # fmt: skip
 
 
 def _one_price(record):

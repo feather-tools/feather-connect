@@ -22,6 +22,7 @@ from pages.workers import (
     TASK_KINDS,
     SLOW,
     SLOW_RECORDS,
+    STALLS,
     other_dataset,
     package_of,
 )
@@ -163,6 +164,12 @@ def step_read_crashes(context, dataset):
     _read_waiting(context, dataset)
 
 
+@given('the read of the dataset "{dataset:Quoted}" stores its first record, then stalls, every time')
+def step_read_stalls(context, dataset):
+    _workers(context).switch(dataset, STALLS)
+    _read_waiting(context, dataset)
+
+
 @given("the read of the dataset \"{dataset:Quoted}\" looks for the product's database address and secret key")
 def step_read_looks_around(context, dataset):
     _workers(context).switch(dataset, LOOKS_AROUND)
@@ -218,6 +225,11 @@ def step_a_worker_runs_read(context):
 @when("the read passes its time limit")
 def step_passes_time_limit(context):
     _ok(_workers(context).past_time_limit(_workers(context).last_read()))
+
+
+@when("the worker has tried it six times")
+def step_tried_six_times(context):
+    _ok(_workers(context).tried_until_ended(_workers(context).last_read()))
 
 
 @when("the operator asks the worker to stop")
@@ -318,6 +330,11 @@ def step_failed_crashing(context):
     task_id = workers.last_read()
     _ok(workers.tried_until_ended(task_id))
     _ok(workers.failed_as_crashing(task_id))
+
+
+@then("the read is failed, saying it is over its time limit and how to give it more time")
+def step_failed_over_time(context):
+    _ok(_workers(context).failed_over_time(_workers(context).last_read()))
 
 
 @then("the worker goes on taking other work")

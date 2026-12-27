@@ -36,7 +36,7 @@ from importlib.metadata import entry_points
 from typing import Literal, cast
 
 from fcon_sdk.boundary.context import HostContext, Wire, cut
-from fcon_sdk.boundary.web import SignIn
+from fcon_sdk.boundary.web import SignIn, WebClient
 from fcon_sdk.changes import Block, Fail
 from fcon_sdk.connectors import Context
 from fcon_sdk.contract import check_contract
@@ -216,7 +216,7 @@ def _timed(
     """
     ended: list[str | None] = []  # None once the work returned, else why it failed; empty when it did neither
     limit_s = min(LINE_TIME_LIMIT_S, run.time_left_s())
-    with HostContext(settings, name, run.wire, sign_in) as ctx:
+    with HostContext(settings, name, run.wire, WebClient(sign_in)) as ctx:
 
         def attempt() -> None:
             try:

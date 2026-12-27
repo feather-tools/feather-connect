@@ -76,23 +76,23 @@ def test_a_delivery_made_waiting_gets_a_deliver_task_of_its_routes_flow_and_vers
     assert deliver_tasks(warehouse, delivery_id) == [DeliverTask(flow_of(warehouse), "1.0", "queued")]
 
 
-def test_a_delivery_made_held_gets_no_deliver_task(store: Store, tenant: Context):
+def test_a_delivery_of_a_route_needing_approval_gets_a_deliver_task_to_be_judged_by(store: Store, tenant: Context):
     dataset_id, routes = a_catalog(store, tenant, {"warehouse": {"settings": {"approval": "always"}}})
-    held = Ledger(store, tenant, dataset_id, routes["warehouse"])
+    warehouse = Ledger(store, tenant, dataset_id, routes["warehouse"])
 
-    delivery_id = held.seal(an_order(1))
+    delivery_id = warehouse.seal(an_order(1))
 
-    assert deliver_tasks(held, delivery_id) == []
+    assert [task.state for task in deliver_tasks(warehouse, delivery_id)] == ["queued"]
 
 
-def test_a_held_delivery_let_go_gets_a_deliver_task(store: Store, tenant: Context):
-    dataset_id, routes = a_catalog(store, tenant, {"warehouse": {"settings": {"approval": "always"}}})
-    held = Ledger(store, tenant, dataset_id, routes["warehouse"])
-    delivery_id = held.seal(an_order(1))
+def test_a_held_delivery_let_go_gets_a_deliver_task(warehouse: Ledger, force_task: Callable[..., None]):
+    delivery_id = warehouse.seal(an_order(1))
+    warehouse.hold_whole(delivery_id)
+    end_tasks(warehouse, delivery_id, force_task)
 
-    held.move(delivery_id, "waiting")
+    warehouse.move(delivery_id, "waiting")
 
-    assert [task.state for task in deliver_tasks(held, delivery_id)] == ["queued"]
+    assert [task.state for task in deliver_tasks(warehouse, delivery_id)] == ["done", "queued"]
 
 
 def test_a_failed_delivery_moved_to_waiting_gets_a_new_deliver_task(warehouse: Ledger, force_task: Callable[..., None]):

@@ -1,6 +1,6 @@
 """The operator's workers: `fcon worker --package <dir>` started in the
-background, stopped or killed, and `fcon workers --json` read back. The
-running-work scenarios.
+background, stopped or killed, and `fcon workers --json` read back (without
+`--json`, for its words). The running-work scenarios.
 
 A scenario's package is a small flow package this page object writes into a
 folder of the scenario's own (`<package>-<version>/`, laid out as `fcon new`
@@ -93,6 +93,7 @@ DEFAULT_VERSION = "1.0"  # the version of a package when the words name none
 # What a read does, switched per dataset at read time by the scenario's switches file, which
 # lives outside the package folders: the packages' code never changes with a switch.
 READS, HANGS, CRASHES, SLOW, LOOKS_AROUND = "reads", "hangs", "crashes", "slow", "looks-around"
+STALLS = "stalls"  # gives its first record, then hangs
 TOO_MUCH_MEMORY = "too-much-memory"  # a read that asks for more memory than its host may use
 TOO_MUCH_BYTES = 4 * 1024**3  # what it asks for, at once: past HOST_MEMORY_MB, never really used
 SWITCHES_FILE = "switches.json"
@@ -208,6 +209,8 @@ class ScenarioSource(MemorySource):
                     record["%(database_field)s"] = _found("FCON_DATABASE_URL")
                     record["%(secret_field)s"] = "FCON_SECRET_KEY" in os.environ
             yield block
+            while switch == "%(stalls)s":
+                time.sleep(1)
 '''
 
 # One dataset of the module, and the flow that reads it.
@@ -246,6 +249,8 @@ READ_COUNT_COLUMN = "records_read"  # records read, on the task, written at its 
 CRASH_COUNT_COLUMN = "host_crash_count"
 CRASHES_TO_FAIL = 3
 CRASHED_THREE_TIMES = "crashed three times"  # in the failed attempt's message
+OVER_TIME = "over its time limit"  # in an attempt's message; the setting that gives a read more time beside it
+TRIES_TO_FAIL = 6  # the engine's tries of work that fails for now
 READ_ENDS_WITHIN_S = 90  # a worker's start (uv may sync), its host's start, and the read
 KILL_MARGIN_S = 30  # past a time limit: the next renewal, and the host's kill
 MOMENTS_S = 15  # "moments ago": a heartbeat's period, and the listing's own time
@@ -385,6 +390,7 @@ class Workers:
             "package": package, "version": version, "switches": str(self._scenario_folder() / SWITCHES_FILE),
             "received": str(self._received()), "route_switch": ROUTE_SWITCH, "refuses": REFUSES, "refusal": REFUSAL,
             "reads": READS, "hangs": HANGS, "crashes": CRASHES, "slow": SLOW, "looks_around": LOOKS_AROUND,
+            "stalls": STALLS,
             "too_much_memory": TOO_MUCH_MEMORY, "too_much_bytes": TOO_MUCH_BYTES,
             "slow_s": SLOW_BLOCK_S, "crash_exit": CRASH_EXIT, "code_field": CODE_FIELD,
             "database_field": DATABASE_ADDRESS_FIELD, "secret_field": SECRET_KEY_FIELD,
@@ -481,6 +487,14 @@ class Workers:
     def in_catalog(self, package, version, records=None):
         """The package version written and recorded in the catalog; None, or why not."""
         self.write_package(package, version, records)
+        result = self.catalog.record(self._definitions(package, version))
+        return None if result.ended_well() else "%s %s was not recorded: %r" % (package, version, result)
+
+    def record_folder(self, folder, package, version):
+        """A package version written elsewhere (pages/budget_project.py), taken as this scenario's and recorded in the
+        catalog from its code's definitions: None, or why it was not recorded."""
+        self.folders[(package, version)] = folder
+        self.latest[package] = version
         result = self.catalog.record(self._definitions(package, version))
         return None if result.ended_well() else "%s %s was not recorded: %r" % (package, version, result)
 
@@ -705,6 +719,14 @@ class Workers:
         return None if (package, version) in unhosted else "%s %s is not among %r: %r" % (
             package, version, unhosted, listing)  # fmt: skip
 
+    def printed(self):
+        """What `fcon workers` prints, without --json: its lines."""
+        code, out, err, timed_out = stack.finish_fcon(stack.start_fcon([WORKERS], self._settings()))
+        result = Result(WORKERS, code, out, err, timed_out)
+        self.world.screen.command("fcon " + result.command, out + err, code)
+        assert result.ended_well(), "the workers could not be listed: %r" % result
+        return [line.strip() for line in out.splitlines()]
+
     def look_at_list(self):
         """The operator lists the workers."""
         return self.list_workers()
@@ -851,6 +873,15 @@ class Workers:
             return self._why(task_id, state, "failed, saying %r" % CRASHED_THREE_TIMES)
         crashes = self._query(_CRASH_COUNT, task_id)[0]
         return None if crashes == CRASHES_TO_FAIL else "the read counts %r crashes, not %d" % (crashes, CRASHES_TO_FAIL)
+
+    def failed_over_time(self, task_id):
+        """Why the read is not failed after its six tries, saying it is over its time limit and what to set, if it is not."""
+        state = self.task_state(task_id)
+        attempts = self._rows(_ATTEMPTS, task_id)
+        message = attempts[-1][1] if attempts else ""
+        if state != FAILED or OVER_TIME not in message or READ_TIME_LIMIT_SETTING not in message:
+            return self._why(task_id, state, "failed, saying %r and %r" % (OVER_TIME, READ_TIME_LIMIT_SETTING))
+        return None if len(attempts) == TRIES_TO_FAIL else "the read was tried %d times" % len(attempts)
 
     # -- runs, from waiting to their deliveries --------------------------------
 
