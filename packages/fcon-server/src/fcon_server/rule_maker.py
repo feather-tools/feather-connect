@@ -66,7 +66,7 @@ def rule_line(made: Made) -> str:
         raise MakerError(f"{made.condition!r} is not one of the conditions: {', '.join(e.text for e in CONDITIONS)}")
     if made.scope not in _SCOPE_KEYS:
         raise MakerError(f"{made.scope!r} is not one of what waits: {', '.join(text for _, text in SCOPES)}")
-    line = condition.line.format(column=made.column.strip(), value=made.value.strip())
+    line = condition.line.format(column=made.column.strip(), value=made.value.strip()).strip()
     if made.scope != "change":
         line += f", hold {made.scope}"
     if len(line) > LONGEST_RULE:

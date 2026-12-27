@@ -4,6 +4,8 @@ Pure: the settings in force are made here, as the settings service gives them.
 """
 
 from fcon_server.catalog.operator_settings import InForce, Layer
+from fcon_server.delivery.trying import LastWeek, WouldHold
+from fcon_server.waits_box_views import needs_approval
 from fcon_server.waits_choices import Box, boxes, changes_of
 
 RULE = "approval-rule."
@@ -148,3 +150,11 @@ def test_a_required_box_is_ticked_whatever_was_sent():
 
 def test_in_no_approval_nothing_is_changed():
     assert changes_of(boxes([flows("deletes", "any delete")]), {"any-new": "change"}, only_required=True) == []
+
+
+def test_with_every_box_locked_there_is_nothing_to_save():
+    week = LastWeek(0, 0, {}, WouldHold(0))
+    settings = [flows("deletes", "any delete")]
+
+    assert needs_approval("/p", settings, week, "never", protected=False).can_save is False
+    assert needs_approval("/p", settings, week, "exceptions", protected=False).can_save is True

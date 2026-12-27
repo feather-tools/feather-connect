@@ -7,6 +7,7 @@ import pytest
 
 from fcon_sdk.core.gate import RuleError, read_rule
 from fcon_server.rule_maker import CONDITIONS, SCOPES, Made, MakerError, made_from, rule_line, rule_name
+from fcon_server.rule_maker_views import FIELDS_WITHHELD, maker
 
 
 @pytest.mark.parametrize(
@@ -112,3 +113,17 @@ def test_the_lists_say_what_each_choice_is():
         "changes at all",
     ]
     assert dict(SCOPES) == {"change": "the change", "group": "its group", "delivery": "the whole delivery"}
+
+
+def test_the_maker_says_why_the_column_is_typed_when_the_fields_are_withheld():
+    shown = maker("/routes/shop/what-waits", None, None, None, None, None)
+
+    assert (shown.columns, shown.column_detail) == ((), FIELDS_WITHHELD)
+
+
+def test_the_maker_keeps_a_column_nothing_sent_among_those_sent():
+    shown = maker(
+        "/routes/shop/what-waits", frozenset({"price"}), Made("PRICE", "below", "1", "change"), None, None, None
+    )
+
+    assert ([each.value for each in shown.columns], shown.column_detail) == (["PRICE", "price"], None)
