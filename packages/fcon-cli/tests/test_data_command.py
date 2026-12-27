@@ -9,6 +9,7 @@ import json
 import threading
 import time
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID
 
@@ -690,18 +691,41 @@ def test_18_a_read_sealing_while_a_switch_records_a_flow_over_the_dataset_is_ref
         record_definitions(tx, a_flow_over_the_orders())
         command = threading.Thread(target=lambda: ended.append(main(["data", "read", DATASET, file, *BY_SHOP_AND_DAY])))
         command.start()
-        deadline = time.monotonic() + 20
-        while command.is_alive() and not waits_for_a_lock(database) and time.monotonic() < deadline:
-            time.sleep(0.01)
+        blocker, deadline = backend_pid(tx), time.monotonic() + 20
+        while command.is_alive() and not waits_on(database, blocker) and time.monotonic() < deadline:
+            time.sleep(0.01)  # the command waits for this switch's lock on the package
+        assert waits_on(database, blocker), "the command never waited for the switch's lock"
     command.join(20)
 
     assert (ended, "run the flow instead" in capsys.readouterr().err, kept_versions(database)) == ([2], True, [])
 
 
-def waits_for_a_lock(database_url: str) -> bool:
-    """Whether a transaction of the database waits for a lock."""
+# The backends that wait for the backend `blocker`, or for one that waits for it, and so on: a row's second
+# waiter waits for its first.
+BLOCKED_BY = """
+    WITH RECURSIVE blocked(pid) AS (
+        SELECT pid FROM pg_stat_activity WHERE %(blocker)s = ANY(pg_blocking_pids(pid))
+        UNION SELECT waiting.pid FROM pg_stat_activity AS waiting
+        JOIN blocked ON blocked.pid = ANY(pg_blocking_pids(waiting.pid))
+    )
+    SELECT count(*) FROM blocked
+"""
+
+
+def waits_on(database_url: str, blocker: int, waiting: int = 1) -> bool:
+    """Whether this many transactions, or more, wait for a lock of the backend `blocker`, directly or behind another waiter."""
     with psycopg.connect(database_url) as connection:
-        row = connection.execute(
-            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
-        ).fetchone()
-    return row is not None and row[0] > 0
+        row = connection.execute(BLOCKED_BY, {"blocker": blocker}).fetchone()
+    return row is not None and row[0] >= waiting
+
+
+@dataclass(frozen=True)
+class BackendPid:
+    pid: int
+
+
+def backend_pid(tx: Transaction) -> int:
+    """The backend the transaction runs in, which other transactions' lock waits name."""
+    found = tx.fetch_one(BackendPid, "SELECT pg_backend_pid() AS pid", {})
+    assert found is not None
+    return found.pid

@@ -15,7 +15,7 @@ from itertools import count
 from pathlib import Path
 
 import pytest
-from fault_kit import Background, BackwardsClock, Hub, SkewedClock, Worker, open_hub, order, wait_for
+from fault_kit import Background, BackwardsClock, Hub, SkewedClock, Worker, backend_pid, open_hub, order, wait_for
 
 from fcon_server.data.reading import Read, ReadSettings, start_read
 from fcon_server.data.sealing import lock_partitions
@@ -192,21 +192,23 @@ def test_09_a_commands_read_by_a_clock_an_hour_behind_still_holds_its_slice(hub:
 
 
 @contextmanager
-def slice_locked(hub: Hub) -> Generator[None]:
-    """The orders' slice's sealing lock held by another transaction while the block runs."""
+def slice_locked(hub: Hub) -> Generator[int]:
+    """The orders' slice's sealing lock held by another transaction while the block runs; gives that transaction's backend."""
     locked, done = threading.Event(), threading.Event()
     partition_id = hub.partition("orders")
+    holding: list[int] = []
 
     def hold() -> None:
         with hub.store.transaction(hub.tenant) as tx:
             lock_partitions(tx, [partition_id])
+            holding.append(backend_pid(tx))
             locked.set()
             done.wait(20)
 
     holder = hub.background(hold)
     locked.wait(20)
     try:
-        yield
+        yield holding[0]
     finally:
         done.set()
         holder.join()
@@ -224,11 +226,13 @@ def test_14_a_comparisons_seal_and_an_event_seal_at_the_same_moment_both_end_don
     claimed = {each.is_hosted: each for each in (hub.claimed(["seal"]), hub.claimed(["seal"])) if each is not None}
     seals = [lambda: hub.worker().run(claimed[False]), lambda: hub.worker().run(claimed[True])]  # both claimed first
 
-    with slice_locked(hub):  # both wait for the slice's lock, in the order named, then go at once
+    with slice_locked(hub) as holder:  # both wait for the slice's lock, in the order named, then go at once
         steps: list[Background] = []
         for waiting, each in enumerate(seals if comparison_first else seals[::-1], start=1):
             steps.append(hub.background(each))
-            wait_for(lambda waiting=waiting: hub.lock_waiters() >= waiting, f"seal {waiting} to wait for the lock")
+            wait_for(
+                lambda waiting=waiting: hub.lock_waiters(holder) >= waiting, f"seal {waiting} to wait for the lock"
+            )
     for step in steps:
         step.join()
 

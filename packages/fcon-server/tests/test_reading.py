@@ -658,28 +658,48 @@ def test_a_command_whose_slice_is_taken_over_while_it_seals_stops(store: Store, 
         clean_up_in(tx, slow.read_id)
         seal = threading.Thread(target=sealing)
         seal.start()
-        deadline = time.monotonic() + 20
-        while not waits_for_a_lock(database_url) and time.monotonic() < deadline:
-            time.sleep(0.01)
+        wait_for_waiters(database_url, backend_pid(tx), 1)  # the seal waits for this take-over's lock
     seal.join(20)
 
-    assert [type(each) for each in raised] == [SliceTakenOverError]
+    assert (seal.is_alive(), [type(each) for each in raised]) == (False, [SliceTakenOverError])
 
 
-def waits_for_a_lock(database_url: str, waiting: int = 1) -> bool:
-    """Whether this many transactions of the database, or more, wait for a lock."""
+# The backends that wait for the backend `blocker`, or for one that waits for it, and so on: a row's second
+# waiter waits for its first.
+BLOCKED_BY = """
+    WITH RECURSIVE blocked(pid) AS (
+        SELECT pid FROM pg_stat_activity WHERE %(blocker)s = ANY(pg_blocking_pids(pid))
+        UNION SELECT waiting.pid FROM pg_stat_activity AS waiting
+        JOIN blocked ON blocked.pid = ANY(pg_blocking_pids(waiting.pid))
+    )
+    SELECT count(*) FROM blocked
+"""
+
+
+def waits_on(database_url: str, blocker: int, waiting: int = 1) -> bool:
+    """Whether this many transactions, or more, wait for a lock of the backend `blocker`, directly or behind another waiter."""
     with psycopg.connect(database_url) as connection:
-        row = connection.execute(
-            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
-        ).fetchone()
+        row = connection.execute(BLOCKED_BY, {"blocker": blocker}).fetchone()
     return row is not None and row[0] >= waiting
 
 
-def wait_for_waiters(database_url: str, waiting: int) -> None:
-    """Waits, at most 20 seconds, until this many transactions of the database wait for a lock."""
+@dataclass(frozen=True)
+class BackendPid:
+    pid: int
+
+
+def backend_pid(tx: Transaction) -> int:
+    """The backend the transaction runs in, which other transactions' lock waits name."""
+    found = tx.fetch_one(BackendPid, "SELECT pg_backend_pid() AS pid", {})
+    assert found is not None
+    return found.pid
+
+
+def wait_for_waiters(database_url: str, blocker: int, waiting: int) -> None:
+    """Waits, at most 20 seconds, until this many transactions wait for a lock of the backend `blocker`."""
     deadline = time.monotonic() + 20
-    while not waits_for_a_lock(database_url, waiting):
-        assert time.monotonic() < deadline, f"{waiting} transactions never waited for a lock"
+    while not waits_on(database_url, blocker, waiting):
+        assert time.monotonic() < deadline, f"{waiting} transactions never waited for the lock"
         time.sleep(0.01)
 
 
@@ -722,13 +742,33 @@ def test_two_reads_meeting_different_slices_of_one_abandoned_command_both_take_i
     with psycopg.connect(database_url) as holder:  # holds the first slice's version, so both wait for it in turn
         holder.execute("SELECT id FROM fcon.version WHERE id = %(id)s FOR UPDATE", {"id": first.id})
         meets_first = reading(first.values)
-        wait_for_waiters(database_url, 1)
+        wait_for_waiters(database_url, holder.info.backend_pid, 1)
         meets_second = reading(second.values)
-        wait_for_waiters(database_url, 2)
+        wait_for_waiters(database_url, holder.info.backend_pid, 2)
     meets_first.join(20)
     meets_second.join(20)
 
-    assert raised == []
+    assert (meets_first.is_alive(), meets_second.is_alive(), raised) == (False, False, [])
+    assert sorted(map(str, open_slices_of(store, tenant))) == sorted(map(str, [first.values, second.values]))
+
+
+@dataclass(frozen=True)
+class OpenSlice:
+    values: dict[str, object]
+
+
+def open_slices_of(store: Store, tenant: Context) -> list[dict[str, object]]:
+    """The values of each slice of the tenant an open version holds, one a version."""
+    with store.transaction(tenant) as tx:
+        found = tx.fetch_all(
+            OpenSlice,
+            "SELECT partition.values FROM fcon.version AS version"
+            " JOIN fcon.partition AS partition ON partition.tenant_id = version.tenant_id"
+            " AND partition.id = version.partition_id"
+            " WHERE version.tenant_id = %(tenant_id)s AND partition.tenant_id = %(tenant_id)s AND version.state = 'open'",
+            {},
+        )
+    return [each.values for each in found]
 
 
 def read_in_full(store: Store, tenant: Context, dataset: Dataset, slices: list[Values]) -> None:

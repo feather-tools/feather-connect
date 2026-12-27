@@ -339,6 +339,30 @@ class Shop:
         return found
 
 
+# The backends that wait for the backend `blocker`, or for one that waits for it, and so on: a row's second
+# waiter waits for its first.
+BLOCKED_BY = """
+    WITH RECURSIVE blocked(pid) AS (
+        SELECT pid FROM pg_stat_activity WHERE %(blocker)s = ANY(pg_blocking_pids(pid))
+        UNION SELECT waiting.pid FROM pg_stat_activity AS waiting
+        JOIN blocked ON blocked.pid = ANY(pg_blocking_pids(waiting.pid))
+    )
+    SELECT count(*) FROM blocked
+"""
+
+
+@dataclass(frozen=True)
+class _Pid:
+    pid: int
+
+
+def backend_pid(tx: Transaction) -> int:
+    """The backend the transaction runs in, which other transactions' lock waits name."""
+    found = tx.fetch_one(_Pid, "SELECT pg_backend_pid() AS pid", {})
+    assert found is not None
+    return found.pid
+
+
 def wait_for(condition: Callable[[], bool], what: str, timeout_s: float = WAIT_S) -> None:
     """Waits until `condition` holds, failing with `what` past `timeout_s`."""
     deadline = time.monotonic() + timeout_s
@@ -899,11 +923,12 @@ class Hub:
             counts = {name: tx.fetch_one(_Count, query, {}) for name, query in _OUTSTANDING.items()}
         return {name: found.count for name, found in counts.items() if found is not None and found.count}
 
-    def lock_waiters(self) -> int:
-        """How many transactions of the database wait for a lock now."""
+    def lock_waiters(self, blocker: int) -> int:
+        """How many transactions wait now for a lock of the backend `blocker`, directly or behind another waiter."""
         with psycopg.connect(self.database_url) as connection:
             row = connection.execute(
-                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
+                BLOCKED_BY,
+                {"blocker": blocker},
             ).fetchone()
         return 0 if row is None else int(row[0])
 
