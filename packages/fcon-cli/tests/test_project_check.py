@@ -19,7 +19,7 @@ _FLOWS = '''"""Flows of the test."""
 from typing import Literal
 
 import fcon_sdk as fc
-from fcon_sdk.testing import MemoryDestination, MemorySource
+from fcon_sdk.testing import FetchingMemorySource, MemoryDestination
 
 
 class CrmSettings(fc.Settings):
@@ -44,8 +44,8 @@ class Skipping(MemoryDestination):
     deletes = "%(deletes)s"
 
 
-customers = fc.Dataset("customers", source=MemorySource(key="id"), key="id", change=fc.Full()%(customers)s)
-orders = fc.Dataset("orders", source=MemorySource(key="id"), key="id", change=fc.Full())
+customers = fc.Dataset("customers", source=FetchingMemorySource(key="id"), key="id", change=fc.Full()%(customers)s)
+orders = fc.Dataset("orders", source=FetchingMemorySource(key="id"), key="id", change=fc.Full())
 customers_flow = fc.Flow("customers-sync", customers, to=[Crm("crm-customers"), Api("api"), Skipping("archive")])
 orders_flow = fc.Flow("orders-sync", orders, to=[fc.Route(Crm("crm-orders")%(parent)s)])
 %(more)s'''
@@ -209,7 +209,7 @@ def test_a_parent_route_the_parent_dataset_is_not_sent_to_is_an_error(project: P
 def test_a_parent_dataset_no_flow_sends_is_an_error(project: Path, fcon: Fcon) -> None:
     _flows(
         project,
-        parent=', parent=fc.ParentRoute(fc.Dataset("people", source=MemorySource(key="id"), key="id", change=fc.Full()), "crm", "id")',
+        parent=', parent=fc.ParentRoute(fc.Dataset("people", source=FetchingMemorySource(key="id"), key="id", change=fc.Full()), "crm", "id")',
     )
     _, output = fcon("check")
     assert "Send people to the parent's destination in a flow of the package." in output
@@ -217,7 +217,7 @@ def test_a_parent_dataset_no_flow_sends_is_an_error(project: Path, fcon: Fcon) -
 
 def test_parents_in_a_cycle_are_an_error(project: Path, fcon: Fcon) -> None:
     more = (
-        'loop = fc.Dataset("loop", source=MemorySource(key="id"), key="id", change=fc.Full())\n'
+        'loop = fc.Dataset("loop", source=FetchingMemorySource(key="id"), key="id", change=fc.Full())\n'
         'route = fc.Route(MemoryDestination("loop-out"))\n'
         'route.parent = fc.ParentRoute(loop, "loop-out", "id")\n'
         'loop_flow = fc.Flow("loop-sync", loop, to=[route])\n'
@@ -242,7 +242,7 @@ def test_two_flows_sending_one_dataset_and_change_stamps_are_warnings(project: P
 
 
 _PRICES = """
-prices = fc.Dataset("prices", source=MemorySource(key="id"), key="id", change=fc.Full()%(shape)s)
+prices = fc.Dataset("prices", source=FetchingMemorySource(key="id"), key="id", change=fc.Full()%(shape)s)
 tills = fc.Route(MemoryDestination("tills"), approval=fc.Approval(rules={"unusual": "%(rule)s"}))
 prices_flow = fc.Flow("prices-sync", prices, to=[tills])
 """
@@ -405,3 +405,11 @@ def test_a_scheduled_comparison_of_pushed_data_its_source_cannot_fetch_is_an_err
     (project / FLOW_MODULE).write_text(_LISTING, encoding="utf-8")
 
     assert _codes(fcon) == [("error", "comparison-without-fetch")]
+
+
+def test_a_full_read_its_source_cannot_fetch_is_a_warning(project: Path, fcon: Fcon) -> None:
+    (project / FLOW_MODULE).write_text(
+        _LISTING.replace("fc.Events()", "fc.Full()").replace(', schedule="0 3 * * *"', "")
+    )
+
+    assert _codes(fcon) == [("warning", "full-read-without-fetch")]

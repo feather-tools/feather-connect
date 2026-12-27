@@ -3,7 +3,7 @@
 from collections.abc import Iterator, Sequence
 
 import fcon_sdk as fc
-from fcon_sdk.core.fetch_rules import comparisons_without_fetch
+from fcon_sdk.core.fetch_rules import comparisons_without_fetch, full_reads_without_fetch
 from fcon_sdk.testing import MemoryDestination
 
 
@@ -49,3 +49,26 @@ def test_a_source_that_also_fetches_may_be_compared():
 
 def test_pushed_data_with_no_schedule_is_never_compared():
     assert comparisons_without_fetch([flow(Listing(), schedule=None)]) == []
+
+
+def polled(source: fc.Source) -> fc.Dataset:
+    return fc.Dataset("orders", source=source, key="id", change=fc.Full())
+
+
+def test_a_full_read_whose_source_cannot_fetch_is_warned_of():
+    [warned] = full_reads_without_fetch([polled(Listing())])
+
+    assert (warned.code, warned.where, warned.message, warned.fix) == (
+        "full-read-without-fetch",
+        "dataset orders",
+        "a record a full read of orders no longer finds is kept, as its source can't fetch a record by its key",
+        "Add fetch(ctx, keys) to the source, so the hub can ask for a record the list left out and delete it.",
+    )
+
+
+def test_a_full_read_whose_source_fetches_is_not_warned_of():
+    assert full_reads_without_fetch([polled(Fetching())]) == []
+
+
+def test_pushed_data_is_not_a_full_read():
+    assert full_reads_without_fetch([flow(Listing()).dataset]) == []

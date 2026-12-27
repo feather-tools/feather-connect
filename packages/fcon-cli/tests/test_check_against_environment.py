@@ -29,14 +29,14 @@ type Serve = Callable[..., str]
 
 FLOWS = '''"""Flows of the test: the orders' source needs a region."""
 import fcon_sdk as fc
-from fcon_sdk.testing import MemoryDestination, MemorySource
+from fcon_sdk.testing import FetchingMemorySource, MemoryDestination
 
 
 class ShopSettings(fc.Settings):
     region: str
 
 
-class Shop(MemorySource):
+class Shop(FetchingMemorySource):
     settings = ShopSettings
 
 
