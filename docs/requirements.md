@@ -402,7 +402,7 @@ The change that closes an issue updates the Issues and Status of its requirement
 | R15.2 | Production runs from a container setup of at most four containers, with no cluster manager required. | M1 | #17 | Done |
 | R15.3 | Upgrades change the database forwards only and need no downtime. | M1 | #12, #25 | Partial: forward-only upgrades; not proven with real data |
 | R15.4 | Stored data is cleaned up to a retention policy, and its growth is managed. | M1.1 | #126 | Planned: moved from #37 (owner, 18-Dec-2026); trimming the small rows, #117, closed into it |
-| R15.5 | Backup, and a restore to a point in time — before a mistake, for instance — that is rehearsed and timed. | M1 | #128 | Planned |
+| R15.5 | Backup, and a restore to a point in time — before a mistake, for instance — that is rehearsed and timed. | M1 | #128 | Partial: the guide and the rehearsed drill (#128); the drill's check of lost versions waits for #222 |
 | R15.6 | A documentation site: getting started, concepts, an operating guide, and a reference for every connector, template, command and API, with examples that are tested. | M1 | — | None |
 | R15.7 | Releases are versioned by meaning, published as packages and as signed container images with a list of what they contain. | M1 | #25 | Planned: versioning only; no publishing or signing issue |
 | R15.8 | A contribution guide, a code of conduct, a way to report a security problem privately, and named owners for security-sensitive code. | M1 | #10, #22 | Partial: contribution guide only |
