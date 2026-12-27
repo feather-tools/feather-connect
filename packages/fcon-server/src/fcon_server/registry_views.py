@@ -15,7 +15,6 @@ from fcon_server.registry.limits import shown_bytes
 from fcon_server.run_views import (
     ADMINISTRATION_TABS,
     REGISTRY_PATH,
-    USERS_PATH,
     ActionForm,
     Link,
     Shell,
@@ -195,7 +194,7 @@ def registry_view(who: Who, registry: ShownRegistry, asked: RegistryAsked) -> Re
     return RegistryView(
         shell(
             who,
-            current=USERS_PATH,
+            current=REGISTRY_PATH,
             heading="Registry",
             path=REGISTRY_PATH,
             crumbs=(ADMINISTRATION, REGISTRY),
@@ -222,7 +221,7 @@ def remove_view(who: Who, index: ShownIndex, *, is_only: bool) -> ConfirmView:
     return ConfirmView(
         shell(
             who,
-            current=USERS_PATH,
+            current=REGISTRY_PATH,
             heading="Remove a package index",
             path=path,
             crumbs=(ADMINISTRATION, REGISTRY, Link("Remove a package index", path)),

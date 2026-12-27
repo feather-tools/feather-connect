@@ -53,14 +53,17 @@ MENU = (
     ("Monitor", "Data", DATA_PATH, Action.SEE_STORED_DATA, ""),
     ("Monitor", "Workers", WORKERS_PATH, Action.SEE_RUNS, ""),
     ("Approvals", "Holds", HOLDS_PATH, Action.DECIDE_HOLDS, ""),
+    ("Configure", "Flows", FLOWS_PATH, Action.SEE_FLOWS, ""),
+    ("Configure", "Routes", ROUTES_PATH, Action.SEE_DELIVERIES, ""),
+    ("Configure", "Packages", PACKAGES_PATH, Action.SEE_PACKAGE_VERSIONS, ""),
     ("Configure", "Connections", CONNECTIONS_PATH, Action.SEE_CONNECTIONS, ""),
     ("Configure", "Connectors", CONNECTORS_PATH, Action.SEE_CONNECTIONS, ""),
-    ("Build", "Flows", FLOWS_PATH, Action.SEE_FLOWS, ""),
-    ("Build", "Routes", ROUTES_PATH, Action.SEE_DELIVERIES, ""),
-    ("Build", "Packages", PACKAGES_PATH, Action.SEE_PACKAGE_VERSIONS, ""),
-    ("Admin", "Administration", USERS_PATH, Action.MANAGE_USERS, ""),
+    ("Administration", "Users", USERS_PATH, Action.MANAGE_USERS, ""),
+    ("Administration", "API tokens", TOKENS_PATH, Action.MANAGE_TOKENS, ""),
+    ("Administration", "Audit log", AUDIT_PATH, Action.SEE_AUDIT_LOG, ""),
+    ("Administration", "Registry", REGISTRY_PATH, Action.MANAGE_REGISTRY, ""),
 )
-# The pages under one item of the menu, as tabs over each of them (dashboard-pages).
+# The pages shown as tabs over each of them (dashboard-pages): those under Overview, and the Administration group's.
 OVERVIEW_TABS = (
     ("Overview", OVERVIEW_PATH),
     ("Flow picture", PICTURE_PATH),

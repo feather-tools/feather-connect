@@ -12,7 +12,6 @@ from fcon_server.run_views import (
     ADMINISTRATION_TABS,
     AUDIT_PATH,
     BEFORE_FIELD,
-    USERS_PATH,
     Choice,
     Fact,
     Fields,
@@ -107,7 +106,7 @@ def audit_view(who: Who, page: AuditPage, narrowed: AuditFilter, before: UUID | 
     return AuditView(
         shell(
             who,
-            current=USERS_PATH,
+            current=AUDIT_PATH,
             heading="Audit log",
             path=AUDIT_PATH,
             crumbs=(ADMINISTRATION, AUDIT_LOG),
@@ -166,7 +165,7 @@ def record_view(who: Who, record: AuditRecord) -> RecordView:
     return RecordView(
         shell(
             who,
-            current=USERS_PATH,
+            current=AUDIT_PATH,
             heading=f"{line.item}, {line.did}",
             path=path,
             crumbs=(ADMINISTRATION, AUDIT_LOG, Link("Record", path)),

@@ -8,11 +8,11 @@ The grouping the owner confirmed on #114 (26-Dec-2026) replaced the issue's tabl
 for that table stays (groups, `Who.may()` per item, the right to decide holds read fresh); its steps for
 greyed items and for the developer role go.
 
-- [ ] 2.1 dashboard-basics: `Given the user is signed in as "ann", <role>` for every role of the outline, with and without the right to decide holds — red → green → commit
-- [ ] 2.2 dashboard-basics: `Then the menu shows the groups <groups>, and no other` — red → green → commit
-- [ ] 2.3 dashboard-basics: `Then the menu's group <group> holds <pages>` — each item names the action its page needs (design decision 1) — red → green → commit
-  - [ ] 2.3.1 (added) inner: a viewer's menu is Monitor only, even with the right to decide holds
-  - [ ] 2.3.2 (added) inner: each Administration page, and the pages under it, marks its own item (design decision 3)
+- [x] 2.1 dashboard-basics: `Given the user is signed in as "ann", <role>` for every role of the outline, with and without the right to decide holds — red → green → commit
+- [x] 2.2 dashboard-basics: `Then the menu shows the groups <groups>, and no other` — red → green → commit
+- [x] 2.3 dashboard-basics: `Then the menu's group <group> holds <pages>` — each item names the action its page needs (design decision 1) — red → green → commit
+  - [x] 2.3.1 (added) inner: a viewer's menu is Monitor only, even with the right to decide holds
+  - [x] 2.3.2 (added) inner: each Administration page, and the pages under it, marks its own item (design decision 3)
 - [ ] 2.4 Remove what nothing uses now: the greyed items' field, style and markup — refactor → commit
 
 ## 3. Completion

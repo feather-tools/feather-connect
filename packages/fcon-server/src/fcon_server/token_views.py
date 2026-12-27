@@ -12,7 +12,6 @@ from fcon_server.run_views import (
     ADMINISTRATION_TABS,
     AFTER_FIELD,
     TOKENS_PATH,
-    USERS_PATH,
     ActionForm,
     Choice,
     Link,
@@ -152,7 +151,7 @@ def tokens_view(who: Who, page: TokensPage, also: TokensShown) -> TokensView:
     return TokensView(
         shell(
             who,
-            current=USERS_PATH,
+            current=TOKENS_PATH,
             heading="API tokens",
             path=TOKENS_PATH,
             crumbs=(ADMINISTRATION, TOKENS),
@@ -191,7 +190,7 @@ def revoke_view(who: Who, token: ListedToken) -> ConfirmView:
     return ConfirmView(
         shell(
             who,
-            current=USERS_PATH,
+            current=TOKENS_PATH,
             heading=f"Revoke {token.name}",
             path=path,
             crumbs=(ADMINISTRATION, TOKENS, Link(f"Revoke {token.name}", path)),
