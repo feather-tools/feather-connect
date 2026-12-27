@@ -796,7 +796,8 @@ how it went:
   those; a try is spent only when it stored no new answer.
 - "N records were missing from the list and could not be checked: kept": after the last try, those
   records are kept as they were, and the read's other changes and deletes are sealed. The next full
-  read asks for them again.
+  read asks for them again. The same happens when the checks waited for their budget three times in
+  a row and stored no new answer in between: they end there rather than hold the read for ever.
 - "N records were missing from the list and not deleted, as the source can't fetch a record by its
   key: kept": the source has no `fetch`, so a full read can delete nothing. `fcon check` warns of
   it (`full-read-without-fetch`).
