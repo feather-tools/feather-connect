@@ -190,14 +190,18 @@ class WebhookShop(fc.Source):
     connection = "%(webhook_connection)s"
 
 
-class ListingShop(ShopSystem):
-    """The shop, pushing its orders as events; its system can also list every order it holds, and fetches as
-    ShopSystem does: a comparison of pushed data needs fetch (newest-version-wins, decision 6)."""
+class ListingShop(fc.Source):
+    """The shop, pushing its orders as events; its system can also list every order it holds."""
 
     def list_all(self, ctx):
         """Every order the shop's system holds now, in one last block."""
         ctx.log.info("listing every order of the shop's system")
         yield fc.Block(list(_shop_records().values()), last=True)
+
+
+class FetchingListingShop(ListingShop, ShopSystem):
+    """The listing shop, which also fetches orders as ShopSystem does: a comparison of pushed data needs fetch
+    (newest-version-wins, decision 6)."""
 
 
 class ListingShopSystem(ShopSystem):
@@ -291,7 +295,8 @@ _ORDERS_BY_KIND = {
         ' change=fc.Events(secret=fc.Secret("%(webhook_secret)s"), signature="%(webhook_signature)s"))'
     ),
     # allow_empty: the one order of its slice the shop no longer lists empties that slice.
-    LISTED: 'orders = fc.Dataset("%(orders)s", source=ListingShop(), key="order_id", change=fc.Events(), allow_empty=True)',
+    LISTED: 'orders = fc.Dataset("%(orders)s", source=FetchingListingShop(), key="order_id", change=fc.Events(),'
+    " allow_empty=True)",
     CLOSING: 'orders = fc.Dataset("%(orders)s", source=ClosingShop(), key="order_id", change=fc.Events())',
     # One bucket: one read lists the orders, so a list held part way holds one of the worker's task slots, not all.
     LISTED_FETCHING: (
