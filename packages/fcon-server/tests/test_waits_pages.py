@@ -5,6 +5,7 @@ what needs approval, ticked and saved; a rule made with the rule maker, or a lim
 it is saved, which writes nothing; set, switched off and reset, with the refusals.
 """
 
+import re
 from collections.abc import Iterator
 from urllib.parse import urlencode
 
@@ -402,7 +403,6 @@ def test_a_reader_of_personal_data_has_every_count(shop: Shop):
 @pytest.mark.parametrize(
     ("asked", "said"),
     [
-        ("column=amount&condition=below&value=cheap&waits=change", "'amount < cheap' is not a rule: a rule is one of"),
         (
             "rule=price-moves&column=amount&condition=change-percent&value=50&waits=change",
             "the flow requires at least 'amount change > 30%'",
@@ -411,7 +411,6 @@ def test_a_reader_of_personal_data_has_every_count(shop: Shop):
             "rule=Price!&column=amount&condition=below&value=1",
             "A rule's name is a letter, then up to 63 of a-z, 0-9 and -",
         ),
-        ("column=amount&condition=below&value=", "'amount <' is not a rule"),
         ("column=amount&condition=between&value=1", "'between' is not one of the conditions: is less than (<),"),
         ("column=amount&condition=below&value=1&waits=all", "'all' is not one of what waits: the change,"),
         ("column=" + "a" * 300 + "&condition=changes", "A rule of 308 characters is too long"),
@@ -691,15 +690,17 @@ def test_a_field_holding_a_nul_is_refused(shop: Shop, client: TestClient):
     assert client.post(shop.path, data=token | {"reason": "a\0b"}).status_code == 400
 
 
-def test_a_box_whose_rule_would_hold_less_than_the_flow_requires_is_refused(site: Site, client: TestClient):
+def test_a_box_ticked_where_its_name_holds_another_rule_takes_the_next(site: Site, client: TestClient):
     required = {"rules": ["any-delete"], "mass_delete": False}
     shop = Shop(site, {"approval-rule.any-delete": "amount > 1"}, approval_required=required)
 
-    status, alert = alert_of(save_choices(client, page(client, shop.path), {"any-delete": "change"}))
+    saved = save_choices(client, page(client, shop.path), {"any-delete": "change"})
 
-    assert (status, alert) == (
-        400,
-        "The rule any-delete cannot be 'any delete': the flow requires at least 'amount > 1'.",
+    assert saved.status_code == 303
+    after = page(client, shop.path)
+    assert (boxes_of(after)["Every delete"][0], row(after, "any-delete required by the flow")[1]) == (
+        True,
+        "amount > 1",
     )
 
 
@@ -712,3 +713,39 @@ def test_a_rule_sent_back_that_is_no_rule_leaves_the_maker_empty(shop: Shop, cli
 
     assert alert_of(answered)[0] == 400
     assert maker_of(soup(answered.text))["column"] == ""
+
+
+def test_a_box_ticked_unticked_and_ticked_again_is_saved_each_time(site: Site, client: TestClient):
+    shop = Shop(site, {})
+
+    for ticked in ({"any-delete": "change"}, {}, {"any-delete": "change"}):
+        saved = save_choices(client, page(client, shop.path), ticked)
+        assert saved.status_code == 303, alert_of(saved)
+
+    assert boxes_of(page(client, shop.path))["Every delete"] == (True, False, "the change")
+
+
+def test_each_box_is_drawn_at_its_own_size_beside_its_label(shop: Shop, client: TestClient):
+    ticks = page(client, shop.path).select(".tick > #box-any-delete")
+
+    assert len(ticks) == 1
+    assert re.search(r"\n\.tick input \{\s+width: auto;", client.get("/static/fcon.css").text)
+
+
+def test_saving_the_boxes_unchanged_says_nothing_was_saved(shop: Shop, client: TestClient):
+    saved = save_choices(client, page(client, shop.path), {})
+
+    assert (saved.status_code, saved.headers["location"]) == (303, shop.path)
+    assert words(page(client, saved.headers["location"]), "main > .notice") == []
+    assert shop.site.audited("fcon.operator_setting") == []
+
+
+@pytest.mark.parametrize(("condition", "value"), [("change-percent", "abc"), ("change-percent", ""), ("below", "1,5")])
+def test_a_value_that_is_no_number_is_told_beside_its_field(shop: Shop, client: TestClient, condition: str, value: str):
+    answered = client.get(f"{shop.path}?{urlencode({'column': 'amount', 'condition': condition, 'value': value})}")
+
+    shown = soup(answered.text)
+    field = shown.select_one("#rule-value")
+    assert (answered.status_code, words(shown, "#rule-value-problem")) == (400, ["The value is a number, such as 30."])
+    assert field is not None and "rule-value-problem" in str(field["aria-describedby"]).split()
+    assert words(shown, "[role=alert]") == []

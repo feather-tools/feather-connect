@@ -14,7 +14,8 @@
 {% for choice in made.conditions %}<option value="{{ choice.value }}"{% if choice.is_chosen %} selected{% endif %}>{{ choice.text }}</option>{% endfor %}
 </select></div>
 <div><label for="rule-value">Value</label>
-<input id="rule-value" name="value" type="text" inputmode="decimal" maxlength="30" value="{{ made.value }}" aria-describedby="rule-value-detail"></div>
+<input id="rule-value" name="value" type="text" inputmode="decimal" maxlength="30" value="{{ made.value }}"{% if made.value_problem %} aria-invalid="true" aria-describedby="rule-value-problem rule-value-detail"{% else %} aria-describedby="rule-value-detail"{% endif %}>
+{% if made.value_problem %}<p id="rule-value-problem" class="detail problem">{{ made.value_problem }}</p>{% endif %}</div>
 <div><label for="rule-waits">What waits</label>
 <select id="rule-waits" name="waits">
 {% for choice in made.scopes %}<option value="{{ choice.value }}"{% if choice.is_chosen %} selected{% endif %}>{{ choice.text }}</option>{% endfor %}

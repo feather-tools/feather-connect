@@ -10,7 +10,7 @@ No text here holds a record's key or value.
 """
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from fcon_sdk.core.gate import MODES, Changes, Mode, Moves, Off, OutOfBounds, RuleError, read_mode, read_rule
 from fcon_sdk.core.gate_judging import HOLDS_ONLY_WHAT_IS_REQUIRED
@@ -334,10 +334,11 @@ def _line(page: _Page, value: InForce) -> WaitLine:
 
 @dataclass(frozen=True)
 class Making:
-    """The rule maker as it was asked for: its fields as chosen, and the name of the rule it changes, if one."""
+    """The rule maker as it was asked for: its fields as chosen, the name of the rule it changes, if one, and what is wrong with the value typed."""
 
     made: Made | None = None
     fixed: str | None = None
+    value_problem: str | None = None
 
 
 _ABOUT_A_COLUMN = (Moves, OutOfBounds, Changes)
@@ -382,7 +383,7 @@ def _maker(page: _Page, settings: Mapping[str, InForce], making: Making) -> Make
     made, fixed = _made(page, settings, making), making.fixed
     tried = page.week.tried if page.asked.edit.startswith(RULE) else None
     if tried is None:
-        return maker(page.path, page.week.fields, made, fixed, None, None)
+        return replace(maker(page.path, page.week.fields, made, fixed, None, None), value_problem=making.value_problem)
     value = settings.get(tried.setting) or InForce(tried.setting, OFF, Layer.DEFAULT)
     text = tried_text(tried, page.verb(is_required=value.is_required))
     return maker(page.path, page.week.fields, made, fixed, text, _saving(page, value, tried))

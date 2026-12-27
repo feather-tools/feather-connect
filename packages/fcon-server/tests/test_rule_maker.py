@@ -6,7 +6,16 @@ Pure: no database.
 import pytest
 
 from fcon_sdk.core.gate import RuleError, read_rule
-from fcon_server.rule_maker import CONDITIONS, SCOPES, Made, MakerError, made_from, rule_line, rule_name
+from fcon_server.rule_maker import (
+    CONDITIONS,
+    SCOPES,
+    Made,
+    MakerError,
+    NotANumberError,
+    made_from,
+    rule_line,
+    rule_name,
+)
 from fcon_server.rule_maker_views import FIELDS_WITHHELD, maker
 
 
@@ -38,12 +47,10 @@ def test_a_condition_or_scope_not_in_the_lists_is_refused(condition: str, scope:
 @pytest.mark.parametrize(
     ("column", "condition", "value"),
     [
-        ("price", "below", ""),
-        ("price", "below", "cheap"),
-        ("price", "change-percent", "30%"),
-        ("price", "below", "1, hold delivery"),
         ("price < 2", "below", "1"),
         ("price change", "below", "1"),
+        ("price change", "above", "1"),
+        ("", "change-amount", "1"),
         ("", "changes", ""),
     ],
 )
@@ -127,3 +134,23 @@ def test_the_maker_keeps_a_column_nothing_sent_among_those_sent():
     )
 
     assert ([each.value for each in shown.columns], shown.column_detail) == (["PRICE", "price"], None)
+
+
+@pytest.mark.parametrize(
+    ("condition", "value"),
+    [
+        ("below", ""),
+        ("below", "cheap"),
+        ("change-percent", "30%"),
+        ("change-amount", "-5"),
+        ("above", "1e3"),
+        ("below", "1, hold delivery"),
+    ],
+)
+def test_a_value_that_is_no_number_is_refused_saying_so(condition: str, value: str):
+    with pytest.raises(NotANumberError, match=r"^The value is a number, such as 30\.$"):
+        rule_line(Made("price", condition, value, "change"))
+
+
+def test_a_limit_below_zero_is_a_number():
+    assert rule_line(Made("price", "below", "-1.5", "change")) == "price < -1.5"

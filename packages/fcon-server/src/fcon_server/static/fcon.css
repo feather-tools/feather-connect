@@ -1025,13 +1025,9 @@ table + .opens {
   width: 8rem;
 }
 
-/* The boxes of what needs approval (approval-ticks, #198): a checkbox and its label on one line, Save below. */
+/* The boxes of what needs approval (approval-ticks, #198): each a `.tick`, its checkbox beside its label; Save below. */
 
-.needs-approval th input[type="checkbox"] {
-  margin: 0 0.5rem 0 0;
-}
-
-.needs-approval th label {
+.needs-approval .tick label {
   display: inline;
 }
 

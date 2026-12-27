@@ -45,6 +45,19 @@ class MakerError(ValueError):
     """A condition, or how much waits, that is not one of the page's choices; its message lists them."""
 
 
+class NotANumberError(ValueError):
+    """A value typed that is no number, for a condition that takes one; its message says so in plain words."""
+
+    def __init__(self) -> None:
+        super().__init__("The value is a number, such as 30.")
+
+
+# The digits a rule's limit takes (as `fcon_sdk.core.gate` reads them); only a bound may be below zero.
+_AMOUNT = re.compile(r"\d{1,15}(?:\.\d{1,10})?", re.ASCII)
+_BOUND = re.compile(r"-?\d{1,15}(?:\.\d{1,10})?", re.ASCII)
+_NUMBER_OF = {"below": _BOUND, "above": _BOUND, "change-percent": _AMOUNT, "change-amount": _AMOUNT}
+
+
 @dataclass(frozen=True)
 class Made:
     """The maker's choices: the column, the condition's key, the value typed, and how much waits."""
@@ -58,14 +71,18 @@ class Made:
 def rule_line(made: Made) -> str:
     """The line the choices make, in its canonical spelling.
 
-    Raises `MakerError` for a condition or scope not in the lists, and `RuleError` for a line too long,
-    or one that does not read back as a rule of that column, condition and scope.
+    Raises `MakerError` for a condition or scope not in the lists, `NotANumberError` for a value that
+    is no number where the condition takes one, and `RuleError` for a line too long, or one that does
+    not read back as a rule of that column, condition and scope.
     """
     condition = _BY_KEY.get(made.condition)
     if condition is None:
         raise MakerError(f"{made.condition!r} is not one of the conditions: {', '.join(e.text for e in CONDITIONS)}")
     if made.scope not in _SCOPE_KEYS:
         raise MakerError(f"{made.scope!r} is not one of what waits: {', '.join(text for _, text in SCOPES)}")
+    number = _NUMBER_OF.get(condition.key)
+    if number is not None and number.fullmatch(made.value.strip()) is None:
+        raise NotANumberError
     line = condition.line.format(column=made.column.strip(), value=made.value.strip()).strip()
     if made.scope != "change":
         line += f", hold {made.scope}"

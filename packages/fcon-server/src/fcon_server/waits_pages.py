@@ -12,10 +12,11 @@ and for a setting that is not one of its approval.
 """
 
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Annotated, Literal, cast
 
 from fastapi import APIRouter, Depends, Form, Request
-from fastapi.responses import Response
+from fastapi.responses import RedirectResponse, Response
 from starlette.datastructures import QueryParams
 from starlette.exceptions import HTTPException
 
@@ -27,14 +28,14 @@ from fcon_server.delivery import browsing, trying
 from fcon_server.delivery.trying import Typed
 from fcon_server.pages import render
 from fcon_server.route_views import what_waits_path
-from fcon_server.rule_maker import SCOPES, Made, MakerError, rule_line, rule_name
+from fcon_server.rule_maker import SCOPES, Made, MakerError, NotANumberError, rule_line, rule_name
 from fcon_server.rule_maker_views import COLUMN_FIELD, CONDITION_FIELD, RULE_FIELD, VALUE_FIELD, WAITS_FIELD
 from fcon_server.run_pages import as_sentence, caller_of, form_fields, only_plain_names, store_of, who_of
 from fcon_server.run_views import ROUTES_PATH, address
 from fcon_server.setting_forms import Pressed, answer_change, shown, write_setting
 from fcon_server.setting_views import CHANGED_FIELD, CLEAR_CHANGE, EDIT_FIELD, Asked
 from fcon_server.waits_box_views import NO_APPROVAL, SCOPE_PREFIX, TICK_PREFIX, VERSION_PREFIX
-from fcon_server.waits_choices import Change, boxes, changes_of
+from fcon_server.waits_choices import boxes, changes_of
 from fcon_server.waits_views import Making
 
 WAITS_PATH = ROUTES_PATH + "/{name}/what-waits"
@@ -73,6 +74,8 @@ def _tried_rule(request: Request, name: str, making: Making, made: Made) -> Resp
     """The page with the rule the maker's choices make tried, named after them unless it is a rule changed; 400 for no such rule."""
     try:
         line = rule_line(made)
+    except NotANumberError as refusal:
+        return _waits_page(request, name, Asked(), None, 400, replace(making, value_problem=str(refusal)))
     except (MakerError, RuleError) as refusal:
         return _waits_page(request, name, Asked(), as_sentence(refusal), 400, making)
     route = browsing.show_route(store_of(request), caller_of(request), name)
@@ -133,26 +136,33 @@ def _versions(form: Mapping[str, str]) -> dict[str, int]:
 
 
 def _chosen(request: Request, name: str, form: Mapping[str, str]) -> Response:
-    """Saves the boxes as ticked: each setting change in turn at the version the page read, stopping at the first refused."""
+    """Saves the boxes as ticked: each setting change in turn at the version the page read, stopping at the first refused.
+
+    Boxes sent as they are change nothing, and the page is answered with no notice.
+    """
     ticked, versions, reason = _ticked(form), _versions(form), form.get("reason", "")
 
     def refused(text: str, status: int) -> Response:
         """The page as it is now, answering the refusal."""
         return _waits_page(request, name, Asked(), text, status)
 
-    def write() -> None:
-        """Makes each change; a refused value is told of in this page's names."""
+    def chosen() -> Response:
+        """The changes the boxes make, made; or back to the page when there are none."""
         route = browsing.show_route(store_of(request), caller_of(request), name)
-        mode = route.setting(MODE).value
-        changes: list[Change] = changes_of(boxes(route.entry.settings), ticked, only_required=mode == NO_APPROVAL)
-        for setting, value in changes:
-            try:
-                write_setting(request, Kind.ROUTE, name, setting, Pressed(value, versions.get(setting, 0), reason))
-            except SettingRefusedError as refusal:
-                raise SettingRefusedError(views.refused_text(refusal)) from refusal
+        only_required = route.setting(MODE).value == NO_APPROVAL
+        changes = changes_of(boxes(route.entry.settings), ticked, only_required=only_required)
+        if not changes:
+            return RedirectResponse(what_waits_path(name), status_code=303)
 
-    done = address(what_waits_path(name), ((CHANGED_FIELD, views.CHOICES_CHANGED),))
-    return answer_change(write, "choices of what needs approval", done, refused, refused)
+        def write() -> None:
+            """Makes each change in turn; a refusal stops the rest, and answer_change tells of it."""
+            for setting, value in changes:
+                write_setting(request, Kind.ROUTE, name, setting, Pressed(value, versions.get(setting, 0), reason))
+
+        done = address(what_waits_path(name), ((CHANGED_FIELD, views.CHOICES_CHANGED),))
+        return answer_change(write, "choices of what needs approval", done, refused, refused)
+
+    return shown(chosen)
 
 
 def router() -> APIRouter:

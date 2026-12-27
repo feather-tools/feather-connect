@@ -23,7 +23,8 @@ FIELDS_WITHHELD = (
 class Maker:
     """The rule maker: where Try asks, its heading, its fields as chosen, the rule's name when it changes one, and what was tried.
 
-    `columns` is empty when the column is typed; `column_detail` then says why.
+    `columns` is empty when the column is typed; `column_detail` then says why. `value_problem` says
+    what is wrong with the value typed, beside its field.
     """
 
     path: str
@@ -37,6 +38,7 @@ class Maker:
     fixed: str | None
     tried: str | None
     save: ActionForm | None
+    value_problem: str | None = None
 
 
 def maker(  # noqa: PLR0913  # the page, the fields sent, what was chosen, the rule changed, and what came of trying it

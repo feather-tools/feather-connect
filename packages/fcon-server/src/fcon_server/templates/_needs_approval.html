@@ -15,8 +15,8 @@
 <tbody>
 {% for line in section.lines %}
 <tr>
-<th scope="row"><input type="checkbox" id="box-{{ line.key }}" name="tick.{{ line.key }}" value="on"{% if line.ticked %} checked{% endif %}{% if line.is_locked %} disabled{% endif %}{% if line.is_required %} aria-describedby="required-{{ line.key }}"{% endif %}>
-<label for="box-{{ line.key }}">{{ line.label }}</label>{% if line.detail %} <span class="detail">{{ line.detail }}</span>{% endif %}
+<th scope="row"><span class="tick"><input type="checkbox" id="box-{{ line.key }}" name="tick.{{ line.key }}" value="on"{% if line.ticked %} checked{% endif %}{% if line.is_locked %} disabled{% endif %}{% if line.is_required %} aria-describedby="required-{{ line.key }}"{% endif %}>
+<label for="box-{{ line.key }}">{{ line.label }}</label></span>{% if line.detail %} <span class="detail">{{ line.detail }}</span>{% endif %}
 {% if line.is_required %} <span class="badge level-info">required by the flow</span> <span id="required-{{ line.key }}" class="detail">The flow requires it, so it can't be unticked.</span>{% endif %}</th>
 <td><label for="scope-{{ line.key }}" class="visually-hidden">What waits for {{ line.label }}</label>
 <select id="scope-{{ line.key }}" name="scope.{{ line.key }}"{% if line.is_locked %} disabled{% endif %}>
