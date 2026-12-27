@@ -411,10 +411,12 @@ _HELD_ELSEWHERE = """
                 AND p."values" ->> %(row_field)s = ANY(%(row_names)s::text[])
         )
 """
-# A key the dataset never held: a record is added; a "gone" or an unusable record is noted as not there.
+# A key the dataset never held: a record is added; a "gone" or an unusable record is noted as not there
+# in a pushed dataset, whose reads overlap, and left out in another, which keeps no row for it (decision 3).
 _NEW = """
     UPDATE pg_temp.seal_candidate SET outcome = CASE
-        WHEN fingerprint IS NULL OR fingerprint = %(set_aside)s THEN 'noted' ELSE 'added' END
+        WHEN fingerprint IS NOT NULL AND fingerprint <> %(set_aside)s THEN 'added'
+        WHEN %(is_pushed)s THEN 'noted' ELSE 'superseded' END
     WHERE outcome IS NULL
 """
 _WRITE_STATE = """
@@ -517,7 +519,7 @@ def _compare(tx: Transaction, sealing: _Sealing, blocks: Sequence[StoredBlock]) 
     if sealing.dataset.row_field is not None:
         rows = {"row_field": sealing.dataset.row_field, "row_names": list(sealing.dataset.row_names)}
         tx.execute(_HELD_ELSEWHERE, params | rows)
-    tx.execute(_NEW, params)
+    tx.execute(_NEW, params | {"is_pushed": sealing.dataset.is_pushed})
     tx.execute(_WRITE_STATE, stamped)
     tx.execute(_NOT_THERE, stamped | {"not_there": NOT_THERE})
     for deleted in tx.fetch_all(_Deleted, _SAID_DELETES, stamped):

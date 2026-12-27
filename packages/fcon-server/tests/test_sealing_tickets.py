@@ -427,6 +427,20 @@ def test_a_later_reported_delete_wins_over_a_record_listed_earlier(store: Store,
     assert status(store, tenant, dataset) is None
 
 
+def test_a_record_new_to_a_dataset_not_pushed_and_deleted_before_its_seal_leaves_no_state(
+    store: Store, tenant: Context
+):
+    """Review 4, level 3.1 and test weakness 1: only a pushed dataset notes a key it never held (decision 3)."""
+    dataset = Dataset(id=new_id(), key_field="order_id", scheme=Scheme(), is_pushed=False)
+    read = start_read(store, tenant, dataset, [{}])
+    read.add_block([an_order("new")])
+    read.add_deletes(["1001"])
+
+    read.seal()
+
+    assert (status(store, tenant, dataset), kept(store, tenant, dataset)) == (None, None)
+
+
 def test_a_later_skipped_answer_keeps_the_record_a_delete_said_gone(store: Store, tenant: Context):
     dataset = orders(is_pushed=False)
     kept_as(store, tenant, dataset, an_order("new"))
