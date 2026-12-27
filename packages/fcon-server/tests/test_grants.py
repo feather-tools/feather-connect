@@ -77,6 +77,12 @@ def test_the_app_user_reads_and_writes_the_tenants(granted: Connection):
     assert granted.execute("SELECT tenant_id FROM fcon.tenant").fetchall() == [("default",)]
 
 
+def test_the_app_user_draws_read_tickets(granted: Connection):
+    drawn = granted.execute("SELECT nextval('fcon.read_ticket') FROM generate_series(1, 2)").fetchall()
+
+    assert drawn == [(1,), (2,)]
+
+
 def test_without_an_app_user_nothing_is_granted(empty_database_url: str, app_role: tuple[str, str]):
     upgrade(empty_database_url, FixedClock(NOW))
 

@@ -20,6 +20,7 @@ from typing import IO
 from uuid import UUID
 
 from psycopg.types.json import Jsonb
+from whole_reads import seal_whole
 
 from fcon_sdk.boundary.frames import Frame, read_frame, write_frame
 from fcon_sdk.boundary.secrets import Redactor
@@ -220,10 +221,9 @@ class Ledger:
         return Dataset(self.dataset_id, "order_id", BY_DAY, allows_empty=self.allows_empty)
 
     def read_in(self, *records: dict[str, object], slices: list[Values] | None = None, block_size: int = 1000) -> None:
-        """Reads and seals the records into the dataset, `block_size` to a records block."""
+        """Reads and seals the records into the dataset, `block_size` to a records block; a complete read says its deletes."""
         read = start_read(self.store, self.tenant, self.dataset, slices, ReadSettings(block_size=block_size))
-        read.add(list(records))
-        read.seal()
+        seal_whole(self.store, self.tenant, read, records)
 
     def seal(self, *records: dict[str, object], slices: list[Values] | None = None, block_size: int = 1000) -> UUID:
         """Reads and seals the records, as `read_in`; gives the id of the route's newest delivery."""

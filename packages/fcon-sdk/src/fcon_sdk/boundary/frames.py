@@ -16,6 +16,9 @@ from fcon_sdk.values import JsonValue
 
 HEADER_CAP = 65_536  # bytes: a header is a few fields, a log line or a reason
 BLOCK_CAP = 32 * 1024 * 1024  # bytes: a body's cap unless the supervisor sets another
+# Bytes of deleted keys in a block's header, spelled as `json.dumps` spells their list: room is left for its other
+# fields. A source that reports many deletes splits them by it (the HTTP connector's list does).
+DELETED_KEYS_CAP = HEADER_CAP // 2
 _LENGTH = struct.Struct(">I")
 
 

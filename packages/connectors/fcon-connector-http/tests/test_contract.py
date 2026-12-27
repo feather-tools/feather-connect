@@ -50,6 +50,7 @@ class ShopApi:
         self.loses_answers = 0
         self.links_to: str | None = None  # the next page its list names
         self.sends_to: str | None = None  # where its list redirects
+        self.unlisted: set[str] = set()  # orders it holds that its list leaves out
 
     def answer(self, method: str, target: str, headers: dict[str, str], body: dict[str, Any]) -> tuple[int, object]:
         """What the shop answers a call with, done now."""
@@ -79,7 +80,7 @@ class ShopApi:
 
     def _listed(self, query: dict[str, str]) -> list[dict[str, Any]]:
         """The orders a search or a page asks for."""
-        found = [each for _, each in sorted(self.orders.items())]
+        found = [each for key, each in sorted(self.orders.items()) if key not in self.unlisted]
         if "number" in query:
             return [each for each in found if str(each["number"]) == query["number"]]
         start = (int(query.get("page", 1)) - 1) * PAGE
@@ -239,9 +240,13 @@ def test_a_next_link_off_the_sides_address_is_never_followed(shop: tuple[ShopApi
     assert len(api.calls) == 1
 
 
-def test_a_missing_order_is_kept_and_a_marked_one_deleted(shop: tuple[ShopApi, str]):
+def test_a_missing_order_is_asked_for_and_deleted_only_when_not_there_and_a_marked_one_deleted(
+    shop: tuple[ShopApi, str],
+):
     api, address = shop
-    api.orders = {"1": {"id": 1, "state": "paid"}, "2": {"id": 2, "state": "paid"}, "3": {"id": 3, "state": "paid"}}
+    api.orders = {
+        str(each): {"id": each, "state": "paid"} for each in range(1, 11)
+    }  # two deletes in ten: under the cap
     source, copies = stream(deleted=http.Marked("state", "archived")), MemoryDestination("copies")
     flow = fc.Flow("orders-in", fc.Dataset("orders", source), to=[copies])
     engine = MemoryEngine(
@@ -251,9 +256,28 @@ def test_a_missing_order_is_kept_and_a_marked_one_deleted(shop: tuple[ShopApi, s
 
     del api.orders["1"]
     api.orders["2"]["state"] = "archived"
+    api.unlisted = {"4"}  # the list leaves it out, its own path still finds it
     engine.run(flow)
 
-    assert sorted(copies.records) == ["1#0", "3#0"]
+    assert sorted(copies.records) == sorted(f"{each}#0" for each in range(3, 11))
+    assert {("GET", "/orders/1"), ("GET", "/orders/4")} <= set(api.calls)
+
+
+def test_a_missing_order_of_a_list_with_no_path_for_one_record_is_kept(shop: tuple[ShopApi, str]):
+    api, address = shop
+    api.orders = {str(each): {"id": each} for each in (1, 2)}
+    source = http.package.stream("records", connection="shop-api", path="/orders", records="orders", key="id")
+    copies = MemoryDestination("copies")
+    flow = fc.Flow("orders-in", fc.Dataset("orders", source), to=[copies])
+    engine = MemoryEngine(
+        settings=EngineSettings(values={"orders": {"base_url": address}}, sign_ins={"orders": by_key(address)})
+    )
+    engine.run(flow)
+
+    del api.orders["1"]
+    engine.run(flow)
+
+    assert sorted(copies.records) == ["1#0", "2#0"]
 
 
 @pytest.mark.parametrize("repeat", [http.IdempotencyKey(), http.ExternalId("ref"), SEARCH])

@@ -124,6 +124,20 @@ def test_a_seal_task_for_a_partition_whose_seal_task_is_not_queued_or_waiting_go
     assert second != first
 
 
+def test_an_event_seal_asked_for_beside_a_queued_comparison_seal_goes_in(
+    store: Store, tenant: Context, flow_id: UUID, run_id: UUID, new_partition: Callable[[Context], UUID]
+):
+    """A slice has one open seal task of each kind (newest-version-wins, design decision 5)."""
+    task = seal_task(run_id, flow_id, new_partition(tenant))
+    with store.transaction(tenant) as tx:
+        comparison = add_seal_task(tx, task)
+
+    with store.transaction(tenant) as tx:
+        event_seal = add_seal_task(tx, replace(task, is_hosted=True))
+
+    assert event_seal != comparison
+
+
 def add_twice[T](store: Store, tenant: Context, add: Callable[..., T], new: object) -> tuple[T, T]:
     with store.transaction(tenant) as tx:
         first = add(tx, new)

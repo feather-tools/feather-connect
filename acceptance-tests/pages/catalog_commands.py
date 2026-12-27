@@ -41,6 +41,8 @@ SETTING_NAMES = {"look-back": "look-back", "batch size": "batch-size", "number o
                  # events-and-readiness: a dataset's fetch tries, retry time, late data and readiness interval
                  "fetch tries": "fetch-tries", "retry time": "retry-for", "late data": "late-data",
                  "readiness interval": "readiness-interval",
+                 # newest-version-wins: how many keys one fetch asks for
+                 "fetch batch size": "fetch-batch-size",
                  # call-budgets: a flow's or a route's call priority, high or normal
                  "priority": "call-priority"}
 # Who a scenario says set a value, as the SET BY column says it.

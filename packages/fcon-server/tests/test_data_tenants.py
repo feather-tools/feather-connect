@@ -1,23 +1,21 @@
 """Another tenant's stored data is never read or written (stored-versions, design § Threats; convention 11).
 
-Each test uses one dataset id in two tenants: what one tenant reads, seals, resumes or shows never
+Each test uses one dataset id in two tenants: what one tenant reads, seals, cleans up or shows never
 reaches the other's partitions, versions or record state.
 """
 
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
 
 from fcon_sdk.core.partitions import Field, Scheme, Values
 from fcon_server.data.listing import record_now, slices_with_versions
-from fcon_server.data.reading import ReadSettings, resume_read, start_read
-from fcon_server.data.versions import Counts, Dataset
-from fcon_server.store.clock import FixedClock
+from fcon_server.data.reading import ReadSettings, start_read
+from fcon_server.data.versions import Counts, Dataset, open_versions
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
-from fcon_server.store.transaction import ConnectionSource, Store
+from fcon_server.store.transaction import Store
 
 pytestmark = pytest.mark.database
 
@@ -79,16 +77,16 @@ def test_another_tenants_commit_numbers_are_its_own(store: Store, new_tenant: Ca
     assert result.commit_number == 1
 
 
-def test_another_tenants_expired_read_is_never_resumed(
-    store_source: ConnectionSource, new_tenant: Callable[[], Context]
+def test_another_tenants_command_read_whose_lease_ran_out_is_never_cleaned_up(
+    store: Store, new_tenant: Callable[[], Context]
 ):
-    clock = FixedClock(datetime.now(UTC).replace(microsecond=0))
-    timed = Store(store_source, clock, new_id)
     dataset, one, other = orders(), new_tenant(), new_tenant()
-    start_read(timed, one, dataset, [ON_18_OCT], ReadSettings(lease_s=60))
-    clock.at += timedelta(seconds=61)
+    killed = start_read(store, one, dataset, [ON_18_OCT], ReadSettings(lease_s=0))
 
-    assert resume_read(timed, other, dataset) is None
+    start_read(store, other, dataset, [ON_18_OCT])
+
+    with store.transaction(one) as tx:
+        assert [version.state for version in open_versions(tx, killed.read_id)] == ["open"]
 
 
 def test_another_tenants_versions_are_never_shown(store: Store, new_tenant: Callable[[], Context]):

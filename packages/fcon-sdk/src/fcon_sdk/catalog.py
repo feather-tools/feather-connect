@@ -33,7 +33,7 @@ from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import cast
 
-from fcon_sdk.change_detection import Cursor, Events, Full, length_setting
+from fcon_sdk.change_detection import Cursor, Events, length_setting
 from fcon_sdk.connectors import Destination, Source, implements
 from fcon_sdk.core.gate_policy import Required
 from fcon_sdk.core.shape import shape_json
@@ -41,7 +41,6 @@ from fcon_sdk.declarations import Dataset, Flow, Ready, Route, Slices
 from fcon_sdk.errors import FlowCodeError
 from fcon_sdk.kit import Binding
 from fcon_sdk.reading import Declarations
-from fcon_sdk.values import Partition
 
 type Item = dict[str, object]
 
@@ -152,25 +151,6 @@ def _webhook_connection(dataset: Dataset) -> None:
         )
 
 
-def _refuse_unasked_deletes(dataset: Dataset) -> None:
-    """Refuse a `Full()` read of a source whose `deletes_note` says missing is not deleted: it deletes unasked.
-
-    A delete is checked at the source first (AGENTS.md, convention 21). Raises `FlowCodeError`
-    (`full-deletes-unasked`).
-    """
-    table = dataset.table
-    slices = [None] if table is None else [Partition({table.field: row.name}) for row in table.rows]
-    if not isinstance(dataset.change, Full) or all(dataset.source_of(each).deletes_note is None for each in slices):
-        return
-    raise FlowCodeError(
-        "full-deletes-unasked",
-        f"dataset {dataset.name}",
-        f"the dataset {dataset.name} is read with Full(), which deletes a record the read leaves out without "
-        "asking the source, and its source says that a missing record is not a deleted one",
-        "Leave change= out, so that the connector's own way is used, or give Cursor(...): a missing record is then kept.",
-    )
-
-
 def _refuse_shared_webhooks(datasets: Sequence[Dataset]) -> None:
     """Refuse two datasets whose webhooks share a connection's secret: a request signed for one would be taken by the other.
 
@@ -194,16 +174,19 @@ def _refuse_shared_webhooks(datasets: Sequence[Dataset]) -> None:
 
 
 def _table(table: Slices) -> Item:
-    """A dataset's table of slices: its field, and each row's name and source."""
+    """A dataset's table of slices: its field, each row's name and source, and that its host fetches through a row's source.
+
+    A package built with an earlier library says nothing of that, and its host can't: it counts
+    as having no fetch (newest-version-wins, design decision 7).
+    """
     # every row of a dataset's table has a source (`Slices.needing`)
     rows = [{"name": row.name, "source": _source(cast(Source, row.source))} for row in table.rows]
-    return {"field": table.field, "rows": rows}
+    return {"field": table.field, "rows": rows, "fetches_by_row": True}
 
 
 def _dataset(full: Callable[[str], str], dataset: Dataset) -> Item:
     """A dataset's catalog item; one read from a table has no source of its own, and lists its rows instead."""
     _webhook_connection(dataset)
-    _refuse_unasked_deletes(dataset)
     change = dataset.change
     source = dataset.source
     settings = {"look-back": length_setting(change.overlap)} if isinstance(change, Cursor) and change.overlap else {}
@@ -339,8 +322,7 @@ def catalog_definitions(declarations: Declarations, *, package: str, version: st
     """The package version's definitions, as the catalog's file holds them.
 
     Raises `FlowCodeError` for a package or connection name the catalog cannot take, and for code
-    the catalog refuses, such as two datasets sharing a webhook secret, or a `Full()` read that
-    would delete what its source only leaves out.
+    the catalog refuses, such as two datasets sharing a webhook secret.
     """
     if not _PACKAGE.fullmatch(package):
         raise FlowCodeError(

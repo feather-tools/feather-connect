@@ -538,6 +538,15 @@ def no_such_dataset(name: str) -> Problem:
     return Problem(Level.ERROR, f"the catalog has no dataset {name}.", ("Check the dataset's full name.",))
 
 
+def read_by_a_flow(flow: str, dataset: str) -> Problem:
+    """The problem when `fcon data read` is asked for a dataset the flow `flow` reads."""
+    return Problem(
+        Level.ERROR,
+        f"the flow {flow} reads {dataset}: run the flow instead.",
+        ("Read a file only into a dataset no flow reads.",),
+    )
+
+
 def no_kept_scheme(name: str) -> Problem:
     """The problem when no slice of the dataset keeps the key and scheme `fcon data read` keeps."""
     return Problem(
@@ -736,6 +745,11 @@ def shared_webhook_secret(reason: str) -> Problem:
         f"{reason}.",
         ('Give each dataset its own webhook secret, such as Secret("refunds_webhook").',),
     )
+
+
+def fetch_taken_away(reason: str, fix: str) -> Problem:
+    """The problem when a version's source for a pushed dataset can't fetch by key, as its last version could; `fix` is the catalog's."""
+    return Problem(Level.ERROR, f"{reason}.", (fix,))
 
 
 def bad_sign_in(reason: str, fix: str) -> Problem:

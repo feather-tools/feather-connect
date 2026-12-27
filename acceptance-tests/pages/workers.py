@@ -264,10 +264,11 @@ _TRY_NOW = """
     UPDATE fcon.task SET not_before = statement_timestamp() WHERE id = %(id)s AND state = 'queued' RETURNING id
 """
 
-# The same for every task of a run that waits before its next try.
+# "Time passes" for a whole run: the wait before each of its queued tasks' next try, skipped. A try
+# that made progress spends none, so its wait is skipped too.
 _TRY_RUN_NOW = """
     UPDATE fcon.task SET not_before = statement_timestamp()
-    WHERE run_id = %(id)s AND state = 'queued' AND tries_spent > 0 AND not_before > statement_timestamp() RETURNING id
+    WHERE run_id = %(id)s AND state = 'queued' AND not_before > statement_timestamp() RETURNING id
 """
 
 # A run (#43's fcon.run), its tasks, the dataset's sealed versions and the route's deliveries (#36).
@@ -970,10 +971,13 @@ class Workers:
 
     def run_ended_waits_skipped(self, run_id):
         """The run's state once it ended, each wait before a task's next try skipped ("time passes"), its tries all its own;
-        or once RUN_ENDS_WITHIN_S or the worker ran out."""
-        deadline = time.monotonic() + RUN_ENDS_WITHIN_S
+        or once the worker ran out, or after RUN_ENDS_WITHIN_S for each of CRASHES_TO_FAIL tries.
+
+        For a run whose task fails for now try after try: the engine's waits add up to about 30 minutes.
+        """
+        deadline = time.monotonic() + RUN_ENDS_WITHIN_S * CRASHES_TO_FAIL
         while self.run_state(run_id) not in RUN_ENDED_STATES and time.monotonic() < deadline:
-            if self.process.poll() is not None:
+            if self.process is not None and self.process.poll() is not None:
                 break
             self._rows(_TRY_RUN_NOW, run_id)
             time.sleep(POLL_S)

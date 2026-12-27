@@ -3,6 +3,9 @@ stopped or killed, and seen with `fcon workers`; reads waiting for them, run,
 hung, crashed or stopped; runs of a flow, from waiting to their deliveries,
 and the waiting work by kind (pages/workers.py). Also the deployment step that
 starts the standard setup and lists its worker (pages/standard_setup.py).
+The newest-version-wins change adds reads in full that ask the source for what
+they lacked (on the events project, pages/events_project.py) and a developer's
+read killed part way (pages/data_commands.py).
 
 Every quoted value is a Quoted: text with no quote in it, so a step's line
 never matches a longer step that starts the same way."""
@@ -10,6 +13,9 @@ never matches a longer step that starts the same way."""
 import parse
 from behave import given, register_type, then, when
 
+from pages import delivery_project as dp
+from pages import events_project as ep
+from pages.data_commands import day_of
 from pages.workers import (
     CRASHES,
     DEFAULT_VERSION,
@@ -409,3 +415,207 @@ def step_did_not_start(context):
       "and to record it first")  # fmt: skip
 def step_says_code_differs(context, package, version):
     _ok(_workers(context).says_code_differs(package, version))
+
+
+# -- newest-version-wins: a read in full asks the source for what it lacked --------------------------------------
+# These run on the events project's shop system and warehouse (pages/events_project.py), as a worker of the scenario's
+# engine reads it (pages/scenario_engine.py): a run of the orders' flow reads the shop's orders in full.
+
+FIRST_ORDER = 1001
+WITHIN_A_RUN_S = 60  # a run's read, seal and delivery
+TOWARDS_BUDGET = "minute"
+
+
+def _shop(context):
+    return context.events_project
+
+
+def _read_in_full(context, kind):
+    """The orders read in full as `kind` says, sent to the warehouse; their flow switched on."""
+    _shop(context).declare(orders_kind=kind)
+    _shop(context).record_declared()
+    context.scenario_engine.switch_on(dp.ORDERS_FLOW)
+
+
+def _held(context, order_ids):
+    """The shop's system holds those orders, and a run of the orders has delivered them to the warehouse."""
+    context.orders_held = list(order_ids)
+    _shop(context).shop_holds_orders(order_ids)
+    run_id = context.scenario_engine.queue_run(dp.ORDERS_FLOW)
+    _ok(context.scenario_engine.run_succeeded(run_id))
+    _ok(_shop(context).holds_keys_within(order_ids, WITHIN_A_RUN_S + len(context.orders_held) // 10))
+
+
+def _asked_since(context):
+    """How many more times the shop's system was asked for each order since the run began, by its number as text."""
+    now, before = _shop(context).all_asks(), context.asks_before
+    return {key: count - before.get(key, 0) for key, count in now.items() if count > before.get(key, 0)}
+
+
+@given('a dataset of orders read in full, whose source can fetch an order by its key, delivered to the route '
+       '"{route:Quoted}"')  # fmt: skip
+def step_read_in_full_fetching(context, route):
+    assert route == dp.WAREHOUSE, "the project's orders go to %s" % dp.WAREHOUSE
+    _read_in_full(context, ep.READ_FETCHING)
+
+
+@given('a dataset of orders read in full, whose source can fetch 1 order a call, delivered to the route "{route:Quoted}"')
+def step_read_in_full_one_a_call(context, route):
+    assert route == dp.WAREHOUSE, "the project's orders go to %s" % dp.WAREHOUSE
+    _read_in_full(context, ep.READ_FETCHING)
+    context.scenario_engine.set_dataset(dp.ORDERS, "fetch batch size", "1")
+
+
+@given("a dataset of orders read in full, whose source can't fetch an order by its key, delivered to the route "
+       '"{route:Quoted}"')  # fmt: skip
+def step_read_in_full_listing(context, route):
+    assert route == dp.WAREHOUSE, "the project's orders go to %s" % dp.WAREHOUSE
+    _read_in_full(context, ep.READ_LISTING)
+
+
+@given("a dataset of orders read in full, whose source fetches all the orders it is asked for in one call, within a "
+       "budget of {calls:d} calls a minute")  # fmt: skip
+def step_read_in_full_budgeted(context, calls):
+    _read_in_full(context, ep.READ_BUDGETED)
+    context.budgets.set(ep.BUDGET, {TOWARDS_BUDGET: calls})
+
+
+@given("the warehouse holds orders {first:d}, {second:d} and {third:d}")
+def step_warehouse_holds_three(context, first, second, third):
+    _held(context, [first, second, third])
+
+
+@given("the warehouse holds {count:d} orders")
+def step_warehouse_holds_count(context, count):
+    _held(context, range(FIRST_ORDER, FIRST_ORDER + count))
+
+
+@given("the warehouse holds 1,000 orders, of which the source no longer has {gone:d}")
+def step_warehouse_holds_thousand(context, gone):
+    _held(context, range(FIRST_ORDER, FIRST_ORDER + 1000))
+    context.orders_gone = context.orders_held[-gone:]
+    _shop(context).shop_forgets_orders(context.orders_gone)
+
+
+@given("the source no longer has order {order_id:d}")
+def step_source_lacks(context, order_id):
+    _shop(context).shop_forgets(order_id)
+
+
+@given("the source's list leaves out order {order_id:d}, which it still has")
+def step_list_leaves_out_one(context, order_id):
+    _shop(context).list_leaves_out([order_id])
+
+
+@given("the source's list leaves out {count:d} of them, which it still has")
+def step_list_leaves_out_many(context, count):
+    _shop(context).list_leaves_out(context.orders_held[-count:])
+
+
+@given("the source's list leaves out orders {first:d} and {second:d}, fails when asked for order {failing:d}, and no "
+       "longer has order {gone:d}")  # fmt: skip
+def step_list_leaves_out_fails(context, first, second, failing, gone):
+    _shop(context).list_leaves_out([first, second])
+    _shop(context).shop_fails_on(failing)
+    _shop(context).shop_forgets(gone)
+    context.waits_skipped = True  # the source fails try after try: time passes between the run's tries
+
+
+@when("a run of the orders ends")
+def step_run_of_orders_ends(context):
+    context.asks_before = _shop(context).all_asks()
+    context.orders_run = context.scenario_engine.queue_run(dp.ORDERS_FLOW)
+    if getattr(context, "waits_skipped", False):
+        _workers(context).run_ended_waits_skipped(context.orders_run)
+    else:
+        _workers(context).run_ended(context.orders_run)
+    _ok(context.scenario_engine.deliveries_settled(_shop(context).full_name(dp.WAREHOUSE), WITHIN_A_RUN_S))
+
+
+@then("the source was asked for order {order_id:d} by its key")
+def step_source_asked(context, order_id):
+    asked = _asked_since(context)
+    assert asked.get(str(order_id)), "the source was asked for %r since the run began, not order %d" % (asked, order_id)
+
+
+@then("the source was asked for {count:d} orders by their keys")
+def step_source_asked_count(context, count):
+    asked = _asked_since(context)
+    assert len(asked) == count, "the source was asked for %d orders by their keys, not %d" % (len(asked), count)
+
+
+@then("each of the {count:d} orders was asked for once")
+def step_each_asked_once(context, count):
+    asked = _asked_since(context)
+    gone = [str(order_id) for order_id in context.orders_gone]
+    not_once = {key: asked.get(key, 0) for key in gone if asked.get(key, 0) != 1}
+    assert len(gone) == count and not not_once, "orders asked for other than once: %r" % dict(list(not_once.items())[:20])
+
+
+@then("within {seconds:d} seconds the warehouse holds orders {first:d} and {second:d} only")
+def step_holds_only(context, seconds, first, second):
+    _ok(_shop(context).holds_only_within([first, second], seconds))
+
+
+@then("the warehouse still holds orders {first:d}, {second:d} and {third:d}")
+def step_still_holds_three(context, first, second, third):
+    held = set(_shop(context).keys_held())
+    assert held == {str(first), str(second), str(third)}, "the warehouse holds %r" % sorted(held)
+
+
+@then("the warehouse still holds {count:d} orders")
+def step_still_holds_count(context, count):
+    held = set(_shop(context).keys_held())
+    assert len(held) == count, "the warehouse holds %d orders" % len(held)
+
+
+@then("within {seconds:d} seconds the warehouse holds {count:d} orders")
+def step_holds_count_within(context, seconds, count):
+    _ok(_shop(context).holds_count_within(count, seconds))
+
+
+@then("the run fails, saying the source's list is incomplete and to look at the source before the next run")
+def step_run_fails_incomplete(context):
+    _ok(_workers(context).run_failed_saying(context.orders_run, *ep.LIST_INCOMPLETE))
+
+
+@then("the read's log says 1 record was missing and could not be checked")
+def step_log_unchecked(context):
+    _ok(context.scenario_engine.run_log_says(context.orders_run, *ep.MISSING_UNCHECKED))
+
+
+@then("the read's log says 1 record was missing and not deleted, as the source can't fetch by key")
+def step_log_not_deleted(context):
+    _ok(context.scenario_engine.run_log_says(context.orders_run, *ep.MISSING_NOT_DELETED))
+
+
+# -- newest-version-wins: a killed developer's read --------------------------------------------------------------
+
+KILLED_FILE = (1001, 1002, 1003)  # the orders of the file the killed read was reading
+KILLED_AFTER = 2  # how many of them it had stored
+KILLED_SHOP, KILLED_DAY = 12, "18 Oct 2026"
+
+
+@given("a dataset of orders that no flow reads")
+def step_dataset_no_flow(context):
+    context.data_commands.give_dataset()
+
+
+@given("a developer's read of a file into the orders was killed part way, more than five minutes ago")
+def step_killed_read(context):
+    context.data_commands.leave_killed_read(KILLED_FILE, KILLED_SHOP, day_of(KILLED_DAY), KILLED_AFTER)
+
+
+@when("the developer reads the file into the orders again")
+def step_read_again(context):
+    context.data_commands.read_file_again()
+
+
+@then("the read succeeds")
+def step_read_succeeds(context):
+    _ok(context.data_commands.read_succeeded())
+
+
+@then("nothing of the killed read is kept")
+def step_nothing_of_killed(context):
+    _ok(context.data_commands.nothing_kept_of_killed())

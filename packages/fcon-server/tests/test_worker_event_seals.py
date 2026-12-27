@@ -34,7 +34,15 @@ from fcon_server.engine.errors import LeaseLostError
 from fcon_server.engine.runs import NewRun, add_run
 from fcon_server.engine.settings import default_settings
 from fcon_server.engine.tasks import NewTask, add_task
-from fcon_server.events.claims import RETRY_WAITS, ClaimedEvent, claim_events, keep_newest, kept_marks, still_held
+from fcon_server.events.claims import (
+    RETRY_WAITS,
+    ClaimedEvent,
+    claim_events,
+    keep_newest,
+    kept_marks,
+    next_wait,
+    still_held,
+)
 from fcon_server.events.inbox import Event, pushed_dataset, store_events
 from fcon_server.events.ordering import EventMark
 from fcon_server.hosting import session
@@ -763,6 +771,29 @@ def version_states(shop: Shop, dataset: str) -> list[str]:
         return [row.state for row in tx.fetch_all(VersionState, _VERSIONS, {"dataset_id": shop.entry(dataset)})]
 
 
+@dataclass(frozen=True)
+class VersionWay:
+    way: str
+
+
+@pytest.mark.parametrize(("dataset", "way"), [("fetched", "fetch"), ("orders", "read")], ids=["fetch", "no-fetch"])
+def test_an_event_seal_takes_its_slice_by_the_way_fetch_only_where_its_dataset_fetches(
+    shop: Shop, dataset: str, way: str
+):
+    shop.holds({"1001": {"order_id": 1001, "status": "paid"}})
+    shop.push(dataset, Event("evt-1", key="1001") if dataset == "fetched" else an_order("evt-1", "paid"))
+
+    shop.sealed()
+
+    with shop.store.transaction(shop.tenant) as tx:
+        found = tx.fetch_all(
+            VersionWay,
+            "SELECT way FROM fcon.version WHERE tenant_id = %(tenant_id)s AND dataset_id = %(dataset_id)s",
+            {"dataset_id": shop.entry(dataset)},
+        )
+    assert found == [VersionWay(way)]
+
+
 def test_a_host_crashing_mid_fetch_leaves_its_events_waiting_and_the_task_tried_again(shop: Shop):
     shop.crashes()
     shop.push("fetched", Event("evt-1", key="1001"))
@@ -953,6 +984,20 @@ def test_a_host_crashing_while_its_slices_next_seal_is_queued_ends_the_task_for_
         "cancelled",
         ["waiting", "waiting"],
     )
+
+
+def test_a_host_crashing_while_only_a_comparisons_seal_of_its_slice_is_queued_is_tried_again(shop: Shop):
+    """A comparison's seal never takes an event seal's events (newest-version-wins, design decision 5)."""
+    shop.crashes()
+    shop.push("fetched", Event("evt-1", key="1001"))
+    task = shop.claimed()
+    with shop.store.transaction(shop.tenant) as tx:  # the comparison's seal of the slice
+        run_id = add_run(tx, NewRun(task.flow_id, "backfill"))
+        add_task(tx, NewTask("seal", task.flow_id, "1.0", run_id=run_id, partition_id=task.partition_id))
+
+    shop.sealed(task)
+
+    assert task_state(shop, task.id) == "queued"
 
 
 def test_a_reclaimed_task_cleans_up_its_earlier_read_and_takes_its_events_again(shop: Shop):
@@ -1322,8 +1367,8 @@ def a_keys_event_delayed_by_a_failing_fetch(shop: Shop) -> None:
     shop.push_and_seal("fetched", Event("evt-1", key="1001"))
 
 
-def test_a_keys_newer_event_waits_while_an_earlier_one_of_its_key_waits_a_try(shop: Shop):
-    """Adversarial H1: sealed now, the earlier event's retry would seal its older record over it."""
+def test_a_keys_newer_event_to_fetch_is_sealed_while_an_earlier_one_of_its_key_waits_a_try(shop: Shop):
+    """Newest-version-wins, decision 4: an event that only names its record holds back none; tickets order the answers."""
     a_keys_event_delayed_by_a_failing_fetch(shop)
     shop.holds({"1001": {"order_id": 1001, "status": "paid"}})
     shop.push_only("fetched", Event("evt-2", key="1001"))
@@ -1332,25 +1377,62 @@ def test_a_keys_newer_event_waits_while_an_earlier_one_of_its_key_waits_a_try(sh
 
     assert [(row.event_id, row.state, row.tries) for row in events(shop, "fetched")] == [
         ("evt-1", "waiting", 1),
-        ("evt-2", "waiting", 0),
+        ("evt-2", "done", 0),
     ]
 
 
-def test_a_keys_newer_event_leaves_the_slices_next_seal_waiting_out_the_earlier_ones_try(shop: Shop):
-    """Adversarial H1: the slice is not sealed every few seconds while its events cannot be taken."""
+def stored_before_fetch_came_in(shop: Shop, event_id: str) -> None:
+    """The event becomes one stored with its record, as under a version that could not fetch: it waits its try still."""
+    with psycopg.connect(shop.database_url) as connection:
+        connection.execute(
+            'UPDATE fcon.inbox_event SET kind = \'full\', payload = \'{"order_id": 1001, "status": "old"}\''
+            " WHERE tenant_id = %(tenant_id)s AND event_id = %(event_id)s",
+            {"tenant_id": shop.tenant.tenant_id, "event_id": event_id},
+        )
+
+
+def test_a_keys_newer_event_is_sealed_while_an_earlier_one_with_its_record_waits_a_try_where_the_dataset_fetches(
+    shop: Shop,
+):
+    """Newest-version-wins, decision 4: where fetch is in force, every event is fetched, so none holds back another."""
     a_keys_event_delayed_by_a_failing_fetch(shop)
+    stored_before_fetch_came_in(shop, "evt-1")
+    shop.holds({"1001": {"order_id": 1001, "status": "paid"}})
     shop.push_only("fetched", Event("evt-2", key="1001"))
 
     shop.sealed()
 
+    assert [(row.event_id, row.state) for row in events(shop, "fetched")] == [("evt-1", "waiting"), ("evt-2", "done")]
+
+
+def test_the_next_wait_of_a_slice_that_fetches_waits_for_no_earlier_event_of_a_key(shop: Shop):
+    a_keys_event_delayed_by_a_failing_fetch(shop)
+    stored_before_fetch_came_in(shop, "evt-1")
     with shop.store.transaction(shop.tenant) as tx:
+        store_events(tx, pushed_dataset(tx, f"{shop.package}.fetched"), [Event("evt-2", key="1001")])
+        partition_id = tx.fetch_one(
+            Id, "SELECT partition_id AS id FROM fcon.inbox_event WHERE tenant_id = %(tenant_id)s LIMIT 1"
+        )
+        assert partition_id is not None
+
+        wait = next_wait(tx, partition_id.id, fetches=True)
+
+    assert wait == timedelta(0)
+
+
+def test_a_keys_newer_event_to_fetch_has_the_slices_next_seal_wait_for_no_earlier_try(shop: Shop):
+    """Newest-version-wins, decision 4: the slice's seal starts as soon as the newer event may be claimed."""
+    a_keys_event_delayed_by_a_failing_fetch(shop)
+
+    with shop.store.transaction(shop.tenant) as tx:
+        store_events(tx, pushed_dataset(tx, f"{shop.package}.fetched"), [Event("evt-2", key="1001")])
         found = tx.fetch_one(
             Wait,
             "SELECT not_before - statement_timestamp() AS wait FROM fcon.task"
             " WHERE tenant_id = %(tenant_id)s AND kind = 'seal' AND state = 'queued'",
         )
     assert found is not None
-    assert found.wait > timedelta(seconds=20)
+    assert found.wait < timedelta(seconds=20)
 
 
 @dataclass(frozen=True)
@@ -1421,7 +1503,7 @@ def test_a_read_whose_seal_task_is_claimed_again_during_the_clean_up_is_left_to_
             {"tenant_id": shop.tenant.tenant_id, "id": returned.id},
         )
         cleaning = threading.Thread(
-            target=clean_up_seal_orphans, args=(shop.store, shop.tenant, _partition(shop, returned))
+            target=clean_up_seal_orphans, args=(shop.store, shop.tenant, _partition(shop, returned), "read")
         )
         cleaning.start()
         cleaning.join(timeout=2)  # long enough for a clean-up that does not wait to end

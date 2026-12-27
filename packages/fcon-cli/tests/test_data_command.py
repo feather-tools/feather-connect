@@ -6,7 +6,10 @@ Each test has an upgraded database of its own, named by FCON_DATABASE_URL, with 
 
 import io
 import json
-from collections.abc import Iterator
+import threading
+import time
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID
 
@@ -16,23 +19,26 @@ from psycopg.types.json import Jsonb
 
 from fcon_cli.data import printable
 from fcon_cli.main import main
-from fcon_server.catalog.definitions import read_definitions
-from fcon_server.catalog.recording import record
+from fcon_server.catalog.definitions import PackageDefinitions, read_definitions
+from fcon_server.catalog.recording import record, record_definitions
 from fcon_server.data.partitions import parse_scheme
-from fcon_server.data.reading import BLOCK_SIZE, start_read
+from fcon_server.data.reading import BLOCK_SIZE, ReadSettings, start_read
 from fcon_server.data.versions import Dataset
 from fcon_server.store.clock import SystemClock
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
 from fcon_server.store.migrate import upgrade
 from fcon_server.store.pool import OneConnectionEach
-from fcon_server.store.transaction import Store
+from fcon_server.store.transaction import Store, Transaction
 from fcon_server.users.rights import Caller, Role
 
 pytestmark = pytest.mark.database
 
+type Fence = Callable[[Transaction], object]  # the command's check before each seal
+
 DATASET = "shop-flows.orders"
 BY_SHOP_AND_DAY = ("--key", "order_id", "--by", "shop,day:ordered_at")
+RECORDING = Context(tenant_id="default", actor="system:test", request_id="test")
 SHOP_12_ON_18_OCT = "Shop 12 · 18 Oct 2026"
 SHOP_12_SLICE = "shop=12,day=2026-10-18"
 
@@ -591,3 +597,144 @@ def test_a_stream_that_is_not_a_console_prints_a_slice_name_as_it_is():
     stream.write(SHOP_12_ON_18_OCT)
 
     assert stream.getvalue() == SHOP_12_ON_18_OCT
+
+
+def a_flow_over_the_orders(version: str = "2.0") -> PackageDefinitions:
+    """shop-flows `version`, whose flow orders-sync reads the orders."""
+    return read_definitions(
+        {
+            "package": "shop-flows",
+            "version": version,
+            "flows": [{"name": "shop-flows.orders-sync", "dataset": DATASET}],
+            "datasets": [{"name": DATASET, "key": ["order_id"]}],
+        }
+    )
+
+
+def a_flow_reads_the_orders(database_url: str, version: str = "2.0") -> None:
+    """shop-flows `version` recorded, whose flow orders-sync reads the orders."""
+    store = Store(OneConnectionEach(database_url, "test"), SystemClock(), new_id)
+    record(store, Caller(RECORDING, Role.OPERATOR), a_flow_over_the_orders(version))
+
+
+def kept_versions(database_url: str) -> list[str]:
+    """The states of the versions of the tenant default that are open or sealed."""
+    with psycopg.connect(database_url) as connection:
+        rows = connection.execute(
+            "SELECT state FROM fcon.version WHERE tenant_id = 'default' AND state IN ('open', 'sealed')"
+        ).fetchall()
+    return [row[0] for row in rows]
+
+
+def kept_keys(database_url: str) -> list[str]:
+    """The keys record state of the tenant default holds, of any dataset."""
+    with psycopg.connect(database_url) as connection:
+        rows = connection.execute(
+            "SELECT key FROM fcon.record_state WHERE tenant_id = 'default' ORDER BY key"
+        ).fetchall()
+    return [row[0] for row in rows]
+
+
+def test_a_read_into_a_dataset_a_flow_reads_is_refused_naming_the_flow(
+    database: str, capsys: pytest.CaptureFixture[str], tmp_path: Path
+):
+    a_flow_reads_the_orders(database)
+
+    code, _, err = fcon(capsys, "data", "read", DATASET, a_file(tmp_path, an_order(1)), *BY_SHOP_AND_DAY)
+
+    assert code == 2
+    assert err == (
+        f"error: the flow shop-flows.orders-sync reads {DATASET}: run the flow instead.\n"
+        "  Read a file only into a dataset no flow reads.\n"
+    )
+
+
+def test_18_a_read_into_a_dataset_a_flow_came_to_read_meanwhile_is_refused_at_its_seal(
+    database: str, capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Fault test 18 (newest-version-wins): a switch records a flow over the dataset while the command reads."""
+
+    def recorded_meanwhile(
+        store: Store, context: Context, dataset: Dataset, complete: list[dict[str, object]] | None, seal_fence: Fence
+    ) -> object:
+        opened = start_read(store, context, dataset, complete, seal_fence=seal_fence)
+        a_flow_reads_the_orders(database)  # as a switch would, while the command reads
+        return opened
+
+    monkeypatch.setattr("fcon_cli.data.start_read", recorded_meanwhile)
+
+    code, _, err = fcon(capsys, "data", "read", DATASET, a_file(tmp_path, an_order(1)), *BY_SHOP_AND_DAY)
+
+    assert (code, "run the flow instead" in err, kept_versions(database)) == (2, True, [])
+
+
+def test_18_a_changes_only_read_sealing_part_way_after_a_flow_came_to_read_the_dataset_commits_nothing(
+    database: str, capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Review 2.1 (newest-version-wins): the check before a seal fences the seals part way too, not only the last."""
+
+    def recorded_meanwhile(
+        store: Store, context: Context, dataset: Dataset, complete: list[dict[str, object]] | None, seal_fence: Fence
+    ) -> object:
+        opened = start_read(
+            store, context, dataset, complete, settings=ReadSettings(seal_every=1), seal_fence=seal_fence
+        )
+        a_flow_reads_the_orders(database)  # as a switch would, before the read's first seal part way
+        return opened
+
+    monkeypatch.setattr("fcon_cli.data.start_read", recorded_meanwhile)
+
+    code, _, err = fcon(capsys, "data", "read", DATASET, a_file(tmp_path, an_order(1), an_order(2)), *BY_SHOP_AND_DAY)
+
+    assert (code, "run the flow instead" in err, kept_versions(database), kept_keys(database)) == (2, True, [], [])
+
+
+def test_18_a_read_sealing_while_a_switch_records_a_flow_over_the_dataset_is_refused(
+    database: str, capsys: pytest.CaptureFixture[str], tmp_path: Path
+):
+    """Fault test 18 (newest-version-wins): the command's last check and its seal are one transaction, under the package's lock."""
+    file = a_file(tmp_path, an_order(1))
+    ended: list[int] = []
+    store = Store(OneConnectionEach(database, "test"), SystemClock(), new_id)
+    with store.transaction(RECORDING) as tx:  # a switch recording the flow, under the package's lock, not yet committed
+        record_definitions(tx, a_flow_over_the_orders())
+        command = threading.Thread(target=lambda: ended.append(main(["data", "read", DATASET, file, *BY_SHOP_AND_DAY])))
+        command.start()
+        blocker, deadline = backend_pid(tx), time.monotonic() + 20
+        while command.is_alive() and not waits_on(database, blocker) and time.monotonic() < deadline:
+            time.sleep(0.01)  # the command waits for this switch's lock on the package
+        assert waits_on(database, blocker), "the command never waited for the switch's lock"
+    command.join(20)
+
+    assert (ended, "run the flow instead" in capsys.readouterr().err, kept_versions(database)) == ([2], True, [])
+
+
+# The backends that wait for the backend `blocker`, or for one that waits for it, and so on: a row's second
+# waiter waits for its first.
+BLOCKED_BY = """
+    WITH RECURSIVE blocked(pid) AS (
+        SELECT pid FROM pg_stat_activity WHERE %(blocker)s = ANY(pg_blocking_pids(pid))
+        UNION SELECT waiting.pid FROM pg_stat_activity AS waiting
+        JOIN blocked ON blocked.pid = ANY(pg_blocking_pids(waiting.pid))
+    )
+    SELECT count(*) FROM blocked
+"""
+
+
+def waits_on(database_url: str, blocker: int, waiting: int = 1) -> bool:
+    """Whether this many transactions, or more, wait for a lock of the backend `blocker`, directly or behind another waiter."""
+    with psycopg.connect(database_url) as connection:
+        row = connection.execute(BLOCKED_BY, {"blocker": blocker}).fetchone()
+    return row is not None and row[0] >= waiting
+
+
+@dataclass(frozen=True)
+class BackendPid:
+    pid: int
+
+
+def backend_pid(tx: Transaction) -> int:
+    """The backend the transaction runs in, which other transactions' lock waits name."""
+    found = tx.fetch_one(BackendPid, "SELECT pg_backend_pid() AS pid", {})
+    assert found is not None
+    return found.pid
