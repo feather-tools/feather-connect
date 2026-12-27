@@ -75,7 +75,7 @@ MATERIAL_DOCUMENT = Document(
 class Poster(Destination):
     """Posts each change of a block as one SAP document, its `document`; a subclass names which."""
 
-    repeat_safe: ClassVar[RepeatSafe | None] = "search_first"
+    repeat_safe: RepeatSafe | None = "search_first"
     document: ClassVar[Document]
 
     def write(self, ctx: Context, block: ChangeBlock) -> Outcomes:
