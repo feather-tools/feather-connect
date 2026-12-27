@@ -1,8 +1,9 @@
 """The stream "records": what the hub asks of a list, and of one record by its key (design decisions 4 and 7).
 
 `RecordSource.read` gives the records of a list the flow describes: `listing` reads its pages,
-`seen` says what to give of them. Only the last block gives the read's position, since the pages
-come in the API's order and a read the hub keeps part way must start again where it began. A
+`seen` says what to give of them. The deletes follow the records in blocks of their own; only the
+last block gives the read's position, since the pages come in the API's order and a read the hub
+keeps part way must start again where it began. A
 record the list no longer gives is never deleted by the list alone. `FetchingSource` also fetches
 by key, for a flow that gives `one=`: the hub asks it for a record an event names, and, for a list
 read whole, for one the list left out (#206). Only the API's "not found" for the record's own path
@@ -72,7 +73,10 @@ class RecordSource(Source):
             )
 
     def read(self, ctx: Context, pos: Position | None, partition: Partition | None = None) -> Iterator[Block]:
-        """The blocks of what the API says changed since `pos`, or of the whole list; the last with the deletes and position.
+        """The blocks of what the API says changed since `pos`, or of the whole list; then the deletes, then the position.
+
+        The deletes come in blocks of their own, so a block's header never holds both its deleted
+        keys and the keys of records a transform skips (review 4, level 2.3).
 
         Raises `Fail` for an answer that can't be read or a page that came before, and `Retry` for
         a page that may pass. `partition` is not used: a stream reads no slices of its own.
@@ -89,9 +93,8 @@ class RecordSource(Source):
                 held = records
         seen.refuse_wrong_change_field(self.path)
         ctx.log.info("read %d records of %s in %d pages", seen.records, self.path, pages)
-        *earlier, last = _in_blocks(seen.deleted) or [[]]
-        yield from (Block(deletes=deletes) for deletes in earlier)
-        yield Block(seen.not_deleted(held), seen.position(since, began, of), last, last=True)
+        yield from (Block(deletes=deletes) for deletes in _in_blocks(seen.deleted))
+        yield Block(seen.not_deleted(held), seen.position(since, began, of), last=True)
 
     def _asked(self, since: Moment | None) -> Mapping[str, object]:
         """The list's parameters, with the one that asks for what changed since a time."""
