@@ -985,7 +985,8 @@ Choose one of two ways.
     from the database server: another disk on another machine, or a bucket through a backup tool
     for Postgres (pgBackRest or WAL-G, for instance), which also writes each file safely to disk.
   - `archive_timeout = 300` sends the current WAL file to the archive at least every 5 minutes
-    while anything changes: a server lost outright loses at most that (Q-05). Never more than 300.
+    while anything changes: a server lost outright loses at most that (Q-05), as long as archiving
+    keeps up. Never more than 300.
 - Check the archiving: `SELECT last_archived_wal, last_archived_time, failed_count, last_failed_time
   FROM pg_stat_archiver;`. While archiving fails, Postgres keeps the WAL, and its disk fills up.
 - A base backup every day, as a user with the `REPLICATION` right (`pg_hba.conf` needs a
@@ -1102,7 +1103,8 @@ each route before the workers start, with the destination's owner when in doubt:
 - **Reading it:** each step with its seconds; the steps marked `(restore)` add up to the restore
   time, from starting the restore to the server ready, beside Q-05's hour. The data-loss window is
   the time between the last change before the mistake and the restore point; a server lost outright
-  also loses the WAL not yet archived, at most `archive_timeout`. Then each check, `pass` or
+  also loses the WAL not yet archived, at most `archive_timeout` while archiving keeps up (the
+  drill waits for it; production's `pg_stat_archiver` shows it). Then each check, `pass` or
   `FAIL`, and the result. Exit code 0 when every check passes, 1 when one fails, 2 when the drill
   could not finish.
 - **Recording it:** post the whole output with the date and the commit: the first run as a comment

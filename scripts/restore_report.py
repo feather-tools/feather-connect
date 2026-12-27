@@ -129,7 +129,7 @@ def format_report(report: Report) -> str:
         (
             f"  A server lost outright also loses the WAL not yet archived: at most archive_timeout,"
             f" {report.archive_timeout_s:g} s here; production keeps it at most {PRODUCTION_ARCHIVE_TIMEOUT_S} s"
-            " (Q-05's 5 minutes)."
+            " (Q-05's 5 minutes), while archiving keeps up: pg_stat_archiver shows whether it does."
         ),
         "",
         "Checks:",

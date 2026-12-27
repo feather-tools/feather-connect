@@ -126,6 +126,12 @@ def test_the_text_report_gives_the_data_loss_window():
     assert "at most archive_timeout, 10 s here; production keeps it at most 300 s (Q-05's 5 minutes)" in text
 
 
+def test_the_text_report_bounds_the_loss_only_while_archiving_keeps_up():
+    text = restore_report.format_report(_report())
+
+    assert "while archiving keeps up: pg_stat_archiver shows whether it does" in text
+
+
 def test_the_text_report_says_each_checks_outcome():
     assert "  FAIL  users are back: 2 of 2 there" in restore_report.format_report(_report(passed=False))
 

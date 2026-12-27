@@ -346,13 +346,21 @@ def test_the_servers_readiness_answer_is_read(
     assert restore_drill.server_answer(running, base_url, tmp_path / "log") == {"status": said}
 
 
-def test_a_postgres_that_never_comes_up_is_named_with_its_last_log_lines(tmp_path: Path, free_port: int):
+def _no_answer(url: str, query: str) -> None:
+    """What `answer` gives while the server can't be reached."""
+
+
+def test_a_postgres_that_never_comes_up_is_named_with_its_last_log_lines(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    # No real connections: a refused one takes about 2 s on Windows, and the wait makes 600 of them.
+    monkeypatch.setattr(restore_drill, "answer", _no_answer)
     clock = FakeClock()
     run = FakeRun(output="FATAL:  recovery ended before configured recovery target was reached\n")
     drill = restore_drill.Drill(NAMES, tmp_path, run=run, pace=Pace(clock.elapsed, clock.pause))
 
     with pytest.raises(DrillError, match="waiting until scratch is up; its last log lines:\nFATAL:  recovery ended"):
-        drill.wait_answering(free_port, "scratch")
+        drill.wait_answering(5432, "scratch")
 
 
 # Running commands
@@ -382,6 +390,28 @@ def test_the_drills_objects_are_removed_even_when_one_was_never_made():
         ["docker", "rm", "-f", "-v", "fcon-drill-0a1b2c3d-primary", "fcon-drill-0a1b2c3d-restored"],
         ["docker", "volume", "rm", "-f", "fcon-drill-0a1b2c3d"],
     ]
+
+
+@pytest.mark.parametrize("error", [FileNotFoundError("docker"), subprocess.TimeoutExpired("docker", 120)])
+def test_the_removal_goes_on_when_docker_cannot_be_run(error: Exception):
+    commands: list[list[str]] = []
+
+    def cannot_run(args: Sequence[str]) -> str:
+        commands.append(list(args))
+        raise error
+
+    restore_drill.remove_drill_objects(NAMES, cannot_run)
+
+    assert [command[:3] for command in commands] == [["docker", "rm", "-f"], ["docker", "volume", "rm"]]
+
+
+def test_a_value_the_drill_needs_is_given_back():
+    assert restore_drill.required("000000010000000000000003", "the current WAL segment") == "000000010000000000000003"
+
+
+def test_a_value_the_drill_could_not_read_stops_it_saying_which():
+    with pytest.raises(DrillError, match="could not read the restore point: the server did not answer"):
+        restore_drill.required(None, "the restore point")
 
 
 # The command

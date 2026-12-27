@@ -271,6 +271,13 @@ def answer(url: str, query: LiteralString) -> Any:
     return None if row is None else row[0]
 
 
+def required[T](value: T | None, what: str) -> T:
+    """`value`, which the drill needs to go on; raises DrillError saying `what` it could not read when it is None."""
+    if value is None:
+        raise DrillError(f"could not read {what}: the server did not answer")
+    return value
+
+
 def is_archived(last_archived: str | None, segment: str) -> bool:
     """Whether the archiver's last archived file shows `segment` archived; a .backup or .history file never does."""
     return last_archived is not None and len(last_archived) == SEGMENT_NAME_LENGTH and last_archived >= segment
@@ -298,7 +305,8 @@ def run_command(
 def remove_drill_objects(names: Names, run: Run) -> None:
     """Removes the drill's containers and volume, whichever of them were made."""
     for command in cleanup_commands(names):
-        with contextlib.suppress(DrillError):  # an object never made, as when the drill failed early
+        # An object never made, as when the drill failed early, or Docker missing or stuck: the next removal still runs.
+        with contextlib.suppress(DrillError, OSError, subprocess.SubprocessError):
             run(command)
 
 
@@ -411,7 +419,7 @@ class Drill:
     def wait_archived(self, port: int) -> None:
         """Waits until the archive holds the WAL written so far, the mistake's included."""
         url = superuser_url(port, self.passwords)
-        segment = answer(url, "SELECT pg_walfile_name(pg_current_wal_lsn())")
+        segment = required(answer(url, "SELECT pg_walfile_name(pg_current_wal_lsn())"), "the current WAL segment")
         last = "SELECT last_archived_wal FROM pg_stat_archiver"
         wait_until(lambda: is_archived(answer(url, last), segment), f"WAL segment {segment} is archived", self.pace)
 
@@ -454,8 +462,10 @@ def _damaged(drill: Drill, timer: Timer, port: int, env: Mapping[str, str]) -> t
     url = superuser_url(port, drill.passwords, "fcon")
     with timer.step("add more users after the base backup"):
         drill.add_users(env, drill.users.after_backup)
-        last_change = answer(url, 'SELECT max(pg_xact_commit_timestamp(xmin)) FROM fcon."user"')
-        point = answer(url, "SELECT clock_timestamp()")
+        last_change = required(
+            answer(url, 'SELECT max(pg_xact_commit_timestamp(xmin)) FROM fcon."user"'), "the last change's time"
+        )
+        point = required(answer(url, "SELECT clock_timestamp()"), "the restore point")
     with timer.step("the mistake: delete users by hand, then add one more"):
         drill.delete_users(port, drill.users.deleted)
         drill.add_users(env, drill.users.after_mistake)
