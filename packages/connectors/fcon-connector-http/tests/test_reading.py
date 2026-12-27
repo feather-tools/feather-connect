@@ -4,6 +4,7 @@ Spec: http-connector, from "The flow says where the records are" to "A record mi
 is kept"; design decisions 4, 5 and 7.
 """
 
+import json
 import logging
 from datetime import timedelta
 from decimal import Decimal
@@ -16,6 +17,7 @@ from fcon_connector_http.calls import Request
 from fcon_connector_http.changed import ChangedSince, Marked
 from fcon_connector_http.pages import CursorIn, NextLink, Offset, PageNumber
 from fcon_connector_http.reading import RecordSource
+from fcon_sdk.boundary.frames import DELETED_KEYS_CAP
 from fcon_sdk.boundary.signing_in import SignInFail
 from fcon_sdk.boundary.web import PassingAnswer, WebAnswer
 from fcon_sdk.changes import Fail, Retry
@@ -546,12 +548,27 @@ def test_a_record_marked_after_it_was_given_is_read_again_by_the_next_read(conte
     assert blocks[-1].cursor == {"at": "2026-12-26T09:00:00+00:00", "of": "/orders"}
 
 
-def test_many_deletes_come_in_several_blocks(context: MakeContext):
-    ctx = context(lambda _: answer_of([{"id": 1000 + n, "gone": True} for n in range(250)]))
+def test_deletes_come_in_blocks_whose_keys_the_hub_takes_at_once(context: MakeContext):
+    """Review 3, level 2.3: a hundred long keys of letters JSON escapes are more than one block's header takes."""
+    keys = [f"{n:03}" + "é" * 100 for n in range(100)]
+    ctx = context(lambda _: answer_of([{"id": key, "gone": True} for key in keys]))
 
     blocks = blocks_of(orders(deleted=Marked("gone", True)), ctx)
 
-    assert [(len(block.deletes), block.last) for block in blocks] == [(100, False), (100, False), (50, True)]
+    sizes = [len(json.dumps([each.key for each in block.deletes])) for block in blocks]
+    assert (len(blocks) > 1, max(sizes) <= DELETED_KEYS_CAP, [d.key for b in blocks for d in b.deletes]) == (
+        True,
+        True,
+        keys,
+    )
+
+
+def test_only_the_last_of_several_delete_blocks_is_last(context: MakeContext):
+    ctx = context(lambda _: answer_of([{"id": f"{n:04}" + "é" * 100, "gone": True} for n in range(200)]))
+
+    blocks = blocks_of(orders(deleted=Marked("gone", True)), ctx)
+
+    assert [block.last for block in blocks] == [False] * (len(blocks) - 1) + [True]
 
 
 def test_a_marked_record_without_its_key_is_given_to_be_set_aside(context: MakeContext):

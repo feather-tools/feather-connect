@@ -53,7 +53,7 @@ from fcon_sdk.boundary.crossing import crossing
 from fcon_sdk.boundary.delivering import decode_changes, encode_outcomes
 from fcon_sdk.boundary.endings import ended
 from fcon_sdk.boundary.event_reads import EventRecord, events_of, read_events, read_fetched
-from fcon_sdk.boundary.frames import BLOCK_CAP, HEADER_CAP, Frame, ProtocolError, read_frame
+from fcon_sdk.boundary.frames import BLOCK_CAP, DELETED_KEYS_CAP, Frame, ProtocolError, read_frame
 from fcon_sdk.boundary.judging import ShapedBlock, encode_current, encode_shaped
 from fcon_sdk.boundary.secrets import Redactor
 from fcon_sdk.boundary.self_check import CheckTask, run_check
@@ -85,7 +85,6 @@ from fcon_sdk.settings import Settings
 from fcon_sdk.values import JsonValue, Partition, Position
 
 OUT_OF_MEMORY_EXIT = 3  # the host's exit status after it reported running out of memory
-DELETED_KEYS_CAP = HEADER_CAP // 2  # bytes of deleted keys in a block's header: room is left for its other fields
 
 
 @dataclass(frozen=True)

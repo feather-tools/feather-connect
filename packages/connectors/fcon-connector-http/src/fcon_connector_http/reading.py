@@ -10,7 +10,8 @@ says it is gone, and only once that path has found another record. No key, param
 logged.
 """
 
-from collections.abc import Iterator, Mapping, Sequence
+import json
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from datetime import timedelta
 from itertools import batched
 from typing import Any, Self, cast
@@ -22,6 +23,7 @@ from fcon_connector_http.listing import FindRecords, RecordList, checked_records
 from fcon_connector_http.pages import NextRequest, Pages, checked_pages
 from fcon_connector_http.refusals import SetAside, is_not_there, is_success, refused_call
 from fcon_connector_http.seen import Seen, is_marked
+from fcon_sdk.boundary.frames import DELETED_KEYS_CAP
 from fcon_sdk.boundary.signing_in import SignInFail
 from fcon_sdk.changes import Block, Fail, Record
 from fcon_sdk.connectors import CheckNote, Context, Source
@@ -29,7 +31,6 @@ from fcon_sdk.errors import FlowCodeError
 from fcon_sdk.values import Deleted, Partition, Position
 
 BLOCK_RECORDS = 500  # records a block holds at most, however many an answer gives
-BLOCK_DELETES = 100  # deletes a block holds at most: the hub takes 32 KiB of their keys at once
 
 
 class RecordSource(Source):
@@ -88,7 +89,7 @@ class RecordSource(Source):
                 held = records
         seen.refuse_wrong_change_field(self.path)
         ctx.log.info("read %d records of %s in %d pages", seen.records, self.path, pages)
-        *earlier, last = [*batched(map(Deleted, seen.deleted), BLOCK_DELETES, strict=False)] or [()]
+        *earlier, last = _in_blocks(seen.deleted) or [[]]
         yield from (Block(deletes=deletes) for deletes in earlier)
         yield Block(seen.not_deleted(held), seen.position(since, began, of), last, last=True)
 
@@ -97,6 +98,25 @@ class RecordSource(Source):
         if since is None or self.changed is None:
             return self.params
         return {**self.params, self.changed.param: spelled(since)}
+
+
+def _in_blocks(keys: Iterable[str]) -> list[list[Deleted]]:
+    """The deletes of `keys`, in order, in blocks whose keys the hub takes in one block's header (`DELETED_KEYS_CAP`).
+
+    Measured as the hub measures them, the length of their list as `json.dumps` spells it: two
+    brackets, each key in quotes and escaped, and ", " between two.
+    """
+    blocks: list[list[Deleted]] = []
+    size = 0
+    for key in keys:
+        more = len(json.dumps(key))
+        if blocks and size + 2 + more <= DELETED_KEYS_CAP:
+            blocks[-1].append(Deleted(key))
+            size += 2 + more
+        else:
+            blocks.append([Deleted(key)])
+            size = 2 + more
+    return blocks
 
 
 class FetchingSource(RecordSource):
