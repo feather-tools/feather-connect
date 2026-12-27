@@ -10,9 +10,21 @@ the page. The page never holds a secret's value.
 from collections.abc import Iterator
 
 import pytest
+from bs4 import BeautifulSoup, Tag
 from fastapi.testclient import TestClient
-from pages_kit import Site, a_site, alert_of, page, signed_in
-from read_client_kit import ERP, KEY, WRITE_SECRET, given_erp, set_secret_value
+from pages_kit import Site, a_site, alert_of, page, row, signed_in, words
+from read_client_kit import (
+    ERP,
+    KEY,
+    OTHER_TOKEN_URL,
+    READ_CLIENT,
+    READ_SECRET,
+    WRITE_CLIENT,
+    WRITE_SECRET,
+    given_erp,
+    set_secret_value,
+    set_value,
+)
 
 from fcon_server.gate import FORM_TOKEN_FIELD
 
@@ -33,6 +45,21 @@ def site(empty_database_url: str) -> Site:
 def operator(site: Site) -> Iterator[TestClient]:
     with signed_in(site, key=KEY) as client:
         yield client
+
+
+def form_of_row(shown: BeautifulSoup, name: str) -> Tag:
+    """The Clear form in the row of the setting or secret `name`."""
+    for line in shown.select("tbody tr"):
+        header = line.select_one("th")
+        if header is not None and header.get_text(strip=True) == name:
+            form = line.select_one("form:has(input[name=change][value=clear])")
+            assert form is not None, f"no Clear in the row {name}"
+            return form
+    raise AssertionError(f"no row {name}")
+
+
+def fields_of(form: Tag) -> dict[str, str]:
+    return {str(each["name"]): str(each.get("value", "")) for each in form.select("input")}
 
 
 def post(client: TestClient, path: str, **fields: str | int):
@@ -56,3 +83,59 @@ def test_clearing_the_read_sides_client_secret_is_refused_on_the_page(operator: 
         400,
         "Only the write side's client secret can be cleared: the write side then uses the read side's.",
     )
+
+
+def test_the_write_sides_client_id_shows_as_the_read_sides(operator: TestClient) -> None:
+    assert row(page(operator, PAGE), "write.client_id")[1:3] == [READ_CLIENT, "read side"]
+
+
+def test_the_write_sides_client_secret_shows_as_the_read_sides(operator: TestClient) -> None:
+    cells = row(page(operator, PAGE), "write.client-secret")
+
+    assert (cells[1], cells[3]) == ("Set the read side's", "Set its own")
+
+
+def test_a_write_side_at_another_token_address_shows_its_client_secret_not_set(
+    site: Site, operator: TestClient
+) -> None:
+    set_value(site.store, site.context, "write.token_url", OTHER_TOKEN_URL)
+
+    assert row(page(operator, PAGE), "write.client-secret")[1] == "Not set the read side's is for other addresses"
+
+
+def test_the_page_never_holds_the_read_sides_secret(operator: TestClient) -> None:
+    assert READ_SECRET not in operator.get(PAGE).text
+
+
+def test_clearing_the_write_sides_own_client_secret_on_the_page_brings_back_the_read_sides(
+    site: Site, operator: TestClient
+) -> None:
+    set_secret_value(site.store, site.context, "write.client-secret", WRITE_SECRET)
+    shown = page(operator, PAGE)
+    form = form_of_row(shown, "write.client-secret")
+
+    operator.post(str(form["action"]), data=fields_of(form) | {"reason": "one client again"})
+
+    assert row(page(operator, PAGE), "write.client-secret")[1] == "Set the read side's"
+
+
+def test_clearing_the_write_sides_own_client_id_on_the_page_brings_back_the_read_sides(
+    site: Site, operator: TestClient
+) -> None:
+    set_value(site.store, site.context, "write.client_id", WRITE_CLIENT)
+    shown = page(operator, PAGE)
+    form = form_of_row(shown, "write.client_id")
+
+    operator.post(str(form["action"]), data=fields_of(form) | {"reason": "one client again"})
+
+    assert row(page(operator, PAGE), "write.client_id")[1:3] == [READ_CLIENT, "read side"]
+
+
+def test_the_read_sides_client_secret_has_no_clear(operator: TestClient) -> None:
+    assert row(page(operator, PAGE), "read.client-secret")[3] == "Replace"
+
+
+def test_the_write_sides_sign_in_says_it_uses_the_same_client(operator: TestClient) -> None:
+    assert words(page(operator, PAGE), ".sign-in[data-side=write]") == [
+        "not signed in yet, same client as the read side"
+    ]
