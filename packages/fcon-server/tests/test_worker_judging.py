@@ -189,6 +189,7 @@ def seal_all(warehouse: Warehouse, *ids: int) -> UUID:
     dataset = Dataset(warehouse.entry("orders"), "id", allows_empty=True)
     read = start_read(warehouse.store, warehouse.tenant, dataset, [{}])
     read.add([{"id": each, "amount": 5} for each in ids])
+    read.delete_missing()  # all there are: what the read lacks is gone, said as `fcon data read` says it
     read.seal()
     return warehouse.ledger.deliveries()[-1]
 
