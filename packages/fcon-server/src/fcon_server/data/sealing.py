@@ -504,6 +504,9 @@ def _compare(tx: Transaction, sealing: _Sealing, blocks: Sequence[StoredBlock]) 
     """Compares the candidates with record state by their tickets, writes what wins, notes the rest, and marks it left out."""
     tx.execute(_CANDIDATES)
     tx.copy_rows("seal_candidate", _CANDIDATE_COLUMNS, _candidate_rows(sealing, blocks))
+    # Looked up by key, so a join that runs over record state first stays cheap: record state's statistics don't
+    # count the rows this transaction writes, and a new dataset's first load would join each to every candidate.
+    tx.execute("CREATE INDEX ON pg_temp.seal_candidate (key)")
     tx.execute("ANALYZE pg_temp.seal_candidate")
     params = {"dataset_id": sealing.dataset.id, "set_aside": SET_ASIDE}
     tx.execute(_COMPARE, params)
