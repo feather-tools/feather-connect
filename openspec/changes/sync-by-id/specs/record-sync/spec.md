@@ -11,7 +11,7 @@ takes events and whose source can fetch a record by its id.
 ## ADDED Requirements
 
 ### Requirement: Sync records by id
-The system SHALL ask the source for each id the user gives, up to 100 at a time, and answer each id: changed and sent, with the routes it went to, or no change.
+The system SHALL ask the source for each id the user gives, up to 100 at a time, and answer each id: changed and sent, with the routes it went to, or no change. The audit log keeps who synced which ids.
 
 #### Scenario: Order 1001 changed reaches the routes
 
@@ -21,6 +21,7 @@ And the hub holds order 1001, status "paid", and the shop's system now has it as
 When the user syncs order 1001 on the dataset's page
 Then order 1001 is answered "changed and sent", to the warehouse and the crm
 And the warehouse holds order 1001, status "shipped"
+And the audit log keeps who synced order 1001
 ```
 
 #### Scenario: Order 1001 unchanged is not sent
@@ -56,6 +57,19 @@ Then order 1001 is answered "not found"
 And nothing is sent to the warehouse
 ```
 
+### Requirement: An id the source can't answer yet
+The system SHALL show an id whose source fails as waiting, with why, and keep trying it as an event is tried. An error never deletes a record.
+
+#### Scenario: Order 1001 waits while the shop's system fails
+
+```gherkin
+Given a dataset of orders pushed by the shop as events, which the shop can fetch by its key, delivered to the routes "warehouse" and "crm"
+And the hub holds order 1001, status "paid", and the shop's system fails when asked for it
+When the user syncs order 1001 on the dataset's page
+Then order 1001 is answered "waiting", saying the source failed and it is tried again
+And the warehouse still holds order 1001, status "paid"
+```
+
 ### Requirement: At most 100 ids at a time
 The system SHALL refuse a sync of more than 100 ids, saying to split the list, and store nothing of it.
 
@@ -69,7 +83,7 @@ And the dataset has no sync
 ```
 
 ### Requirement: Force push
-The system SHALL send a record found unchanged again, when the user asks for a force push and gives a reason, to the routes the user left ticked. Every route is ticked to start with. The reason is kept in the audit log.
+The system SHALL send a record found unchanged again, when the user asks for a force push and gives a reason, to every route of the dataset unless the user leaves some out. A record that changed goes to every route, as any change does. The audit log keeps the reason.
 
 #### Scenario: Order 1001 is sent again to the warehouse only
 
@@ -91,8 +105,8 @@ Then the sync is refused, saying a force push needs a reason
 And the dataset has no sync
 ```
 
-### Requirement: A force push keeps the routes' rules
-The system SHALL pass a force-pushed record through each route's approval rules, as any change. A paused route stays paused, and the answer says what waits there.
+### Requirement: A force push keeps the routes' approval rules
+The system SHALL pass a force-pushed record through each route's approval rules, as any change.
 
 #### Scenario: Order 1001 waits for approval on the warehouse
 
@@ -103,6 +117,9 @@ When the user force pushes order 1001 to the warehouse, because "the warehouse l
 Then order 1001 waits for approval on the warehouse, and the warehouse is not sent it yet
 ```
 
+### Requirement: The answer says what waits on a paused route
+The system SHALL name, in an id's answer, each paused route where what was synced waits, and until when.
+
 #### Scenario: Order 1001 waits on the paused warehouse
 
 ```gherkin
@@ -111,7 +128,6 @@ And the hub holds order 1001, status "paid", and the shop's system now has it as
 And the route "warehouse" is paused
 When the user syncs order 1001 on the dataset's page
 Then order 1001 is answered "changed and sent", to the crm, and waiting on the paused warehouse
-And the warehouse is sent order 1001 once its pause ends
 ```
 
 ### Requirement: Sync from the command line and the API
@@ -135,6 +151,17 @@ When a program syncs order 1001 through the API with an operator's token
 Then the API answers order 1001 "changed and sent", to the warehouse and the crm
 ```
 
+### Requirement: Only where the source can fetch by id
+The system SHALL offer a sync only on a dataset fed by events whose source can fetch a record by its id, and refuse it elsewhere, saying why.
+
+#### Scenario: Orders read by their change time can't be synced yet
+
+```gherkin
+Given a dataset of orders read by their change time, delivered to the route "warehouse"
+When a program syncs order 1001 through the API with an operator's token
+Then the sync is refused, saying it needs a dataset fed by events whose source fetches by id
+```
+
 ### Requirement: Who may sync
 The system SHALL let only operators and administrators sync records or force push them. A viewer is refused, and the refusal is kept in the audit log.
 
@@ -142,19 +169,32 @@ The system SHALL let only operators and administrators sync records or force pus
 
 ```gherkin
 Given a dataset of orders pushed by the shop as events, which the shop can fetch by its key, delivered to the routes "warehouse" and "crm"
-When a viewer opens the dataset's page
-Then the viewer has no way to sync records
-And a viewer's sync of order 1001 through the API is refused
+When a viewer syncs order 1001 through the API
+Then the sync is refused, as the viewer may not sync records
+And the audit log keeps the refusal
 ```
 
-### Requirement: A sync sent twice runs once
-The system SHALL make one sync when the user presses the button twice, or sends the same form again.
+### Requirement: See earlier syncs
+The system SHALL list a dataset's recent syncs, who asked and what they found, each leading back to its answers.
 
-#### Scenario: Order 1001 synced with a double press
+#### Scenario: Yesterday's sync of order 1001 is listed
+
+```gherkin
+Given a dataset of orders pushed by the shop as events, which the shop can fetch by its key, delivered to the routes "warehouse" and "crm"
+And the user synced order 1001, which was answered "changed and sent"
+When the user opens the dataset's syncs
+Then the sync of order 1001 is listed, by the user, with one changed
+And it leads to order 1001's answer
+```
+
+### Requirement: A sync sent again runs once
+The system SHALL make no second sync when the same sync is sent again, as a reload of the page or a program's retry does.
+
+#### Scenario: Order 1001's sync sent again
 
 ```gherkin
 Given a dataset of orders pushed by the shop as events, which the shop can fetch by its key, delivered to the routes "warehouse" and "crm"
 And the hub holds order 1001, status "paid", and the shop's system now has it as "shipped"
-When the user presses the button to sync order 1001 twice, quickly
+When the user's sync of order 1001 is sent twice, as a reload of the page would
 Then the dataset has one sync of order 1001
 ```
