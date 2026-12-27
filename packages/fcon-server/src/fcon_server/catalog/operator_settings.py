@@ -577,6 +577,26 @@ def read_version_of(tx: Transaction, entry_id: UUID, setting: str) -> int:
     return 0 if found is None else found.row_version
 
 
+@dataclass(frozen=True)
+class _SettingVersion:
+    """An operator's row's setting and version."""
+
+    setting: str
+    row_version: int
+
+
+def rule_versions_of(tx: Transaction, entry_id: UUID) -> dict[str, int]:
+    """The version of the operator's value of each of a route's rules, cleared ones too, for a form to send back.
+
+    A rule the operator set and then cleared is among none of the route's settings, yet its row's
+    version is what setting it again must name.
+    """
+    query = """SELECT setting, row_version FROM fcon.operator_setting
+        WHERE tenant_id = %(tenant_id)s AND entry_id = %(entry_id)s AND setting LIKE %(rules)s"""
+    found = tx.fetch_all(_SettingVersion, query, {"entry_id": entry_id, "rules": RULE + "%"})
+    return {each.setting: each.row_version for each in found}
+
+
 def list_operator_values(store: Store, caller: Caller) -> list[OperatorValue]:
     """Every operator's value in the tenant, not cleared, sorted by name then setting; for anyone who may see settings."""
     require(store, caller, Action.SEE_SETTINGS)

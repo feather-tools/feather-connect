@@ -4,14 +4,15 @@ A box is a view over the route's rules, not a setting of its own: it is ticked w
 holds now, whatever the rule's name. `boxes` reads them from the settings in force, and `changes_of`
 gives the fewest setting changes that make the boxes as an operator ticked them: ticking turns back on
 the flow's rule of that kind that the operator switched off, or else sets the rule named after the box
-(`approval-rule.any-delete`); unticking clears an operator's value where the flow's own holds nothing
+(`approval-rule.any-delete`, or `-2` and up while that name holds another rule), never replacing a rule
+of another kind; a new scope is set on every rule of the kind; unticking clears an operator's value where the flow's own holds nothing
 of the kind, and switches off the flow's own. Pure: the settings service makes each change.
 """
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 
-from fcon_sdk.core.gate import AnyOf, FlowCode, Rule, Scope, Sent, read_rule
+from fcon_sdk.core.gate import AnyOf, FlowCode, Off, Rule, Scope, Sent, read_rule
 from fcon_sdk.core.gate_policy import RULE
 from fcon_server.catalog.operator_settings import InForce, Layer
 
@@ -31,7 +32,7 @@ class Box:
     """A box: its key in the form, its label, the rule ticking sets, the kind of rule it stands for, and its rules.
 
     `holding` are the rules of its kind in force now, by name; `switched_off` the flow's rules of its kind
-    whose operator's value holds something else, `off` mostly.
+    the operator set `off`. `setting` is the free one ticking sets when there is none to switch back on.
     """
 
     key: str
@@ -69,12 +70,19 @@ def _flows(value: InForce) -> str | None:
 def boxes(settings: Sequence[InForce]) -> tuple[Box, ...]:
     """The route's boxes, from its settings in force: the three of every delete, new record and update, then each flow's own check."""
     rules = [each for each in settings if each.setting.startswith(RULE)]
-    shown = [_box(rules, f"any-{what}", label, RULE + f"any-{what}", AnyOf(what)) for what, label in _ANY]
+    shown = [_box(rules, f"any-{what}", label, _free(rules, f"any-{what}"), AnyOf(what)) for what, label in _ANY]
     for each in rules:
         if _rule_or_none(_flows(each)) == FlowCode():
             name = each.setting.removeprefix(RULE)
             shown.append(_box([each], CODE_KEY + name, name, each.setting, FlowCode()))
     return tuple(shown)
+
+
+def _free(rules: Sequence[InForce], name: str) -> str:
+    """The setting of the rule `name`, or `name-2` and up while that one holds a rule: one there is not, or off of the operator's alone."""
+    taken = {each.setting for each in rules if not (isinstance(read_rule(each.value), Off) and _flows(each) is None)}
+    names = (RULE + (name if number == 1 else f"{name}-{number}") for number in range(1, len(taken) + 2))
+    return next(setting for setting in names if setting not in taken)  # one of len(taken) + 1 is free
 
 
 def _rule_or_none(line: str | None) -> Rule | None:
@@ -85,7 +93,9 @@ def _rule_or_none(line: str | None) -> Rule | None:
 def _box(rules: Sequence[InForce], key: str, label: str, setting: str, kind: Rule) -> Box:
     """The box of `kind` among the rules."""
     holding = tuple(each for each in rules if _rule_or_none(each.value) == kind)
-    switched_off = tuple(each for each in rules if each not in holding and _rule_or_none(_flows(each)) == kind)
+    switched_off = tuple(
+        each for each in rules if isinstance(read_rule(each.value), Off) and _rule_or_none(_flows(each)) == kind
+    )
     return Box(key, label, setting, kind, holding, switched_off)
 
 
@@ -110,9 +120,7 @@ def _changes(box: Box, scope: Scope | None) -> list[Change]:
         return [_ticked(box, scope)]
     if scope is None:
         return [_unticked(box, each) for each in box.holding]
-    if scope != box.scope:
-        return [_scoped(box.holding[0], scope)]
-    return []
+    return [_scoped(each, scope) for each in box.holding if read_rule(each.value).scope != scope]
 
 
 def _ticked(box: Box, scope: Scope) -> Change:

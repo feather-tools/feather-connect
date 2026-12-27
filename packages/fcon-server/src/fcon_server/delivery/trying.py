@@ -35,7 +35,7 @@ from fcon_sdk.core.gate_judging import Apart, Holdings, Tally, asks
 from fcon_sdk.core.gate_policy import BY_SLICE, LIMITS, RULE, Policy, Required, limit_lines, read_limits
 from fcon_server.catalog.approval_settings import RouteApproval, refuse_what_cannot_apply
 from fcon_server.catalog.known_settings import Kind, UnknownSettingError, check
-from fcon_server.catalog.operator_settings import read_version_of
+from fcon_server.catalog.operator_settings import read_version_of, rule_versions_of
 from fcon_server.data.blocks import decode_records
 from fcon_server.data.masking import personal_of
 from fcon_server.delivery.browsing import route_in_code
@@ -96,7 +96,8 @@ class LastWeek:
     `any new`, `any update` and `any delete` would each have held, in force or not, and `flow_code`
     what each of the flow's own preconditions matched, by its rule's name, switched off or not.
     `fields` are the names of the fields the changes read send; None when this caller may not be told
-    them apart, on a dataset with personal fields.
+    them apart, on a dataset with personal fields. `rule_versions` gives the version of the operator's
+    value of each rule, cleared ones too, for a form that may set them to send back.
     """
 
     read: int
@@ -107,6 +108,7 @@ class LastWeek:
     any_of: Mapping[Sent, WouldHold] = field(default_factory=dict[Sent, WouldHold])
     flow_code: Mapping[str, WouldHold] = field(default_factory=dict[str, WouldHold])
     fields: frozenset[str] | None = frozenset()
+    rule_versions: Mapping[str, int] = field(default_factory=dict[str, int])
 
 
 def last_week(store: Store, caller: Caller, name: str, typed: Typed | None) -> LastWeek:
@@ -124,6 +126,7 @@ def last_week(store: Store, caller: Caller, name: str, typed: Typed | None) -> L
         past = _replaced(tx, found.id, deliveries) if found.replaces_slices else _changed(tx, found, deliveries)
         look = _Look(found.policy, past, _matched(tx, found.id, since), _may_count_values(tx, caller, found))
         version = 0 if typed is None else read_version_of(tx, found.id, typed.setting)
+        rule_versions = rule_versions_of(tx, found.id)
     rules, limits, would_hold = look.of("" if typed is None else typed.setting, value or "")
     tried = None if typed is None or value is None else Tried(typed.setting, value, would_hold, version)
     any_of: dict[Sent, WouldHold] = {what: rules.pop(_ANY + what) for what in _SENT}
@@ -133,7 +136,7 @@ def last_week(store: Store, caller: Caller, name: str, typed: Typed | None) -> L
         if name.startswith(RULE) and isinstance(read_rule(str(line)), FlowCode)
     }
     fields = look.fields_sent() if look.may_count_values else None
-    return LastWeek(read, sent, rules, limits, tried, any_of, flow_code, fields)
+    return LastWeek(read, sent, rules, limits, tried, any_of, flow_code, fields, rule_versions)
 
 
 def _may_count_values(tx: Transaction, caller: Caller, found: Route) -> bool:

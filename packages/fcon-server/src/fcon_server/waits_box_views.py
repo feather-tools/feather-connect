@@ -85,29 +85,24 @@ def _line(box: Box, week: LastWeek, *, no_approval: bool) -> BoxLine:
     )
 
 
-def _versions(shown: Sequence[Box], settings: Mapping[str, InForce]) -> Fields:
-    """The version read of each setting a Save of the boxes may change, so a page read before another's change is refused."""
-    involved = sorted(
-        {each.setting for box in shown for each in (*box.holding, *box.switched_off)} | {box.setting for box in shown}
-    )
-    return tuple(
-        (VERSION_PREFIX + setting, str(settings[setting].read_version if setting in settings else 0))
-        for setting in involved
-    )
+def _versions(shown: Sequence[Box], read: Mapping[str, int]) -> Fields:
+    """The version read of each setting a Save of the boxes may change, cleared ones too, so a page read before another's change is refused."""
+    involved = {each.setting for box in shown for each in (*box.holding, *box.switched_off)}
+    involved |= {box.setting for box in shown}
+    return tuple((VERSION_PREFIX + setting, str(read.get(setting, 0))) for setting in sorted(involved))
 
 
 def needs_approval(
     path: str, settings: Sequence[InForce], week: LastWeek, mode: Mode, *, protected: bool
 ) -> NeedsApproval:
     """The section of the route whose settings in force are `settings`, its page at `path`."""
-    by_name = {each.setting: each for each in settings}
     shown = boxes(settings)
     no_approval = mode == NO_APPROVAL
     lines = tuple(_line(box, week, no_approval=no_approval) for box in shown)
     return NeedsApproval(
         action=path,
         lines=lines,
-        versions=_versions(shown, by_name),
+        versions=_versions(shown, week.rule_versions),
         notice=NO_APPROVAL_NOTICE if no_approval else None,
         asks_reason=protected,
         can_save=not all(line.is_locked for line in lines),

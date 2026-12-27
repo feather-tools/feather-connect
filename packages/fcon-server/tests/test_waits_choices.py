@@ -115,11 +115,47 @@ def test_unticking_the_operators_value_over_the_flows_own_switches_it_off():
     assert changes_of(boxes(settings), {}, only_required=False) == [(RULE + "deletes", "off")]
 
 
-def test_a_new_scope_sets_the_first_rule_of_the_box():
-    settings = [flows("deletes", "any delete"), flows("more", "any delete")]
+def test_a_new_scope_sets_every_rule_of_the_box():
+    settings = [flows("deletes", "any delete"), operators("more", "any delete, hold delivery")]
 
     assert changes_of(boxes(settings), {"any-delete": "group"}, only_required=False) == [
-        (RULE + "deletes", "any delete, hold group")
+        (RULE + "deletes", "any delete, hold group"),
+        (RULE + "more", "any delete, hold group"),
+    ]
+
+
+def test_a_new_scope_leaves_a_rule_that_holds_it_already():
+    settings = [flows("deletes", "any delete"), operators("more", "any delete, hold delivery")]
+
+    assert changes_of(boxes(settings), {"any-delete": "change"}, only_required=False) == [(RULE + "more", "any delete")]
+
+
+def test_ticking_never_replaces_a_rule_of_another_kind_under_the_boxs_name():
+    for taken in (operators("any-delete", "amount > 1"), operators("any-delete", "off", "amount > 1")):
+        assert changes_of(boxes([taken]), {"any-delete": "change"}, only_required=False) == [
+            (RULE + "any-delete-2", "any delete")
+        ], taken
+
+
+def test_ticking_takes_the_next_free_name():
+    settings = [operators("any-new", "amount > 1"), flows("any-new-2", "amount changes")]
+
+    assert changes_of(boxes(settings), {"any-new": "change"}, only_required=False) == [(RULE + "any-new-3", "any new")]
+
+
+def test_ticking_reuses_the_boxs_name_when_only_an_operators_off_is_there():
+    settings = [operators("any-delete", "off")]
+
+    assert changes_of(boxes(settings), {"any-delete": "change"}, only_required=False) == [
+        (RULE + "any-delete", "any delete")
+    ]
+
+
+def test_ticking_leaves_a_flows_rule_the_operator_made_another_kind():
+    settings = [operators("deletes", "amount < 1.00", "any delete")]
+
+    assert changes_of(boxes(settings), {"any-delete": "change"}, only_required=False) == [
+        (RULE + "any-delete", "any delete")
     ]
 
 
@@ -158,3 +194,11 @@ def test_with_every_box_locked_there_is_nothing_to_save():
 
     assert needs_approval("/p", settings, week, "never", protected=False).can_save is False
     assert needs_approval("/p", settings, week, "exceptions", protected=False).can_save is True
+
+
+def test_the_versions_sent_are_those_read_cleared_rules_included():
+    week = LastWeek(0, 0, {}, WouldHold(0), rule_versions={RULE + "any-delete": 2})
+
+    versions = dict(needs_approval("/p", [], week, "exceptions", protected=False).versions)
+
+    assert (versions["version." + RULE + "any-delete"], versions["version." + RULE + "any-new"]) == ("2", "0")
