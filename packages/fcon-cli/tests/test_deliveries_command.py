@@ -259,7 +259,7 @@ def waiting(fcon: Fcon) -> list[str]:
 
 
 def test_what_a_rule_holds_waits_and_the_rest_is_sent(fcon: Fcon, project: Path):
-    set_setting("approval-rule.amount-moves", "amount moves over 30%")
+    set_setting("approval-rule.amount-moves", "amount change > 30%")
     read(fcon, project, "orders", {"order_id": 1001, "amount": 6}, {"order_id": 1002, "amount": 60})
 
     code, out, _ = fcon("data", "deliver", WAREHOUSE)
@@ -290,7 +290,7 @@ def test_a_delivery_that_waits_whole_is_held_and_nothing_of_it_is_sent(fcon: Fco
 
 
 def test_a_destination_that_cannot_be_read_leaves_the_delivery_applying(fcon: Fcon, project: Path):
-    set_setting("approval-rule.amount-moves", "amount moves over 30%")
+    set_setting("approval-rule.amount-moves", "amount change > 30%")
     (project / "cannot-read").touch()
     read(fcon, project, "orders", {"order_id": 1001, "amount": 6})
 
@@ -666,7 +666,7 @@ def test_the_deliveries_as_text_say_each_ones_state(fcon: Fcon, project: Path):
 
 def test_the_deliveries_say_how_many_changes_a_watched_rule_matched(fcon: Fcon, project: Path):
     set_setting("approval", "watch")
-    set_setting("approval-rule.low", "amount below 10.00")
+    set_setting("approval-rule.low", "amount < 10.00")
     read(fcon, project, "orders", {"order_id": 1001, "amount": 6}, {"order_id": 1002, "amount": 60})
     fcon("data", "deliver", WAREHOUSE)
 

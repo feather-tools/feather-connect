@@ -62,12 +62,12 @@ def test_a_limit_would_have_held_the_change_that_moved_too_far(warehouse: Ledger
     sent(warehouse, *prices(o1001="100.00", o1002="50.00"))
     sent(warehouse, *prices(o1001="200.00", o1002="55.00"))
 
-    tried = week(warehouse, RULE, "amount  moves over 30.0%")
+    tried = week(warehouse, RULE, "amount change > 30.0%")
 
     assert (tried.read, tried.sent) == (4, 4)
     assert tried.tried is not None
     assert (tried.tried.value, tried.tried.would_hold, tried.tried.read_version) == (
-        "amount moves over 30%",
+        "amount change > 30%",
         WouldHold(1),
         0,
     )
@@ -81,10 +81,10 @@ def test_a_limit_would_have_held_the_change_that_moved_too_far(warehouse: Ledger
         ("any update", 1),
         ("any delete", 1),
         ("amount changes", 1),
-        ("amount above 150", 1),
+        ("amount > 150", 1),
         ("off", 0),
         ("any delete, hold delivery", 1),
-        ("amount above 150, hold delivery", 2),
+        ("amount > 150, hold delivery", 2),
     ],
 )
 def test_every_kind_of_rule_is_counted_with_all_it_holds(warehouse: Ledger, rule: str, held: int):
@@ -103,7 +103,7 @@ def test_a_rule_that_holds_its_group_counts_the_whole_group(route: NewRoute):
     ]
     sent(orders, *records)
 
-    assert would_hold(orders, "amount below 2, hold group") == WouldHold(2)
+    assert would_hold(orders, "amount < 2, hold group") == WouldHold(2)
 
 
 def test_the_rules_in_force_are_counted_by_name(route: NewRoute):
@@ -120,7 +120,7 @@ def test_a_refused_change_counts_and_what_was_there_stays(warehouse: Ledger):
     answer(warehouse, warehouse.seal(*prices(o1001="200.00")), "1001")
     sent(warehouse, *prices(o1001="110.00"))
 
-    assert would_hold(warehouse, "amount moves over 30%") == WouldHold(1)
+    assert would_hold(warehouse, "amount change > 30%") == WouldHold(1)
 
 
 @dataclass(frozen=True)
@@ -137,7 +137,7 @@ def test_what_is_older_is_compared_with_and_not_counted(warehouse: Ledger, datab
     [second] = warehouse.run(lambda tx: tx.fetch_all(_At, newest))
     a_week_on = Store(OneConnectionEach(database_url, "fcon-test"), FixedClock(second.at + timedelta(days=7)), new_id)
 
-    tried = week(replace(warehouse, store=a_week_on), RULE, "amount moves over 30%")
+    tried = week(replace(warehouse, store=a_week_on), RULE, "amount change > 30%")
 
     assert (tried.read, tried.tried and tried.tried.would_hold) == (1, WouldHold(1))
 
@@ -149,8 +149,8 @@ def test_a_change_with_nothing_left_to_compare_with_is_said_not_counted(warehous
     forget = "DELETE FROM fcon.delivery_answer WHERE tenant_id = %(tenant_id)s AND delivery_id = %(id)s"
     warehouse.run(lambda tx: tx.execute(forget, {"id": first}))
 
-    assert would_hold(warehouse, "amount moves over 30%") == WouldHold(0, not_compared=1)
-    assert would_hold(warehouse, "amount above 150") == WouldHold(1)
+    assert would_hold(warehouse, "amount change > 30%") == WouldHold(0, not_compared=1)
+    assert would_hold(warehouse, "amount > 150") == WouldHold(1)
 
 
 def test_a_look_reads_the_newest_changes_and_says_how_many(warehouse: Ledger, monkeypatch: pytest.MonkeyPatch):
@@ -158,7 +158,7 @@ def test_a_look_reads_the_newest_changes_and_says_how_many(warehouse: Ledger, mo
     sent(warehouse, *prices(o1001="200.00", o1002="55.00"))
     monkeypatch.setattr(trying, "MOST_CHANGES", 3)
 
-    tried = week(warehouse, RULE, "amount moves over 30%")
+    tried = week(warehouse, RULE, "amount change > 30%")
 
     assert (tried.read, tried.sent, tried.tried and tried.tried.would_hold) == (2, 4, WouldHold(1))
 
@@ -213,7 +213,7 @@ def test_a_replaced_slice_waits_whole_with_the_records_left_out(route: NewRoute)
     sent(archive, *prices(o1="1.00", o4="1.00"), whole=True)
 
     assert would_hold(archive, "50%", "mass-delete-share") == WouldHold(4)  # what was sent, and the two left out
-    assert would_hold(archive, "amount below 2") == WouldHold(3 + 4)
+    assert would_hold(archive, "amount < 2") == WouldHold(3 + 4)
     assert would_hold(archive, "any delete") == WouldHold(4)
     assert would_hold(archive, "amount changes") == WouldHold(0)
 
@@ -267,7 +267,7 @@ def test_a_value_typed_is_checked_as_it_would_be_to_save_it(route: NewRoute):
     for setting, value, refusal in (
         (RULE, "amount moves a lot", BadValueError),
         (RULE, "flow code", BadValueError),
-        ("approval-rule.price-moves", "amount moves over 50%", LooserThanRequiredError),
+        ("approval-rule.price-moves", "amount change > 50%", LooserThanRequiredError),
         ("mass-delete-number", "11", LooserThanRequiredError),
         ("tries", "8", UnknownSettingError),
         ("approval-rule.Price", "any new", UnknownSettingError),
@@ -309,11 +309,11 @@ def test_a_record_split_into_pieces_is_judged_piece_by_piece(route: NewRoute):
 
 
 def test_a_delivery_all_of_which_waits_has_no_answer_to_count(route: NewRoute):
-    orders = route({"approval": "every-record", "approval-rule.high": "amount above 100"})
+    orders = route({"approval": "every-record", "approval-rule.high": "amount > 100"})
     deliver(orders, Shop(), an_order(1001), an_order(1002, amount="200.00"))
 
     assert week(orders).sent == 0
-    assert would_hold(orders, "amount above 1") == WouldHold(0)
+    assert would_hold(orders, "amount > 1") == WouldHold(0)
 
 
 def test_no_run_of_limits_finds_a_value_for_one_who_may_not_see_personal_data(route: NewRoute):
@@ -321,9 +321,9 @@ def test_no_run_of_limits_finds_a_value_for_one_who_may_not_see_personal_data(ro
     define_also(orders, person_key="customer")
     sent(orders, *prices(o1001="73421.50"))
 
-    limits = [would_hold(orders, f"amount {side} 73421.4") for side in ("above", "below", "moves over")]
+    limits = [would_hold(orders, f"amount {side} 73421.4") for side in (">", "<", "change >")]
     reader = replace(Caller(orders.tenant, Role.OPERATOR), may_see_personal_data=True)
-    seen = trying.last_week(orders.store, reader, name_of(orders), Typed(RULE, "amount above 73421.4"))
+    seen = trying.last_week(orders.store, reader, name_of(orders), Typed(RULE, "amount > 73421.4"))
 
     assert limits == [WouldHold(None, is_withheld=True)] * 3
     assert week(orders).rules == {

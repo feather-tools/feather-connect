@@ -25,7 +25,7 @@ def reason(rule: str, piece: Piece) -> str | None:
     return why_held("the-rule", read_rule(rule), piece)
 
 
-def moved(new: object, earlier: object = Decimal("100.00"), rule: str = "price moves over 30%") -> str | None:
+def moved(new: object, earlier: object = Decimal("100.00"), rule: str = "price change > 30%") -> str | None:
     """The reason a price going from `earlier` to `new` is held under the rule."""
     return reason(rule, an_upsert({"price": new}, {"price": earlier}))
 
@@ -34,17 +34,17 @@ def moved(new: object, earlier: object = Decimal("100.00"), rule: str = "price m
     ("rule", "piece", "expected"),
     [
         (
-            "price moves over 30%",
+            "price change > 30%",
             an_upsert({"price": Decimal("200.00")}),
             "price moves from 100.00 to 200.00, more than 30%",
         ),
         (
-            "price moves over 5.00",
+            "price change > 5.00",
             an_upsert({"price": Decimal("94.99")}),
             "price moves from 100.00 to 94.99, more than 5.00",
         ),
-        ("price below 1.00", an_upsert({"price": Decimal("0.00")}), "price is 0.00, below 1.00"),
-        ("price above 9999", an_upsert({"price": Decimal("10000.50")}), "price is 10000.50, above 9999"),
+        ("price < 1.00", an_upsert({"price": Decimal("0.00")}), "price is 0.00, below 1.00"),
+        ("price > 9999", an_upsert({"price": Decimal("10000.50")}), "price is 10000.50, above 9999"),
         ("unit changes", an_upsert({"unit": "kg"}), "unit changes from pc to kg"),
         ("any delete", a_delete(), "would be deleted"),
         ("any new", an_upsert({"price": Decimal("45.00")}, NOT_THERE), "is new at the destination"),
@@ -59,11 +59,11 @@ def test_a_rule_says_why_it_holds_a_change(rule: str, piece: Piece, expected: st
 @pytest.mark.parametrize(
     ("rule", "piece"),
     [
-        ("price moves over 30%", an_upsert({"price": Decimal("130.00")})),
-        ("price moves over 30%", an_upsert({"price": Decimal("70.00")})),
-        ("price moves over 5.00", an_upsert({"price": Decimal("105.00")})),
-        ("price below 1.00", an_upsert({"price": Decimal("1.00")})),
-        ("price above 9999", an_upsert({"price": Decimal("9999.00")})),
+        ("price change > 30%", an_upsert({"price": Decimal("130.00")})),
+        ("price change > 30%", an_upsert({"price": Decimal("70.00")})),
+        ("price change > 5.00", an_upsert({"price": Decimal("105.00")})),
+        ("price < 1.00", an_upsert({"price": Decimal("1.00")})),
+        ("price > 9999", an_upsert({"price": Decimal("9999.00")})),
         ("unit changes", an_upsert({"unit": "pc"})),
         ("any delete", an_upsert({"unit": "pc"})),
         ("any new", an_upsert({"unit": "pc"})),
@@ -73,20 +73,20 @@ def test_a_rule_says_why_it_holds_a_change(rule: str, piece: Piece, expected: st
         ("any update", a_delete()),
         ("off", a_delete()),
         # Nothing to compare, by the owner's decision of 23-Dec-2026: `any new` is the rule for new records.
-        ("price moves over 30%", an_upsert({"price": Decimal("45.00")}, NOT_THERE)),
-        ("price moves over 30%", an_upsert({"price": "on request"}, NOT_THERE)),
+        ("price change > 30%", an_upsert({"price": Decimal("45.00")}, NOT_THERE)),
+        ("price change > 30%", an_upsert({"price": "on request"}, NOT_THERE)),
         ("unit changes", an_upsert({"unit": "kg"}, NOT_THERE)),
-        ("price moves over 30%", an_upsert({"unit": "pc"})),
-        ("price moves over 30%", an_upsert({"unit": "pc"}, NOT_KNOWN)),
-        ("price below 1.00", an_upsert({"unit": "pc"})),
-        ("price above 9999", an_upsert({"unit": "pc"}, NOT_THERE)),
+        ("price change > 30%", an_upsert({"unit": "pc"})),
+        ("price change > 30%", an_upsert({"unit": "pc"}, NOT_KNOWN)),
+        ("price < 1.00", an_upsert({"unit": "pc"})),
+        ("price > 9999", an_upsert({"unit": "pc"}, NOT_THERE)),
     ],
 )
 def test_a_rule_lets_go_what_it_does_not_match(rule: str, piece: Piece):
     assert reason(rule, piece) is None
 
 
-@pytest.mark.parametrize("rule", ["price moves over 0", "price below 1.00", "price above -1", "unit changes"])
+@pytest.mark.parametrize("rule", ["price change > 0", "price < 1.00", "price > -1", "unit changes"])
 def test_a_rule_about_a_field_never_holds_a_delete(rule: str):
     assert reason(rule, a_delete()) is None
 
@@ -112,7 +112,7 @@ def test_a_move_past_its_limit_by_the_last_of_31_digits_is_held():
 
 
 def test_any_move_from_zero_is_over_every_percentage():
-    assert moved(Decimal("0.01"), Decimal("0.00"), "price moves over 900%") == (
+    assert moved(Decimal("0.01"), Decimal("0.00"), "price change > 900%") == (
         "price moves from 0.00 to 0.01, more than 900%"
     )
 
@@ -150,23 +150,23 @@ def test_a_move_from_a_negative_number_is_a_share_of_its_size():
         pytest.param(10**5000, "a whole number too long to show", id="5001 digits"),
     ],
 )
-@pytest.mark.parametrize("rule", ["price moves over 30%", "price below 1.00", "price above 9999"])
+@pytest.mark.parametrize("rule", ["price change > 30%", "price < 1.00", "price > 9999"])
 def test_a_value_that_is_no_number_is_held_under_a_rule_about_numbers(rule: str, value: object, shown: str):
     assert reason(rule, an_upsert({"price": value})) == f"price is {shown}, not a number"
 
 
-@pytest.mark.parametrize("rule", ["price moves over 30%", "price below 1.00", "price above 9999"])
+@pytest.mark.parametrize("rule", ["price change > 30%", "price < 1.00", "price > 9999"])
 def test_a_change_that_empties_the_number_is_held_under_a_rule_about_it(rule: str):
     assert reason(rule, an_upsert({"price": None})) == "price has no value to compare"
 
 
 def test_a_new_record_is_still_held_by_a_limit_its_number_passes():
-    assert reason("price below 1.00", an_upsert({"price": Decimal("0.00")}, NOT_THERE)) == "price is 0.00, below 1.00"
+    assert reason("price < 1.00", an_upsert({"price": Decimal("0.00")}, NOT_THERE)) == "price is 0.00, below 1.00"
 
 
 @pytest.mark.parametrize("current", [NOT_KNOWN, {"unit": "pc"}, {"price": None}])
 def test_a_number_whose_value_at_the_destination_is_not_known_is_held(current: Record | NoRecord):
-    assert reason("price moves over 30%", an_upsert({"price": Decimal(45)}, current)) == (
+    assert reason("price change > 30%", an_upsert({"price": Decimal(45)}, current)) == (
         "price has no earlier value to compare with"
     )
 
@@ -221,7 +221,7 @@ def test_a_move_is_held_exactly_when_it_is_over_its_percentage():
         at_the_limit = earlier + earlier * percent // 100
         new = pick.choice([at_the_limit + pick.randint(-2, 2), pick.randint(-50_000, 50_000)])
 
-        held = moved(Decimal(new) / 100, Decimal(earlier) / 100, f"price moves over {percent}%")
+        held = moved(Decimal(new) / 100, Decimal(earlier) / 100, f"price change > {percent}%")
 
         assert (held is not None) == (abs(new - earlier) * 100 > percent * abs(earlier)), (earlier, new, percent)
 

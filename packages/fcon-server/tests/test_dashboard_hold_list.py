@@ -83,7 +83,7 @@ def test_every_state_a_hold_can_be_in_is_listed(store: Store, tenant: Context):
 
 
 def test_a_hold_of_records_is_listed_with_the_rules_that_still_hold_it(route: NewRoute):
-    orders = route({"approval-rule.low": "amount below 1.00", "approval-rule.high": "amount above 100.00", **NO_LIMITS})
+    orders = route({"approval-rule.low": "amount < 1.00", "approval-rule.high": "amount > 100.00", **NO_LIMITS})
     deliver(orders, Shop(), *prices(o1001="0.50", o1002="200.00", o1003="300.00"))
     [hold_id] = waiting_holds(orders)
 

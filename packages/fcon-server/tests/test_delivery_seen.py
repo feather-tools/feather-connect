@@ -23,7 +23,7 @@ def kept_change(**values: Any) -> KeptChange:
         "current": WAS,
         "known_from": "destination",
         "rule": "price-moves",
-        "line": "price moves over 30%",
+        "line": "price change > 30%",
         "why": "price moves from 100.00 to 200.00",
         **values,
     }
@@ -94,7 +94,7 @@ def test_a_change_that_waits_again_since_its_approval_is_marked():
 def test_without_the_right_to_see_personal_data_only_the_key_and_the_rule_are_left():
     change = hidden(kept_change(), behind=1)
 
-    assert (change.key, change.rule, change.why, change.behind) == ("1001", "price-moves", "price moves over 30%", 1)
+    assert (change.key, change.rule, change.why, change.behind) == ("1001", "price-moves", "price change > 30%", 1)
     assert (change.title, change.fields, change.known_from, change.is_hidden) == (None, (), None, True)
     assert not any(value in repr(change) for value in ("100.00", "200.00", "Milk"))
 

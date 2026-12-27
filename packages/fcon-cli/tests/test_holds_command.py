@@ -391,7 +391,7 @@ def mixed(store: Store) -> Ledger:
     attempt = route.started(route.seal(an_order(1001), an_order(1002)))
     dairy, gone = route.run(lambda tx: sending.block_changes(tx, attempt, 0)).changes
     changes = (
-        kept_of(dairy, record={"department": "dairy"}, rule="low", line="amount below 1.00"),
+        kept_of(dairy, record={"department": "dairy"}, rule="low", line="amount < 1.00"),
         kept_of(gone, op="delete", record=None, rule="gone", line="any delete"),
     )
     route.take_out(attempt, *(ToHold(change) for change in changes))
@@ -410,7 +410,7 @@ def test_a_hold_is_shown_in_groups_that_a_decision_names(
     [group, *_] = [line.split()[0] for line in by_field.splitlines() if line.startswith("department=")]
     code, output = fcon("holds", "reject", hold, "--group", group, "--reason", "no", "--env", "staging")
 
-    assert any(line.split() == ["low", "amount", "below", "1.00", "1"] for line in by_reason.splitlines())
+    assert any(line.split() == ["low", "amount", "<", "1.00", "1"] for line in by_reason.splitlines())
     assert "WHICH IS" in by_field
     assert code == 0 and "1 change(s) still wait." in output
 

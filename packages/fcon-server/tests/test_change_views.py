@@ -145,11 +145,11 @@ def test_a_change_that_moved_since_its_approval_says_so_and_so_do_those_behind()
 
 
 def test_a_hidden_change_says_its_key_what_it_does_and_the_rule():
-    values = {"rule": "price-moves", "line": "price moves over 30%", "why": "price moves from 100.00 to 200.00"}
+    values = {"rule": "price-moves", "line": "price change > 30%", "why": "price moves from 100.00 to 200.00"}
 
     shown = change_line(hidden(kept_change(**values), 0))
 
-    assert (shown.title, shown.says, shown.why, shown.fields) == ("1001", "", "price moves over 30%", ())
+    assert (shown.title, shown.says, shown.why, shown.fields) == ("1001", "", "price change > 30%", ())
     assert "00.00" not in repr(shown)
 
 

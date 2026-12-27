@@ -37,7 +37,7 @@ _SCOPES = ("change", "group", "delivery")
 
 @dataclass(frozen=True)
 class Rule:
-    """One rule, as the line of text an operator would type: `Rule("price below 1.00", required=True)`.
+    """One rule, as the line of text an operator would type: `Rule("price < 1.00", required=True)`.
 
     A required one holds in every mode, and an operator can make it stricter, never looser or off.
     """
@@ -97,7 +97,7 @@ class Approval:
     "by-group" or under a rule that holds its group. A rule is its line of text, or a `Rule` to
     mark it required::
 
-        Approval(rules={"price-moves": "price moves over 30%", "no-free-items": Rule("price below 1.00", required=True)})
+        Approval(rules={"price-moves": "price change > 30%", "no-free-items": Rule("price < 1.00", required=True)})
     """
 
     mode: Mode | Literal["always", "per-record"] | None = None

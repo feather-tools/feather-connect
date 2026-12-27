@@ -27,7 +27,7 @@ REQUIRED = {"rules": ["price-moves"], "mass_delete": True}
 
 
 class Shop:
-    """The site with one route "shop" whose flow asks for a person when a price moves over 30%."""
+    """The site with one route "shop" whose flow asks for a person when a price change > 30%."""
 
     def __init__(self, site: Site, settings: dict[str, str] | None = None, **items: object) -> None:
         self.site = site
@@ -87,7 +87,7 @@ def try_value(client: TestClient, shop: Shop, **fields: str) -> BeautifulSoup:
 
 
 def test_the_page_shows_what_waits_where_each_value_is_from_and_what_it_would_have_held(shop: Shop, client: TestClient):
-    shop.set("approval-rule.dear", "amount above 150")
+    shop.set("approval-rule.dear", "amount > 150")
     two_moves(shop)
 
     shown = page(client, shop.path)
@@ -95,9 +95,9 @@ def test_the_page_shows_what_waits_where_each_value_is_from_and_what_it_would_ha
     assert words(shown, ".tabs [aria-current=page]") == ["What waits"]
     assert row(shown, "Mode")[1:3] == ["exceptions what a rule or the mass-delete limits hold", "default"]
     assert row(shown, "Group")[1:3] == ["slice a delivery is of one slice", "default"]
-    assert row(shown, "price-moves")[1:4] == ["amount moves over 30%", "code", "1"]
+    assert row(shown, "price-moves")[1:4] == ["amount change > 30%", "code", "1"]
     dear = row(shown, "dear")
-    assert (dear[1], dear[3]) == ("amount above 150", "1")
+    assert (dear[1], dear[3]) == ("amount > 150", "1")
     assert dear[2].startswith("operator: olive, ")
     assert row(shown, "Number limit")[1:3] == ["100 the most records a delivery deletes without waiting", "default"]
     assert row(shown, "Share limit")[1].startswith("10% ")
@@ -135,7 +135,7 @@ def test_what_the_flow_requires_is_marked_and_not_switched_off(site: Site, clien
     shop = Shop(site, approval_required=REQUIRED)
     shown = page(client, shop.path)
 
-    assert row(shown, "price-moves required by the flow")[1] == "amount moves over 30%"
+    assert row(shown, "price-moves required by the flow")[1] == "amount change > 30%"
     assert row(shown, "Number limit required by the flow")[1].startswith("100 ")
     assert [each for each in words(shown, "main button") if each.startswith("Switch off")] == []
 
@@ -143,11 +143,11 @@ def test_what_the_flow_requires_is_marked_and_not_switched_off(site: Site, clien
 def test_an_operators_value_that_no_longer_applies_is_told_and_can_be_dropped(site: Site, client: TestClient):
     shop = Shop(site, {"approval-rule.is-odd": "flow code", **PRICE_MOVES})
     shop.set("approval-rule.is-odd", "flow code, hold delivery")
-    shop.set("approval-rule.price-moves", "amount moves over 50%")
+    shop.set("approval-rule.price-moves", "amount change > 50%")
     with shop.site.store.transaction(shop.site.context) as tx:
         tx.execute(
             """UPDATE fcon.catalog_definition SET definition = definition
-                || '{"settings": {"approval-rule.price-moves": "amount moves over 30%%"},
+                || '{"settings": {"approval-rule.price-moves": "amount change > 30%%"},
                      "approval_required": {"rules": ["price-moves"], "mass_delete": false}}'::jsonb
             WHERE tenant_id = %(tenant_id)s AND name = %(name)s""",
             {"name": shop.name},
@@ -156,7 +156,7 @@ def test_an_operators_value_that_no_longer_applies_is_told_and_can_be_dropped(si
     shown = page(client, shop.path)
 
     assert (
-        "The operator's amount moves over 50% asks for less than the flow now requires"
+        "The operator's amount change > 50% asks for less than the flow now requires"
         in row(shown, "price-moves required by the flow")[1]
     )
     assert "The operator's flow code, hold delivery is about a check the flow no longer has" in row(shown, "is-odd")[1]
@@ -172,17 +172,15 @@ def test_a_rule_is_added_after_it_was_tried(site: Site, client: TestClient):
     shop = Shop(site, {})
     two_moves(shop)
 
-    shown = try_value(client, shop, rule="price", value="amount moves over 30%")
+    shown = try_value(client, shop, rule="price", value="amount change > 30%")
 
-    assert tried(shown) == [
-        "'amount moves over 30%' would have held 1 change of the last 7 days. Nothing is saved yet."
-    ]
+    assert tried(shown) == ["'amount change > 30%' would have held 1 change of the last 7 days. Nothing is saved yet."]
     assert site.audited("fcon.operator_setting") == []
     saved = press(client, shown, "Save price")
     assert (saved.status_code, saved.headers["location"]) == (303, f"{shop.path}?changed=approval-rule.price")
     after = page(client, saved.headers["location"])
     assert words(after, ".notice") == ["Saved the change to the rule price."]
-    assert (row(after, "price")[1], row(after, "price")[3]) == ("amount moves over 30%", "1")
+    assert (row(after, "price")[1], row(after, "price")[3]) == ("amount change > 30%", "1")
 
 
 def test_a_rule_once_removed_is_added_again(site: Site, client: TestClient):
@@ -200,20 +198,20 @@ def test_a_rule_once_removed_is_added_again(site: Site, client: TestClient):
 def test_a_rule_is_edited_switched_off_and_given_back(shop: Shop, client: TestClient):
     opened = page(client, f"{shop.path}?edit=approval-rule.price-moves")
     [field] = opened.select("td input[name=value]")
-    assert field["value"] == "amount moves over 30%"
+    assert field["value"] == "amount change > 30%"
     assert tried(opened) == []
 
-    shown = try_value(client, shop, edit="approval-rule.price-moves", value="amount moves over 20%")
+    shown = try_value(client, shop, edit="approval-rule.price-moves", value="amount change > 20%")
     saved = press(client, shown, "Save price-moves")
     changed = page(client, saved.headers["location"])
-    assert row(changed, "price-moves")[1] == "amount moves over 20% The code's own: amount moves over 30%"
+    assert row(changed, "price-moves")[1] == "amount change > 20% The code's own: amount change > 30%"
 
     off = page(client, press(client, changed, "Switch off price-moves").headers["location"])
     assert row(off, "price-moves")[1].startswith("off")
     assert row(off, "price-moves")[3] == ""
 
     back = page(client, press(client, off, "Use the code's value for price-moves").headers["location"])
-    assert row(back, "price-moves")[1:3] == ["amount moves over 30%", "code"]
+    assert row(back, "price-moves")[1:3] == ["amount change > 30%", "code"]
 
 
 def test_the_mode_and_what_waits_together_are_changed(shop: Shop, client: TestClient):
@@ -280,8 +278,8 @@ def test_in_a_mode_that_holds_little_the_page_says_what_would_match(site: Site, 
     )
     two_moves(shop)
 
-    shown = try_value(client, shop, rule="dear", value="amount above 150")
-    required = try_value(client, shop, edit="approval-rule.price-moves", value="amount moves over 10%")
+    shown = try_value(client, shop, rule="dear", value="amount > 150")
+    required = try_value(client, shop, edit="approval-rule.price-moves", value="amount change > 10%")
 
     assert words(shown, ".note") == [
         (
@@ -289,8 +287,8 @@ def test_in_a_mode_that_holds_little_the_page_says_what_would_match(site: Site, 
             " the counts of the others are what they would match."
         )
     ]
-    assert tried(shown)[0].startswith("'amount above 150' would have matched 1 change")
-    assert tried(required)[0].startswith("'amount moves over 10%' would have held 1 change")
+    assert tried(shown)[0].startswith("'amount > 150' would have matched 1 change")
+    assert tried(required)[0].startswith("'amount change > 10%' would have held 1 change")
     assert "These limits would have matched none of the changes of the last 7 days." in words(shown, "section p")
     assert "this route sent would have been matched," in " ".join(words(shown, "main > p"))
 
@@ -304,12 +302,12 @@ def test_a_route_without_a_rule_in_such_a_mode_says_a_new_one_holds_nothing(site
 def test_a_rule_about_a_field_nothing_sends_says_so(shop: Shop, client: TestClient):
     two_moves(shop)
 
-    shown = try_value(client, shop, rule="price", value="AMOUNT moves over 5.00")
+    shown = try_value(client, shop, rule="price", value="AMOUNT change > 5.00")
     press(client, shown, "Save price")
 
     assert "none of the changes of the last 7 days. No change read sends its field: check its name." in tried(shown)[0]
-    assert row(page(client, shop.path), "price")[1] == "AMOUNT moves over 5.00 No change read sends its field"
-    assert row(shown, "price-moves")[1] == "amount moves over 30%"
+    assert row(page(client, shop.path), "price")[1] == "AMOUNT change > 5.00 No change read sends its field"
+    assert row(shown, "price-moves")[1] == "amount change > 30%"
 
 
 def test_a_limit_on_personal_data_gives_no_count_to_one_who_may_not_see_it(shop: Shop, client: TestClient):
@@ -317,7 +315,7 @@ def test_a_limit_on_personal_data_gives_no_count_to_one_who_may_not_see_it(shop:
     shop.set("approval-rule.new", "any new")
     two_moves(shop)
 
-    shown = try_value(client, shop, rule="price", value="amount above 150")
+    shown = try_value(client, shop, rule="price", value="amount > 150")
 
     assert row(shown, "price-moves")[3] == "not shown"
     assert row(shown, "new")[3] == "2"
@@ -335,11 +333,11 @@ def test_a_reader_of_personal_data_has_every_count(shop: Shop):
         connection.execute("UPDATE fcon.user SET is_personal_data_reader = true WHERE name = 'olive'")
 
     with signed_in(shop.site) as client:
-        shown = try_value(client, shop, rule="price", value="amount above 150")
+        shown = try_value(client, shop, rule="price", value="amount > 150")
 
-    assert (row(shown, "price-moves")[3], tried(shown)[0][:46]) == (
+    assert (row(shown, "price-moves")[3], tried(shown)[0][:42]) == (
         "1",
-        "'amount above 150' would have held 1 change of",
+        "'amount > 150' would have held 1 change of",
     )
 
 
@@ -349,10 +347,10 @@ def test_a_reader_of_personal_data_has_every_count(shop: Shop):
 @pytest.mark.parametrize(
     ("asked", "said"),
     [
-        ("edit=approval-rule.price-moves&value=price+goes+up", "is one of 'price moves over 30%'"),
+        ("edit=approval-rule.price-moves&value=price+goes+up", "is one of 'price change > 30%'"),
         (
             "edit=approval-rule.price-moves&value=amount+moves+over+50%25",
-            "the flow requires at least 'amount moves over 30%'",
+            "the flow requires at least 'amount change > 30%'",
         ),
         ("rule=Price!&value=any+new", "A rule's name is a letter, then up to 63 of a-z, 0-9 and -"),
         ("rule=price&value=", "The rule price cannot be '': it is one of"),

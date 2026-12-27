@@ -156,7 +156,7 @@ def is_new(change: fc.Change) -> bool:
 
 
 def test_a_route_item_holds_what_its_flow_says_about_approval(orders: fc.Dataset, crm: fc.Destination):
-    rules = {"no-free-items": fc.Rule("price below 1.00", required=True)}
+    rules = {"no-free-items": fc.Rule("price < 1.00", required=True)}
     route = fc.Route(crm, approval=fc.Approval(mode="watch", rules=rules))
     route.needs_approval(is_new)
 
@@ -164,7 +164,7 @@ def test_a_route_item_holds_what_its_flow_says_about_approval(orders: fc.Dataset
 
     assert written["settings"] == {
         "approval": "watch",
-        "approval-rule.no-free-items": "price below 1.00",
+        "approval-rule.no-free-items": "price < 1.00",
         "approval-rule.is-new": "flow code",
     }
     assert written["approval_required"] == {"rules": ["no-free-items"], "mass_delete": False}

@@ -94,7 +94,7 @@ def host(warehouse: Warehouse) -> Iterator[Host]:
 @pytest.fixture
 def moves_over_half(warehouse: Warehouse, set_setting: Callable[..., None]) -> Warehouse:
     """The route, holding an amount that moves by more than half of what the warehouse has."""
-    set_setting(warehouse.tenant, warehouse.entry("warehouse"), MOVES, "amount moves over 50%")
+    set_setting(warehouse.tenant, warehouse.entry("warehouse"), MOVES, "amount change > 50%")
     return warehouse
 
 

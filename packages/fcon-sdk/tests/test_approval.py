@@ -64,10 +64,10 @@ def test_a_limit_given_as_none_is_not_set(crm: fc.Destination):
 
 
 def test_each_rule_is_a_line_under_its_name(crm: fc.Destination):
-    rules = {"price-moves": " price  moves over 30 %", "deletes": fc.Rule("any delete, hold group")}
+    rules = {"price-moves": " price change > 30 %", "deletes": fc.Rule("any delete, hold group")}
 
     assert fc.Route(crm, approval=fc.Approval(rules=rules)).approval_settings == {
-        "approval-rule.price-moves": "price moves over 30%",
+        "approval-rule.price-moves": "price change > 30%",
         "approval-rule.deletes": "any delete, hold group",
     }
 
@@ -75,7 +75,7 @@ def test_each_rule_is_a_line_under_its_name(crm: fc.Destination):
 def test_the_designer_marks_what_is_required(crm: fc.Destination):
     approval = fc.Approval(
         mass_delete=fc.MassDelete(required=True),
-        rules={"price-moves": "price moves over 30%", "no-free-items": fc.Rule("price below 1.00", required=True)},
+        rules={"price-moves": "price change > 30%", "no-free-items": fc.Rule("price < 1.00", required=True)},
     )
 
     assert fc.Route(crm, approval=approval).approval_required == Required(frozenset({"no-free-items"}), True)
@@ -150,7 +150,7 @@ def test_a_line_that_is_no_rule_is_refused_saying_what_one_is():
     error = refused("bad-rule", fc.Approval, rules={"price-moves": "price jumps over 30%"})
 
     assert (error.where, error.message) == ("rule price-moves", "'price jumps over 30%' is not a rule")
-    assert "'price moves over 30%'" in error.fix
+    assert "'price change > 30%'" in error.fix
 
 
 @pytest.mark.parametrize(

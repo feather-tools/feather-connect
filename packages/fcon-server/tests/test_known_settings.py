@@ -359,7 +359,7 @@ def test_a_setting_of_another_kind_is_unknown():
         ("mass-delete-share", "none", "none"),
         ("mass-delete-least", "0", "0"),
         ("hold-alert-after", "12h", "12h"),
-        ("approval-rule.price-moves", " price  moves over 30 %", "price moves over 30%"),
+        ("approval-rule.price-moves", " price change > 30 %", "price change > 30%"),
         ("approval-rule.price-moves", "off", "off"),
     ],
 )
