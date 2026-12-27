@@ -64,15 +64,17 @@ class CrashesInShopTwo(ShopSlices):
 
 
 class NeverLast(fc.Source):
-    """A source whose read ends without its last block."""
+    """A source whose read is one block, which ends it without saying it is the last unless `last` says so."""
 
-    def __init__(self, *orders: dict[str, object]) -> None:
+    def __init__(self, *orders: dict[str, object], last: bool = False) -> None:
         self.orders = list(orders)
+        self.last = last
+        self.deletes: list[fc.Deleted] = []
 
     def read(
         self, ctx: fc.Context, pos: fc.Position | None, partition: fc.Partition | None = None
     ) -> Iterator[fc.Block]:
-        yield fc.Block(self.orders)
+        yield fc.Block(self.orders, deletes=self.deletes, last=self.last)
 
 
 class FailsOnce(MemorySource):
@@ -278,13 +280,27 @@ def test_a_split_read_that_crashed_resumes_with_the_slices_it_had_not_finished()
     assert source.read_slices == [1, 2, 2]
 
 
-def test_a_read_that_ends_without_its_last_block_decides_no_deletes() -> None:
-    source, engine = NeverLast(_order(1001), _order(1002)), MemoryEngine(ControlledClock())
+def _ends_early_after_a_complete_read() -> tuple[NeverLast, fc.Flow, MemoryEngine]:
+    """Two stored orders from a complete read; then the read ends without its last block, listing 1001 alone."""
+    source, engine = NeverLast(_order(1001), _order(1002), last=True), MemoryEngine(ControlledClock())
     flow = _flow(source, fc.Full(delete_cap=1))
     engine.run(flow)
-    source.orders = [_order(1001)]
+    source.orders, source.last = [_order(1001)], False
+    return source, flow, engine
+
+
+def test_a_full_read_that_ends_without_its_last_block_fails() -> None:
+    """Review 4, level 2.1: as on a worker, which fails it saying the package said it was done too soon."""
+    _, flow, engine = _ends_early_after_a_complete_read()
     result = engine.run(flow)
-    assert (result.counts.deleted, _sent(result)) == (0, [])
+    assert (result.read_failure is not None, _sent(result)) == (True, [])
+
+
+def test_a_full_read_that_ends_without_its_last_block_sends_no_delete_it_reported() -> None:
+    """Review 4, test weakness 2: a delete the source reports is its own word, but an incomplete read seals nothing."""
+    source, flow, engine = _ends_early_after_a_complete_read()
+    source.deletes = [fc.Deleted("1002")]
+    assert _sent(engine.run(flow)) == []
 
 
 def test_a_record_without_its_key_is_set_aside() -> None:
@@ -419,7 +435,7 @@ def test_a_source_given_to_the_run_reads_every_row_of_a_table() -> None:
     orders = fc.Dataset("orders", source=table, key="order_id", change=fc.Full())
     flow = fc.Flow("orders-sync", orders, to=[MemoryDestination("dw")])
 
-    result = MemoryEngine(ControlledClock()).run(flow, sources={"orders": NeverLast(_order(1001))})
+    result = MemoryEngine(ControlledClock()).run(flow, sources={"orders": NeverLast(_order(1001), last=True)})
 
     assert result.counts.read == 2
 

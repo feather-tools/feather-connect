@@ -146,6 +146,16 @@ def _is_checked(dataset: Dataset, open_read: OpenRead) -> bool:
     return isinstance(dataset.change, Full) and bool(open_read.finished) and all(open_read.finished.values())
 
 
+def _ended_early(dataset: Dataset, open_read: OpenRead) -> str | None:
+    """Why a `Full()` read is refused whose source ended a slice's read before its last block; None when none did.
+
+    As a worker refuses it: what such a read gives, deletes it reports included, is never sealed.
+    """
+    if isinstance(dataset.change, Full) and not all(open_read.finished.values()):
+        return "the read failed: its source said a complete read was done before its last block"
+    return None
+
+
 def _held_by_slice(store: Store, dataset: Dataset, slices: dict[str, Partition | None]) -> dict[str, list[str]]:
     """The present stored keys of each slice the read reads, by its slice key."""
     held: dict[str, list[str]] = {}
@@ -306,12 +316,13 @@ def read_dataset(store: Store, dataset: Dataset, readers: Readers, ctx: Context)
 
     A crash (`Killed`) or an error of the source fails the read and keeps the open read, so the
     next run resumes it; so does a block it refuses (`_check_reported`). A shape check that fails
-    the version, or an empty list of a slice that holds records (`_empty_slice`), drops the open read.
+    the version, a `Full()` read whose source ended before its last block (`_ended_early`), or an
+    empty list of a slice that holds records (`_empty_slice`), drops the open read.
     """
     try:
         open_read = _read_blocks(store, dataset, readers)
-        empty = _empty_slice(store, dataset, readers, open_read)
-        checked_deletes = [] if empty else _check_missing(store, dataset, readers, open_read)
+        refused = _ended_early(dataset, open_read) or _empty_slice(store, dataset, readers, open_read)
+        checked_deletes = [] if refused else _check_missing(store, dataset, readers, open_read)
     except Killed:
         return ReadOutcome(failure="the read crashed; the next run resumes it from its last block")
     except _Refused as err:
@@ -319,8 +330,8 @@ def read_dataset(store: Store, dataset: Dataset, readers: Readers, ctx: Context)
     except Exception as err:  # noqa: BLE001  # any error of the source fails the read, with its traceback
         return ReadOutcome(failure=f"the read failed: {''.join(traceback.format_exception(err)).strip()}")
     del store.open_reads[dataset.name]
-    if empty:
-        return ReadOutcome(failure=empty)
+    if refused:
+        return ReadOutcome(failure=refused)
     keyed, set_aside = _keyed(open_read.records, dataset.key_field)
     owned, held_elsewhere = _own_keys(store, dataset, keyed)
     set_aside += held_elsewhere
