@@ -223,6 +223,24 @@ class TestAWorker:
         with pytest.raises(AssertionError, match="left claimed by no worker"):
             hub.run_until_quiet(hub.worker())
 
+    def test_a_task_claimed_again_since_a_kill_and_left_claimed_fails_a_run_until_quiet(
+        self, hub: Hub, force_task: Callable[..., None]
+    ):
+        """Review 2, test 1: the killed worker held the task's old claim, not the new one given up."""
+        hub.shop.has({str(ORDER): order(ORDER, "new")})
+        hub.start_comparison()
+        hub.run_next(hub.worker(), "plan")
+        hub.run_next(hub.worker(), "read")
+        claimed = hub.claimed(["seal"])
+        assert claimed is not None
+        dying = hub.worker()
+        dying.kill_after(0)
+        dying.run(claimed)  # killed holding the claim
+        force_task(hub.tenant, claimed.id, claim_token=new_id())  # claimed again since, and given up
+
+        with pytest.raises(AssertionError, match="left claimed by no worker"):
+            hub.run_until_quiet(hub.worker())
+
 
 class TestTheClocks:
     def test_a_skewed_clock_is_the_real_time_moved(self):

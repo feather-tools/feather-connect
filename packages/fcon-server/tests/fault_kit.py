@@ -440,6 +440,12 @@ class _Id:
 
 
 @dataclass(frozen=True)
+class _Claim:
+    id: UUID
+    claim_token: UUID
+
+
+@dataclass(frozen=True)
 class _Count:
     count: int
 
@@ -518,8 +524,10 @@ class Worker:
         self.store = Store(self._connections, clock, new_id)
         self._hosts: dict[str, Host] = {}  # by package version
         self.killed = False
-        self.running: set[UUID] = set()  # the tasks it runs now, claimed while they run
-        self.held_when_killed: set[UUID] = set()  # the tasks its kill left claimed, till their lease runs out
+        # The claims (task id, claim token) of the tasks it runs now, and of those its kill left claimed, till their
+        # lease runs out: a claim of the same task since is not one of them.
+        self.running: set[tuple[UUID, UUID]] = set()
+        self.held_when_killed: set[tuple[UUID, UUID]] = set()
 
     @property
     def transactions(self) -> int:
@@ -566,7 +574,8 @@ class Worker:
         """
         task = RunningTask(claimed, SETTINGS, key=KEY, allow_http=True)
         context, version = self.hub.tenant, claimed.package_version
-        self.running.add(claimed.id)
+        claim = (claimed.id, claimed.claim_token)
+        self.running.add(claim)
         try:
             if claimed.is_hosted:
                 run_event_seal(self.store, context, task, self.host(version), self.hub.codes[version], TIME_LIMIT_S)
@@ -580,11 +589,11 @@ class Worker:
             pass  # given up, as the supervisor gives it up: the sweeper returns it
         except WorkerKilled:
             self.killed = True
-            self.held_when_killed.add(claimed.id)
+            self.held_when_killed.add(claim)
             for host in self._hosts.values():
                 host.stop("lease_lost")  # a killed worker's hosts die with it
         finally:
-            self.running.discard(claimed.id)
+            self.running.discard(claim)
 
 
 @dataclass
@@ -768,7 +777,7 @@ class Hub:
         for _ in range(STEPS):
             claimed = self.claimed()
             if claimed is None:
-                stranded = self._claimed_ids() - {
+                stranded = self._claims() - {
                     each for one in self.workers for each in one.running | one.held_when_killed
                 }
                 assert not stranded, f"{len(stranded)} tasks left claimed by no worker: given up, not done"
@@ -776,11 +785,14 @@ class Hub:
             worker.run(claimed)
         raise AssertionError(f"work still left after {STEPS} tasks: it never ends")
 
-    def _claimed_ids(self) -> set[UUID]:
-        """The tenant's tasks claimed now."""
+    def _claims(self) -> set[tuple[UUID, UUID]]:
+        """The tenant's tasks claimed now, each with its claim's token."""
         with self.store.transaction(self.tenant) as tx:
-            rows = tx.fetch_all(_Id, "SELECT id FROM fcon.task WHERE tenant_id = %(tenant_id)s AND state = 'claimed'")
-        return {row.id for row in rows}
+            rows = tx.fetch_all(
+                _Claim,
+                "SELECT id, claim_token FROM fcon.task WHERE tenant_id = %(tenant_id)s AND state = 'claimed'",
+            )
+        return {(row.id, row.claim_token) for row in rows}
 
     def take_over(self) -> None:
         """What a dead worker held is freed, as once its leases ran out: the sweeper returns its tasks and adds missing seals."""
