@@ -4,7 +4,8 @@ ERP 1 keeps flat entries (kinds.py, so the control page edits them as any kind);
 expands a navigation gets SAP's related records built from them: a product's description in
 English, its sales areas with their sales status, its tax classification for India, and its unit
 of measure with its barcode; a price's condition record; a condition record's validity. odata.py calls these builders as it
-writes an entity; they hold no state and read nothing but the entry they are given.
+writes an entity; they hold no state and read nothing but the entry they are given. Each record's
+link writes its key as every link of ERP 1 does (links.py).
 """
 
 from collections.abc import Callable, Mapping
@@ -12,6 +13,7 @@ from dataclasses import dataclass
 from typing import NamedTuple
 
 from fcon_simulator.erp.dates import odata_date
+from fcon_simulator.erp.links import link_literal
 from fcon_simulator.kit import Entry
 
 PRODUCT_SERVICE = "API_PRODUCT_SRV"
@@ -65,8 +67,8 @@ def sales_areas(text: str) -> list[SalesArea]:
 
 
 def _quoted(value: object) -> str:
-    """A value as OData quotes it in a key: a quote in it doubled."""
-    return "'" + str(value).replace("'", "''") + "'"
+    """A value as a link writes it in a key: quoted, a quote in it doubled, percent-encoded inside the quotes."""
+    return link_literal(str(value))
 
 
 def _metadata(base: str, service: str, entity_set: str, key_text: str) -> dict[str, str]:

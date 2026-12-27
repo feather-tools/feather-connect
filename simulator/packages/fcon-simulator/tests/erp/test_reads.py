@@ -23,7 +23,7 @@ FROTHING_JUG = {
     "ProductType": "FERT",
     "BaseUnit": "PC",
     "ProductGroup": "COFFEE",
-    "GlobalTradeItemNumber": "8900000010998",
+    "GlobalTradeItemNumber": "8900000010066",
     "SalesAreas": "1000/10",
     "TaxClassification": "1",
     "ProductDescription": "Frothing jug",

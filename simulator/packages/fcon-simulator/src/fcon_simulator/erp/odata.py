@@ -14,7 +14,6 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import cast
-from urllib.parse import quote
 
 from fastapi.responses import JSONResponse
 
@@ -29,6 +28,7 @@ from fcon_simulator.erp.documents import (
 )
 from fcon_simulator.erp.filters import Comparison, FilterError, ValueKind, parse_filter, parse_order
 from fcon_simulator.erp.kinds import PRICES, PRODUCTS
+from fcon_simulator.erp.links import link_literal
 from fcon_simulator.erp.related import (
     CONDITION_RECORD_FIXED,
     CONDITION_RECORD_RELATED,
@@ -248,15 +248,6 @@ def path_key(names: tuple[str, ...], entry: Mapping[str, object], literal: Calla
     if len(names) == 1:
         return literal(str(entry[names[0]]))
     return ",".join(f"{name}={literal(str(entry[name]))}" for name in names)
-
-
-def link_literal(key: str) -> str:
-    """A key as a link writes it in a path: quoted, a quote in it doubled, then percent-encoded inside the quotes.
-
-    So a key holding `#`, `%`, `?` or a space leads back to its entity; the server decodes the path
-    before key_in_path reads it, so nothing more is decoded there.
-    """
-    return "'" + quote(key.replace("'", "''"), safe="") + "'"
 
 
 def key_in_path(entity_set: EntitySet, literal: str) -> dict[str, str]:

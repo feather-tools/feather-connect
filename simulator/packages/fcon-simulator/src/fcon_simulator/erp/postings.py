@@ -124,7 +124,7 @@ async def post(state: SystemState, writer: Writer, entity_set: EntitySet, reques
             _check_material(state, posting, line.values)
         _check_room(state, posting, lines)
         document, items, prices = _numbered(state, posting, header, lines)
-        with state.changes():  # the document, its items and their prices are in the state file whole, or not at all
+        with state.changes():  # the document, its items and their conditions are in the state file whole, or not at all
             state.add(entity_set.kind.name, document)
             kept = [state.receive(posting.items.kind.name, item) for item in items]
             for price in prices:

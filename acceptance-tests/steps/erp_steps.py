@@ -125,8 +125,8 @@ def _version(text):
     return text
 
 
-register_type(Product=_product, AnyProduct=_any_product, Amount=_amount, Lines=_lines, SalesArea=_sales_area, Digits=_digits,
-              IflowVersion=_version)  # fmt: skip
+register_type(Product=_product, AnyProduct=_any_product, Amount=_amount, Lines=_lines, SalesArea=_sales_area,
+              Digits=_digits, IflowVersion=_version)  # fmt: skip
 DEFAULT_ORDERED_AS = "INV-000001"  # what a sales order is ordered as when the scenario names nothing
 
 

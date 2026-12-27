@@ -49,7 +49,7 @@ ROUNDS_PATH = SYSTEM_PATH + "/automatic/rounds"
 SCENARIO_PATH = SYSTEM_PATH + "/scenarios/%s"
 PRICE_PATH = SYSTEM_PATH + "/entries/prices/%s"
 ENTRIES_PATH = SYSTEM_PATH + "/entries/%s"
-ENTRY_PATH = SYSTEM_PATH + "/entries/%s/%s"
+ENTRY_PATH = ENTRIES_PATH + "/%s"
 EVENTS_PATH = SYSTEM_PATH + "/events"
 CALLS_PATH = SYSTEM_PATH + "/calls"
 
@@ -58,15 +58,6 @@ SALES_ORDERS, SALES_ORDER_ITEMS = "sales-orders", "sales-order-items"
 MATERIAL_DOCUMENTS, MATERIAL_DOCUMENT_ITEMS = "material-documents", "material-document-items"
 PRODUCT, DESCRIPTION = "Product", "ProductDescription"
 RECORD, MATERIAL, AMOUNT = "ConditionRecord", "Material", "ConditionRateValue"
-# The fields of a product a test adds beside its number and description: those of the starting set's.
-NEW_PRODUCT = {
-    "ProductType": "FERT",
-    "BaseUnit": "PC",
-    "ProductGroup": "COFFEE",
-    "GlobalTradeItemNumber": "8900000010998",
-    "SalesAreas": "1000/10",
-    "TaxClassification": "1",
-}
 SALES_ORG, CHANNEL, CONDITION_TYPE = "SalesOrganization", "DistributionChannel", "ConditionType"
 VALID_FROM, VALID_TO = "ConditionValidityStartDate", "ConditionValidityEndDate"
 CURRENCY, CUSTOMER = "ConditionCurrency", "Customer"  # a customer's own price names it; the general one does not
@@ -77,6 +68,15 @@ KEY_SEPARATOR = "|"  # between the parts of the key a push names a price by
 # A push, as the hub's webhook receiver takes it: {"id", "key", "time", "source", "type"}.
 PUSH_ID, PUSH_KEY, PUSH_TIME, PUSH_SOURCE, PUSH_TYPE = "id", "key", "time", "source", "type"
 ERP_SOURCE = "erp-1"  # how ERP 1 marks what it pushes, in the event and in X-Fcon-Source
+# The fields of a product a test adds beside its number and description: those of the starting set's.
+NEW_PRODUCT = {
+    "ProductType": "FERT",
+    "BaseUnit": "PC",
+    "ProductGroup": "COFFEE",
+    "GlobalTradeItemNumber": "8900000010066",
+    "SalesAreas": "1000/10",
+    "TaxClassification": "1",
+}
 PRICE_CHANGED = "price.changed"
 SOURCE_HEADER = "X-Fcon-Source"
 
@@ -120,8 +120,8 @@ class ErpControlApi:
 
     def set_up(self, hub_address=None, alone=True):
         """Names ERP 1 alone (unless not `alone`) in the simulator's settings and, given
-        `hub_address`, the hub's address it pushes price changes to, signed with
-        WEBHOOK_SECRET; starts nothing.
+        `hub_address`, the hub's address it pushes price changes to and WEBHOOK_SECRET it
+        signs them with; starts nothing.
         """
         if alone:
             self.simulator.name_in_settings(SYSTEMS_SETTING, SYSTEM)
@@ -133,8 +133,8 @@ class ErpControlApi:
     def hub_address_refusal_problems(said, address):
         """What is missing from a refusal to start over the hub's address `address`, given
         what the simulator printed (`said`): it names the setting and says the address is
-        not one it can use, never shows the address (it may hold a secret) and shows no
-        traceback. An empty list when nothing is missing.
+        not one it can use, never shows the address (it may hold a secret) or the webhook
+        secret, and shows no traceback. An empty list when nothing is missing.
         """
         problems = []
         lowered = " ".join(said.lower().split())
@@ -144,6 +144,8 @@ class ErpControlApi:
             problems.append("it does not say the setting is not a usable address")
         if address in said or urlsplit(address).netloc in said:
             problems.append("it shows the address")
+        if WEBHOOK_SECRET in said:
+            problems.append("it shows the webhook secret")
         if "traceback" in lowered:
             problems.append("it shows a traceback")
         return problems
@@ -225,7 +227,7 @@ class ErpControlApi:
     def delete_every_product(self):
         """Deletes every product ERP 1 holds (their prices stay)."""
         for product in self.state()["serves"][PRODUCTS]:
-            self._send("DELETE", ENTRY_PATH % (PRODUCTS, quote(product[PRODUCT], safe="")))
+            self.delete_product(product[PRODUCT])
 
     def change_price(self, record, amount):
         """Changes the price `record` to `amount` ("359.00")."""
