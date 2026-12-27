@@ -111,6 +111,18 @@ def step_test_has_expired_programs_token(context):
     context.pos_api.expire_access_tokens_now()
 
 
+@when("a test gives every failure scenario of POS 1 {share}, in one step, leaving each on or off as it was")
+def step_test_gives_every_scenario_share(context, share):
+    context.pos_api.give_every_scenario_share(share)
+
+
+@then("the program reading the invoices with its new access token gets the {count:d} invoices")
+def step_program_with_new_token_gets_invoices(context, count):
+    read = context.pos_program.read_invoices()
+    assert read.answered, "the invoices could not be read with the new access token: %r" % read
+    assert len(read.invoices()) == count, "expected %d invoices, the program got %r" % (count, read.numbers())
+
+
 @then("it is told it is not authorized, and gets no invoices")
 def step_told_not_authorized(context):
     read = context.pos_program.read

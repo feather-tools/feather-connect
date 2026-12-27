@@ -119,6 +119,10 @@ weekly as a report, the Windows and macOS tests do not block, Dependabot propose
 - A session marks its PR ready when its local checks pass, and the manager queues it. If the queue
   fails, the session fixes the failing job and pushes, and the PR is queued again.
 
+**Release checklist** (owner, 27-Dec-2026, #128), in addition to the `change-modes` skill's
+§ Releases: the restore drill has run since the last release, its timings recorded
+(`docs/runbook.md`, The restore drill).
+
 **Conventions** (one line each; the reasons are in [`adr/`](adr/)):
 
 1. Settings come only from `FCON_*` environment variables, and from `.env` in development.

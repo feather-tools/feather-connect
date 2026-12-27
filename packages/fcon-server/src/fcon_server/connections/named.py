@@ -19,7 +19,7 @@ Reads the catalog only; never writes.
 """
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, LiteralString, cast
 
 from fcon_server.store.transaction import Transaction
@@ -35,7 +35,7 @@ class NamedConnection:
 
     `settings` maps a plain setting's name to its schema property; `secrets` a secret's name to
     the property that names it; `sign_in` is the first connector by name that signs in to it,
-    None when none does.
+    None when none does; `side_users` are the users of each side, for a connector package's.
     """
 
     name: str
@@ -43,6 +43,7 @@ class NamedConnection:
     settings: Mapping[str, Schema]
     secrets: Mapping[str, str]
     sign_in: Schema | None = None
+    side_users: Mapping[str, tuple[str, ...]] = field(default_factory=dict[str, tuple[str, ...]])
 
 
 @dataclass(frozen=True)
@@ -136,9 +137,9 @@ def uses(name: str, definition: Schema) -> list[Use]:
     table = cast(Schema | None, definition.get("slices"))
     if table is None:
         return [Use(name, definition)]
-    field = str(table["field"])
+    slice_field = str(table["field"])
     rows = [str(row["name"]) for row in cast(list[Schema], table["rows"])]
-    return [Use(f"{name} ({row})", of_slice(definition, {field: row}), {field: row}) for row in rows]
+    return [Use(f"{name} ({row})", of_slice(definition, {slice_field: row}), {slice_field: row}) for row in rows]
 
 
 def side_of(connector: Schema) -> str | None:
@@ -171,11 +172,11 @@ def _fields(connector: Schema) -> tuple[dict[str, Schema], dict[str, str]]:
     secrets: dict[str, str] = {}
     sides = SIDES if side_of(connector) is not None else (None,)
     for side in sides:
-        for field, property_schema in _properties(connector).items():
+        for name, property_schema in _properties(connector).items():
             if "x-fcon-secret" in property_schema:
-                secrets[side_name(side, str(property_schema["x-fcon-secret"]))] = side_name(side, field)
+                secrets[side_name(side, str(property_schema["x-fcon-secret"]))] = side_name(side, name)
             else:
-                settings[side_name(side, field)] = property_schema
+                settings[side_name(side, name)] = property_schema
     return settings, secrets
 
 
@@ -202,12 +203,15 @@ def merged(entries: Iterable[tuple[str, Schema]]) -> dict[str, NamedConnection]:
             secrets[webhook] = webhook
         before = found.get(name, NamedConnection(name, (), {}, {}))
         signs_in = connector if connector.get("sign_in") is not None and side_of(connector) is not None else None
+        side = side_of(connector)
+        side_users = {} if side is None else {side: (*before.side_users.get(side, ()), user)}
         found[name] = NamedConnection(
             name,
             (*before.users, user),
             {**settings, **before.settings},
             {**secrets, **before.secrets},
             before.sign_in or signs_in,
+            {**before.side_users, **side_users},
         )
     return found
 
@@ -263,5 +267,6 @@ def settable_connections(tx: Transaction) -> dict[str, NamedConnection]:
                 {**other.settings, **known.settings},
                 {**other.secrets, **known.secrets},
                 known.sign_in or other.sign_in,
+                known.side_users,
             )
     return found

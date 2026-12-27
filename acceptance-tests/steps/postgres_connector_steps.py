@@ -6,6 +6,9 @@ scenarios (connections_steps.py), which hands "shop-db" to the same page object.
 a dataset holds, that an event names an order, and that a record of changes was not created serve the
 duckdb-connector scenarios too.
 
+Four step texts are shared with the http-connector scenarios, whose own dataset "orders" is read from a
+web API: they go to pages/http_project.py when the scenario is about it (`_reads_orders`).
+
 Every quoted value is a DbText: text with no quote in it. A clock time ("09:55") is a DbClock; how
 the flow chose to write a delete, a DbDeletes; a connection's TLS mode as the words give it, a
 DbTlsMode; what the read side's line says, a DbSideOutcome."""
@@ -65,9 +68,12 @@ def _is(given, expected, what):
     assert given == expected, "the suite's %s is %r, not %r" % (what, expected, given)
 
 
-def _reader(context):
-    """The project whose datasets the scenario reads: this capability's, or the DuckDB-connector scenarios'."""
-    return context.duckdb_project if context.duckdb_project.in_use else context.postgres_project
+def _reads_orders(context):
+    """The page object whose dataset "orders" the scenario is about: the web API's, the shop file's, or the shop database's."""
+    for project in (context.http_project, context.duckdb_project):
+        if project.in_use:
+            return project
+    return context.postgres_project
 
 
 def _table(name):
@@ -98,7 +104,7 @@ def step_declares_table_by_changes(context, dataset, table, connection, key, cha
 
 @then('the dataset "{dataset:DbText}" holds the orders {first:d} and {second:d}')
 def step_dataset_holds_orders(context, dataset, first, second):
-    held = _reader(context).order_ids_stored(dataset)
+    held = _reads_orders(context).order_ids_stored(dataset)
     assert held == [first, second], "the dataset %s holds the orders %r" % (dataset, held)
 
 
@@ -124,7 +130,7 @@ def step_committed_late(context, order, clock):
 
 @then('the new version of "{dataset:DbText}" adds order {order:d}')
 def step_new_version_adds(context, dataset, order):
-    project = _reader(context)
+    project = _reads_orders(context)
     _is(dataset, project.latest_dataset, "dataset")
     added = project.order_ids_added()
     assert order in added, "the new version of %s adds the orders %r" % (dataset, added)
@@ -177,7 +183,7 @@ def step_declares_query(context, dataset, connection, key):
 
 @then('the dataset "{dataset:DbText}" holds order {order:d} only')
 def step_dataset_holds_only(context, dataset, order):
-    held = context.postgres_project.order_ids_stored(dataset)
+    held = _reads_orders(context).order_ids_stored(dataset)
     assert held == [order], "the dataset %s holds the orders %r" % (dataset, held)
 
 
@@ -210,19 +216,19 @@ def step_held_then_removed(context, dataset, order):
 
 @when("an event names order {order:d}")
 def step_event_names(context, order):
-    _reader(context).tell_of(order)
+    _reads_orders(context).tell_of(order)
 
 
 @then('the dataset "{dataset:DbText}" comes to hold order {order:d} with the total {total:d}')
 def step_comes_to_hold_total(context, dataset, order, total):
     _is(dataset, pg.ORDERS, "dataset")
-    _ok(_reader(context).comes_to_hold_total(order, total))
+    _ok(_reads_orders(context).comes_to_hold_total(order, total))
 
 
 @then('order {order:d} comes to be deleted from the dataset "{dataset:DbText}"')
 def step_comes_to_be_deleted(context, order, dataset):
     _is(dataset, pg.ORDERS, "dataset")
-    _ok(_reader(context).comes_to_delete_one())  # the dataset only ever held this one
+    _ok(_reads_orders(context).comes_to_delete_one())  # the dataset only ever held this one
 
 
 # -- writing by key, deletes, slices, appends ----------------------------------------------
@@ -470,7 +476,7 @@ def step_change_table_empty(context):
       "how to create it")  # fmt: skip
 def step_operation_line_missing(context, operation):
     commands = context.connections
-    _ok(commands.line_says(commands.operation_part(operation), cc.FAILED, "%s: %s" % _reader(context).missing))
+    _ok(commands.line_says(commands.operation_part(operation), cc.FAILED, "%s: %s" % _reads_orders(context).missing))
 
 
 # -- TLS, and a right the read side lacks --------------------------------------------------
@@ -511,8 +517,9 @@ def step_read_user_may_not_read(context, connection, table):
 
 @when('the flow reads the dataset "{dataset:DbText}"')
 def step_flow_reads(context, dataset):
-    _is(dataset, context.postgres_project.latest_dataset, "dataset")
-    context.postgres_project.run_failing()
+    project = _reads_orders(context)
+    _is(dataset, project.latest_dataset, "dataset")
+    project.run_failing()
 
 
 @then('the read fails, saying the read side may not read the table "{table:DbText}"')

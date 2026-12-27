@@ -10,7 +10,7 @@ each entry, its change time, its revision and a document's items from the system
 """
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import cast
@@ -28,6 +28,7 @@ from fcon_simulator.erp.documents import (
 )
 from fcon_simulator.erp.filters import Comparison, FilterError, ValueKind, parse_filter, parse_order
 from fcon_simulator.erp.kinds import PRICES, PRODUCTS
+from fcon_simulator.erp.links import link_literal
 from fcon_simulator.erp.related import (
     CONDITION_RECORD_FIXED,
     CONDITION_RECORD_RELATED,
@@ -239,11 +240,14 @@ def key_literal(key: str) -> str:
     return "'" + key.replace("'", "''") + "'"
 
 
-def path_key(names: tuple[str, ...], entry: Mapping[str, object]) -> str:
-    """The key of `entry` as OData writes it in parentheses: `'FG-1001'` alone, else `Name='...',Name='...'`."""
+def path_key(names: tuple[str, ...], entry: Mapping[str, object], literal: Callable[[str], str] = key_literal) -> str:
+    """The key of `entry` as OData writes it in parentheses: `'FG-1001'` alone, else `Name='...',Name='...'`.
+
+    Each value is written by `literal`: as it reads (key_literal), or as a link carries it (link_literal).
+    """
     if len(names) == 1:
-        return key_literal(str(entry[names[0]]))
-    return ",".join(f"{name}={key_literal(str(entry[name]))}" for name in names)
+        return literal(str(entry[names[0]]))
+    return ",".join(f"{name}={literal(str(entry[name]))}" for name in names)
 
 
 def key_in_path(entity_set: EntitySet, literal: str) -> dict[str, str]:
@@ -303,10 +307,18 @@ def held(state: SystemState, kind: EntryKind, key: str) -> Held:
             raise ODataError(404, str(missing)) from None
 
 
-def held_at(state: SystemState, entity_set: EntitySet, key: Mapping[str, str]) -> Held:
-    """The entity `key` names (key_in_path), as held, or an ODataError (404): not held, or another of its key's fields."""
+def served_at(state: SystemState, entity_set: EntitySet, key: Mapping[str, str]) -> Held:
+    """The entity `key` names (key_in_path) as a read of it alone serves it, or an ODataError (404).
+
+    The data faults apply as to a list, but for duplicated entries (`SystemState.served_one`):
+    404 when it is not held, is held back while late rows are on, or has another of its key's fields.
+    """
     kind = entity_set.kind
-    one = held(state, kind, key[kind.key])
+    with state.lock:
+        try:
+            one = served_as_held(state, kind, state.served_one(kind.name, key[kind.key]))
+        except NotFound as missing:
+            raise ODataError(404, str(missing)) from None
     if any(str(one.entry.get(name)) != value for name, value in key.items()):
         raise ODataError(404, f"{kind.label} hold no {path_key(entity_set.keys, key)}.")
     return one
@@ -420,7 +432,7 @@ def entity(
     if query.select is not None:
         values = {name: value for name, value in values.items() if name in query.select}
     metadata = {
-        "uri": f"{base}{entity_set.path}({path_key(entity_set.keys, entry)})",
+        "uri": f"{base}{entity_set.path}({path_key(entity_set.keys, entry, link_literal)})",
         "type": entity_set.type_name,
         "etag": held.version,
     }
@@ -442,7 +454,7 @@ def item_entity(service: str, items: ItemSet, item: Item, base: str) -> dict[str
 
 def _sub_entity(service: str, sub: ItemSet | ItemPrices, kept: Item, base: str) -> dict[str, object]:
     """An entry kept as one ERP 1 was sent (an item, a price) as an entity of `sub`'s set, without its number or navigations."""
-    uri = f"{base}{SERVICES}{service}/{sub.name}({path_key(sub.key_names, kept)})"
+    uri = f"{base}{SERVICES}{service}/{sub.name}({path_key(sub.key_names, kept, link_literal)})"
     metadata = {"uri": uri, "type": f"{service}.{sub.name}Type"}
     plain = {field: value for field, value in kept.items() if field != sub.kind.key and not isinstance(value, list)}
     return {"__metadata": metadata, **plain}

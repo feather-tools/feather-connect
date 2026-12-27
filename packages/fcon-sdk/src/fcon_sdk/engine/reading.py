@@ -27,7 +27,7 @@ from fcon_sdk.declarations import Dataset
 from fcon_sdk.engine.context import Killed
 from fcon_sdk.engine.results import SetAside
 from fcon_sdk.engine.store import OpenRead, Store
-from fcon_sdk.values import Partition, Position, Skip
+from fcon_sdk.values import Deleted, Partition, Position, Skip
 
 WHOLE = ""  # the slice key of a read of the whole dataset
 
@@ -84,6 +84,16 @@ def _owned(dataset: Dataset, partition: Partition | None, records: Sequence[Reco
     return [{**record, table.field: partition.values[table.field]} for record in records]
 
 
+def _keep(open_read: OpenRead, records: Sequence[Record], deletes: Sequence[Deleted], key_field: str) -> None:
+    """Keeps a block's records and deletes; the last the read says of a record counts, so each undoes the other's before it."""
+    gone, given = {each.key for each in deletes}, {str(record.get(key_field)) for record in records}
+    if gone:
+        open_read.records[:] = [each for each in open_read.records if str(each.get(key_field)) not in gone]
+    open_read.deletes[:] = [each for each in open_read.deletes if each.key not in given]
+    open_read.records.extend(records)
+    open_read.deletes.extend(deletes)
+
+
 def _read_blocks(store: Store, dataset: Dataset, readers: Readers) -> OpenRead:
     """Reads every slice not finished yet into the dataset's open read, resuming each from its cursor.
 
@@ -97,8 +107,7 @@ def _read_blocks(store: Store, dataset: Dataset, readers: Readers) -> OpenRead:
         saw_last = False
         source, ctx = readers(partition)
         for block in source.read(ctx, open_read.cursors.get(slice_key, start), partition):
-            open_read.records.extend(_owned(dataset, partition, block.records))
-            open_read.deletes.extend(block.deletes)
+            _keep(open_read, _owned(dataset, partition, block.records), block.deletes, dataset.key_field)
             if block.cursor is not None:  # a block without a cursor leaves where the read got to
                 open_read.cursors[slice_key] = block.cursor
             if block.last:

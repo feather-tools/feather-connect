@@ -426,3 +426,50 @@ def test_two_datasets_sharing_a_connections_webhook_secret_are_refused(crm: fc.D
         catalog(fc.Flow("orders-sync", orders, to=[crm]), datasets=[refunds])
 
     assert caught.value.code == "shared-webhook-secret"
+
+
+class KeepsMissing(fc.Source):
+    """A source that says a record missing from a read is kept, not deleted."""
+
+    deletes_note = fc.CheckNote("missing-records-kept", "a record missing is kept", "Give one=.")
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        KeepsMissing(),
+        fc.Slices("shop", [fc.Slice("north", source=fc.Source()), fc.Slice("south", source=KeepsMissing())]),
+    ],
+    ids=["its-source", "a-row-of-its-table"],
+)
+def test_a_full_read_of_a_source_that_keeps_missing_records_is_refused(source: fc.Source | fc.Slices):
+    orders = fc.Dataset("orders", source, key="order_id", change=fc.Full())
+
+    with pytest.raises(fc.FlowCodeError) as refused:
+        catalog(datasets=[orders])
+
+    assert (refused.value.code, refused.value.where) == ("full-deletes-unasked", "dataset orders")
+
+
+def test_a_read_by_change_of_a_source_that_keeps_missing_records_is_written():
+    orders = fc.Dataset("orders", KeepsMissing(), key="order_id", change=fc.Cursor("updated_at"))
+
+    assert item(catalog(datasets=[orders]), "datasets", "shop-flows.orders")["change"]["kind"] == "cursor"
+
+
+class OneAtATime(fc.Destination):
+    """A destination that makes a call for each record."""
+
+    repeat_safe = "update_by_key"
+    records_per_block = 1
+
+    def write_each(self, ctx: fc.Context, change: fc.Change) -> fc.Outcome:
+        return fc.Outcome("applied")
+
+
+def test_a_destinations_own_batch_size_is_the_codes_setting_of_its_route(orders: fc.Dataset):
+    route = fc.Route(OneAtATime("shop"), approval="every-record")
+
+    settings = item(catalog(fc.Flow("f", orders, to=[route])), "routes", "shop-flows.shop")["settings"]
+
+    assert settings == {"batch-size": "1"} | route.approval_settings

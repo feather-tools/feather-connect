@@ -382,6 +382,8 @@
   "tests/test_image_build.py": 0.0,
   "tests/test_import_rule.py": 0.7,
   "tests/test_product_index.py": 0.5,
+  "tests/test_restore_drill.py": 30.0,
+  "tests/test_restore_report.py": 0.1,
   "tests/test_sdk_catalog_file.py": 0.0,
   "tests/test_trace_requirements.py": 0.1,
   "tests/test_worktree_env.py": 11.8

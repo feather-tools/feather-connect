@@ -12,11 +12,15 @@ makes one line per side, stream and operation, in that order:
   a task, the access token and its `sign_in`, never the sign-in's other fields: its check, streams
   and operations make signed-in calls, and with no check the side's sign-in is its line. A side
   whose sign-in failed is handed only why, and is its failed line (oauth2-tokens, design decision
-  10; issue 88, A14);
+  10; issue 88, A14). A side whose operator chose another way is handed its key, or its user and
+  password, the same way, which only the package's own check can try (http-connector, decision 2);
 - a stream, on the read side: its source made with its defaults, its first block read, then the
   read stopped; a general stream is not tried, since only a flow names what it reads;
 - an operation, on the write side: its `check_write`, a write that changes nothing; not tried
-  when it has none.
+  when it has none;
+- a dataset of the flow package that uses the connection, when the task names it, it is not read
+  from a table, and its source has a `check_read`: that run on the read side, a warning when it returns one (http-connector,
+  the `one=` path proved). The supervisor names the datasets and the flow package's modules.
 
 A stream or operation whose side is not configured is not configured; one whose side could not
 sign in is not tried. Each line runs on a thread of its own, within `LINE_TIME_LIMIT_S`; past it
@@ -36,20 +40,22 @@ from importlib.metadata import entry_points
 from typing import Literal, cast
 
 from fcon_sdk.boundary.context import HostContext, Wire, cut
-from fcon_sdk.boundary.web import SignIn, WebClient
+from fcon_sdk.boundary.signing_in import SignIn, TaskSignIn, hidden_values, sign_in_of_task
+from fcon_sdk.boundary.web import WebClient
 from fcon_sdk.changes import Block, Fail
-from fcon_sdk.connectors import Context
+from fcon_sdk.connectors import Context, Source, implements
 from fcon_sdk.contract import check_contract
 from fcon_sdk.errors import FlowCodeError
 from fcon_sdk.kit import ConnectorPackage, Operation, Stream
 from fcon_sdk.kit.sides import is_side_set
+from fcon_sdk.reading import import_declarations
 from fcon_sdk.settings import Settings
 from fcon_sdk.values import JsonValue
 
-type Part = Literal["side", "stream", "operation", "warning"]
+type Part = Literal["side", "stream", "operation", "dataset", "warning"]
 type LineOutcome = Literal["ok", "failed", "not_tried", "not_configured", "warning"]
 
-PARTS: tuple[Part, ...] = ("side", "stream", "operation", "warning")  # a warning is added by the server
+PARTS: tuple[Part, ...] = ("side", "stream", "operation", "dataset", "warning")  # a warning is added by the server
 LINE_OUTCOMES: tuple[LineOutcome, ...] = ("ok", "failed", "not_tried", "not_configured", "warning")
 SIDES = ("read", "write")
 ENTRY_POINTS = "fcon.connectors"  # the group a connector package registers its package object under (ADR 0041)
@@ -84,8 +90,8 @@ class CheckLine:
 class SideValues:
     """What a side of the connection is given: its settings by layer ("project", "environment"), and its secrets.
 
-    For a side that signs in with OAuth2, `sign_in` is its scheme and base origin (`web.SignIn`),
-    its access token among the secrets; or `sign_in_failed` says why it could not sign in.
+    For a side that signs in, `sign_in` says how, and its base origin (`signing_in`), its access
+    token, key or password among the secrets; or `sign_in_failed` says why it could not sign in.
     """
 
     settings: Mapping[str, Mapping[str, object]]
@@ -119,13 +125,19 @@ class SideValues:
 
 @dataclass(frozen=True)
 class CheckTask:
-    """A `check` task as the supervisor sends it: whose flow package, which connector package and connection, each side's values."""
+    """A `check` task as the supervisor sends it: whose flow package, which connector package and connection, each side's values.
+
+    `modules` are the flow package's, and `datasets` the names of its datasets that use the
+    connection, each tried by its source's `check_read`.
+    """
 
     package: str
     contract: int
     connector_package: str
     connection: str
     sides: Mapping[str, SideValues]
+    modules: tuple[str, ...] = ()
+    datasets: tuple[str, ...] = ()
 
     @classmethod
     def from_header(cls, header: Mapping[str, JsonValue]) -> CheckTask:
@@ -138,11 +150,13 @@ class CheckTask:
             connector_package=cast(str, header["connector_package"]),
             connection=cast(str, header["connection"]),
             sides=sides,
+            modules=tuple(cast(list[str], header.get("modules") or [])),
+            datasets=tuple(cast(list[str], header.get("datasets") or [])),
         )
 
-    def secrets(self) -> list[str]:
-        """Every secret value of both sides, for the wire to mask."""
-        return [value for side in self.sides.values() for value in side.secrets.values()]
+    def hidden_values(self) -> list[str]:
+        """Every text of both sides for the wire to mask: their secrets, and a password as it is sent."""
+        return [value for side in self.sides.values() for value in hidden_values(side.sign_in, side.secrets)]
 
 
 def installed_package(name: str) -> ConnectorPackage:
@@ -206,7 +220,7 @@ def _unrun(given: object) -> str | None:
 
 
 def _timed(
-    work: Callable[[Context], None], settings: Settings, name: str, run: _Run, sign_in: SignIn | None = None
+    work: Callable[[Context], None], settings: Settings, name: str, run: _Run, sign_in: TaskSignIn | None = None
 ) -> str | None:
     """Runs `work(ctx)` on a thread within `LINE_TIME_LIMIT_S` and the check's time left: None when it returned, else why not.
 
@@ -255,7 +269,7 @@ class _Side:
 
     line: CheckLine
     settings: Settings | None
-    sign_in: SignIn | None = None
+    sign_in: TaskSignIn | None = None
 
 
 def _side(package: ConnectorPackage, side: str, values: SideValues, run: _Run) -> _Side:
@@ -273,11 +287,11 @@ def _side(package: ConnectorPackage, side: str, values: SideValues, run: _Run) -
         ).values
     except FlowCodeError as err:
         return _Side(CheckLine("side", side, "failed", cut(_reason(err))), None)
-    sign_in = SignIn.of_task(values.sign_in, values.secrets)
+    sign_in = sign_in_of_task(values.sign_in, values.secrets)
     if package.check is None:
-        if sign_in is not None:  # the supervisor signed it in: that is the side's check
+        if isinstance(sign_in, SignIn):  # the supervisor signed it in with OAuth2: that is the side's check
             return _Side(CheckLine("side", side, "ok"), settings, sign_in)
-        return _Side(CheckLine("side", side, "not_tried", NO_SIGN_IN_CHECK), settings)
+        return _Side(CheckLine("side", side, "not_tried", NO_SIGN_IN_CHECK), settings, sign_in)
     if run.time_left_s() <= 0:
         return _Side(CheckLine("side", side, "not_tried", OUT_OF_TIME), None)
     failed = _timed(package.check, settings, f"{side}-side", run, sign_in)
@@ -309,17 +323,71 @@ def _stream_line(stream: Stream, side: _Side, run: _Run) -> CheckLine:
     return _part("stream", stream.name, "read", side, _first_block(stream), run)
 
 
-def check_lines(package: ConnectorPackage, sides: Mapping[str, SideValues], wire: Wire) -> list[CheckLine]:
-    """Every line of the package's self-check with these sides' values: the sides, then each stream, then each operation.
+def _checked_read(source: Source, warnings: list[str]) -> Callable[[Context], None]:
+    """Runs the source's `check_read`, keeping in `warnings` the one it returns."""
 
-    The check ends within `CHECK_TIME_LIMIT_S` from now.
+    def check(ctx: Context) -> None:
+        given = cast(object, source.check_read(ctx))  # package code may not be type-checked
+        unrun = _unrun(given)
+        if unrun is not None:
+            raise Fail(unrun)
+        if isinstance(given, str):
+            warnings.append(given)
+
+    return check
+
+
+def _dataset_line(name: str, source: Source | str, side: _Side, run: _Run) -> CheckLine:
+    """A dataset's line: failed when `source` is why it can't be found, else its `check_read` tried on the read side."""
+    if isinstance(source, str):
+        return CheckLine("dataset", name, "failed", source)
+    warnings: list[str] = []
+    line = _part("dataset", name, "read", side, _checked_read(source, warnings), run)
+    return CheckLine("dataset", name, "warning", cut(warnings[0])) if line.outcome == "ok" and warnings else line
+
+
+def check_lines(
+    package: ConnectorPackage,
+    sides: Mapping[str, SideValues],
+    wire: Wire,
+    datasets: Mapping[str, Source | str] | None = None,
+) -> list[CheckLine]:
+    """Every line of the package's self-check with these sides' values: the sides, each stream, each operation, each dataset.
+
+    `datasets` are the flow's datasets to try by name: their sources, or why one can't be found;
+    one whose source has no `check_read` gets no line. The check ends within
+    `CHECK_TIME_LIMIT_S` from now.
     """
     run = _Run(wire, time.monotonic() + CHECK_TIME_LIMIT_S)
     read, write = (_side(package, side, sides[side], run) for side in SIDES)
     streams = [_stream_line(each, read, run) for each in package.streams]
     operations: Sequence[Operation] = package.operations
     writes = [_part("operation", each.name, "write", write, each.check_write, run) for each in operations]
-    return [read.line, write.line, *streams, *writes]
+    tried = {
+        name: source
+        for name, source in (datasets or {}).items()
+        if isinstance(source, str) or implements(source, "check_read")
+    }
+    reads = [_dataset_line(name, source, read, run) for name, source in tried.items()]
+    return [read.line, write.line, *streams, *writes, *reads]
+
+
+def _datasets(task: CheckTask) -> dict[str, Source | str]:
+    """The task's datasets by name: each one's source, or why the flow package gives none; none without modules.
+
+    A dataset read from a table is left out: each of its rows may use another connection.
+    """
+    if not task.datasets:
+        return {}
+    declared = {each.name: each for each in import_declarations(*task.modules).datasets}
+    found: dict[str, Source | str] = {}
+    for name in task.datasets:
+        dataset = declared.get(name)
+        if dataset is None:
+            found[name] = f"the package declares no dataset {name}"
+        elif dataset.table is None:
+            found[name] = dataset.first_source
+    return found
 
 
 def _said(line: CheckLine) -> str:
@@ -337,9 +405,10 @@ def run_check(task: CheckTask, wire: Wire) -> dict[str, object]:
     try:
         check_contract(task.package, task.contract)
         package = installed_package(task.connector_package)
-    except Exception as err:  # noqa: BLE001  # any error finding or loading the package is the check's failure
+        datasets = _datasets(task)
+    except Exception as err:  # noqa: BLE001  # any error finding or loading the packages is the check's failure
         return {"outcome": "failed", "reason": cut(_reason(err)), "lines": []}
-    lines = check_lines(package, task.sides, wire)
+    lines = check_lines(package, task.sides, wire, datasets)
     failed = next((line for line in lines if line.outcome == "failed"), None)
     ending: dict[str, object] = {"outcome": "ok" if failed is None else "failed"}
     if failed is not None:

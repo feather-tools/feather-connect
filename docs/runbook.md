@@ -153,7 +153,8 @@ not build the feature. A change that adds an alert adds its entry here (`change-
 
 - **What it means:** testing a connector package's connection (`fcon connections test`, `fcon
   connectors check`, or Test connection on its page) found every secret of the read side equal
-  to the write side's: "warning: writes are not separated from reads: both sides use the same
+  to the write side's, or, where an operator chose how each side signs in, one API key or one user
+  on both: "warning: writes are not separated from reads: both sides use the same
   credentials". The test still passes. It is a choice the operator may make when the other system
   offers only one key, but then a read could change data with the credentials it holds.
 - **First checks:** `fcon connections show <name>`, or the connection's page, shows the last
@@ -195,6 +196,56 @@ not build the feature. A change that adds an alert adds its entry here (`change-
   system whether the client still has its rights and scopes.
 - **What to do:** fix the client on the system, or change the side's client id, scope or secret
   (which ends the pause at once). Then retry the failed tasks.
+
+### A task fails because the API key, or the user and password, was refused
+
+- **What it means:** "<connection>'s system refused the API key of the <side> side: check the
+  connection's sign-in" (or "the user and password"): the other system answered a call with 401.
+  The read's run, or the delivery, fails for good, not record by record: every call would be
+  refused. "Holds a character no header can carry" means the key was saved with a space or a line
+  break at an end, or a letter outside plain ASCII; it was never sent.
+- **First checks:** `fcon connections show <name>`, or the side's card on the connection's page,
+  shows the kind, the address, the header or user, and who set the secret and when. The card still
+  says Ready: that means nothing is missing, not that the key was accepted. Ask who looks after the
+  other system whether the key still works, which header it is sent in, and whether a word such as
+  "Bearer" goes before it: a key is sent exactly as it was typed.
+- **What to do:** on the page, press Change on the side's card and give the right values; or set
+  one with `fcon connections set-secret <name> <side>.api-key --reason "..."` (`<side>.password`,
+  or `fcon connections set <name> <side>.header <header> --reason "..."`). Test the connection: it
+  asks the address itself, so a system that checks the key only on its other paths still passes.
+  Then start the flow again, or retry the failed deliveries.
+
+### A side is not ready to sign in
+
+- **What it means:** the side's card says "Not chosen yet" or "Not ready", and its work fails before
+  any call to the other system: "how the <side> side of <connection> signs in isn't chosen", or
+  "the API key of the <side> side of <connection> isn't set", naming what is missing. A kind the
+  package's version no longer offers counts as not chosen. With no value
+  at all the side is "not configured" (above). The command line sets one value at a time, so a side
+  set half way is in this state; the page saves a side whole or not at all.
+- **First checks:** `fcon connections show <name>` gives a line for each side: "ready", what isn't
+  set, or "not chosen yet". A secret that shows as set but fails as not set can't be opened by the
+  worker: see "A task fails because a secret has no value".
+- **What to do:** choose the kind and give its values on the page, or set what is missing: the kind
+  is `fcon connections set <name> <side>.sign_in <kind> --reason "..."`, with `none`, `api_key`,
+  `password`, `client_details` or `refresh_token` for the HTTP connector. Then start the flow
+  again, or retry the failed deliveries.
+
+### A secret must be set again after an address changed
+
+- **What it means:** no secret goes to an address it wasn't typed for. When a side's address, or
+  the token address of its OAuth2 sign-in, changes, the page refuses to save without the secret:
+  "A new address needs the API key again. Nothing was saved." The command line makes the change and
+  removes the secret, so the side's next task fails with "isn't set". Choosing another kind of
+  sign-in removes the old kind's secrets too. "Must be set again: its address changed" means the
+  secret is still kept, for an address the side no longer uses, such as when a new version gives the
+  side another address: its card then says "Set for another address", and a version that needs it
+  can't be switched on until it is set again.
+- **First checks:** the audit log has the secret's removal, with the reason "the address changed" or
+  "another kind of sign-in was chosen", beside the change that caused it. No value is in it.
+- **What to do:** make sure the new address is the right one, then set the secret again, on the
+  page or with `fcon connections set-secret <name> <side>.<secret> --reason "..."`. When the
+  address was changed by mistake, put it back; the secret must be typed again all the same.
 
 ### A refresh token is refused when it is saved
 
@@ -322,6 +373,71 @@ the sign-in".
   in CPI was built by another package version.
 - **What to do:** build the archive with the installed package version and import it into CPI,
   then test again.
+
+### A web API read stops for a page, a cursor or a link seen before
+
+- **What it means:** "the cursor came back a second time, reading <path>", "the link came back a
+  second time" or "page <n> of <path> gave the same records as an earlier one", or "20 pages of <path> in a row brought
+  no record": the API sent the
+  HTTP connector's read back to where it had been, so it would never have ended. It stopped, and
+  the dataset is as it was before the read.
+- **First checks:** the message names the path as the flow wrote it. Ask the API for two pages in a
+  row by hand: does the second hold other records, and another cursor or link? An API that ignores
+  the page parameter gives its first page every time.
+- **What to do:** when the flow names the wrong parameter or the wrong way pages follow, its
+  developer corrects `pages=`. When the API itself repeats a page, tell who looks after it. Then
+  start the flow again.
+
+### The path for one record of a web API finds none
+
+- **What it means:** "the path for one record, <path>, finds none": an event named a record, the API
+  answered "not found", and it said the same of a record its own list gives. So the path is most
+  likely wrong, and nothing was deleted. "Answered 404 with something other than JSON" means the
+  same: a proxy's page, not the API's answer.
+- **First checks:** ask the API by hand for a record its list gives, at the side's address and the
+  flow's `one=`.
+- **What to do:** correct the address, or have the flow's developer correct `one=`. The event is tried
+  again; one set aside meanwhile is retried by hand.
+
+### A web API has a record already, and it is set aside
+
+- **What it means:** "the API has it already, perhaps an older version, and the flow gives no call to
+  update it", or "the hub doesn't know the API's id for it": an earlier try reached the API and its
+  answer was lost, so the hub can't tell which version is there. It never takes that for written.
+- **First checks:** compare the record in the API with the one set aside.
+- **What to do:** have the flow's developer give `update=` (by `{key}`, or with the right
+  `created_id=`), then retry the record. If the API's record is right already, dismiss it.
+
+### A web API read finds no records where the flow says, or more pages than it names
+
+- **What it means:** "the answer of <path> has no list at "<place>"", or "is not a list": the
+  records are not where the flow's `records=` says, often because the API changed its answer or the
+  address is another version of it. "The answer of <path> has more pages, and the flow names no way
+  they follow", or "the way the flow names did not find the next": the answer itself says there is
+  more than the flow would read. "No record on page <n> of <path> has the field "<key>"": `key=` names
+  a field the records don't have. The read fails and keeps none of its pages, so part of a list is
+  never taken for the whole.
+- **First checks:** the side's address on the connection's page, its version part above all. Ask
+  the API for that path by hand and look where the list is, and for a next link in its `Link` header
+  or a field such as `next`, `next_cursor` or `has_more`.
+- **What to do:** correct the address if it is the wrong one (its secret must then be typed again).
+  Else the flow's developer corrects `records=` or gives `pages=`, and publishes a new version. Then
+  start the flow again.
+
+### A record gone from a web API's list is still in the dataset
+
+- **What it means:** nothing is wrong. The HTTP connector never deletes a record because a list no
+  longer gives it: a filter, a page that moved or a fault of the API looks the same as a delete. The
+  hub will ask the API for the record by its id and delete one it says is not there; that is not
+  built yet (#206). Until then it deletes a record when the API gives it with the mark the flow
+  names (`deleted=`), or when an event names it and the API answers its own path (`one=`) with "not
+  found" (404 or 410), while that path finds another record.
+- **First checks:** `fcon check` in the flow's project warns `missing-records-kept` for the dataset,
+  and says what its flow can give. Ask the API for the record by its id: is it really gone, or only
+  left out of the list?
+- **What to do:** where the API marks deleted records, or can send an event for one, the flow's
+  developer adds it. Else remove the record at the destinations by hand if it does harm there. Never
+  read the dataset with `change=fc.Full()` instead: that deletes whatever a list leaves out.
 
 ### An SAP posting fails because SAP refused the security token
 
@@ -862,6 +978,180 @@ when every dataset it names is read through the period, or delivered through it 
   `fcon readiness close <flow> <period start> [--split <value>] --reason "..."`, audited.
 - **When to escalate:** a period whose datasets were read after its end and still waits: send
   `fcon readiness <flow> --json` to the developers.
+
+## Backups and a restore to a point in time
+
+Everything Feather Connect keeps is in its Postgres database: what flows read, the deliveries,
+users, settings, secrets (encrypted) and the audit log. The containers hold nothing
+([deploy.md](deploy.md)), so a backup of that database is a backup of the product. The targets
+(`docs/requirements.md` Q-05): at most 5 minutes of data lost, and at most 1 hour to restore. A
+restore nobody has tried does not count: [the drill](#the-restore-drill) runs before production
+starts and before each release.
+
+### Backing up
+
+Choose one of two ways.
+
+**The host's own point-in-time backups**, on a managed Postgres:
+
+- Switch on its point-in-time restore (often called PITR or continuous backup), not only daily
+  snapshots: a snapshot alone can lose up to a day.
+- Keep at least 7 days, longer if a mistake can go unnoticed for longer: a point older than what is
+  kept can't be restored.
+- Check how much the host says it may lose (how often it uploads its WAL): 5 minutes or less.
+- A restore makes a new database server, with its own address; the old one stays as it was. Choose
+  Postgres 18 for it too.
+
+**Your own: `pg_basebackup` and WAL archiving**, on a Postgres you run:
+
+- In `postgresql.conf`, then restart Postgres:
+
+  ```ini
+  wal_level = replica
+  archive_mode = on
+  archive_command = 'test ! -f /archive/%f && cp %p /archive/%f.part && mv /archive/%f.part /archive/%f'
+  archive_timeout = 300
+  ```
+
+  - `archive_command` must succeed only once the file is stored, and never replace a file already
+    there: the example copies under a temporary name, then renames. `/archive` is storage apart
+    from the database server: another disk on another machine, or a bucket through a backup tool
+    for Postgres (pgBackRest or WAL-G, for instance), which also writes each file safely to disk.
+  - `archive_timeout = 300` sends the current WAL file to the archive at least every 5 minutes
+    while anything changes: a server lost outright loses at most that (Q-05), as long as archiving
+    keeps up. Never more than 300.
+- Check the archiving: `SELECT last_archived_wal, last_archived_time, failed_count, last_failed_time
+  FROM pg_stat_archiver;`. While archiving fails, Postgres keeps the WAL, and its disk fills up.
+- A base backup every day, as a user with the `REPLICATION` right (`pg_hba.conf` needs a
+  `replication` line for it), into a folder of its own on the backup storage:
+  `pg_basebackup -h pg.example.internal -U backup -D /backups/base-2026-12-27 -X stream --checkpoint=fast`.
+  A restore replays every WAL file since its base backup, so a daily one keeps the replay short.
+- Keep the base backups and the archive for the same number of days (at least 7). A base backup is
+  useful only with every WAL file from its start on: delete an old base backup together with the
+  WAL files before the oldest one kept (`pg_archivecleanup`).
+- Keep the backups and the archive apart from the database server, on another machine and ideally
+  in another place: a backup on the server's own disk is lost with it.
+
+**Keep the encryption key apart from the backups.** `FCON_ENCRYPTION_KEY` is not in the database,
+and a restored database's connection secrets open only with the key that sealed them. Keep a copy
+of the key where the backups are not ([deploy.md](deploy.md#the-settings)): a backup with its key
+gives away every secret, and a backup without any copy of its key means setting every secret again.
+After the key was changed, a backup from before needs the old key too
+([Changing the key](#changing-the-key-secrets-are-encrypted-with), step 6).
+
+### Restoring to a point in time
+
+When a mistake changed or deleted data (a wrong `DELETE` by hand, a bad bulk change), restore to
+just before it; when the database server is lost, restore to the latest time. Always into a new
+server: the old one stays untouched until the restored one is checked, so you can go back.
+
+1. **Find the time just before the mistake, in UTC.** The audit log (Administration, Audit log)
+   dates every change the product made; a change made by hand in SQL is only in Postgres's own log,
+   if it logs statements. When unsure, choose earlier. Every change after the point is lost.
+2. **Stop the product writing to the damaged database**, so nothing more is read or sent from it:
+   `docker compose -f deploy/compose.yaml stop worker server` (on a cloud host, stop its service).
+   The site answers with an error until step 6.
+3. **Restore into a new server.**
+   - With the host's backups: restore to that time, as a new Postgres 18 server. Note its address.
+   - With your own: on a new machine or an empty data folder, with Postgres 18:
+     1. Copy into the empty data folder the newest base backup taken *before* the point. The
+        folder belongs to the user `postgres`, mode `0700`.
+     2. Add to its `postgresql.conf`:
+
+        ```ini
+        restore_command = 'cp /archive/%f %p'
+        recovery_target_time = '2026-12-27 14:29:00+00'
+        recovery_target_action = 'promote'
+        archive_mode = off
+        ```
+
+     3. Create the empty file `recovery.signal` in the data folder.
+     4. Start Postgres. It replays the archive up to the point, then takes writes: its log ends
+        with `archive recovery complete` and `database system is ready to accept connections`, and
+        `SELECT pg_is_in_recovery();` answers `f`. If it stops with `recovery ended before
+        configured recovery target was reached`, the archive lacks WAL up to the point: check
+        `pg_stat_archiver` on the old server, copy what is left in its `pg_wal` folder into the
+        archive, and start again from the copy of the base backup.
+4. **Point the product's commands at it and check.** With `FCON_DATABASE_URL` and
+   `FCON_MIGRATION_DATABASE_URL` set to the new server's addresses and the same
+   `FCON_ENCRYPTION_KEY` as before (and `FCON_ENCRYPTION_KEY_PREVIOUS`, if a backup needs it):
+   - `fcon db status`: nothing waiting. A point from before an upgrade ran shows it waiting:
+     `fcon db upgrade`.
+   - Start one server on it that only you reach, such as `docker run --rm --env-file restored.env
+     -p 127.0.0.1:8081:8080 fcon:local` on the machine, and check that
+     `http://127.0.0.1:8081/readyz` answers `ready`. Stop it afterwards.
+   - Check what came back and what is gone: what the mistake changed is back (`fcon users list`,
+     `fcon data deliveries <route>`, as fits the mistake); every change after the point is gone.
+     The old database's audit log lists the changes the product made after the point
+     (`SELECT created_at, created_by, table_name, action, reason FROM fcon.audit WHERE created_at >
+     '<the point>' ORDER BY created_at;` on the old server): make again by hand those that must
+     stay.
+5. **Deal with what was sent after the point** (next section) before the workers start.
+6. **Switch the site over.** Set `FCON_DATABASE_URL` and `FCON_MIGRATION_DATABASE_URL` in
+   `deploy/.env` (or the host's settings) to the new server, then
+   `docker compose -f deploy/compose.yaml up -d`. `https://connect.example.com/readyz` answers
+   `ready`. Keep the old server, stopped, until you are sure; then remove it.
+7. **Back up the new server.** Switch archiving on for it as before and take a base backup at
+   once; with a host, check that backups are on for the new server, which may start without them.
+
+### Deliveries sent after the restore point
+
+The restored database does not know what happened after the point; the destinations do. Look at
+each route before the workers start, with the destination's owner when in doubt:
+
+- **Deliveries applied after the point** are at the destination, but the restored ledger shows
+  them still waiting, or not at all. A waiting one is sent again when the workers start. Each
+  block carries an idempotency key, the delivery's id with the block's number: a destination that
+  uses it takes a block sent again as already done; one that does not may get it twice.
+- **What was read after the point** is gone from the hub, so a destination may hold newer data
+  than the hub. The next read of each source brings the hub up to date, and its deliveries carry
+  the source's current data.
+- **The tools:** `fcon data deliveries <route>` lists a route's deliveries; `fcon data skip
+  <delivery> --reason "..."` stops one that must not go again; `fcon data replay <delivery>
+  --reason "..."` sends a kept version again to a destination that lost it (refused while a newer
+  version of the slice is waiting, applying or applied there); `fcon data reverse <delivery>
+  --reason "..."` undoes an applied delivery, on a route whose destination can undo it. No command
+  decides this for you.
+- **Lost versions** (R6.9): a version whose stored data a restore took away should be marked
+  lost, with its deliveries, rather than skipped. The command that finds them comes with #222;
+  until then the drill leaves them out, and it checks them once #222 lands.
+
+### The restore drill
+
+- **When:** once before production starts, before each release (the release checklist, in the
+  `AGENTS.md` § Project), and after a change to how backups are made.
+- **What it does:** it rehearses the own-backups way above on this machine, with Docker: a
+  Postgres 18 archiving its WAL (`archive_timeout` 10 s, to wait less), the product's database made
+  with the one-time SQL and `fcon db upgrade`, users added with `fcon users add`, a base backup,
+  more users, the restore point noted, then the mistake (users deleted by hand) and one more user.
+  It restores a scratch Postgres from the base backup and the archive to the point, runs
+  `fcon db status` and `fcon server` on it, and checks: no upgrade waiting, `/readyz` ready, the
+  users from before the point there (those the mistake deleted included), the one added after it
+  absent. Lost versions are left out until #222 (above).
+- **How:** in a checkout, on Linux, with Docker running and the image `postgres:18` already there
+  (`docker pull postgres:18` once): `uv run scripts/restore_drill.py`, or with `--json` for the same
+  report as JSON. It takes about half a minute. Its containers and volume carry the label
+  `fcon-restore-drill` and are removed at the end, after a failure or Ctrl+C too; it touches no
+  other container or database.
+- **Reading it:** each step with its seconds; the steps marked `(restore)` add up to the restore
+  time, from starting the restore to the server ready, beside Q-05's hour. The data-loss window is
+  the time between the last change before the mistake and the restore point; a server lost outright
+  also loses the WAL not yet archived, at most `archive_timeout` while archiving keeps up (the
+  drill waits for it; production's `pg_stat_archiver` shows it). Then each check, `pass` or
+  `FAIL`, and the result. Exit code 0 when every check passes, 1 when one fails, 2 when the drill
+  could not finish.
+- **Recording it:** post the whole output with the date and the commit: the first run as a comment
+  on issue #128, later ones on the release's pull request. A restore time much longer than the last
+  run's is worth a look before the release.
+- **Production's own figures:** the drill's database is small and on one machine, so its times show
+  that the steps work, not how long production's restore takes. Before production starts, also
+  restore production's own backup once into a scratch server (steps 3 and 4 above, without
+  switching the site) and post that time too: it is the one Q-05's hour is about.
+- **If it fails:** exit code 2 names the step and why: Docker not running, or `No such image:
+  postgres:18` (pull it). Exit code 1: a check failed; the guide or the product has a gap. Don't
+  release: open an issue with the output. A drill killed outright (not with Ctrl+C) can leave its
+  containers: `docker rm -f -v $(docker ps -aq --filter label=fcon-restore-drill)` and
+  `docker volume rm $(docker volume ls -q --filter label=fcon-restore-drill)`.
 
 ## Alerts
 

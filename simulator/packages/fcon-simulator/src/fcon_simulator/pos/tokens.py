@@ -22,7 +22,7 @@ from typing import cast
 
 from fastapi.responses import JSONResponse
 
-from fcon_simulator.kit import Setting, SystemState
+from fcon_simulator.kit import SystemState
 from fcon_simulator.pos.answers import not_authorized
 from fcon_simulator.pos.scenarios import ACCESS_TOKENS_EXPIRED, REFRESH_REFUSED
 
@@ -81,19 +81,20 @@ class AccessTokens:
 class ExpirySwitch:
     """Notices each time a test switches `access-tokens-expired` on, at the next POS 1 call (design decision 3).
 
-    The kit has no hook for a scenario switched on, so this looks at each call. The kit keeps a new
-    `Setting` each time a test sets a scenario, so a setting that is on and is not the one seen at
-    the last call was switched on since: off and on again, or on once more, even with no call
-    between.
+    The kit has no hook for a scenario switched on, so this looks at each call: the state counts the
+    times the scenario was switched on (`SystemState.times_switched_on`), and a count other than the
+    one seen at the last call means it was switched on since: off and on again, or on once more,
+    even with no call between. Saving every scenario at once with it left on counts nothing
+    (simulator-fixes, design decision 3), so a fresh access token keeps working.
     """
 
     def __init__(self) -> None:
-        self._seen: Setting | None = None
+        self._seen = 0
 
-    def switched_on_since(self, setting: Setting) -> bool:
-        """Whether `setting`, the scenario's setting at this call, was switched on since the last call."""
-        switched_on = setting.on and setting is not self._seen
-        self._seen = setting
+    def switched_on_since(self, in_effect: bool, times_switched_on: int) -> bool:
+        """Whether the scenario, `in_effect` now and switched on `times_switched_on` times, was switched on since the last call."""
+        switched_on = in_effect and times_switched_on != self._seen
+        self._seen = times_switched_on
         return switched_on
 
 
@@ -135,7 +136,10 @@ class SignIn:
         POS 1's flaky calls are off it is not in effect, and switching them back on with it set
         is switching it on.
         """
-        if self.expiry.switched_on_since(self.state.in_effect(ACCESS_TOKENS_EXPIRED.name)):
+        name = ACCESS_TOKENS_EXPIRED.name
+        with self.state.lock:
+            in_effect, times = self.state.in_effect(name).on, self.state.times_switched_on(name)
+        if self.expiry.switched_on_since(in_effect, times):
             self.tokens.expire_all()
 
 

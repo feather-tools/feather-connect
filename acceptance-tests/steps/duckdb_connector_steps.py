@@ -15,6 +15,7 @@ from behave import given, register_type, then, when
 
 from pages import connection_commands as cc
 from pages import duckdb_project as dk
+from pages import flow_runs as fr
 from pages import postgres_project as pg
 from pages import shop_database as db
 from pages.shop_database import Order
@@ -374,7 +375,7 @@ def step_written_once_closed(context, table, order):
     project = context.duckdb_project
     project.shop.close_report()
     [delivery] = project.wait_for_deliveries(0)
-    assert delivery.state == pg.APPLIED, "the delivery was not applied: %r" % delivery
+    assert delivery.state == fr.APPLIED, "the delivery was not applied: %r" % delivery
     _ok(project.shop.holds_only(_table(table), [order]))
 
 

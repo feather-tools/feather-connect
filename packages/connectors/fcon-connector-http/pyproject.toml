@@ -1,0 +1,24 @@
+[project]
+name = "fcon-connector-http"
+version = "0.1.0"
+description = "Feather Connect's connector for JSON web APIs: reads and writes the records of an API a flow describes."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.14"
+dependencies = ["fcon-sdk"]
+
+# How a flow package's host finds the package object (ADR 0041).
+[project.entry-points."fcon.connectors"]
+http = "fcon_connector_http:package"
+
+[tool.uv.sources]
+fcon-sdk = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.13.8,<0.14"]
+build-backend = "uv_build"
+
+[tool.deptry]
+# Run from this directory: uv run --directory packages/connectors/fcon-connector-http deptry .
+known_first_party = ["fcon_connector_http"]
+extend_exclude = ["tests"]

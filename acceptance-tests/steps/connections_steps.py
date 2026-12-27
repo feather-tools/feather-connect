@@ -11,7 +11,8 @@ connector packages' project (pages/connector_project.py); given the shop
 database's connection "shop-db", testing it goes to the Postgres connector's
 project (pages/postgres_project.py), and "shop-file" to the DuckDB-connector scenarios'
 (pages/duckdb_project.py); given "shop-pos" or "shop-erp", which sign
-in with OAuth2, to the oauth2-sign-in project (pages/oauth2_project.py).
+in with OAuth2, to the oauth2-sign-in project (pages/oauth2_project.py); given "shop-api", a web
+API's, to the HTTP connector's project (pages/http_project.py).
 
 Five step texts are shared with catalog-and-settings: '"shop-flows 1.0" has
 been recorded', 'the operator has set the ... of ... to ...', 'the operator
@@ -209,6 +210,8 @@ def step_tests(context, name):
         context.duckdb_project.test()
     elif context.oauth2_project.is_connection(name):
         context.oauth2_project.test(name)
+    elif context.http_project.is_connection(name):
+        context.http_project.test()
     else:
         context.connections.test(name)
 

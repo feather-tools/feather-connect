@@ -62,6 +62,7 @@ jobs:
       - run: uv run --directory packages/fcon-server deptry .
       - run: uv run --directory packages/fcon-cli deptry .
       - run: uv run --directory packages/connectors/fcon-connector-duckdb deptry .
+      - run: uv run --directory packages/connectors/fcon-connector-http deptry .
       - run: uv run --directory packages/connectors/fcon-connector-postgres deptry .
       - run: uv run --directory packages/connectors/fcon-connector-sap-s4-cpi deptry .
       # A migration on main is never edited, renamed or removed (design decision 6).
@@ -400,9 +401,10 @@ jobs:
           enable-cache: true
           cache-dependency-glob: "**/uv.lock"
       - run: uv sync --locked
-      # The tests marked as needing a database, or root to switch users, run on
-      # Linux; without them the coverage is not complete, so no threshold here.
-      - run: uv run pytest -m "not database and not isolation" --cov-fail-under=0
+      # The tests marked as needing a database, root to switch users, or Docker
+      # (the restore drill) run on Linux; without them the coverage is not
+      # complete, so no threshold here.
+      - run: uv run pytest -m "not database and not isolation and not docker" --cov-fail-under=0
 
   specs:
     name: Specs

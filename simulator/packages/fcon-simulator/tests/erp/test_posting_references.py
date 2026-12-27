@@ -7,14 +7,19 @@ their reference through the write iFlow. Spec: erp-simulator, "A posted document
 reference" and "A sales order item keeps the price it was posted with".
 """
 
+from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
 import pytest
 from erp_calls import MATERIAL_DOCUMENTS_PATH, SALES_ORDERS_PATH, WRITE
 from fastapi.testclient import TestClient
+from shop_system import Clock
 from test_postings import DOCUMENTS, ORDERS, Program, assert_nothing_kept, goods_issue, order, order_item, refusal
 
+from fcon_simulator.erp import erp_system
 from fcon_simulator.kit import SystemState
+from fcon_simulator.store import Store
 
 PPR0 = {"ConditionType": "PPR0", "ConditionRateValue": "340.00", "ConditionCurrency": "INR"}
 
@@ -152,3 +157,28 @@ def test_a_pricing_condition_it_cannot_take_refuses_the_sales_order_whole(
     assert refusal(answer) == (400, says)
     assert_nothing_kept(state)
     assert state.received("sales-order-item-prices") == []
+
+
+# -- a posting whole, its items' prices included (simulator-fixes, design decision 5) ---
+
+
+class StopsAtAnItemsPrice(Store):
+    """A state file whose writing stops at an item's first price, as when the simulator stops half way."""
+
+    def put_received(self, system: str, kind: str, key: str, values: Mapping[str, object]) -> None:
+        if kind == "sales-order-item-prices":
+            raise RuntimeError("stopped half way")
+        super().put_received(system, kind, key, values)
+
+
+def test_a_posting_stopped_at_an_items_price_leaves_nothing_of_it_in_the_state_file(clock: Clock, tmp_path: Path):
+    store = StopsAtAnItemsPrice(str(tmp_path / "simulator.sqlite3"))
+    before = SystemState(erp_system({}), clock=clock, store=store)
+    with TestClient(before.system.app(before)) as client, pytest.raises(RuntimeError):
+        Program(client).post(ORDERS, order(priced()))
+
+    after = SystemState(erp_system({}), clock=clock, store=store)
+    store.close()
+
+    assert_nothing_kept(after)
+    assert after.received("sales-order-item-prices") == []

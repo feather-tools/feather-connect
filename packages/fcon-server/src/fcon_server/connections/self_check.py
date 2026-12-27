@@ -1,6 +1,6 @@
 """A connector package's self-check, as the server keeps and shows it (connector-packages, design decision 5; R13.1).
 
-The host gives a line per side, stream and operation (`fcon_sdk.boundary.self_check`); the server
+The host gives a line per side, stream, operation and dataset (`fcon_sdk.boundary.self_check`); the server
 adds a warning when both sides share their credentials (`shared_credentials`), or, for sides that
 sign in with OAuth2, their client id (`SAME_CLIENT_ID`; issue 88, A14), keeps the lines
 with the connection's test as JSON (`as_json`, `from_json`), and says each in words for the
@@ -30,7 +30,12 @@ SAME_CLIENT_ID = CheckLine(
 )
 
 # What an OK line says it did, by its part.
-_DONE = {"side": "signed in", "stream": "read one block", "operation": "checked without writing"}
+_DONE = {
+    "side": "signed in",
+    "stream": "read one block",
+    "operation": "checked without writing",
+    "dataset": "read as its flow reads it",
+}
 
 
 def shared_credentials(read: Mapping[str, str], write: Mapping[str, str]) -> bool:
