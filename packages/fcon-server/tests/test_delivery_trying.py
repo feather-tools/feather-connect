@@ -95,6 +95,30 @@ def test_every_kind_of_rule_is_counted_with_all_it_holds(warehouse: Ledger, rule
     assert would_hold(warehouse, rule) == WouldHold(held)
 
 
+def test_each_common_choice_is_counted_ticked_or_not(warehouse: Ledger):
+    sent(warehouse, *prices(o1001="100.00", o1002="50.00"))
+    sent(warehouse, *prices(o1001="200.00", o1003="55.00"))
+    sent(warehouse, *prices(o1001="200.00", o1003="55.00"), whole=True)
+
+    assert week(warehouse).any_of == {"new": WouldHold(3), "update": WouldHold(1), "delete": WouldHold(1)}
+
+
+def test_the_fields_the_changes_sent_are_given(warehouse: Ledger):
+    assert week(warehouse).fields == frozenset()
+
+    sent(warehouse, *prices(o1001="100.00"))
+
+    assert week(warehouse).fields == {"order_id", "ordered_at", "amount"}
+
+
+def test_the_fields_sent_are_not_given_to_one_who_may_not_see_personal_data(route: NewRoute):
+    orders = route({})
+    define_also(orders, person_key="customer")
+    sent(orders, *prices(o1001="100.00"))
+
+    assert week(orders).fields is None
+
+
 def test_a_rule_that_holds_its_group_counts_the_whole_group(route: NewRoute):
     orders = route({"approval-group": "department"})
     records = [
@@ -167,7 +191,9 @@ def test_a_look_reads_the_newest_changes_and_says_how_many(warehouse: Ledger, mo
 
 
 def test_a_route_that_sent_nothing_would_have_held_nothing(warehouse: Ledger):
-    assert week(warehouse) == LastWeek(0, 0, {}, WouldHold(0))
+    assert week(warehouse) == LastWeek(
+        0, 0, {}, WouldHold(0), any_of=dict.fromkeys(("new", "update", "delete"), WouldHold(0))
+    )
     assert would_hold(warehouse, "any new") == WouldHold(0)
 
 
@@ -187,6 +213,15 @@ def test_a_precondition_that_was_not_asked_is_not_known(route: NewRoute):
     deliver(orders, Shop(), *prices(o1001="1.00"))
 
     assert week(orders).rules == {"approval-rule.is-odd": WouldHold(None)}
+
+
+def test_the_flows_own_precondition_switched_off_still_says_what_it_matched(route: NewRoute):
+    orders = route({"approval-rule.is-odd": "flow code", **NO_LIMITS})
+    deliver(orders, Shop(says_yes_to=frozenset({"1001"})), *prices(o1001="1.00", o1002="2.00"))
+    caller = Caller(orders.tenant, Role.OPERATOR)
+    set_setting(orders.store, caller, name_of(orders), "approval-rule.is-odd", "off", protected=False, kind=Kind.ROUTE)
+
+    assert (week(orders).rules, week(orders).flow_code) == ({}, {"is-odd": WouldHold(1)})
 
 
 # -- the mass-delete limits --------------------------------------------------------------------
