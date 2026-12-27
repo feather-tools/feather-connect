@@ -345,7 +345,7 @@ def test_a_hold_opens_with_what_waits_where_it_goes_and_what_went(client: TestCl
 def test_each_change_is_one_line_the_biggest_first_that_opens_to_the_three_sides(client: TestClient, route: NewRoute):
     shown = page(client, path_of(three_moves(route)))
 
-    assert words(shown, "h2") == ["3 changes, the biggest first"]
+    assert words(shown, "main h2") == ["3 changes, the biggest first"]
     assert words(shown, "details summary .says") == [
         "amount 10.00 → 30.00, +200%; order_id – → 1002; ordered_at – → 2026-10-18T09:30:00+00:00; and 1 more field",
         "amount 10.00 → 20.00, +100%; order_id – → 1003; ordered_at – → 2026-10-18T09:30:00+00:00; and 1 more field",
@@ -440,13 +440,13 @@ def test_a_hold_of_many_changes_is_paged_and_one_too_big_says_so(
     monkeypatch.setattr(hold_review, "MOST_READ", 2)
     big = page(client, path)
 
-    assert (words(first, "h2"), words(second, "h2")) == (
+    assert (words(first, "main h2"), words(second, "main h2")) == (
         ["2 of 3 changes, the biggest first"],
         ["1 of 3 changes, the biggest first"],
     )
     assert words(second, "details summary strong") == ["1001"]
     assert words(second, ".paging a") == ["Previous changes"]
-    assert words(big, "h2") == ["2 of 3 changes"]
+    assert words(big, "main h2") == ["2 of 3 changes"]
     assert any("not the biggest first" in note for note in words(big, ".note"))
     last = page(client, str(big.select(".paging a")[0]["href"]))
     assert words(last, ".paging a") == ["First changes"]
