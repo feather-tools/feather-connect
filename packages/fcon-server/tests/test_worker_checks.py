@@ -131,7 +131,9 @@ def holds(code: HostedCode, records: dict[str, dict[str, object]]) -> None:
     (Path(code.source) / code.module / "held.json").write_text(json.dumps(records), encoding="utf-8")
 
 
-def held_before(store: Store, tenant: Context, code: HostedCode, dataset: str, keys: tuple[int, ...] = (1, 2)) -> None:
+def held_before(
+    store: Store, tenant: Context, code: HostedCode, dataset: str, keys: tuple[int | str, ...] = (1, 2)
+) -> None:
     """The dataset holds these records, 1 and 2 unless told, sealed by a read of its own."""
     with store.transaction(tenant) as tx:
         found = tx.fetch_one(Id, _ENTRY, {"name": f"{code.hosted.package}.{dataset}"})
@@ -234,6 +236,20 @@ def test_a_complete_read_that_lacked_nothing_logs_nothing_of_it(
     claimed = read_once(store, tenant, recorded, host, "listed")
 
     assert [each for each in lines(store, tenant, claimed) if "missing" in each] == []
+
+
+def test_long_keys_a_list_lacked_are_asked_for_in_requests_whose_header_fits(
+    store: Store, tenant: Context, recorded: HostedCode, host: Host
+):
+    """600 keys of 150 characters: 500 of them would spell a header past the protocol's cap."""
+    gone = tuple(f"{number:0150d}" for number in range(600))
+    held_before(store, tenant, recorded, "fetched", (1, *gone))
+    holds(recorded, {"1": {"id": 1}})
+    claimed = claimed_read(store, tenant, recorded, "fetched")
+
+    run_read(store, tenant, RunningTask(claimed, default_settings()), host, recorded)
+
+    assert (state(store, tenant, claimed), len(deleted(store, tenant, claimed))) == ("done", len(gone))
 
 
 def asked(code: HostedCode) -> list[str]:

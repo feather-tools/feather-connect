@@ -192,6 +192,16 @@ def fitting(claimed: Sequence[ClaimedEvent]) -> int:
     return len(claimed)
 
 
+def keys_fitting(keys: Sequence[str]) -> int:
+    """How many of the keys, in order, one `read` frame's header can name to fetch: within its share, as `fitting`; at least one."""
+    header = 0
+    for count, key in enumerate(keys):
+        header += len(json.dumps(key)) + 2
+        if count and header > HEADER_SHARE:
+            return count
+    return len(keys)
+
+
 def _header_bytes(event: ClaimedEvent) -> int:
     """The bytes a `read` frame's header takes to spell the event, its fields sent as null among them."""
     may_have_nulls = event.payload_text is not None and "null" in event.payload_text  # else not worth reading
