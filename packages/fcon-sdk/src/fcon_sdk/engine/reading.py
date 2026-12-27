@@ -98,10 +98,28 @@ def _keep(open_read: OpenRead, records: Sequence[Record], deletes: Sequence[Dele
     open_read.deletes.extend(deletes)
 
 
+class _Refused(Exception):  # a refusal, said to the run as its failure
+    """A block the engine refuses, as a worker does: the read fails with the reason."""
+
+
+def _check_reported(dataset: Dataset, deletes: Sequence[Deleted]) -> None:
+    """Refuses deletes a block reports in a dataset split in slices, where one could remove another slice's record.
+
+    A worker refuses them too (`fcon_server.hosting.session`); a delete its check finds by asking
+    the source by key is not reported, and goes on.
+    """
+    if deletes and dataset.scheme.fields:
+        raise _Refused(
+            "the source reported deletes in a dataset split in slices, where one could remove another slice's "
+            "record: read the dataset in one slice, or leave the deletes out"
+        )
+
+
 def _read_blocks(store: Store, dataset: Dataset, readers: Readers) -> OpenRead:
     """Reads every slice not finished yet into the dataset's open read, resuming each from its cursor.
 
-    Raises what the source raises; the open read keeps what its blocks gave until then.
+    Counts the records each slice's list gives. Raises what the source raises, and `_Refused`;
+    the open read keeps what its blocks gave until then.
     """
     open_read = store.open_reads.setdefault(dataset.name, OpenRead())
     for slice_key, partition in _slices(dataset, readers):
@@ -111,6 +129,8 @@ def _read_blocks(store: Store, dataset: Dataset, readers: Readers) -> OpenRead:
         saw_last = False
         source, ctx = readers(partition)
         for block in source.read(ctx, open_read.cursors.get(slice_key, start), partition):
+            _check_reported(dataset, block.deletes)
+            open_read.listed[slice_key] = open_read.listed.get(slice_key, 0) + len(block.records)
             _keep(open_read, _owned(dataset, partition, block.records), block.deletes, dataset.key_field)
             if block.cursor is not None:  # a block without a cursor leaves where the read got to
                 open_read.cursors[slice_key] = block.cursor
@@ -121,32 +141,61 @@ def _read_blocks(store: Store, dataset: Dataset, readers: Readers) -> OpenRead:
     return open_read
 
 
+def _is_checked(dataset: Dataset, open_read: OpenRead) -> bool:
+    """Whether the read is a complete `Full()` read, every slice's list ended: what it lacked is checked."""
+    return isinstance(dataset.change, Full) and bool(open_read.finished) and all(open_read.finished.values())
+
+
+def _held_by_slice(store: Store, dataset: Dataset, slices: dict[str, Partition | None]) -> dict[str, list[str]]:
+    """The present stored keys of each slice the read reads, by its slice key."""
+    held: dict[str, list[str]] = {}
+    for key, state in store.dataset_state(dataset.name).items():
+        slice_key = WHOLE if WHOLE in slices else state.partition_key
+        if state.present and slice_key in slices:
+            held.setdefault(slice_key, []).append(key)
+    return held
+
+
+def _empty_slice(store: Store, dataset: Dataset, readers: Readers, open_read: OpenRead) -> str | None:
+    """Why a complete `Full()` read is refused: a slice holding stored records whose list gave none (R3.9).
+
+    None when the dataset allows an empty slice, or no slice's list was empty. Checked per slice
+    before anything is fetched, as a worker does, so another slice's records, or a fetch, never make
+    an empty list look less empty.
+    """
+    if dataset.allow_empty or not _is_checked(dataset, open_read):
+        return None
+    for slice_key, keys in _held_by_slice(store, dataset, dict(_slices(dataset, readers))).items():
+        if not open_read.listed.get(slice_key):
+            where = "" if slice_key == WHOLE else f" of slice {slice_key}"
+            return (
+                f"the complete read found no records{where}, which holds {len(keys)}; "
+                "give the dataset allow_empty=True when a read may find none"
+            )
+    return None
+
+
 def _check_missing(store: Store, dataset: Dataset, readers: Readers, open_read: OpenRead) -> list[str]:
     """Asks the source for each stored record a complete `Full()` read lacked; gives the keys it said are gone.
 
     The records it found are added to the read's records, each set to its row for a table's slice.
     A key of a slice this read did not read, or whose source can't fetch, is left as it is; one a
-    block said is deleted is not missing: that is the source's own word, as on a worker. An empty
-    list asks nothing, unless the dataset allows one: sealing then refuses it as a worker does,
-    before any fetch could make it look less empty.
+    block said is deleted is not missing: that is the source's own word, as on a worker.
     """
-    if not (isinstance(dataset.change, Full) and open_read.finished and all(open_read.finished.values())):
-        return []
-    if not open_read.records and not dataset.allow_empty:
+    if not _is_checked(dataset, open_read):
         return []
     read = {str(record.get(dataset.key_field)) for record in open_read.records} | {
         each.key for each in open_read.deletes
     }
     slices = dict(_slices(dataset, readers))
-    lacked: dict[str, list[str]] = {}
-    for key, state in store.dataset_state(dataset.name).items():
-        slice_key = WHOLE if WHOLE in slices else state.partition_key
-        if state.present and key not in read and slice_key in slices:
-            lacked.setdefault(slice_key, []).append(key)
+    lacked = {
+        slice_key: [key for key in keys if key not in read]
+        for slice_key, keys in _held_by_slice(store, dataset, slices).items()
+    }
     gone: list[str] = []
     for slice_key, keys in lacked.items():
         source, ctx = readers(slices[slice_key])
-        if not implements(source, "fetch"):
+        if not keys or not implements(source, "fetch"):
             continue
         for block in source.fetch(ctx, keys):
             found = [record for record in block.records if str(record.get(dataset.key_field)) in keys]
@@ -255,16 +304,22 @@ def read_dataset(store: Store, dataset: Dataset, readers: Readers, ctx: Context)
     `readers` gives the source each slice is read through, with its context; `ctx` is the transforms'.
 
     A crash (`Killed`) or an error of the source fails the read and keeps the open read, so the
-    next run resumes it; a shape check that fails the version drops the open read.
+    next run resumes it; so does a block it refuses (`_check_reported`). A shape check that fails
+    the version, or an empty list of a slice that holds records (`_empty_slice`), drops the open read.
     """
     try:
         open_read = _read_blocks(store, dataset, readers)
-        checked_deletes = _check_missing(store, dataset, readers, open_read)
+        empty = _empty_slice(store, dataset, readers, open_read)
+        checked_deletes = [] if empty else _check_missing(store, dataset, readers, open_read)
     except Killed:
         return ReadOutcome(failure="the read crashed; the next run resumes it from its last block")
+    except _Refused as err:
+        return ReadOutcome(failure=f"the read failed: {err}")
     except Exception as err:  # noqa: BLE001  # any error of the source fails the read, with its traceback
         return ReadOutcome(failure=f"the read failed: {''.join(traceback.format_exception(err)).strip()}")
     del store.open_reads[dataset.name]
+    if empty:
+        return ReadOutcome(failure=empty)
     keyed, set_aside = _keyed(open_read.records, dataset.key_field)
     owned, held_elsewhere = _own_keys(store, dataset, keyed)
     set_aside += held_elsewhere
