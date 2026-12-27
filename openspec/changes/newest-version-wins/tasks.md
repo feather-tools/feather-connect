@@ -59,11 +59,11 @@
     timings vary by about 10% from run to run, so the total did not measurably improve: the copy of a million
     candidates is now the larger cost, and the next step if the owner wants it.
 - [x] 3.15 `comparison-without-fetch` and `full-read-without-fetch` in the flow library, and the plan's lasting failure in the same words; `fcon data read` refused for a dataset a flow reads, at its start and at its seal
-- [ ] 3.16 Every fault test of 3.1 passes, none still marked expected to fail
+- [x] 3.16 Every fault test of 3.1 passes, none still marked expected to fail
 
 ## 4. Completion
 
-- [ ] 4.1 The end-of-change checks (outside-in-tdd § Reconcile): ruff, pyright strict, vulture, deptry per package, the tests of the files touched
+- [x] 4.1 The end-of-change checks (outside-in-tdd § Reconcile): ruff, pyright strict, vulture, deptry per package, the tests of the files touched
 - [ ] 4.2 Docs: `docs/architecture.md`, `docs/runbook.md` (a record that kept changing, a switch refused for taking `fetch` away, records a read could not check, a comparison refused, an incomplete list), `docs/deploy.md` (stop the workers for this upgrade), the connector guide on `fetch`, `docs/requirements.md` § 7 (R3.2, R3.34, Q-19), and issue 202's item 2 marked done there
 - [ ] 4.3 The security checklist and an adversarial review of the code (the owner, 26-Dec-2026): Codex if it is available, else a different Claude model; up to 5 rounds, another while the last found anything at level 1 or 2; each finding checked against the code and triaged (AGENTS.md § Review guidelines)
 - [ ] 4.4 The new and changed scenarios pass, zero pending or undefined steps; the merge queue runs the full suite
