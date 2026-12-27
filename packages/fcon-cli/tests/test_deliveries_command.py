@@ -196,9 +196,13 @@ def project(empty_database_url: str, monkeypatch: pytest.MonkeyPatch, tmp_path: 
     monkeypatch.chdir(folder)
     monkeypatch.setenv("FCON_DATABASE_URL", empty_database_url)
     monkeypatch.setattr(os, "environ", dict(os.environ))  # deliver takes the address out: never the session's own
+
     # The setup reads orders and lines with `fcon data read`, which the product refuses for a dataset a flow
     # reads (newest-version-wins, decision 6): a test way in, never a flag of the product (the owner, 26-Dec-2026).
-    monkeypatch.setattr("fcon_cli.data._refuse_in", lambda *_: None)
+    def no_check(*_: object) -> None:
+        """Reads on, whatever flow reads the dataset."""
+
+    monkeypatch.setattr("fcon_cli.data._refuse_in", no_check)
     yield folder
 
 
