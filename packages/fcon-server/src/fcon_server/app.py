@@ -7,7 +7,27 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from starlette.types import ASGIApp
 
-from fcon_server import connection_pages, connector_pages, health, hooks, pages, run_pages
+from fcon_server import (
+    audit_pages,
+    connection_pages,
+    connector_pages,
+    data_pages,
+    delivery_pages,
+    flow_pages,
+    health,
+    hold_pages,
+    hooks,
+    overview_pages,
+    package_pages,
+    pages,
+    registry_pages,
+    route_pages,
+    run_pages,
+    token_pages,
+    user_pages,
+    waits_pages,
+    worker_pages,
+)
 from fcon_server.api import routes as api
 from fcon_server.api.environment import Environment
 from fcon_server.connections.sealing import EncryptionKey
@@ -17,6 +37,7 @@ from fcon_server.gate import Gate
 from fcon_server.middleware import HeadAsGet, SafetyHeaders
 from fcon_server.proxies import RealAddress, TrustedProxies
 from fcon_server.registry.indexes import Fetching, index_opener
+from fcon_server.run_views import PACKAGES_PATH
 from fcon_server.signing import SecretKeys
 from fcon_server.store.clock import Clock, SystemClock
 from fcon_server.store.context import Context
@@ -43,6 +64,7 @@ def create_app(  # noqa: PLR0913  # keyword-only settings with defaults: each ca
     on_untrusted_forwarding: Callable[[], None] = lambda: None,
     scheduler: bool = False,
     encryption_key: EncryptionKey | None = None,
+    sign_in_allow_http: bool = False,
 ) -> ASGIApp:
     """The server's whole app, talking to the database at `database_url` (a libpq address).
 
@@ -52,7 +74,8 @@ def create_app(  # noqa: PLR0913  # keyword-only settings with defaults: each ca
     `trusted_proxies`; with none, `on_untrusted_forwarding` is called on the
     first request that carries one. With `scheduler`, the server takes its turn at scheduling
     (`fcon server`). `encryption_key` (FCON_ENCRYPTION_KEY) seals the secrets set on the pages;
-    without one, setting a secret is refused.
+    without one, setting a secret is refused. `sign_in_allow_http` (FCON_SIGN_IN_ALLOW_HTTP), for
+    development, lets a side whose operator chooses its sign-in take a plain http address.
     """
     app = build_app(
         database_url,
@@ -65,6 +88,7 @@ def create_app(  # noqa: PLR0913  # keyword-only settings with defaults: each ca
         clock=clock,
         scheduler=scheduler,
         encryption_key=encryption_key,
+        sign_in_allow_http=sign_in_allow_http,
     )
     gate = Gate(
         app,
@@ -77,9 +101,11 @@ def create_app(  # noqa: PLR0913  # keyword-only settings with defaults: each ca
         sign_in_path=pages.SIGN_IN_PATH,
         error_page=pages.error_page,
         form_expired_page=pages.form_expired_page,
+        form_too_large_page=pages.form_too_large_page,
         choose_password_path=pages.CHOOSE_PASSWORD_PATH,
         while_choosing=pages.WHILE_CHOOSING,
         signed_prefixes=(hooks.PREFIX,),  # a webhook carries no cookie: its signature is its check
+        upload_paths=frozenset({PACKAGES_PATH}),  # a package file is published there
     )
     return with_middleware(RealAddress(gate, trusted_proxies, on_untrusted_forwarding))
 
@@ -115,6 +141,7 @@ def build_app(  # noqa: PLR0913  # keyword-only settings with defaults: each cal
     clock: Clock = _SYSTEM_CLOCK,
     scheduler: bool = False,
     encryption_key: EncryptionKey | None = None,
+    sign_in_allow_http: bool = False,
 ) -> FastAPI:
     """The routes and their error pages, without the middleware around them.
 
@@ -140,6 +167,7 @@ def build_app(  # noqa: PLR0913  # keyword-only settings with defaults: each cal
     app.state.store = store
     app.state.scheduler = loop
     app.state.encryption_key = encryption_key
+    app.state.sign_in_allow_http = sign_in_allow_http
     app.state.fetching = Fetching(index_opener())
     app.state.environment = Environment(environment, protected)
     app.state.site = pages.Site(keys=keys, environment=environment, secure_cookies=secure_cookies)
@@ -149,6 +177,20 @@ def build_app(  # noqa: PLR0913  # keyword-only settings with defaults: each cal
     app.include_router(run_pages.actions_router())
     app.include_router(connection_pages.router())
     app.include_router(connector_pages.router())
+    app.include_router(package_pages.router())
+    app.include_router(flow_pages.router())
+    app.include_router(worker_pages.router())
+    app.include_router(route_pages.router())
+    app.include_router(route_pages.actions_router())
+    app.include_router(waits_pages.router())
+    app.include_router(delivery_pages.router())
+    app.include_router(data_pages.router())
+    app.include_router(user_pages.router())
+    app.include_router(token_pages.router())
+    app.include_router(audit_pages.router())
+    app.include_router(registry_pages.router())
+    app.include_router(overview_pages.router())
+    app.include_router(hold_pages.router())
     app.include_router(api.router(app.state.environment))
     app.include_router(hooks.router())
     app.mount(pages.STATIC_PATH, StaticFiles(directory=pages.STATIC_DIRECTORY))

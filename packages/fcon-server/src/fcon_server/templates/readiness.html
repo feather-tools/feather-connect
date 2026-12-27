@@ -1,0 +1,28 @@
+{% extends "app.html" %}
+{% block content %}
+<form class="filter" method="get" action="/readiness">
+{% include "_flow_choice.html" %}
+<button type="submit">Show</button>
+</form>
+{% if view.lines %}
+<table class="compact" id="periods">
+<caption class="visually-hidden">Periods</caption>
+<thead><tr><th scope="col">Flow</th><th scope="col">Period starts</th><th scope="col">Split value</th><th scope="col">State</th><th scope="col">Waiting for</th><th scope="col">Run started</th></tr></thead>
+<tbody>
+{% for line in view.lines %}
+<tr>
+<th scope="row">{% set link = line.flow %}{% include "_link.html" %}</th>
+<td class="time">{{ line.starts_at }}</td>
+<td>{{ line.split }}</td>
+<td><span class="badge {{ line.style }}">{{ line.state }}</span>{% if line.is_closed %} <span class="detail">closed by hand</span>{% endif %}</td>
+<td>{% for each in line.waiting_for %}<span class="detail">{{ each }}</span>{% endfor %}</td>
+<td class="time">{% if line.run %}{% set link = line.run %}{% include "_link.html" %}{% endif %}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% else %}<p>{{ view.empty }}</p>{% endif %}
+{% if view.newest or view.older %}
+<p class="paging">{% if view.newest %}<a href="{{ view.newest.href }}">{{ view.newest.text }}</a>{% endif %}{% if view.older %} <a href="{{ view.older.href }}">{{ view.older.text }}</a>{% endif %}</p>
+{% endif %}
+{% endblock %}

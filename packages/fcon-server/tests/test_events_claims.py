@@ -10,7 +10,7 @@ from uuid import UUID
 
 from fcon_sdk.boundary.event_reads import EventRecord, spelled_event
 from fcon_sdk.boundary.frames import BLOCK_CAP, HEADER_CAP
-from fcon_server.events.claims import ClaimedEvent, chosen, fitting, in_claim_order
+from fcon_server.events.claims import ClaimedEvent, chosen, cut_to_fit, fitting, in_claim_order
 from fcon_server.events.ordering import EventMark
 
 TEN = datetime(2026, 10, 18, 10, 0, tzinfo=UTC)
@@ -89,3 +89,20 @@ def test_a_claim_hands_over_its_first_event_however_large():
 
 def test_a_claim_that_fits_is_handed_over_whole():
     assert fitting([an_event(number, key=str(number)) for number in range(500)]) == 500
+
+
+def test_a_claim_cut_to_one_frame_keeps_the_earliest_stored_events_whatever_their_keys():
+    """Adversarial round 7, L1-3: cut by key, a key sorting late but stored first could be let go for ever."""
+    record = json.dumps({"order_id": 1001, "note": "x" * (256 * 1024)})
+    oldest = ClaimedEvent(UUID(int=1), TEN, "full", "zzz", None, None, record, False, 0)
+    later = [
+        ClaimedEvent(
+            UUID(int=number), TEN + timedelta(seconds=number), "full", f"a{number:03}", None, None, record, False, 0
+        )
+        for number in range(2, 200)
+    ]
+
+    kept, let_go = cut_to_fit([*later, oldest])
+
+    assert oldest in kept and oldest not in let_go
+    assert kept == in_claim_order(kept)

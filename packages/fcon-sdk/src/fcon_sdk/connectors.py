@@ -12,7 +12,8 @@ carries its `binding` (ADR 0041).
 """
 
 import re
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from logging import Logger
 from typing import TYPE_CHECKING, ClassVar, Literal, Protocol
@@ -115,8 +116,27 @@ def _looks_secret(name: str, value: object) -> bool:
     return bool(_SECRET_LOOKING.search(name)) or (isinstance(value, str) and bool(_URL_WITH_USER.search(value)))
 
 
+@dataclass(frozen=True)
+class CheckNote:
+    """What `fcon check` warns of a source: the warning's `code`, its `message`, and the `fix`."""
+
+    code: str
+    message: str
+    fix: str
+
+
 class Source(_Connector):
-    """A source: `read` is required; `partitions`, `fetch` and `list_all` only where a dataset needs them."""
+    """A source: `read` is required; `partitions`, `fetch` and `list_all` only where a dataset needs them.
+
+    `check_read`, where a source has it, is how the connection's self-check tries a flow's
+    dataset with the read side, as `check_write` tries an operation (http-connector).
+    `deletes_note`, which a class or an instance may set, is what `fcon check` prints of a read by
+    change stamp instead of its own warning that such a read misses deletes (http-connector,
+    design decision 4). It says that a record missing from a read is not a deleted one, so the
+    check refuses a `Full()` read of the source.
+    """
+
+    deletes_note: CheckNote | None = None
 
     def read(self, ctx: Context, pos: Position | None, partition: Partition | None = None) -> Iterator[Block]:
         """The blocks of a read from `pos`, the dataset's position (None the first time).
@@ -138,19 +158,32 @@ class Source(_Connector):
         """Every record, for a pushed dataset's scheduled full comparison."""
         raise NotImplementedError
 
+    def check_read(self, ctx: Context) -> str | None:
+        """Tries the dataset's own reads with the read side, changing nothing, for the connection's self-check (optional).
+
+        Raises `Fail` with why when they don't work; returns a warning when nothing can show
+        they do, such as an empty list; None when they work.
+        """
+        raise NotImplementedError
+
 
 class Destination(_Connector):
     """A destination, by its name: says how it is repeat-safe, and writes a block, or each change.
 
     `repeat_safe` is how sending a change twice does no harm (#49 round 1, fix 2); `deletes`
-    what it does with a delete: the class's value, unless an instance sets its own, as an
-    operation does from the flow's choice (connector-postgres, design decision 2); `key_memory`
-    how long it remembers an idempotency key.
+    what it does with a delete. Each is the class's value, unless an instance sets its own, as an
+    operation does from the flow's choice (connector-postgres, design decision 2; http-connector,
+    design decision 6); `key_memory`
+    how long it remembers an idempotency key. `records_per_block` is how many records a block holds unless
+    an operator sets the route's `batch-size`: a block's outcomes are kept only when it is done, so
+    one that makes a call for each record gives a small number, and what the other system took is
+    not sent again after a later call fails. None leaves the hub's own default.
     """
 
-    repeat_safe: ClassVar[RepeatSafe | None] = None
+    repeat_safe: RepeatSafe | None = None
     deletes: Deletes = "apply"
     key_memory: ClassVar[timedelta | None] = None
+    records_per_block: ClassVar[int | None] = None
 
     def __init__(self, name: str) -> None:
         self.name = name
@@ -170,6 +203,18 @@ class Destination(_Connector):
         `already_current` when the record is gone. Search by `change_id`, never by `key`: the
         pieces of a record a route transform split share its key (`1001#0`, `1001#1`), so a search
         by key would answer for a piece never sent. The connector kit's checks catch it.
+        """
+        raise NotImplementedError
+
+    def current(self, ctx: Context, changes: Sequence[Change]) -> Mapping[str, Record | None]:
+        """The record the destination has now for each change, by `change_id`; None for one it lacks (optional).
+
+        Asked before a change goes that a route's approval rules compare, and shown to the approver
+        of one that waits, so it reads and never writes. Give the fields by the names the route
+        sends them under, or the two can't be compared. A change it can't say anything of is left
+        out: it then counts as not known. The changes are a whole block: read them in one query
+        where the destination can. Raise `Retry` when it can't be read for now; the delivery is
+        tried again. Without this method, a change is compared with the last value sent.
         """
         raise NotImplementedError
 

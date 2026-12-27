@@ -1,0 +1,33 @@
+{#- The flow picture (dashboard-pages, design decision 9): drawn on the server, coloured by the
+    stylesheet's classes; the same boxes stand in the table under it, for a reader of no picture. The page sets
+    `picture` to a DrawnPicture. -#}
+<div class="picture">
+<svg viewBox="0 0 {{ picture.width }} {{ picture.height }}" role="group" aria-label="The flows, from source to destination">
+{% for title in picture.titles %}
+<text class="title" x="{{ title.x }}" y="14">{{ title.text }}</text>
+{% endfor %}
+{% for line in picture.lines %}
+<path class="line{% if line.is_wait %} is-wait{% endif %}" d="{{ line.path }}"/>
+{% endfor %}
+{% for box in picture.boxes %}
+{% if box.href %}<a href="{{ box.href }}">{% else %}<g>{% endif %}
+<title>{{ box.name }}: {{ box.note }}</title>
+<rect class="box {{ box.style }}" x="{{ box.x }}" y="{{ box.y }}" width="{{ picture.box_width }}" height="{{ picture.box_height }}" rx="6"/>
+<text class="name" x="{{ box.x + 10 }}" y="{{ box.y + 19 }}">{{ box.label }}</text>
+<text class="note" x="{{ box.x + 10 }}" y="{{ box.y + 35 }}">{{ box.note }}</text>
+{% if box.href %}</a>{% else %}</g>{% endif %}
+{% endfor %}
+</svg>
+</div>
+<details class="as-table">
+<summary>The same as a table</summary>
+<table class="compact">
+<caption class="visually-hidden">Flow picture</caption>
+<thead><tr><th scope="col">Column</th><th scope="col">Name</th><th scope="col">State</th></tr></thead>
+<tbody>
+{% for row in picture.rows %}
+<tr><td>{{ row.column }}</td><th scope="row">{% set link = row.link %}{% include "_link.html" %}</th><td>{{ row.note }}</td></tr>
+{% endfor %}
+</tbody>
+</table>
+</details>

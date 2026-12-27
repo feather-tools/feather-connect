@@ -16,7 +16,7 @@ from typing import Any
 
 import psycopg
 import pytest
-from connections_kit import KEY_TEXT, developer, operator
+from connections_kit import KEY_TEXT, operator, recorder
 from psycopg.rows import dict_row
 
 import fcon_sdk as fc
@@ -110,7 +110,7 @@ def database(database_url: str) -> Database:
 @pytest.fixture
 def pos(store: Store, tenant: Context) -> Context:
     """A tenant whose read side of "shop-pos" has its client secret and refresh token set."""
-    record(store, developer(tenant), shop())
+    record(store, recorder(tenant), shop())
     set_secret_value(store, tenant, "read.client-secret", CLIENT_SECRET)
     set_secret_value(store, tenant, "read.refresh-token", REFRESH_TOKEN)
     return tenant
@@ -477,7 +477,7 @@ def test_a_secret_no_sign_in_names_keeps_no_addresses(store: Store, tenant: Cont
             "datasets": [{"name": "shop-flows.invoices", "key": ["id"], "source": plain}],
         }
     )
-    record(store, developer(tenant), definitions)
+    record(store, recorder(tenant), definitions)
 
     set_secret_value(store, tenant, "api-key", "an-4p1-k3y-v4lue")
 

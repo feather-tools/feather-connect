@@ -14,8 +14,9 @@ from fcon_server.connection_views import (
     connection_view,
     list_view,
 )
+from fcon_server.connections.shown_values import ShownSecret, ShownSetting, Source
 from fcon_server.connections.sign_in_shown import ShownSignIn
-from fcon_server.connections.viewing import LastTest, ShownConnection, ShownSecret, ShownSetting, Source
+from fcon_server.connections.viewing import LastTest, ShownConnection
 from fcon_server.run_views import Who
 
 WHO = Who("staging", "olive", "operator")
@@ -42,7 +43,8 @@ def a_connection(
     *,
     is_in_code: bool = True,
 ) -> ShownConnection:
-    return ShownConnection("erp-prices", ("shop-flows.prices",), is_in_code, settings, secrets, last_test)
+    users = ("shop-flows.prices",) if is_in_code else ()
+    return ShownConnection("erp-prices", users, is_in_code, settings, secrets, last_test)
 
 
 # -- the list --------------------------------------------------------------------------

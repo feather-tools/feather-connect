@@ -3,7 +3,7 @@
   "info": {
     "title": "ERP 1",
     "version": "1",
-    "description": "A simulated ERP behind an integration layer: a sign-in, a read and a write integration flow (iFlow) before its products, prices, sales orders and material documents, answered in OData V2 JSON. Products and prices are read and changed; sales orders and material documents are read and posted with their items. Every call but the sign-in carries the bearer token. A GET through either iFlow with X-CSRF-Token: Fetch also answers the security token a change or a post needs. A call the iFlow's allow-list does not pass is refused 403 in plain text."
+    "description": "A simulated ERP behind an integration layer: a sign-in, a read and a write integration flow (iFlow) before its products, prices, sales orders and material documents, answered in OData V2 JSON. Products and prices are read and changed; sales orders and material documents are read and posted with their items. A list takes $filter (comparisons eq, gt, ge, lt and le joined by and) and $orderby; a product's details (description, sales areas, tax, barcode) and a price's condition record come with $expand; a price's condition record is also read on its own, with its creation day and its validity. Every call but the sign-in carries the bearer token. A GET through either iFlow with X-CSRF-Token: Fetch also answers the security token a change or a post needs, with a session cookie the ERP does not check. A sales order's items may carry their pricing conditions (to_PricingElement), read back with $expand=to_Item/to_PricingElement; a goods movement may carry a reference document, and both are found by their reference with $filter. Each iFlow describes itself at _info: its version and its allow-list. A call the iFlow's allow-list does not pass is refused 403 in plain text. Each answer's X-Fcon-Source header says who gave it: cpi for the integration layer, sap for the ERP."
   },
   "servers": [
     {
@@ -87,6 +87,9 @@
             "$ref": "#/components/parameters/filter"
           },
           {
+            "$ref": "#/components/parameters/orderby"
+          },
+          {
             "$ref": "#/components/parameters/top"
           },
           {
@@ -100,6 +103,9 @@
           },
           {
             "$ref": "#/components/parameters/format"
+          },
+          {
+            "$ref": "#/components/parameters/expandProduct"
           }
         ],
         "responses": {
@@ -133,6 +139,12 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With X-CSRF-Token: Fetch, the session to send back with the post"
               }
             }
           },
@@ -172,6 +184,9 @@
           },
           {
             "$ref": "#/components/parameters/format"
+          },
+          {
+            "$ref": "#/components/parameters/expandProduct"
           }
         ],
         "responses": {
@@ -187,6 +202,12 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With X-CSRF-Token: Fetch, the session to send back with the post"
               }
             },
             "content": {
@@ -232,6 +253,9 @@
             "$ref": "#/components/parameters/filter"
           },
           {
+            "$ref": "#/components/parameters/orderby"
+          },
+          {
             "$ref": "#/components/parameters/top"
           },
           {
@@ -245,6 +269,9 @@
           },
           {
             "$ref": "#/components/parameters/format"
+          },
+          {
+            "$ref": "#/components/parameters/expandProduct"
           }
         ],
         "responses": {
@@ -278,6 +305,12 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With X-CSRF-Token: Fetch, the session to send back with the post"
               }
             }
           },
@@ -317,6 +350,9 @@
           },
           {
             "$ref": "#/components/parameters/format"
+          },
+          {
+            "$ref": "#/components/parameters/expandProduct"
           }
         ],
         "responses": {
@@ -332,6 +368,12 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With X-CSRF-Token: Fetch, the session to send back with the post"
               }
             },
             "content": {
@@ -437,6 +479,9 @@
             "$ref": "#/components/parameters/filter"
           },
           {
+            "$ref": "#/components/parameters/orderby"
+          },
+          {
             "$ref": "#/components/parameters/top"
           },
           {
@@ -450,6 +495,9 @@
           },
           {
             "$ref": "#/components/parameters/format"
+          },
+          {
+            "$ref": "#/components/parameters/expandPrice"
           }
         ],
         "responses": {
@@ -483,6 +531,12 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With X-CSRF-Token: Fetch, the session to send back with the post"
               }
             }
           },
@@ -522,6 +576,9 @@
           },
           {
             "$ref": "#/components/parameters/format"
+          },
+          {
+            "$ref": "#/components/parameters/expandPrice"
           }
         ],
         "responses": {
@@ -537,6 +594,12 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With X-CSRF-Token: Fetch, the session to send back with the post"
               }
             },
             "content": {
@@ -582,6 +645,9 @@
             "$ref": "#/components/parameters/filter"
           },
           {
+            "$ref": "#/components/parameters/orderby"
+          },
+          {
             "$ref": "#/components/parameters/top"
           },
           {
@@ -595,6 +661,9 @@
           },
           {
             "$ref": "#/components/parameters/format"
+          },
+          {
+            "$ref": "#/components/parameters/expandPrice"
           }
         ],
         "responses": {
@@ -628,6 +697,12 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With X-CSRF-Token: Fetch, the session to send back with the post"
               }
             }
           },
@@ -667,6 +742,9 @@
           },
           {
             "$ref": "#/components/parameters/format"
+          },
+          {
+            "$ref": "#/components/parameters/expandPrice"
           }
         ],
         "responses": {
@@ -682,6 +760,12 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With X-CSRF-Token: Fetch, the session to send back with the post"
               }
             },
             "content": {
@@ -775,6 +859,338 @@
         }
       }
     },
+    "/http/fcon/read/sap/opu/odata/sap/API_SLSPRICINGCONDITIONRECORD_SRV/A_SlsPrcgConditionRecord": {
+      "get": {
+        "operationId": "read_condition_records",
+        "summary": "Read the prices' condition records, those changed or made since a day with $filter, a page with $top and $skip; with X-CSRF-Token: Fetch, the security token too",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/csrfFetch"
+          },
+          {
+            "$ref": "#/components/parameters/filter"
+          },
+          {
+            "$ref": "#/components/parameters/orderby"
+          },
+          {
+            "$ref": "#/components/parameters/top"
+          },
+          {
+            "$ref": "#/components/parameters/skip"
+          },
+          {
+            "$ref": "#/components/parameters/inlinecount"
+          },
+          {
+            "$ref": "#/components/parameters/select"
+          },
+          {
+            "$ref": "#/components/parameters/format"
+          },
+          {
+            "$ref": "#/components/parameters/expandConditionRecord"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The condition records",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "d": {
+                      "type": "object",
+                      "properties": {
+                        "results": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/ConditionRecord"
+                          }
+                        },
+                        "__count": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "headers": {
+              "X-CSRF-Token": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With X-CSRF-Token: Fetch, the session to send back with the post"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/http/fcon/read/sap/opu/odata/sap/API_SLSPRICINGCONDITIONRECORD_SRV/A_SlsPrcgConditionRecord('{ConditionRecord}')": {
+      "get": {
+        "operationId": "read_one_condition_record",
+        "summary": "Read one price's condition record and its version (ETag); with X-CSRF-Token: Fetch, the security token too",
+        "parameters": [
+          {
+            "name": "ConditionRecord",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/csrfFetch"
+          },
+          {
+            "$ref": "#/components/parameters/select"
+          },
+          {
+            "$ref": "#/components/parameters/format"
+          },
+          {
+            "$ref": "#/components/parameters/expandConditionRecord"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One condition record; its version in ETag",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-CSRF-Token": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With X-CSRF-Token: Fetch, the session to send back with the post"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "d": {
+                      "$ref": "#/components/schemas/ConditionRecord"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/http/fcon/write/sap/opu/odata/sap/API_SLSPRICINGCONDITIONRECORD_SRV/A_SlsPrcgConditionRecord": {
+      "get": {
+        "operationId": "fetch_token_condition_records",
+        "summary": "Read the prices' condition records through the write iFlow; with X-CSRF-Token: Fetch, get the security token a change or a post needs",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/csrfFetch"
+          },
+          {
+            "$ref": "#/components/parameters/filter"
+          },
+          {
+            "$ref": "#/components/parameters/orderby"
+          },
+          {
+            "$ref": "#/components/parameters/top"
+          },
+          {
+            "$ref": "#/components/parameters/skip"
+          },
+          {
+            "$ref": "#/components/parameters/inlinecount"
+          },
+          {
+            "$ref": "#/components/parameters/select"
+          },
+          {
+            "$ref": "#/components/parameters/format"
+          },
+          {
+            "$ref": "#/components/parameters/expandConditionRecord"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The condition records",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "d": {
+                      "type": "object",
+                      "properties": {
+                        "results": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/ConditionRecord"
+                          }
+                        },
+                        "__count": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "headers": {
+              "X-CSRF-Token": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With X-CSRF-Token: Fetch, the session to send back with the post"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          }
+        }
+      }
+    },
+    "/http/fcon/write/sap/opu/odata/sap/API_SLSPRICINGCONDITIONRECORD_SRV/A_SlsPrcgConditionRecord('{ConditionRecord}')": {
+      "get": {
+        "operationId": "fetch_token_one_condition_record",
+        "summary": "Read one price's condition record through the write iFlow; with X-CSRF-Token: Fetch, get the security token a change or a post needs",
+        "parameters": [
+          {
+            "name": "ConditionRecord",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/csrfFetch"
+          },
+          {
+            "$ref": "#/components/parameters/select"
+          },
+          {
+            "$ref": "#/components/parameters/format"
+          },
+          {
+            "$ref": "#/components/parameters/expandConditionRecord"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One condition record; its version in ETag",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-CSRF-Token": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With X-CSRF-Token: Fetch, the session to send back with the post"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "d": {
+                      "$ref": "#/components/schemas/ConditionRecord"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/http/fcon/read/sap/opu/odata/sap/API_SALES_ORDER_SRV/A_SalesOrder": {
       "get": {
         "operationId": "read_sales_orders",
@@ -785,6 +1201,9 @@
           },
           {
             "$ref": "#/components/parameters/filter"
+          },
+          {
+            "$ref": "#/components/parameters/orderby"
           },
           {
             "$ref": "#/components/parameters/top"
@@ -833,6 +1252,12 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With X-CSRF-Token: Fetch, the session to send back with the post"
               }
             }
           },
@@ -902,6 +1327,12 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With X-CSRF-Token: Fetch, the session to send back with the post"
               }
             }
           },
@@ -933,6 +1364,9 @@
           },
           {
             "$ref": "#/components/parameters/filter"
+          },
+          {
+            "$ref": "#/components/parameters/orderby"
           },
           {
             "$ref": "#/components/parameters/top"
@@ -981,6 +1415,12 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With X-CSRF-Token: Fetch, the session to send back with the post"
               }
             }
           },
@@ -1058,6 +1498,12 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With X-CSRF-Token: Fetch, the session to send back with the post"
               }
             }
           },
@@ -1086,6 +1532,9 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/filter"
+          },
+          {
+            "$ref": "#/components/parameters/orderby"
           },
           {
             "$ref": "#/components/parameters/top"
@@ -1137,6 +1586,12 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With X-CSRF-Token: Fetch, the session to send back with the post"
               }
             }
           },
@@ -1208,6 +1663,9 @@
           },
           "403": {
             "description": "No or a wrong security token (X-CSRF-Token: Required), or refused by the integration layer"
+          },
+          "504": {
+            "description": "The integration layer gave up waiting for the ERP, in plain text: the document may have been made all the same"
           }
         }
       }
@@ -1263,6 +1721,12 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With X-CSRF-Token: Fetch, the session to send back with the post"
               }
             }
           },
@@ -1291,6 +1755,9 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/filter"
+          },
+          {
+            "$ref": "#/components/parameters/orderby"
           },
           {
             "$ref": "#/components/parameters/top"
@@ -1342,6 +1809,12 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With X-CSRF-Token: Fetch, the session to send back with the post"
               }
             }
           },
@@ -1413,6 +1886,9 @@
           },
           "403": {
             "description": "No or a wrong security token (X-CSRF-Token: Required), or refused by the integration layer"
+          },
+          "504": {
+            "description": "The integration layer gave up waiting for the ERP, in plain text: the document may have been made all the same"
           }
         }
       }
@@ -1476,6 +1952,12 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With X-CSRF-Token: Fetch, the session to send back with the post"
               }
             }
           },
@@ -1496,13 +1978,241 @@
           }
         }
       }
+    },
+    "/http/fcon/read/_info": {
+      "get": {
+        "operationId": "describe_read_iflow",
+        "summary": "Read the read iFlow's version and its allow-list, each call as <METHOD> <path>",
+        "responses": {
+          "200": {
+            "description": "The iFlow's description",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IflowInfo"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          }
+        }
+      }
+    },
+    "/http/fcon/write/_info": {
+      "get": {
+        "operationId": "describe_write_iflow",
+        "summary": "Read the write iFlow's version and its allow-list, each call as <METHOD> <path>",
+        "responses": {
+          "200": {
+            "description": "The iFlow's description",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IflowInfo"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          }
+        }
+      }
+    },
+    "/http/fcon/read/sap/opu/odata/sap/API_PRODUCT_SRV/$metadata": {
+      "get": {
+        "operationId": "metadata_products_read",
+        "summary": "Read the products service's metadata, naming its entity sets; with X-CSRF-Token: Fetch, the security token too",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/csrfFetch"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The service's EDMX document",
+            "headers": {
+              "X-CSRF-Token": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With X-CSRF-Token: Fetch, the session to send back with the post"
+              }
+            },
+            "content": {
+              "application/xml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/http/fcon/read/sap/opu/odata/sap/API_SLSPRICINGCONDITIONRECORD_SRV/$metadata": {
+      "get": {
+        "operationId": "metadata_prices_read",
+        "summary": "Read the prices service's metadata, naming its entity sets; with X-CSRF-Token: Fetch, the security token too",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/csrfFetch"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The service's EDMX document",
+            "headers": {
+              "X-CSRF-Token": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With X-CSRF-Token: Fetch, the session to send back with the post"
+              }
+            },
+            "content": {
+              "application/xml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/http/fcon/write/sap/opu/odata/sap/API_PRODUCT_SRV/$metadata": {
+      "get": {
+        "operationId": "metadata_products_write",
+        "summary": "Read the products service's metadata, naming its entity sets; with X-CSRF-Token: Fetch, the security token too",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/csrfFetch"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The service's EDMX document",
+            "headers": {
+              "X-CSRF-Token": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With X-CSRF-Token: Fetch, the session to send back with the post"
+              }
+            },
+            "content": {
+              "application/xml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/http/fcon/write/sap/opu/odata/sap/API_SLSPRICINGCONDITIONRECORD_SRV/$metadata": {
+      "get": {
+        "operationId": "metadata_prices_write",
+        "summary": "Read the prices service's metadata, naming its entity sets; with X-CSRF-Token: Fetch, the security token too",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/csrfFetch"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The service's EDMX document",
+            "headers": {
+              "X-CSRF-Token": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With X-CSRF-Token: Fetch, the session to send back with the post"
+              }
+            },
+            "content": {
+              "application/xml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
     }
   },
   "webhooks": {
     "price.changed": {
       "post": {
         "operationId": "priceChanged",
-        "summary": "Sends price.changed to the hub address after each price added or changed",
+        "summary": "Sends price.changed to the hub address after each price added or changed, naming the price by its key; signed when a webhook secret is set",
         "parameters": [
           {
             "name": "X-Fcon-Source",
@@ -1510,6 +2220,15 @@
             "schema": {
               "const": "erp-1"
             }
+          },
+          {
+            "name": "X-Fcon-Signature",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "pattern": "^sha256=[0-9a-f]{64}$"
+            },
+            "description": "sha256=<hex HMAC-SHA256 of the body>, keyed by FCON_SIMULATOR_ERP_1_WEBHOOK_SECRET; left out when it is unset"
           }
         ],
         "requestBody": {
@@ -1518,32 +2237,25 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "event": {
+                  "id": {
+                    "type": "string",
+                    "description": "Unique per push"
+                  },
+                  "key": {
+                    "type": "string",
+                    "description": "<Material>|<SalesOrganization>|<DistributionChannel>|<ConditionType>|<start day, ISO>",
+                    "example": "FG-1001|1000|10|PPR0|2026-01-01"
+                  },
+                  "time": {
+                    "type": "string",
+                    "format": "date-time",
+                    "description": "When the price changed"
+                  },
+                  "source": {
+                    "const": "erp-1"
+                  },
+                  "type": {
                     "const": "price.changed"
-                  },
-                  "condition_record": {
-                    "type": "string"
-                  },
-                  "material": {
-                    "type": "string"
-                  },
-                  "amount": {
-                    "type": "string"
-                  },
-                  "currency": {
-                    "type": "string"
-                  },
-                  "valid_from": {
-                    "type": "string",
-                    "format": "date"
-                  },
-                  "valid_to": {
-                    "type": "string",
-                    "format": "date"
-                  },
-                  "changed_at": {
-                    "type": "string",
-                    "format": "date-time"
                   }
                 }
               }
@@ -1577,7 +2289,8 @@
         "schema": {
           "type": "string"
         },
-        "example": "LastChangeDateTime gt datetimeoffset'2027-01-31T08:00:00Z'"
+        "example": "Product gt 'FG-1003' and LastChangeDateTime ge datetimeoffset'2027-01-31T08:00:00Z'",
+        "description": "Comparisons (eq, gt, ge, lt, le) joined by and, on the set's fields and LastChangeDateTime (a product: CreationDate too; a condition record: CreationDate and NumberOfDaysSinceLastChange, -1 for a price never changed): 'text' (quotes doubled), a whole number, datetimeoffset'<ISO>' or datetime'<ISO>' (a date field by its day, the change time to the millisecond)"
       },
       "top": {
         "name": "$top",
@@ -1650,7 +2363,41 @@
           "type": "string"
         },
         "example": "to_Item",
-        "description": "The document's items: to_Item for a sales order, to_MaterialDocumentItem for a material document"
+        "description": "The document's items: to_Item for a sales order, with to_Item/to_PricingElement each item's prices too; to_MaterialDocumentItem for a material document"
+      },
+      "orderby": {
+        "name": "$orderby",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        },
+        "example": "LastChangeDateTime,Product",
+        "description": "A comma list of the set's fields and LastChangeDateTime, each optionally asc; by key without it"
+      },
+      "expandProduct": {
+        "name": "$expand",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        },
+        "example": "to_Description,to_SalesDelivery,to_ProductSalesTax,to_ProductUnitsOfMeasure/to_InternationalArticleNumber",
+        "description": "A comma list of to_Description, to_SalesDelivery, to_ProductSalesTax, to_ProductUnitsOfMeasure and to_ProductUnitsOfMeasure/to_InternationalArticleNumber"
+      },
+      "expandPrice": {
+        "name": "$expand",
+        "in": "query",
+        "schema": {
+          "const": "to_SlsPrcgConditionRecord"
+        },
+        "description": "The price's condition record: its rate and currency"
+      },
+      "expandConditionRecord": {
+        "name": "$expand",
+        "in": "query",
+        "schema": {
+          "const": "to_SlsPrcgCndnRecdValidity"
+        },
+        "description": "The condition record's validity: its product, sales area and days"
       }
     },
     "responses": {
@@ -1697,6 +2444,54 @@
           },
           "LastChangeDateTime": {
             "type": "string"
+          },
+          "CreationDate": {
+            "type": "string",
+            "description": "/Date(<ms>)/: the day the product was made"
+          },
+          "to_Description": {
+            "type": "object",
+            "properties": {
+              "results": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ProductDescription"
+                }
+              }
+            }
+          },
+          "to_SalesDelivery": {
+            "type": "object",
+            "properties": {
+              "results": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ProductSalesDelivery"
+                }
+              }
+            }
+          },
+          "to_ProductSalesTax": {
+            "type": "object",
+            "properties": {
+              "results": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ProductSalesTax"
+                }
+              }
+            }
+          },
+          "to_ProductUnitsOfMeasure": {
+            "type": "object",
+            "properties": {
+              "results": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ProductUnitOfMeasure"
+                }
+              }
+            }
           }
         }
       },
@@ -1710,6 +2505,16 @@
           "Material": {
             "type": "string",
             "description": "The product priced"
+          },
+          "SalesOrganization": {
+            "type": "string"
+          },
+          "DistributionChannel": {
+            "type": "string"
+          },
+          "Customer": {
+            "type": "string",
+            "description": "The customer a special price is for; empty for the general price"
           },
           "ConditionType": {
             "type": "string"
@@ -1731,6 +2536,47 @@
           },
           "LastChangeDateTime": {
             "type": "string"
+          },
+          "to_SlsPrcgConditionRecord": {
+            "type": "object",
+            "properties": {
+              "__metadata": {
+                "type": "object",
+                "properties": {
+                  "uri": {
+                    "type": "string"
+                  },
+                  "type": {
+                    "type": "string"
+                  }
+                }
+              },
+              "ConditionRecord": {
+                "type": "string"
+              },
+              "ConditionType": {
+                "type": "string"
+              },
+              "ConditionRateValue": {
+                "type": "string",
+                "description": "The amount, as a decimal"
+              },
+              "ConditionCurrency": {
+                "type": "string"
+              },
+              "ConditionQuantity": {
+                "type": "string",
+                "description": "The quantity the amount is for, as a decimal: always 1"
+              },
+              "ConditionQuantityUnit": {
+                "type": "string",
+                "description": "Its unit: always PC"
+              },
+              "ConditionIsDeleted": {
+                "type": "boolean",
+                "description": "SAP's deletion flag: always false"
+              }
+            }
           }
         }
       },
@@ -1783,6 +2629,13 @@
           "RequestedQuantityUnit": {
             "type": "string",
             "maxLength": 3
+          },
+          "to_PricingElement": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PricingElement"
+            },
+            "description": "The item's pricing conditions, such as the price charged; served with $expand=to_Item/to_PricingElement"
           }
         }
       },
@@ -1934,6 +2787,12 @@
             "type": "string",
             "description": "/Date(ms)/ or a day; today when left out"
           },
+          "ReferenceDocument": {
+            "type": "string",
+            "maxLength": 16,
+            "example": "INV-000001",
+            "description": "The document the goods movement comes from, such as a bill"
+          },
           "to_MaterialDocumentItem": {
             "oneOf": [
               {
@@ -1956,6 +2815,307 @@
                 }
               }
             ]
+          }
+        }
+      },
+      "ProductDescription": {
+        "type": "object",
+        "properties": {
+          "__metadata": {
+            "type": "object",
+            "properties": {
+              "uri": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string"
+              }
+            }
+          },
+          "Product": {
+            "type": "string"
+          },
+          "Language": {
+            "const": "EN"
+          },
+          "ProductDescription": {
+            "type": "string"
+          }
+        }
+      },
+      "ProductSalesDelivery": {
+        "type": "object",
+        "properties": {
+          "__metadata": {
+            "type": "object",
+            "properties": {
+              "uri": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string"
+              }
+            }
+          },
+          "Product": {
+            "type": "string"
+          },
+          "ProductSalesOrg": {
+            "type": "string"
+          },
+          "ProductDistributionChnl": {
+            "type": "string"
+          },
+          "ProductSalesStatus": {
+            "type": "string",
+            "description": "Empty, or the sales status in the sales area"
+          },
+          "IsMarkedForDeletion": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ProductSalesTax": {
+        "type": "object",
+        "properties": {
+          "__metadata": {
+            "type": "object",
+            "properties": {
+              "uri": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string"
+              }
+            }
+          },
+          "Product": {
+            "type": "string"
+          },
+          "Country": {
+            "const": "IN"
+          },
+          "TaxCategory": {
+            "const": "JOIG"
+          },
+          "TaxClassification": {
+            "type": "string"
+          }
+        }
+      },
+      "ProductBarcode": {
+        "type": "object",
+        "properties": {
+          "__metadata": {
+            "type": "object",
+            "properties": {
+              "uri": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string"
+              }
+            }
+          },
+          "Product": {
+            "type": "string"
+          },
+          "AlternativeUnit": {
+            "type": "string"
+          },
+          "ConsecutiveNumber": {
+            "type": "string"
+          },
+          "ProductStandardID": {
+            "type": "string",
+            "description": "The EAN-13 barcode"
+          },
+          "InternationalArticleNumberCat": {
+            "const": "HE"
+          },
+          "IsMainGlobalTradeItemNumber": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ProductUnitOfMeasure": {
+        "type": "object",
+        "properties": {
+          "__metadata": {
+            "type": "object",
+            "properties": {
+              "uri": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string"
+              }
+            }
+          },
+          "Product": {
+            "type": "string"
+          },
+          "AlternativeUnit": {
+            "type": "string"
+          },
+          "QuantityNumerator": {
+            "type": "string"
+          },
+          "QuantityDenominator": {
+            "type": "string"
+          },
+          "GlobalTradeItemNumber": {
+            "type": "string"
+          },
+          "to_InternationalArticleNumber": {
+            "type": "object",
+            "properties": {
+              "results": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ProductBarcode"
+                }
+              }
+            }
+          }
+        }
+      },
+      "IflowInfo": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "string",
+            "example": "1.1.0"
+          },
+          "entry_point": {
+            "enum": [
+              "read",
+              "write"
+            ]
+          },
+          "allow_list": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "example": "GET sap/opu/odata/sap/API_PRODUCT_SRV/A_Product"
+            }
+          }
+        }
+      },
+      "ConditionRecord": {
+        "type": "object",
+        "properties": {
+          "ConditionRecord": {
+            "type": "string",
+            "description": "Ten digits"
+          },
+          "ConditionType": {
+            "type": "string"
+          },
+          "ConditionRateValue": {
+            "type": "string",
+            "description": "The amount, as a decimal"
+          },
+          "ConditionCurrency": {
+            "type": "string"
+          },
+          "ConditionQuantity": {
+            "type": "string",
+            "description": "The quantity the amount is for, as a decimal: always 1"
+          },
+          "ConditionQuantityUnit": {
+            "type": "string",
+            "description": "Its unit: always PC"
+          },
+          "ConditionIsDeleted": {
+            "type": "boolean",
+            "description": "SAP's deletion flag: always false"
+          },
+          "CreationDate": {
+            "type": "string",
+            "description": "/Date(<ms>)/: the day the price was made"
+          },
+          "to_SlsPrcgCndnRecdValidity": {
+            "type": "object",
+            "properties": {
+              "results": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "__metadata": {
+                      "type": "object",
+                      "properties": {
+                        "uri": {
+                          "type": "string"
+                        },
+                        "type": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "ConditionRecord": {
+                      "type": "string"
+                    },
+                    "ConditionValidityEndDate": {
+                      "type": "string",
+                      "description": "/Date(<ms>)/"
+                    },
+                    "Material": {
+                      "type": "string",
+                      "description": "The product priced"
+                    },
+                    "SalesOrganization": {
+                      "type": "string"
+                    },
+                    "DistributionChannel": {
+                      "type": "string"
+                    },
+                    "Customer": {
+                      "type": "string",
+                      "description": "The customer a special price is for; empty for the general price"
+                    },
+                    "ConditionType": {
+                      "type": "string"
+                    },
+                    "ConditionValidityStartDate": {
+                      "type": "string",
+                      "description": "/Date(<ms>)/"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "PricingElement": {
+        "type": "object",
+        "required": [
+          "ConditionType",
+          "ConditionRateValue",
+          "ConditionCurrency"
+        ],
+        "properties": {
+          "PricingProcedureCounter": {
+            "type": "string",
+            "readOnly": true,
+            "example": "1"
+          },
+          "ConditionType": {
+            "type": "string",
+            "maxLength": 4,
+            "example": "PPR0"
+          },
+          "ConditionRateValue": {
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]{1,2})?$",
+            "example": "340.00"
+          },
+          "ConditionCurrency": {
+            "type": "string",
+            "pattern": "^[A-Z]{3}$",
+            "example": "INR"
           }
         }
       }

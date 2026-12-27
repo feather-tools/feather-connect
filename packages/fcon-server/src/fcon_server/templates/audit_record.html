@@ -1,0 +1,21 @@
+{#- One record of the audit log: who did what, when and why, and each field before and after. -#}
+{% extends "app.html" %}
+{% block content %}
+<dl class="facts">
+{% for fact in view.facts %}<div><dt>{{ fact.name }}</dt><dd class="kept">{{ fact.value }}</dd></div>
+{% endfor %}</dl>
+{% if view.fields %}
+<table class="compact values">
+<caption>What changed</caption>
+<thead><tr><th scope="col">Field</th><th scope="col">Before</th><th scope="col">After</th></tr></thead>
+<tbody>
+{% for field in view.fields %}
+<tr><th scope="row">{{ field.name }}</th><td class="kept">{{ field.before }}</td><td class="kept">{{ field.after }}</td></tr>
+{% endfor %}
+</tbody>
+</table>
+{% else %}
+<p>{{ view.no_fields }}</p>
+{% endif %}
+<p><a href="{{ view.same_item.href }}">{{ view.same_item.text }}</a></p>
+{% endblock %}

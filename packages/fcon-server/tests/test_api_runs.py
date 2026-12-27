@@ -370,3 +370,21 @@ def test_the_retrys_audit_record_keeps_the_reason(
     assert [(each[0], each[2]) for each in audit(database_url, str(failed_delivery))] == [
         ("update", "the shop's server is back")
     ]
+
+
+def test_a_run_lists_its_tasks_waiting_for_a_budget(
+    api: TestClient, make_token: MakeToken, store: Store, flow: Flow, database_url: str
+):
+    task_id = a_task(store, flow, a_run(store, flow))
+    with psycopg.connect(database_url) as connection:
+        connection.execute(
+            "UPDATE fcon.task SET state = 'waiting', waiting_reason = 'budget', waits_for_budget = 'shop-api',"
+            " not_before = '2099-01-01T14:05:00Z' WHERE id = %s",
+            [task_id],
+        )
+
+    runs = api.get(f"/api/v1/runs?flow={flow.name}", headers=as_(make_token(Role.VIEWER))).json()["runs"]
+
+    assert runs[0]["waiting_tasks"] == [
+        {"id": str(task_id), "kind": "read", "budget": "shop-api", "until": "2099-01-01T14:05:00Z"}
+    ]

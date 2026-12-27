@@ -69,7 +69,8 @@ class TaskRow:
 
     `partition` is the slice it read, sealed or delivered (its values' key), `route` a deliver
     task's route; `records` a read's records read, or a delivery's records applied; `row_version`
-    the version an action on it names.
+    the version an action on it names. A task waiting for a budget names it, and waits until its
+    "not before" (call-budgets, design decision 8).
     """
 
     id: UUID
@@ -83,6 +84,8 @@ class TaskRow:
     error: str | None
     last_outcome: str | None
     row_version: int
+    waits_for_budget: str | None = None
+    not_before: datetime | None = None
 
     @property
     def is_one_line(self) -> bool:
@@ -141,7 +144,7 @@ _TASK_COLUMNS: LiteralString = """
             AND a.error_message IS NOT NULL ORDER BY a.attempt DESC LIMIT 1) AS error,
         (SELECT a.outcome FROM fcon.task_attempt a WHERE a.tenant_id = %(tenant_id)s AND a.task_id = t.id
             ORDER BY a.attempt DESC LIMIT 1) AS last_outcome,
-        t.row_version
+        t.row_version, t.waits_for_budget, t.not_before
     FROM fcon.task t
     LEFT JOIN fcon.delivery d ON d.tenant_id = %(tenant_id)s AND d.id = t.delivery_id
     LEFT JOIN fcon.partition p ON p.tenant_id = %(tenant_id)s AND p.id = coalesce(t.partition_id, d.partition_id)

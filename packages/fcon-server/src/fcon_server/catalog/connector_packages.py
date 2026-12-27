@@ -99,6 +99,11 @@ class PackageInUse:
     connections: tuple[str, ...]
     flows: tuple[str, ...]
 
+    @property
+    def leaves_repeats_to_flows(self) -> bool:
+        """Whether an operation of its says nothing of repeats itself, as its flows say it."""
+        return any(each.general and each.repeat_safe is None for each in self.operations)
+
 
 @dataclass(frozen=True)
 class _Use:
@@ -294,6 +299,7 @@ def package_in_use(store: Store, caller: Caller, name: str, version: str) -> Pac
 NOT_SAID = "not said"
 GIVEN_BY_FLOW = "given by the flow"  # a general part's key (connector-postgres, design decision 1)
 FLOWS_CHOICE = "the flow's choice"  # how a general stream finds changes
+FLOW_SAYS_REPEAT = "the flow says how a repeat does no harm"
 _READS = {"cursor": "changes since a time", "full": "full reads, compared", "events": "events sent to the hub"}
 _READ_MODES = {"cursor": "changes since a time", "full": "full reads", "events": "events"}
 _BECAUSE = {
@@ -326,17 +332,19 @@ def reads_text(capabilities: Capabilities) -> str:
     return ", ".join(_READ_MODES.get(mode, mode) for mode in capabilities.read_modes) or NOT_SAID
 
 
-def repeat_text(repeat_safe: str | None) -> str:
-    """Why a write is safe to repeat: "because it updates by key"."""
+def repeat_text(repeat_safe: str | None, *, general: bool = False) -> str:
+    """Why a write is safe to repeat: "because it updates by key", or, for a `general` one that leaves it open, the flow says."""
     if repeat_safe is None:
-        return NOT_SAID
+        return FLOW_SAYS_REPEAT if general else NOT_SAID
     because = _BECAUSE.get(repeat_safe)
     return f"because it {because}" if because else f"because of {repeat_safe}"
 
 
-def safe_to_repeat_text(repeat_safe: str | None) -> str:
-    """A write's safety, whole: "safe to repeat because it updates by key", or that the package does not say."""
-    return f"safe to repeat {repeat_text(repeat_safe)}" if repeat_safe else "not said how it is safe to repeat"
+def safe_to_repeat_text(repeat_safe: str | None, *, general: bool = False) -> str:
+    """A write's safety, whole: "safe to repeat because it updates by key", that the flow says, or that nothing does."""
+    if repeat_safe is None:
+        return FLOW_SAYS_REPEAT if general else "not said how it is safe to repeat"
+    return f"safe to repeat {repeat_text(repeat_safe)}"
 
 
 def deletes_text(deletes: str | None) -> str:

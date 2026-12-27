@@ -106,6 +106,19 @@ deptry reads one package's `pyproject.toml`: run it from each package's director
 `uv run --directory packages/<package> deptry .`. Relaxed until the M1 release (#5): mutmut runs
 weekly as a report, the Windows and macOS tests do not block, Dependabot proposes monthly.
 
+**CI runs once, in the merge queue** (owner, 25-Dec-2026, #193). The comment at the top of
+`.github/workflows/ci.yml` says the same:
+
+- A pull request's own run has only the quick jobs, Checks and Specs. The full CI runs once, in
+  the merge queue, on the PR combined with the latest `main`.
+- A build never starts `gh workflow run ci.yml`; `workflow_dispatch` is only for debugging a CI
+  problem by hand.
+- Locally, run the tests of the files the change touches, plus the static checks (ruff, pyright,
+  vulture, deptry, and the scripts' checks); acceptance runs only new or changed scenarios by name.
+  The full Python suite never runs locally as a routine step.
+- A session marks its PR ready when its local checks pass, and the manager queues it. If the queue
+  fails, the session fixes the failing job and pushes, and the PR is queued again.
+
 **Conventions** (one line each; the reasons are in [`adr/`](adr/)):
 
 1. Settings come only from `FCON_*` environment variables, and from `.env` in development.
@@ -125,8 +138,8 @@ weekly as a report, the Windows and macOS tests do not block, Dependabot propose
     Feather Connect.
 11. Every table, call, token, session, log line, audit record and job carries the tenant; code
     takes it only from the request's or job's context, never from an address or a request body.
-    The engine's claim and the sweeper's scans read across tenants; the row found gives its
-    writes' tenant (ADR 0030).
+    The engine's claim, the sweeper's scans and the scan of what a changed key must seal again
+    (ADR 0051) read across tenants; the row found gives its writes' tenant (ADR 0030).
 12. Every table has `created_at` and `created_by`; a table whose rows change also has
     `updated_at`, `updated_by` and `row_version`. Times are `timestamptz` in UTC, from the clock
     object; SQL never calls `now()`, and leases and expiries several servers compare take the
@@ -149,7 +162,12 @@ weekly as a report, the Windows and macOS tests do not block, Dependabot propose
     version (ADR 0022); task log lines, written set-based by the worker, never audited (ADR
     0037); inbox events, written set-based when they are stored, never audited (ADR 0038; the
     owner, 18-Dec-2026); a registry's file chunks, written set-based, never audited, so the audit
-    log never holds a file's contents (ADR 0045; the owner, 22-Dec-2026); and the engine's own
+    log never holds a file's contents (ADR 0045; the owner, 22-Dec-2026); budget window rows,
+    counted in place by the budget service, never audited, while the limits stay audited (ADR
+    0048; the owner, 23-Dec-2026); changes kept while they wait for approval, written and deleted
+    set-based, never audited, so the audit log never holds a record, while the holds and waiting
+    records stay audited (ADR 0049; the owner, 23-Dec-2026); secrets sealed again under a new key,
+    which keep their row's version, time and "by", audited once per run (ADR 0051); and the engine's own
     moves, without an audit record, and its claim's index, not led by `tenant_id` (ADR 0030).
     Record state's last-changed version is a plain id, unindexed, so its updates stay HOT (ADR
     0020). Checked by review.
@@ -166,6 +184,18 @@ weekly as a report, the Windows and macOS tests do not block, Dependabot propose
     description is true, are checked by review only.
 18. The change that closes an issue updates the Issues and Status of its requirements in
     `docs/requirements.md` § 7 in the same PR. Checked by review.
+19. Nothing loops or waits forever: work that can't make progress (never fits a budget, keeps
+    replaying, waits on what won't come) is detected, stopped with a lasting failure or a visible
+    state, and tells the operator what is wrong and what to do (the owner, 23-Dec-2026). Checked
+    by review: an endless case is level 1.
+20. The newest version wins (Q-19): an older version of a record never overwrites a newer one,
+    in the hub's data or at a destination, whichever trigger, retry, replay or force push brought it
+    and however things run side by side (the owner, 25-Dec-2026). Checked by review and the fault
+    tests: a way for an older version to win is level 1.
+21. A delete is checked at the source first (R3.34): whatever found it, the source is asked for that
+    record by its id, and only a clear "not there" makes it a delete, never an error or no answer
+    (the owner, 25-Dec-2026; built by #164). A route's own `Delete()` is the flow's choice and needs
+    no check. Checked by review: a new way to delete without the check is level 1.
 
 **Adversarial reviews** (owner, 6-Dec-2026). An adversarial review the owner agreed to runs up
 to **5 rounds**, not 3: after each round's fixes, another round runs while the last one found

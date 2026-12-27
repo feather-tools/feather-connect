@@ -11,9 +11,10 @@ frame's header, and so does the time the source closed through, when it says one
 # pyright: reportMissingTypeStubs=false, reportUnknownMemberType=false, reportUnknownVariableType=false
 # pyright: reportUnknownArgumentType=false
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 
 import pyarrow as pa
@@ -120,10 +121,10 @@ def read_table(data: bytes, cap: int, hub: Mapping[str, Any]) -> Any:
     return table
 
 
-def value_in(field: Any, value: Any) -> Any:
-    """A column's value as it went in; raises `ProtocolError` for JSON text that does not read back."""
+def value_in(field: Any, value: Any, number: Callable[[str], object] = Decimal) -> Any:
+    """A column's value as it went in (`columns.value_of`); raises `ProtocolError` for JSON text that does not read back."""
     try:
-        return value_of(field, value)
+        return value_of(field, value, number)
     except (ValueError, TypeError, ArithmeticError, RecursionError) as err:
         raise ProtocolError(f"the block's column {field.name} does not read back") from err
 

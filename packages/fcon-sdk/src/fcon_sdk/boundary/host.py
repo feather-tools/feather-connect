@@ -12,9 +12,16 @@ time, as each bucket lists for itself (an event seal's read, of events given
 or keys fetched, is `event_reads.py`'s): a slice of a dataset read from a table
 through its row's source, the table's field set on each record to the row's name (#94). Each block's records go through the
 dataset transforms and the shape check (an invalid record is marked with its reason, not dropped,
-#49 round 5), are masked of the task's secrets and sent beside their source keys (round 6); then
+#49 round 5), are masked of the task's secrets and sent beside their source keys (round 6), with the keys the
+source says are gone (http-connector, design decision 7); then
 the host waits for the supervisor's answer before reading on (decision 3). It ends the task with
 an `end` frame saying how (decision 7), or a `crash` frame when it runs out of memory.
+
+A `deliver` task sends a block of a route's changes to its destination, shaped by the route's
+transforms first unless it is marked `ready` or a reverse. For the approval gate, a `shape` task
+runs the transforms alone and answers with the pieces, and a `current` task asks the destination
+what it has now (approval-gate, decisions 1 and 6): both answers cross unmasked (`judging`), as
+they are compared and sent later, so the supervisor masks what it keeps of them.
 
 A `test` task runs a dataset's source's or a route's destination's `test` with the connection's
 values, and ends `ok`, `failed` with the reason masked, or `no_test` for a connector without one
@@ -24,25 +31,34 @@ values, and ends `ok`, `failed` with the reason masked, or `no_test` for a conne
 A connector bound from a connector package's stream or operation is refused before its first
 call when its task was given no value of its side: "read not configured" or "write not
 configured" (`fcon_sdk.kit.sides`; connector-packages, design decision 4).
+
+A `read` or `deliver` frame naming a `budget` gives the task a web client that asks the supervisor
+for calls (`context.web_client`). A wait ends the read, or the delivery's block, `waiting` for the budget until its
+time, and a never ends it lasting (`endings.ended`). Every ending of a read and every answer
+to a block carries `calls`, those counted since the last report, so the supervisor gives back
+exactly what a block did not spend (call-budgets, design decisions 6 and 7).
 """
 
+import json
 import os
 import sys
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import IO, cast
 
 from fcon_sdk.boundary.blocks import CrossingRecord, closing, encode_block
-from fcon_sdk.boundary.context import HostContext, Wire, cut, masked, masked_record
+from fcon_sdk.boundary.context import HostContext, Wire, cut, masked, masked_record, web_client
 from fcon_sdk.boundary.crossing import crossing
 from fcon_sdk.boundary.delivering import decode_changes, encode_outcomes
 from fcon_sdk.boundary.endings import ended
 from fcon_sdk.boundary.event_reads import EventRecord, events_of, read_events, read_fetched
-from fcon_sdk.boundary.frames import BLOCK_CAP, Frame, ProtocolError, read_frame
+from fcon_sdk.boundary.frames import BLOCK_CAP, HEADER_CAP, Frame, ProtocolError, read_frame
+from fcon_sdk.boundary.judging import ShapedBlock, encode_current, encode_shaped
 from fcon_sdk.boundary.secrets import Redactor
 from fcon_sdk.boundary.self_check import CheckTask, run_check
-from fcon_sdk.boundary.web import SignIn
+from fcon_sdk.boundary.signing_in import hidden_values, sign_in_of_task
+from fcon_sdk.boundary.web import BudgetStop
 from fcon_sdk.changes import (
     Block,
     BlockKind,
@@ -55,9 +71,11 @@ from fcon_sdk.changes import (
 )
 from fcon_sdk.connectors import Destination, Source, implements
 from fcon_sdk.contract import check_contract
+from fcon_sdk.core.current_values import current_values
 from fcon_sdk.core.keys import record_key
 from fcon_sdk.core.partitions import slice_values, values_key
-from fcon_sdk.core.route_pieces import RouteShaping, shaped_block, skipped_keys
+from fcon_sdk.core.preconditions import declared, saying_yes
+from fcon_sdk.core.route_pieces import RoutePieces, RouteShaping, shaped
 from fcon_sdk.core.sending import outcomes_of
 from fcon_sdk.declarations import Dataset, Route
 from fcon_sdk.errors import FlowCodeError
@@ -67,6 +85,7 @@ from fcon_sdk.settings import Settings
 from fcon_sdk.values import JsonValue, Partition, Position
 
 OUT_OF_MEMORY_EXIT = 3  # the host's exit status after it reported running out of memory
+DELETED_KEYS_CAP = HEADER_CAP // 2  # bytes of deleted keys in a block's header: room is left for its other fields
 
 
 @dataclass(frozen=True)
@@ -86,7 +105,8 @@ class ReadTask:
     fetch: tuple[str, ...] | None = None  # an event seal's keys to fetch
     fetch_batch_size: int = 1
     list_all: bool = False  # a pushed dataset's scheduled comparison: every record listed, the slice's kept
-    sign_in: JsonValue = None  # a connection that signs in: its scheme and base origin (`web.SignIn`)
+    sign_in: JsonValue = None  # a connection that signs in: how, and its base origin (`signing_in`)
+    budget: str | None = None  # the budget its dataset reads through, when it names one
 
     @classmethod
     def from_header(cls, header: Mapping[str, JsonValue], body: bytes = b"") -> ReadTask:
@@ -107,6 +127,7 @@ class ReadTask:
             fetch_batch_size=cast(int, header.get("fetch_batch_size") or 1),
             list_all=header.get("list_all") is True,
             sign_in=header.get("sign_in"),
+            budget=cast(str | None, header.get("budget")),
         )
 
 
@@ -122,10 +143,12 @@ def _partition(spelled: Mapping[str, JsonValue]) -> Partition:
 
 @dataclass(frozen=True)
 class DeliverTask:
-    """A `deliver` task as the supervisor sends it: whose package, which route, its settings and secrets, and the block.
+    """A task about a block, `deliver`, `shape` or `current`: whose package, which route, its settings and secrets, the block.
 
     The block's changes come in the frame's body; the header describes the block: its delivery,
-    number, slice, kind and key, and whether the delivery is being reversed.
+    number, slice, kind and key, and whether it goes as it is: pieces `ready` to be written, or the
+    pieces of a delivery being reversed. A `shape` task names the `preconditions` of the route to ask
+    of each piece: those that count now, so not one an operator switched off.
     """
 
     package: str
@@ -141,11 +164,14 @@ class DeliverTask:
     kind: BlockKind
     block_key: str
     reverse: bool
-    sign_in: JsonValue = None  # a connection that signs in: its scheme and base origin (`web.SignIn`)
+    ready: bool = False
+    preconditions: tuple[str, ...] = ()
+    sign_in: JsonValue = None  # a connection that signs in: how, and its base origin (`signing_in`)
+    budget: str | None = None  # the budget its route writes through, when it names one
 
     @classmethod
     def from_header(cls, header: Mapping[str, JsonValue]) -> DeliverTask:
-        """The task a `deliver` frame's header describes."""
+        """The task the header of a frame about a block describes."""
         return cls(
             package=cast(str, header["package"]),
             contract=cast(int, header["contract"]),
@@ -160,8 +186,16 @@ class DeliverTask:
             kind=cast(BlockKind, header["kind"]),
             block_key=cast(str, header["block_key"]),
             reverse=header.get("reverse") is True,
+            ready=header.get("ready") is True,
+            preconditions=tuple(cast(list[str], header.get("preconditions") or [])),
             sign_in=header.get("sign_in"),
+            budget=cast(str | None, header.get("budget")),
         )
+
+    def block(self, body: bytes) -> ChangeBlock:
+        """The task's block, its changes read from the frame's `body`; raises `ProtocolError` for one the hub never sends."""
+        changes = tuple(decode_changes(body))
+        return ChangeBlock(self.delivery_id, self.block_no, self.partition, self.kind, self.block_key, changes)
 
 
 @dataclass(frozen=True)
@@ -234,6 +268,26 @@ def _block_body(
     return encode_block([masked_record(redactor, each) for each in crossed]), skipped
 
 
+def _deleted_keys(dataset: Dataset, block: Block) -> list[str]:
+    """The keys the source says are gone in this block; the wire masks them.
+
+    Raises `Fail` for a block that also gives one of them, since nothing says which came last, and
+    for more than a frame can name.
+    """
+    deleted = [each.key for each in block.deletes]
+    if both := set(deleted) & {str(record.get(dataset.key_field)) for record in block.records}:
+        raise Fail(
+            f"a block both gives and deletes {len(both)} of its records: "
+            "give each record's last state only, or a block for each"
+        )
+    if len(json.dumps(deleted)) > DELETED_KEYS_CAP:
+        raise Fail(
+            f"a block deletes {len(deleted)} records, more than the {DELETED_KEYS_CAP} bytes of keys one may name: "
+            "yield smaller blocks"
+        )
+    return deleted
+
+
 def _read(task: ReadTask, dataset: Dataset, ctx: HostContext, wire: Wire) -> dict[str, object] | None:
     """Reads the dataset block by block, waiting for the supervisor's answer after each.
 
@@ -247,17 +301,16 @@ def _read(task: ReadTask, dataset: Dataset, ctx: HostContext, wire: Wire) -> dic
             body, skipped = _block_body(task, dataset, block, ctx, wire.redactor)
             if len(body) > task.block_cap:
                 raise Fail(f"a block of {len(body)} bytes is over the cap of {task.block_cap}: yield smaller blocks")
-            calls = ctx.http.take_calls()
-            wire.send(
-                "block",
+            deleted_keys = _deleted_keys(dataset, block)
+            wire.send_block(
                 body,
                 cursor=block.cursor,
-                deletes=len(block.deletes),  # a count: the supervisor cannot store them yet (#53)
+                deletes=len(deleted_keys),  # beside the keys, so a supervisor that takes none refuses the block
                 last=block.last,
                 read=len(block.records),
-                calls=calls,
                 # a listing read is one bucket's: its source's word would close the whole dataset (webhooks review 2)
                 **closing(None if task.list_all else block.closed_through),
+                **({"deleted_keys": deleted_keys} if deleted_keys else {}),
                 **({"skipped": skipped} if skipped else {}),
             )
             answer = wire.receive()
@@ -322,20 +375,23 @@ def _settings(task: ReadTask | DeliverTask | TestTask, connector: Source | Desti
 
 
 def _run_read(task: ReadTask, wire: Wire) -> dict[str, object] | None:
-    """Runs the read task and gives how it ended, as the `end` frame's fields; None when stopped.
+    """Runs the read task and gives how it ended, as the `end` frame's fields with its calls; None when stopped.
 
     Raises `ProtocolError` when the supervisor breaks the protocol, and `MemoryError`.
     """
+    http = web_client(wire, sign_in_of_task(task.sign_in, task.secrets), task.budget)
     try:
         dataset = _dataset(task)
         settings = _settings(task, dataset.source_of(task.partition))
-        with HostContext(settings, dataset.name, wire, SignIn.of_task(task.sign_in, task.secrets)) as ctx:
+        with HostContext(settings, dataset.name, wire, http) as ctx:
             ending = _read_of(task, dataset, ctx, wire)
-            return None if ending is None else ending | {"calls": ctx.http.take_calls()}
     except ProtocolError, MemoryError:  # a broken wire, or no memory left, ends the host (never an `end` frame)
         raise
-    except Exception as err:  # noqa: BLE001  # every error of the package's classed, as `ended` says
-        return ended(err, "the source asked to try again")
+    except (Exception, BudgetStop) as err:  # noqa: BLE001  # every error of the package's, and a budget's stop, classed as `ended` says
+        ending = ended(err, "the source asked to try again")
+    finally:
+        http.close()  # a connector that kept it spends nothing the supervisor gives back
+    return None if ending is None else ending | {"calls": wire.meter.take()}
 
 
 def _route(task: DeliverTask) -> tuple[Route, RouteShaping]:
@@ -354,7 +410,7 @@ def _route(task: DeliverTask) -> tuple[Route, RouteShaping]:
             "Install the package version that declares it.",
         )
     flow, route = found
-    return route, RouteShaping(route.transforms, route.table_transforms, flow.dataset.key_field)
+    return route, RouteShaping.of(route, route.connector, flow.dataset.key_field)
 
 
 def _tested_connector(task: TestTask) -> Source | Destination:
@@ -434,59 +490,139 @@ def _masked_pieces(redactor: Redactor, pieces: Sequence[Change]) -> list[Change]
     ]
 
 
-def _run_deliver(task: DeliverTask, body: bytes, wire: Wire) -> tuple[str, bytes, dict[str, object]]:
-    """Sends the block to the route's destination and gives the frame that answers: `outcomes`, or `end`.
+type _Answer = tuple[str, bytes, dict[str, object]]  # the frame that ends a task: its type, body and fields
 
-    The block's source changes go through the route's transforms first (`shaped_block`); a
-    reverse sends the pieces the ledger recorded as they come, never transformed again. The
-    outcomes answer each piece sent, beside the piece itself, then name the source keys the
-    transforms skipped (`skipped_keys`). Raises `ProtocolError` for a body
-    the hub never sends, and `MemoryError`.
+
+def _on_the_route(
+    task: DeliverTask, wire: Wire, work: Callable[[Route, RouteShaping, HostContext], tuple[str, bytes]]
+) -> _Answer:
+    """Runs `work` on the task's route with its destination's context, and gives the frame it answers with, or an `end`.
+
+    Either frame carries the block's `calls`, for a budget as for none (call-budgets, decision 6).
+    Raises `ProtocolError` and `MemoryError`, which end the host; any other error is the
+    package's, or a budget's stop, classed as `ended` says.
     """
-    changes = tuple(decode_changes(body))
-    block = ChangeBlock(task.delivery_id, task.block_no, task.partition, task.kind, task.block_key, changes)
+    http = web_client(wire, sign_in_of_task(task.sign_in, task.secrets), task.budget)
+    fields: dict[str, object] = {}
     try:
         route, shaping = _route(task)
-        sign_in = SignIn.of_task(task.sign_in, task.secrets)
-        with HostContext(_settings(task, route.connector), route.local_name, wire, sign_in) as ctx:
-            sent = block if task.reverse else shaped_block(block, shaping, ctx)
-            outcomes = outcomes_of(route.connector, ctx, sent, reversing=task.reverse)
+        with HostContext(_settings(task, route.connector), route.local_name, wire, http) as ctx:
+            kind, body = work(route, shaping, ctx)
     except ProtocolError, MemoryError:  # a broken wire, or no memory left, ends the host (never an `end` frame)
         raise
-    except Exception as err:  # noqa: BLE001  # every error of the package's classed, as `ended` says
-        return "end", b"", ended(err, "the destination asked to try again")
-    pieces = _masked_pieces(wire.redactor, sent.changes)
-    skipped = skipped_keys(block, sent)  # keys the supervisor sent: echoed as they came, to be matched
-    return "outcomes", encode_outcomes(pieces, _masked_outcomes(wire.redactor, outcomes), skipped), {}
+    except (Exception, BudgetStop) as err:  # noqa: BLE001  # every error of the package's, and a budget's stop, classed as `ended` says
+        kind, body, fields = "end", b"", ended(err, "the destination asked to try again")
+    finally:
+        http.close()  # before the count: a connector that kept it, or another thread of its, spends nothing more
+    return kind, body, fields | {"calls": wire.meter.take()}
 
 
-def _run(frame: Frame, wire: Wire) -> tuple[str, bytes, dict[str, object]] | None:
+def _crossing(encoded: Callable[[], bytes], block_cap: int) -> bytes:
+    """An answer's body, given how to encode it.
+
+    Raises `Fail`, saying why, for a value of the package's the encoding has no form for, and for a
+    body over the block cap.
+    """
+    try:
+        body = encoded()
+    except (TypeError, ValueError) as err:
+        raise Fail(f"the hub cannot take a value: {err}") from err
+    if len(body) > block_cap:
+        raise Fail(f"a block's answer of {len(body)} bytes is over the cap of {block_cap}: send smaller records")
+    return body
+
+
+def _run_shape(task: DeliverTask, body: bytes, wire: Wire) -> _Answer:
+    """Shapes the block's source changes by the route's transforms, writing nothing, and gives the `shaped` frame, or `end`.
+
+    Each piece goes with the names of the route's preconditions, of those asked for, that say a
+    person must approve it. The pieces are not masked: they are sent later as they are. Raises as
+    `_run_deliver`.
+    """
+    block = task.block(body)
+
+    def shape(route: Route, shaping: RouteShaping, ctx: HostContext) -> tuple[str, bytes]:
+        """The block's pieces, what holds each, and the source keys sent nothing."""
+        preconditions = declared(route, task.preconditions)
+        made = shaped(block, shaping, ctx)
+        held = {piece.change_id: saying_yes(preconditions, piece, ctx) for piece in made.sent}
+        answer = ShapedBlock(made.sent, made.skipped, made.undeleted, held)
+        return "shaped", _crossing(lambda: encode_shaped(answer), task.block_cap)
+
+    return _on_the_route(task, wire, shape)
+
+
+def _run_current(task: DeliverTask, body: bytes, wire: Wire) -> _Answer:
+    """Asks the route's destination what it has now for the block's changes, and gives the `current` frame, or `end`.
+
+    `no_current` when the destination has no such method. The records are not masked: they are
+    compared with pieces that aren't. Raises as `_run_deliver`.
+    """
+    block = task.block(body)
+
+    def read(route: Route, _: RouteShaping, ctx: HostContext) -> tuple[str, bytes]:
+        """The destination's records by change."""
+        if not implements(route.connector, "current"):
+            return "no_current", b""
+        records = current_values(route.connector, ctx, block.changes)
+        return "current", _crossing(lambda: encode_current(records), task.block_cap)
+
+    return _on_the_route(task, wire, read)
+
+
+def _run_deliver(task: DeliverTask, body: bytes, wire: Wire) -> _Answer:
+    """Sends the block to the route's destination and gives the frame that answers: `outcomes`, or `end`.
+
+    The block's source changes go through the route's transforms first (`shaped`). Pieces marked
+    ready (approval-gate, decision 1), and those the ledger recorded, for a reverse, are sent as
+    they come, never transformed again nor a delete left out. The outcomes answer each piece sent,
+    beside the piece itself, masked, then name the source keys sent nothing. Raises `ProtocolError`
+    for a body the hub never sends, and `MemoryError`.
+    """
+    block = task.block(body)
+
+    def send(route: Route, shaping: RouteShaping, ctx: HostContext) -> tuple[str, bytes]:
+        """The block's outcomes, once shaped and sent."""
+        made = RoutePieces(block.changes) if task.reverse or task.ready else shaped(block, shaping, ctx)
+        outcomes = outcomes_of(route.connector, ctx, replace(block, changes=made.sent), reversing=task.reverse)
+        pieces = _masked_pieces(wire.redactor, made.sent)
+        masked_outcomes = _masked_outcomes(wire.redactor, outcomes)
+        # The keys sent nothing are the supervisor's own: echoed as they came, to be matched.
+        return "outcomes", encode_outcomes(pieces, masked_outcomes, made.skipped, made.undeleted)
+
+    return _on_the_route(task, wire, send)
+
+
+_ON_A_BLOCK = {"deliver": _run_deliver, "shape": _run_shape, "current": _run_current}
+
+
+def _run(frame: Frame, wire: Wire) -> _Answer | None:
     """Runs the task the frame asks for, and gives the frame that ends it; None for a read the supervisor stopped.
 
     Raises `ProtocolError` for a frame that is not a task.
     """
     if frame.type == "read":
         task = ReadTask.from_header(frame.header, frame.body)
-        wire.body_cap, wire.redactor = task.block_cap, Redactor(task.secrets.values())
+        wire.body_cap, wire.redactor = task.block_cap, Redactor(hidden_values(task.sign_in, task.secrets))
         ending = _run_read(task, wire)
         return None if ending is None else ("end", b"", ending)
-    if frame.type == "deliver":
+    if frame.type in _ON_A_BLOCK:
         task = DeliverTask.from_header(frame.header)
-        wire.body_cap, wire.redactor = task.block_cap, Redactor(task.secrets.values())
-        return _run_deliver(task, frame.body, wire)
+        wire.body_cap, wire.redactor = task.block_cap, Redactor(hidden_values(task.sign_in, task.secrets))
+        return _ON_A_BLOCK[frame.type](task, frame.body, wire)
     if frame.type == "test":
         task = TestTask.from_header(frame.header)
         wire.redactor = Redactor(task.secrets.values())
         return "end", b"", _run_test(task, wire)
     if frame.type == "check":
         check = CheckTask.from_header(frame.header)
-        wire.redactor = Redactor(check.secrets())
+        wire.redactor = Redactor(check.hidden_values())
         return "end", b"", run_check(check, wire)
     raise ProtocolError(f"the host was asked for {frame.type}, not a task")
 
 
 def serve(incoming: IO[bytes], outgoing: IO[bytes]) -> None:
-    """Serves `read`, `deliver`, `test` and `check` tasks one after another until the supervisor closes the wire.
+    """Serves `read`, `deliver`, `shape`, `current`, `test` and `check` tasks one after another until the supervisor closes the wire.
 
     Raises `ProtocolError` for a frame that is not a task or an answer it expects, and
     `SystemExit` after reporting that it ran out of memory.

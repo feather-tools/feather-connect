@@ -8,6 +8,7 @@ without the token 403. Read back through the read iFlow with `$expand`. Spec: er
 "A sale posted as a sales order" and the requirements after it.
 """
 
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -248,6 +249,7 @@ def test_a_goods_issue_without_a_posting_date_is_posted_today(program: Program, 
         "MaterialDocumentYear": "2027",
         "GoodsMovementCode": "03",
         "PostingDate": "2027-01-31",
+        "ReferenceDocument": "",
     }
 
 
@@ -288,7 +290,9 @@ def test_a_sales_order_it_cannot_take_is_refused_whole(program: Program, state: 
     assert_nothing_kept(state)
 
 
-@pytest.mark.parametrize("quantity", ["0", "-1", "1.0001", "lots", "NaN", "Infinity", "10000000000", True, None, [2]])
+@pytest.mark.parametrize(
+    "quantity", ["0", "-1", "1.0001", "lots", "NaN", "Infinity", "10000000000", "1e30", True, None, [2]]
+)
 def test_a_quantity_that_is_not_above_0_with_at_most_3_places_is_refused(
     program: Program, state: SystemState, quantity: object
 ):
@@ -497,12 +501,14 @@ def test_a_key_that_is_not_the_sets_is_refused(program: Program, path: str, says
 @pytest.mark.parametrize(
     ("path", "expand", "says"),
     [
-        (SALES_ORDERS_PATH, "to_Partner", "$expand can only name to_Item, not 'to_Partner'."),
-        (SALES_ORDERS_PATH + "('1000000001')", "to_Item/to_PricingElement", "$expand can only name to_Item, not 'to_Item/to_PricingElement'."),
+        (SALES_ORDERS_PATH, "to_Partner", "$expand can only name to_Item, to_Item/to_PricingElement, not 'to_Partner'."),
+        (SALES_ORDERS_PATH + "('1000000001')", "to_Item/to_ScheduleLine", "$expand can only name to_Item, to_Item/to_PricingElement, not 'to_Item/to_ScheduleLine'."),
     ],
     ids=["list", "one"],
 )  # fmt: skip
-def test_an_expand_of_anything_but_the_items_is_refused(program: Program, path: str, expand: str, says: str):
+def test_an_expand_of_anything_but_the_items_or_their_prices_is_refused(
+    program: Program, path: str, expand: str, says: str
+):
     program.post(ORDERS, order())
 
     assert refusal(program.read(path, **{"$expand": expand})) == (400, says)
@@ -535,6 +541,27 @@ def test_the_documents_and_their_items_are_there_after_a_restart(clock: Clock, t
 
     assert [item["Material"] for item in read["to_Item"]["results"]] == ["FG-1001"]
     assert next_order == "1000000002"
+
+
+class StopsAtTheSecondItem(Store):
+    """A state file whose writing stops at a document's second item, as when the simulator stops half way."""
+
+    def put_received(self, system: str, kind: str, key: str, values: Mapping[str, object]) -> None:
+        if values.get("SalesOrderItem") == "20":
+            raise RuntimeError("stopped half way")
+        super().put_received(system, kind, key, values)
+
+
+def test_a_posting_stopped_half_way_leaves_nothing_of_it_in_the_state_file(clock: Clock, tmp_path: Path):
+    store = StopsAtTheSecondItem(str(tmp_path / "simulator.sqlite3"))
+    before = SystemState(erp_system({}), clock=clock, store=store)
+    with TestClient(before.system.app(before)) as client, pytest.raises(RuntimeError):
+        Program(client).post(ORDERS, order(order_item(), order_item("FG-1002")))
+
+    after = SystemState(erp_system({}), clock=clock, store=store)
+    store.close()
+
+    assert_nothing_kept(after)
 
 
 def test_a_reset_forgets_the_documents_and_their_items(program: Program, state: SystemState):

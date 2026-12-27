@@ -14,7 +14,8 @@ The transaction carries the context's tenant and actor.
   who-and-when columns and the row version, and write its audit record in the
   same transaction. `tx.delete` removes one row, at the version read when one is given, with its
   audit record. `tx.insert_if_absent` is `tx.insert` for what must happen
-  once; `tx.refuse` records a change refused for a rule, and writes nothing else.
+  once; `tx.refuse` records a change refused for a rule, and writes nothing else; `tx.record_run`
+  records a run that changed many rows without a record each (ADR 0051).
 - `tx.insert_engine_work` is `tx.insert_if_absent` without the audit record, for
   the engine's own creation of runs, tasks and readiness periods only (ADR 0030).
 - For set-based bulk writes (ADR 0022), which write no audit record per row:
@@ -280,6 +281,10 @@ class Transaction:
         The `refused` audit record names the row and why. An empty `row_key` names the tenant.
         """
         self._write_audit(table, "refused", row_key, reason=reason)
+
+    def record_run(self, table: Table, outcome: Row) -> None:
+        """Records once, against the tenant, a run that changed many rows of its own way: its counts, never a value (ADR 0051)."""
+        self._write_audit(table, "update", "", rows=(None, outcome), reason=self._context.reason)
 
     def _insert(self, table: Table, values: Params, *, if_absent: bool, audited: bool = True) -> Row | None:
         """Adds one row, with the columns the store fills, and its audit record unless not `audited`; gives its key.

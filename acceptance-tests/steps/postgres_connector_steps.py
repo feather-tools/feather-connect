@@ -4,6 +4,9 @@ by slice or appended, its deliveries reversed, and its connection "shop-db" test
 (pages/postgres_project.py). Testing a connection is a step shared with the connections
 scenarios (connections_steps.py), which hands "shop-db" to the same page object.
 
+Four step texts are shared with the http-connector scenarios, whose own dataset "orders" is read from a
+web API: they go to pages/http_project.py when the scenario is about it (`_reads_orders`).
+
 Every quoted value is a DbText: text with no quote in it. A clock time ("09:55") is a DbClock; how
 the flow chose to write a delete, a DbDeletes; a connection's TLS mode as the words give it, a
 DbTlsMode; what the read side's line says, a DbSideOutcome."""
@@ -63,6 +66,11 @@ def _is(given, expected, what):
     assert given == expected, "the suite's %s is %r, not %r" % (what, expected, given)
 
 
+def _reads_orders(context):
+    """The page object whose dataset "orders" the scenario is about: the web API's, or the shop database's."""
+    return context.http_project if context.http_project.in_use else context.postgres_project
+
+
 def _table(name):
     """The shop's table the words name, checked against the suite's."""
     assert name in (db.ORDERS, db.ORDER_COPY, db.ORDER_LOG), "the shop's database has no table %s" % name
@@ -91,7 +99,7 @@ def step_declares_table_by_changes(context, dataset, table, connection, key, cha
 
 @then('the dataset "{dataset:DbText}" holds the orders {first:d} and {second:d}')
 def step_dataset_holds_orders(context, dataset, first, second):
-    held = context.postgres_project.order_ids_stored(dataset)
+    held = _reads_orders(context).order_ids_stored(dataset)
     assert held == [first, second], "the dataset %s holds the orders %r" % (dataset, held)
 
 
@@ -169,8 +177,52 @@ def step_declares_query(context, dataset, connection, key):
 
 @then('the dataset "{dataset:DbText}" holds order {order:d} only')
 def step_dataset_holds_only(context, dataset, order):
-    held = context.postgres_project.order_ids_stored(dataset)
+    held = _reads_orders(context).order_ids_stored(dataset)
     assert held == [order], "the dataset %s holds the orders %r" % (dataset, held)
+
+
+# -- one row, by its key --------------------------------------------------------------------
+
+
+@given('the dataset "{dataset:DbText}" is told of changes by events that only name the order, and reads each from the '
+       'shop\'s table "{table:DbText}"')  # fmt: skip
+def step_told_by_events(context, dataset, table):
+    _is((dataset, _table(table)), (pg.ORDERS, db.ORDERS), "dataset")
+    context.postgres_project.shop.make()
+    context.postgres_project.declare_orders_named_by_events()
+
+
+@given('the shop\'s table "{table:DbText}" holds order {order:d} with the total {total:d}')
+def step_table_holds_total(context, table, order, total):
+    _is(_table(table), db.ORDERS, "table")
+    context.postgres_project.shop.holds_orders(Order(order, total=total))
+
+
+@given('the dataset "{dataset:DbText}" holds order {order:d}, which was then removed from the shop\'s table')
+def step_held_then_removed(context, dataset, order):
+    project = context.postgres_project
+    _is(dataset, pg.ORDERS, "dataset")
+    project.shop.holds_orders(Order(order, total=60))
+    project.tell_of(order)
+    _ok(project.comes_to_hold_total(order, 60))
+    project.shop.delete_order(order)
+
+
+@when("an event names order {order:d}")
+def step_event_names(context, order):
+    _reads_orders(context).tell_of(order)
+
+
+@then('the dataset "{dataset:DbText}" comes to hold order {order:d} with the total {total:d}')
+def step_comes_to_hold_total(context, dataset, order, total):
+    _is(dataset, pg.ORDERS, "dataset")
+    _ok(context.postgres_project.comes_to_hold_total(order, total))
+
+
+@then('order {order:d} comes to be deleted from the dataset "{dataset:DbText}"')
+def step_comes_to_be_deleted(context, order, dataset):
+    _is(dataset, pg.ORDERS, "dataset")
+    _ok(context.postgres_project.comes_to_delete_one())  # the dataset only ever held this one
 
 
 # -- writing by key, deletes, slices, appends ----------------------------------------------
@@ -458,8 +510,9 @@ def step_read_user_may_not_read(context, connection, table):
 
 @when('the flow reads the dataset "{dataset:DbText}"')
 def step_flow_reads(context, dataset):
-    _is(dataset, context.postgres_project.latest_dataset, "dataset")
-    context.postgres_project.run_failing()
+    project = _reads_orders(context)
+    _is(dataset, project.latest_dataset, "dataset")
+    project.run_failing()
 
 
 @then('the read fails, saying the read side may not read the table "{table:DbText}"')

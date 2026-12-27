@@ -65,9 +65,11 @@ class Route:
                 )
             ]
 
-    def start(self, delivery_id: UUID) -> Started | WaitingBehind | Paused | BeingDelivered:
+    def start(
+        self, delivery_id: UUID, most_block_size: int | None = None
+    ) -> Started | WaitingBehind | Paused | BeingDelivered:
         with self.store.transaction(self.tenant) as tx:
-            return order.start(tx, delivery_id)
+            return order.start(tx, delivery_id, most_block_size=most_block_size)
 
     def move(self, delivery_id: UUID, *states: ledger.DeliveryState) -> None:
         for state in states:
@@ -114,6 +116,30 @@ def test_the_first_delivery_of_a_slice_starts(route: Route):
     started = route.start(delivery_id)
 
     assert (started, route.state(delivery_id)) == (Started(delivery_id, 1, 5000), "applying")
+
+
+def test_a_first_start_cuts_its_blocks_to_the_most_it_is_allowed(route: Route):
+    """call-budgets, design decision 9: a budget's window allows fewer calls than the route's batch-size."""
+    delivery_id = route.seal(an_order(1001))
+
+    started = route.start(delivery_id, most_block_size=1000)
+
+    assert started == Started(delivery_id, 1, 1000, is_cut_to_fit=True)
+
+
+def test_a_most_above_the_batch_size_cuts_nothing(route: Route):
+    delivery_id = route.seal(an_order(1001))
+
+    assert route.start(delivery_id, most_block_size=9000) == Started(delivery_id, 1, 5000)
+
+
+def test_a_later_start_keeps_the_first_starts_block_size_whatever_it_is_allowed(route: Route, database_url: str):
+    """A block's number is part of its changes' idempotency keys."""
+    delivery_id = route.seal(an_order(1001))
+    route.start(delivery_id, most_block_size=1000)
+    end_lease(database_url, delivery_id)  # the first attempt ends, so a second may start
+
+    assert route.start(delivery_id, most_block_size=10) == Started(delivery_id, 2, 1000)
 
 
 def test_a_started_delivery_has_a_running_attempt_with_a_live_lease(route: Route):
@@ -207,6 +233,23 @@ def test_a_start_ends_an_attempt_whose_lease_passed_as_crashed(route: Route, dat
         Started(delivery_id, 2, 5000),
         [(1, "crashed", False), (2, "running", True)],
     )
+
+
+def test_a_delivery_applying_resumes_ahead_of_an_earlier_one_made_since_and_that_one_waits(
+    route: Route, database_url: str
+):
+    # An approver releasing records of commit 1 while commit 2 applies makes such a one (Codex review, round 2).
+    earlier = route.seal(an_order(1001))
+    applying = route.seal(an_order(1001, amount="12.00"))
+    route.move(earlier, "skipped")
+    route.start(applying)
+    end_lease(database_url, applying)
+    with psycopg.connect(database_url) as connection:
+        connection.execute(b"UPDATE fcon.delivery SET state = 'waiting' WHERE id = %s", [earlier])
+
+    resumed = route.start(applying)
+
+    assert (resumed, route.start(earlier)) == (Started(applying, 2, 5000), WaitingBehind(applying, "applying"))
 
 
 def test_a_delivery_done_is_not_started(route: Route):

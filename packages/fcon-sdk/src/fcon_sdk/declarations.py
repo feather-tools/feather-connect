@@ -5,6 +5,7 @@ what is wrong and how to fix it (R1.10); making one connects nowhere and reads n
 Behaviour beyond the defaults is a function the developer attaches: `@dataset.transform`
 (change -> change or `Skip`), `@route.transform` (change -> change, a list of changes,
 `Skip` or `Delete()`) and `@route.transform_table` (a block's upserts as an Arrow table -> a table). They are kept in order here; the in-memory engine (#51) and the host run them.
+What of a route waits for a person is its `approval` and `@route.needs_approval` (`fcon_sdk.approval`).
 A table of slices (`Slices`, a `Slice` per row, such as a store) lists a dataset's slices in
 code: a dataset read from it has a slice per row, read through the row's source, and a route over
 it fans out to a route per row, named `<route>-<row>`, sending to the row's destination (#94).
@@ -17,15 +18,19 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
-from typing import Literal, cast
+from typing import Literal, cast, overload
 
+from fcon_sdk.approval import Approval, Check, Precondition, approval_required, approval_settings
 from fcon_sdk.change_detection import ChangeDetection, Cursor, Events, Full
 from fcon_sdk.connectors import DELETES, REPEAT_SAFE, Destination, Source, implements
+from fcon_sdk.core.gate import Mode, Scope
+from fcon_sdk.core.gate_policy import Required
 from fcon_sdk.core.partitions import Scheme
 from fcon_sdk.core.schedules import TOO_LONG, TOO_SHORT, WHAT_A_SCHEDULE_IS, ScheduleError, read_schedule
 from fcon_sdk.core.shape import Shape, read_shape
 from fcon_sdk.errors import FlowCodeError
 from fcon_sdk.partitioning import ByKeyHash, ByValue, Split, checked_zone, scheme_of, splits_of
+from fcon_sdk.review import Review, bad_review
 from fcon_sdk.values import Partition, is_count
 
 type OnInvalid = Literal["set_aside", "fail_version"]
@@ -33,6 +38,7 @@ type WriteMode = Literal["upsert", "replace_slice", "append"]
 type Transform = Callable[..., object]
 
 _NAME = re.compile(r"[a-z][a-z0-9_-]{0,63}")
+_BUDGET_NAME = re.compile(r"[a-z][a-z0-9-]{0,63}")  # the server's rule for a budget's name, as a connection's: no _
 _ON_INVALID = ("set_aside", "fail_version")
 _WRITE_MODES = ("upsert", "replace_slice", "append")
 
@@ -45,6 +51,18 @@ def check_name(kind: str, name: object) -> str:
             f"{kind} {name!r}",
             f"{name!r} cannot name a {kind}",
             "A name is a letter, then up to 63 of a-z, 0-9, - and _, such as orders or orders-sync.",
+        )
+    return name
+
+
+def check_budget_name(name: object) -> str:
+    """`name` when it can name a call budget, which the server allows no `_` in (call-budgets, decision 1)."""
+    if not isinstance(name, str) or not _BUDGET_NAME.fullmatch(name):
+        raise FlowCodeError(
+            "bad-name",
+            f"budget {name!r}",
+            f"{name!r} cannot name a budget",
+            "A budget's name is a letter, then up to 63 of a-z, 0-9 and -, such as shop-api.",
         )
     return name
 
@@ -160,6 +178,7 @@ class Dataset:
     `shape` maps fields to Python types; `on_invalid` sets an invalid record aside or fails the
     read; `personal` and `person_key` name personal fields and the field that identifies a
     person (#31 point 13); `transform_version` is bumped when a transform's output changes;
+    `budget` names the call budget its reads and event fetches count against (call-budgets, decision 1);
     `fingerprint_exclude` names fields that change on every read; `allow_empty` lets a
     complete read empty a slice; `partition_labels` gives a slice's labels from its values.
     A dataset whose `source` is a table of slices is split by the table's field, a slice per row.
@@ -205,6 +224,7 @@ class Dataset:
                 'Name the field that identifies a record, such as key="order_id".',
             )
         self._check_change(where)
+        self._check_fetched_key(where)
         self.scheme = scheme_of(where, self._splits(where))
         self._check_shape(where)
         self._check_rest(where)
@@ -220,6 +240,20 @@ class Dataset:
             self.change = binding.change
         if self.shape is None:
             self.shape = binding.shape
+
+    def _check_fetched_key(self, where: str) -> None:
+        """Refuses a pushed dataset's own key over a stream that fetches by its own: a key looked up by another is "not there"."""
+        source = self.source
+        if not isinstance(source, Source) or source.binding is None:
+            return
+        binding = source.binding
+        if isinstance(self.change, Events) and self.key != binding.key and implements(source, "fetch"):
+            raise _refuse(
+                where,
+                "key-not-the-streams",
+                f"the dataset's key {self.key} is not {binding.key}, the key its stream fetches records by",
+                f"Leave out key, or give the stream the key {self.key}.",
+            )
 
     def _check_change(self, where: str) -> None:
         """Refuses a dataset that does not say how change is found."""
@@ -274,7 +308,9 @@ class Dataset:
             )
 
     def _check_rest(self, where: str) -> None:
-        """Refuses a rename to itself, a key left out of the fingerprint, and a `transform_version` below 1."""
+        """Refuses a rename to itself, a budget that is no name, a key left out of the fingerprint, a `transform_version` below 1."""
+        if self.budget is not None:
+            check_budget_name(self.budget)
         if self.renamed_from is not None and check_name("dataset", self.renamed_from) == self.name:
             raise _refuse(where, "renamed-from-itself", "it is renamed from its own name", "Leave out renamed_from.")
         if self.key in self.fingerprint_exclude:
@@ -387,9 +423,13 @@ def _check_destination(where: str, destination: object) -> None:
 class Route:
     """One destination of a flow: its name in the catalog (the destination's by default), how it writes, its parent.
 
-    `write_mode` "append" needs a `dedupe_key`; `priority` orders its work beside other routes'.
+    `write_mode` "append" needs a `dedupe_key`; `priority` orders its work beside other routes';
+    `budget` names the call budget its deliveries and reversals count against (call-budgets, decision 1).
     A route whose `destination` is a table of slices needs a name; its flow fans it out to a route
-    per row (`fanned_out`), each sharing its settings and its transforms.
+    per row (`fanned_out`), each sharing its settings, its budget and its transforms. `approval` says
+    which changes wait for a person: an `Approval`, or its mode alone, such as "every-record"; without
+    one, only a mass delete waits. `review` says which field names a record to the person who
+    approves its change, and which fields matter most to them: a `Review`.
     """
 
     destination: Destination | Slices
@@ -399,8 +439,12 @@ class Route:
     write_mode: WriteMode = "upsert"
     dedupe_key: str | None = None
     renamed_from: str | None = None
+    approval: Approval | Mode | Literal["always", "per-record"] | None = None
+    budget: str | None = None
+    review: Review | None = None
     transforms: list[Transform] = field(default_factory=list[Transform], init=False)
     table_transforms: list[Transform] = field(default_factory=list[Transform], init=False)
+    preconditions: dict[str, Precondition] = field(default_factory=dict[str, Precondition], init=False)
     fanned_from: str | None = field(default=None, init=False)
 
     def __post_init__(self) -> None:
@@ -419,6 +463,13 @@ class Route:
             )
         if self.renamed_from is not None and check_name("route", self.renamed_from) == self.name:
             raise _refuse(where, "renamed-from-itself", "it is renamed from its own name", "Leave out renamed_from.")
+        if self.approval is not None and not isinstance(self.approval, Approval):
+            self.approval = Approval(mode=self.approval)
+        if self.budget is not None:
+            check_budget_name(self.budget)
+        review = cast(object, self.review)  # the code that made it is not type-checked
+        if review is not None and not isinstance(review, Review):
+            raise bad_review(where, review)
 
     def _checked_name(self) -> str:
         """The route's name, its own or its destination's, once its destination, or each row's, is checked."""
@@ -478,9 +529,13 @@ class Route:
                 priority=self.priority,
                 write_mode=self.write_mode,
                 dedupe_key=self.dedupe_key,
+                approval=self.approval,
+                budget=self.budget,
+                review=self.review,
             )
             route.transforms = self.transforms  # one list: a transform attached later reaches every row
             route.table_transforms = self.table_transforms
+            route.preconditions = self.preconditions
             route.fanned_from = self.local_name
             routes.append(route)
         return tuple(routes)
@@ -512,13 +567,66 @@ class Route:
         self.table_transforms.append(function)
         return function
 
+    @overload
+    def needs_approval(self, function: Check, /) -> Check: ...
+
+    @overload
+    def needs_approval(self, /, *, hold: Scope = "change", required: bool = False) -> Callable[[Check], Check]: ...
+
+    def needs_approval(
+        self, function: Check | None = None, /, *, hold: Scope = "change", required: bool = False
+    ) -> Check | Callable[[Check], Check]:
+        """Attaches a precondition: `fn(change)`, the change as the route would send it, is true when a person must approve it.
+
+        It is a rule of the route named after the function, with hyphens, which an operator can
+        switch off by that name. `hold` says how much waits with the change: only it, its "group"
+        or the whole "delivery"; a `required` one can't be switched off::
+
+            @tills.needs_approval(required=True)
+            def clearance_items(change):
+                return change.op == "upsert" and change.record["category"] == "clearance"
+
+        It should not read the clock or random values: a retry asks it again.
+        """
+
+        def attach(function: Check) -> Check:
+            self._refuse_on_one_row()
+            precondition = Precondition(function, hold, required)
+            name = precondition.name
+            if name in self.preconditions or (self._approval is not None and name in self._approval.rules):
+                raise _refuse(
+                    f"route {self.name}",
+                    "rule-named-twice",
+                    f"two of its approval rules are named {name}",
+                    "Give each its own name: a precondition's is its function's.",
+                )
+            self.preconditions[name] = precondition
+            return function
+
+        return attach if function is None else attach(function)
+
+    @property
+    def approval_settings(self) -> dict[str, str]:
+        """What the flow says of approval, as the route's settings (`fcon_sdk.core.gate_policy`); empty when it says nothing."""
+        return approval_settings(self._approval, self.preconditions)
+
+    @property
+    def approval_required(self) -> Required:
+        """Which of its approval rules the flow requires, and whether it requires its mass-delete limits."""
+        return approval_required(self._approval, self.preconditions)
+
+    @property
+    def _approval(self) -> Approval | None:
+        """The approval, always an `Approval` or None once the route is made."""
+        return self.approval if isinstance(self.approval, Approval) else None
+
     def _refuse_on_one_row(self) -> None:
-        """Refuses a transform attached to one row's route: it would reach every row's, which share one list."""
+        """Refuses a transform or precondition attached to one row's route: it would reach every row's, which share one list."""
         if self.fanned_from is not None:
             raise _refuse(
                 f"route {self.name}",
                 "transform-on-fanned-route",
-                "a transform is attached to one row's route, and every row's route shares it",
+                "a function is attached to one row's route, and every row's route shares it",
                 f"Attach it to the table's route, {self.fanned_from}, and check the row there if it is for one row.",
             )
 

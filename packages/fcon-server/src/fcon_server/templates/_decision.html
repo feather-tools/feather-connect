@@ -1,0 +1,9 @@
+{#- The two buttons that ask what deciding a part of a hold would do (hold_views.Decision); the page sets `decision`. -#}
+<form class="action decide" method="post" action="{{ decision.action }}">
+{{ csrf_field() }}
+<input type="hidden" name="version" value="{{ decision.version }}">
+{% for name, value in decision.fields %}<input type="hidden" name="{{ name }}" value="{{ value }}">
+{% endfor %}
+<button type="submit" name="decision" value="approve">{{ decision.approve }}{% if decision.about %}<span class="visually-hidden"> {{ decision.about }}</span>{% endif %}</button>
+<button type="submit" name="decision" value="reject" class="outline">{{ decision.reject }}{% if decision.about %}<span class="visually-hidden"> {{ decision.about }}</span>{% endif %}</button>
+</form>

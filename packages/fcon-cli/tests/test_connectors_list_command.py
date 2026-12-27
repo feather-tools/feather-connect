@@ -36,12 +36,12 @@ def store(empty_database_url: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
     yield Store(OneConnectionEach(empty_database_url, "fcon-test"), SystemClock(), new_id)
 
 
-def developer() -> Caller:
-    return Caller(Context(request_tenant(), "system:test", "test-1"), Role.DEVELOPER)
+def recorder() -> Caller:
+    return Caller(Context(request_tenant(), "system:test", "test-1"), Role.OPERATOR)
 
 
 def test_the_list_prints_each_package_in_use_with_what_it_can_do(store: Store, fcon: Fcon) -> None:
-    record(store, developer(), shop())
+    record(store, recorder(), shop())
 
     code, output = fcon("connectors", "list")
 
@@ -60,8 +60,8 @@ def test_the_list_prints_each_package_in_use_with_what_it_can_do(store: Store, f
 
 
 def test_two_packages_in_use_are_apart_by_a_blank_line(store: Store, fcon: Fcon) -> None:
-    record(store, developer(), shop(package="shop-flows"))
-    record(store, developer(), shop(package="back-office", till={**TILL_ITEM, "version": "1.3"}))
+    record(store, recorder(), shop(package="shop-flows"))
+    record(store, recorder(), shop(package="back-office", till={**TILL_ITEM, "version": "1.3"}))
 
     _, output = fcon("connectors", "list")
 
@@ -73,7 +73,7 @@ def test_two_packages_in_use_are_apart_by_a_blank_line(store: Store, fcon: Fcon)
 
 
 def test_a_package_that_says_little_prints_what_it_lacks(store: Store, fcon: Fcon) -> None:
-    record(store, developer(), shop(till={"name": "fcon-connector-till", "version": "1.2"}))
+    record(store, recorder(), shop(till={"name": "fcon-connector-till", "version": "1.2"}))
 
     _, output = fcon("connectors", "list")
 
@@ -92,7 +92,7 @@ def test_a_general_stream_or_operation_prints_its_key_as_given_by_the_flow(store
         "streams": [{"name": "table", "change": None} | general],
         "operations": [{"name": "upsert", "repeat_safe": "update_by_key"} | general],
     }
-    record(store, developer(), shop(till=till))
+    record(store, recorder(), shop(till=till))
 
     _, output = fcon("connectors", "list")
 
@@ -102,7 +102,20 @@ def test_a_general_stream_or_operation_prints_its_key_as_given_by_the_flow(store
     ]
 
 
+def test_an_operation_that_leaves_its_repeats_to_the_flow_says_so(store: Store, fcon: Fcon) -> None:
+    records = {"name": "records", "key": None, "repeat_safe": None, "general": True, "needs": ["key", "repeat"]}
+    till = {"name": "fcon-connector-till", "version": "1.2", "operations": [records]}
+    record(store, recorder(), shop(till=till))
+
+    _, output = fcon("connectors", "list")
+
+    assert output.splitlines()[5:] == [
+        "  writes: the flow says how a repeat does no harm; deletes not said",
+        "  operation records: key given by the flow, the flow says how a repeat does no harm",
+    ]
+
+
 def test_with_none_in_use_it_says_so(store: Store, fcon: Fcon) -> None:
-    record(store, developer(), shop(till=None))
+    record(store, recorder(), shop(till=None))
 
     assert fcon("connectors", "list") == (0, "no connector package is in use: none of the recorded code uses one.\n")

@@ -45,7 +45,7 @@ class Site:
 
     def records(self, *, uses_till: bool = True) -> None:
         """Records shop-flows 1.0, reading and writing through the till package, or not."""
-        record(self.store, Caller(self.context, Role.DEVELOPER), shop(till=None) if not uses_till else shop())
+        record(self.store, Caller(self.context, Role.OPERATOR), shop(till=None) if not uses_till else shop())
 
 
 @pytest.fixture
@@ -116,7 +116,8 @@ def test_the_sidebar_shows_connectors_after_connections_marked_on_both_pages(sit
 
     for path in ("/connectors", PAGE):
         shown = page(operator, path)
-        assert words(shown, ".sidebar a") == ["Overview", "Runs", "Connections", "Connectors"]
+        items = words(shown, ".sidebar a")
+        assert items[items.index("Connections") + 1] == "Connectors"
         assert words(shown, ".sidebar [aria-current=page]") == ["Connectors"]
 
 
@@ -174,7 +175,7 @@ def test_a_package_not_in_use_is_not_found(site: Site, operator: TestClient, pat
 
 def test_a_package_no_longer_in_use_is_not_listed_and_not_found(site: Site, operator: TestClient) -> None:
     site.records()
-    record(site.store, Caller(site.context, Role.DEVELOPER), shop("1.1", till=None))
+    record(site.store, Caller(site.context, Role.OPERATOR), shop("1.1", till=None))
 
     assert page(operator, "/connectors").select("table") == []
     assert operator.get(PAGE).status_code == 404

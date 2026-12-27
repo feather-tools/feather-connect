@@ -104,6 +104,18 @@ def test_a_failed_readiness_check_is_logged():
     assert '"GET /readyz HTTP/1.1" 503' in json.loads(stream.getvalue())["message"]
 
 
+@pytest.mark.parametrize("log_format", ["json", "text"])
+def test_an_address_is_logged_without_its_query(log_format: str):
+    """What was searched for may be a person's name or a record's key: it stays out of the log."""
+    stream = io.StringIO()
+    configure_logging(log_format, stream)
+
+    access_line("/search?q=Ada%20Lovelace&page=2", 200)
+
+    assert "/search HTTP/1.1" in stream.getvalue()
+    assert "Ada" not in stream.getvalue()
+
+
 def test_away_from_a_terminal_a_problem_is_one_json_object():
     stream = io.StringIO()
     configure_logging("", stream)

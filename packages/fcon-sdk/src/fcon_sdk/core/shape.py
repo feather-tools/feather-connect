@@ -75,6 +75,11 @@ def shape_json(shape: Shape) -> dict[str, dict[str, object]]:
     return {each.name: {"kind": each.kind, "optional": each.optional} for each in shape}
 
 
+def said_kind(kind: FieldKind) -> str:
+    """A declared kind as a phrase: "a text", "a whole number"."""
+    return _SAID[kind]
+
+
 def _value_kind(value: object) -> str:
     """What a value is, as a phrase for a reason: "a text", "a whole number"."""
     for python, kind in reversed(_KINDS.items()):  # datetime before date, bool before int

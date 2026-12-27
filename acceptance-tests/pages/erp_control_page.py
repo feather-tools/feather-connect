@@ -9,7 +9,7 @@ What the page holds for ERP 1:
 - A card, `<section>` labelled by its `<h2>` "ERP 1", showing one tab at a time; the one shown
   is chosen in the address's query (`/?erp-1=sent`).
 - On its Sent tab, a table captioned "Events sent to the hub" (columns When, Event, Key, Answer), a row per push, the
-  Event `price.changed`, the Key the price's condition record and the Answer the hub's status and
+  Event `price.changed`, the Key naming the price (its condition record, or its push's key) and the Answer the hub's status and
   phrase ("202 Accepted"); it refreshes itself with the page's other live parts (every 2 seconds).
 """
 
@@ -58,23 +58,23 @@ class ErpControlPage:
             rows.append(dict(zip(headers, texts, strict=False)))
         return rows
 
-    def shows_event(self, event, key, answer):
+    def shows_event(self, event, keys, answer):
         """(yes?, rows shown): whether the page, opened now, comes to show the
-        event `event` for `key` with an answer holding `answer`, within SHOWN_WITHIN_MS.
+        event `event` for one of `keys` with an answer holding `answer`, within SHOWN_WITHIN_MS.
         """
         self.open()
         expect(self._events()).to_be_visible()
-        row = self._events().get_by_role("row").filter(has_text=key).filter(has_text=event)
+        rows = self._events().get_by_role("row").filter(has_text=event).filter(has_text=answer)
         try:
-            expect(row.filter(has_text=answer).first).to_be_visible(timeout=SHOWN_WITHIN_MS)
+            expect(rows.first).to_be_visible(timeout=SHOWN_WITHIN_MS)
         except AssertionError:
             return False, self._rows()
-        rows = self._rows()
+        shown = self._rows()
         found = [
-            one for one in rows
-            if one.get(EVENT) == event and one.get(KEY) == key and answer.lower() in one.get(ANSWER, "").lower()
+            one for one in shown
+            if one.get(EVENT) == event and one.get(KEY) in keys and answer.lower() in one.get(ANSWER, "").lower()
         ]  # fmt: skip
-        return bool(found), rows
+        return bool(found), shown
 
     def accessibility_problems(self):
         """Every accessibility problem found on the pages checked in this scenario."""

@@ -26,23 +26,53 @@ OVERVIEW_PATH = "/"
 RUNS_PATH = "/runs"
 CONNECTIONS_PATH = "/connections"
 CONNECTORS_PATH = "/connectors"
+PACKAGES_PATH = "/packages"
+FLOWS_PATH = "/flows"
+WORKERS_PATH = "/workers"
+ROUTES_PATH = "/routes"
+DELIVERIES_PATH = "/deliveries"
+DATA_PATH = "/data"
+HOLDS_PATH = "/holds"
+USERS_PATH = "/users"
+TOKENS_PATH = "/tokens"
+AUDIT_PATH = "/audit"
+REGISTRY_PATH = "/registry"
+PICTURE_PATH = "/flow-picture"
+COUNTS_PATH = "/record-counts"
+READINESS_PATH = "/readiness"
+BUDGETS_PATH = "/budgets"
+SEARCH_PATH = "/search"  # the box in every page's header
 # The sidebar's items, in order, each with its group, its address, the action its page needs, and,
-# for an item not built yet, when it is expected (its milestone, or "later" when none is set) in
-# place of an address. An item shows only to a person who may do its action, as the server's own
-# check decides (menu-by-role, design decision 1); a planned item names the nearest existing
-# action. The groups come in the order of their first item. Connectors goes with Connections, though its
+# for an item not built yet, when it is expected in place of an address. An item shows only to a
+# person who may do its action, as the server's own check decides (menu-by-role, design decision 1).
+# The groups come in the order of their first item. Connectors goes with Connections, though its
 # page also answers a viewer: a viewer's menu is Monitor only (#114, checklist point 1).
 MENU = (
     ("Monitor", "Overview", OVERVIEW_PATH, Action.SEE_OVERVIEW, ""),
     ("Monitor", "Runs", RUNS_PATH, Action.SEE_RUNS, ""),
-    ("Monitor", "Deliveries", "", Action.SEE_RUNS, "M1.1"),
-    ("Approvals", "Holds", "", Action.DECIDE_HOLDS, "M1"),
+    ("Monitor", "Data", DATA_PATH, Action.SEE_STORED_DATA, ""),
+    ("Monitor", "Workers", WORKERS_PATH, Action.SEE_RUNS, ""),
+    ("Approvals", "Holds", HOLDS_PATH, Action.DECIDE_HOLDS, ""),
     ("Configure", "Connections", CONNECTIONS_PATH, Action.SEE_CONNECTIONS, ""),
     ("Configure", "Connectors", CONNECTORS_PATH, Action.SEE_CONNECTIONS, ""),
-    ("Build", "Flows", "", Action.RECORD_CATALOG, "M1.1"),
-    ("Build", "Datasets", "", Action.RECORD_CATALOG, "M1.1"),
-    ("Admin", "Users", "", Action.MANAGE_USERS, "later"),
-    ("Admin", "Tokens", "", Action.MANAGE_TOKENS, "later"),
+    ("Build", "Flows", FLOWS_PATH, Action.SEE_FLOWS, ""),
+    ("Build", "Routes", ROUTES_PATH, Action.SEE_DELIVERIES, ""),
+    ("Build", "Packages", PACKAGES_PATH, Action.SEE_PACKAGE_VERSIONS, ""),
+    ("Admin", "Administration", USERS_PATH, Action.MANAGE_USERS, ""),
+)
+# The pages under one item of the menu, as tabs over each of them (dashboard-pages).
+OVERVIEW_TABS = (
+    ("Overview", OVERVIEW_PATH),
+    ("Flow picture", PICTURE_PATH),
+    ("Record counts", COUNTS_PATH),
+    ("Readiness", READINESS_PATH),
+    ("Budgets", BUDGETS_PATH),
+)
+ADMINISTRATION_TABS = (
+    ("Users", USERS_PATH),
+    ("API tokens", TOKENS_PATH),
+    ("Audit log", AUDIT_PATH),
+    ("Registry", REGISTRY_PATH),
 )
 STYLESHEET_PATH = "/static/fcon.css"
 SIGN_OUT_PATH = "/sign-out"
@@ -74,7 +104,7 @@ class Link:
 
 @dataclass(frozen=True)
 class MenuItem:
-    """An item of the sidebar, its address, and whether it is the page shown; for one not built yet, when it is expected."""
+    """An item of the sidebar or of a page's tabs, its address, and whether it is the page shown; for one not built yet, when it is expected."""
 
     text: str
     href: str
@@ -97,7 +127,8 @@ class Shell:
     The header (product, environment, who is signed in, Sign out), the sidebar's groups, the
     breadcrumbs, the heading, and Reload: a `GET` form to the page's own address, its query
     kept as hidden fields. `warning` is a line above the heading, for an operator or above while
-    a live worker runs its package hosts unisolated (host-isolation, decision 8).
+    a live worker runs its package hosts unisolated (host-isolation, decision 8). `tabs` are the pages
+    beside this one; the header's search box leads to `search_path`.
     """
 
     title: str
@@ -112,26 +143,29 @@ class Shell:
     stylesheet: str = STYLESHEET_PATH
     sign_out_path: str = SIGN_OUT_PATH
     warning: str | None = None
+    tabs: tuple[MenuItem, ...] = ()
+    search_path: str = SEARCH_PATH
 
 
 @dataclass(frozen=True)
 class Who:
     """Who is signed in, and the environment's name, as the header shows them; whether every change needs a reason.
 
-    `is_hold_approver` is the approver grant, read fresh with the role (menu-by-role, design decision 2).
     `unisolated`: whether a live worker runs its package hosts unisolated, told only to an operator or above.
+    `may_decide_holds` and `may_see_personal_data` are the person's grants besides their role.
     """
 
     environment: str
     name: str
     role: str
     protected: bool = False
-    is_hold_approver: bool = False
     unisolated: bool = False
+    may_decide_holds: bool = False
+    may_see_personal_data: bool = False
 
     def may(self, action: Action) -> bool:
         """Whether the signed-in role may do `action`, so its page shows the form; deciding holds also needs the grant."""
-        if action is Action.DECIDE_HOLDS and not self.is_hold_approver:
+        if action is Action.DECIDE_HOLDS and not self.may_decide_holds:
             return False
         return Role(self.role).rank >= RIGHTS[action].rank
 
@@ -156,8 +190,12 @@ def shell(  # noqa: PLR0913  # the page's place: who, where in the menu, its hea
     path: str,
     crumbs: Sequence[Link] = (),
     fields: Fields = (),
+    tabs: Sequence[tuple[str, str]] = (),
 ) -> Shell:
-    """The shell of a page at `path` (with `fields` as its query), under the menu item whose address is `current`."""
+    """The shell of a page at `path` (with `fields` as its query), under the menu item whose address is `current`.
+
+    `tabs` are the pages beside it, by text and address; the one at `path` is marked.
+    """
     shown = [
         (group, MenuItem(text, href, href == current, planned))
         for group, text, href, action, planned in MENU
@@ -174,12 +212,19 @@ def shell(  # noqa: PLR0913  # the page's place: who, where in the menu, its hea
         reload_path=path,
         reload_fields=fields,
         warning=UNISOLATED_WARNING if who.unisolated else None,
+        tabs=tuple(MenuItem(text, href, href == path) for text, href in tabs),
     )
 
 
 def when(moment: datetime) -> str:
     """A time as the pages show it: in UTC, to the second, as `2026-12-14 09:00:12 UTC`."""
     return moment.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+
+def sentence(text: str) -> str:
+    """`text` as a sentence: a capital letter, unless it opens with a name such as `shop-flows.orders`, and one full stop."""
+    opens_with_a_name = any(mark in text.split(" ", 1)[0] for mark in ".-/")
+    return (text if opens_with_a_name else f"{text[:1].upper()}{text[1:]}").rstrip(".") + "."
 
 
 def lasted(span: timedelta) -> str:
@@ -222,13 +267,22 @@ def retry_path(run_id: UUID, task_id: UUID) -> str:
 
 @dataclass(frozen=True)
 class ActionForm:
-    """A run action's form: where it posts, its button, the version or flow it names, and whether it asks a reason."""
+    """An action's form: where it posts, its button, the version or flow it names, and whether it asks a reason.
+
+    `about` is the thing acted on, said after the button's words to a screen reader when a page
+    has the same button for several; `fields` are more hidden fields; `is_quiet` a button that is
+    not the page's main one. `reason_id` tells the Reason fields of a page's forms apart.
+    """
 
     action: str
     button: str
     version: int | None = None
     flow: str | None = None
     asks_reason: bool = False
+    about: str | None = None
+    fields: Fields = ()
+    is_quiet: bool = False
+    reason_id: str = "action-reason"
 
 
 def log_path(run_id: UUID) -> str:
@@ -274,32 +328,44 @@ class WaitingLine:
 
 
 @dataclass(frozen=True)
+class LookLine:
+    """A line of what needs a look: what, with the page to look on for who may open it, and how many."""
+
+    what: Link
+    count: int
+
+
+@dataclass(frozen=True)
 class OverviewView:
-    """The overview: its numbers, the runs that failed lately, and the waiting work by kind."""
+    """The overview: its numbers, today's records, what needs a look, the runs that failed lately, the waiting work."""
 
     shell: Shell
     tiles: tuple[Tile, ...]
     failed: tuple[FailedLine, ...]
     waiting: tuple[WaitingLine, ...]
     nothing_yet: str | None
+    records: tuple[Tile, ...]
+    look: tuple[LookLine, ...]
 
 
-def overview_view(who: Who, overview: Overview) -> OverviewView:
-    """The overview for `who`; it says nothing is there yet while no worker, run or waiting work is."""
+def overview_view(who: Who, overview: Overview, records: tuple[Tile, ...], look: tuple[LookLine, ...]) -> OverviewView:
+    """The overview for `who`, with today's records and what needs a look; it says nothing is there yet while no worker, run or waiting work is."""
     tiles = (
         Tile("failed-runs", str(overview.failed_runs), "runs failed in the last 24 hours"),
         Tile("workers", f"{overview.workers_alive} of {overview.workers_all}", "workers alive"),
         Tile("waiting", str(overview.waiting_total), "tasks waiting"),
     )
     waiting = [WaitingLine(f"{KIND_NAMES[kind]} tasks", count) for kind, count in overview.waiting.items()]
-    waiting.append(WaitingLine("Deliveries on hold", overview.on_hold))
+    waiting.append(WaitingLine("Whole deliveries on hold", overview.on_hold))
     empty = not (overview.workers_all or overview.waiting_total or overview.failed_runs or overview.on_hold)
     return OverviewView(
-        shell=shell(who, current=OVERVIEW_PATH, heading="Overview", path=OVERVIEW_PATH),
+        shell=shell(who, current=OVERVIEW_PATH, heading="Overview", path=OVERVIEW_PATH, tabs=OVERVIEW_TABS),
         tiles=tiles,
         failed=tuple(FailedLine(run.flow, when(run.failed_at), run_path(run.id)) for run in overview.failed_lately),
         waiting=tuple(waiting),
         nothing_yet=NOTHING_YET if empty else None,
+        records=records,
+        look=look,
     )
 
 
@@ -401,7 +467,7 @@ def runs_view(  # noqa: PLR0913  # who, the page read, when, how it was asked fo
 
 @dataclass(frozen=True)
 class TaskLine:
-    """A task as its run's page shows it; `one_line` is the text of a plan done at its first try."""
+    """A task as its run's page shows it; `one_line` is the text of a plan done at its first try, `waiting` what it waits for."""
 
     name: str
     href: str
@@ -410,6 +476,7 @@ class TaskLine:
     records: str
     error: str
     one_line: str | None
+    waiting: str | None = None
 
 
 @dataclass(frozen=True)
@@ -458,6 +525,13 @@ def run_facts(run: RunRow, now: datetime) -> tuple[Fact, ...]:
     )
 
 
+def waiting_for(task: TaskRow) -> str | None:
+    """What a waiting task waits for, when it is a budget: "waiting for budget shop-api until 2026-12-21 14:05:00 UTC"."""
+    if task.state != "waiting" or task.waits_for_budget is None or task.not_before is None:
+        return None
+    return f"waiting for budget {task.waits_for_budget} until {when(task.not_before)}"
+
+
 def task_line(task: TaskRow, run_id: UUID) -> TaskLine:
     """A task's row on its run's page."""
     return TaskLine(
@@ -468,6 +542,7 @@ def task_line(task: TaskRow, run_id: UUID) -> TaskLine:
         records="–" if task.records is None else str(task.records),
         error=task.error or "",
         one_line="Planned the run at its first try" if task.is_one_line else None,
+        waiting=waiting_for(task),
     )
 
 

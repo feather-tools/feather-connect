@@ -2,8 +2,9 @@
 
 OData V2 JSON: a list as `d.results`, one entity as `d` with its version in the `ETag` header,
 each with `__metadata`; validity dates as `/Date(ms)/`, change times as `/Date(ms+0000)/`. The
-one filter a feed needs (changed after a time), `$top`, `$skip`, `$inlinecount` and `$select`;
-any other option refused 400. The system's own answers to the common scenarios.
+filter a feed needs (changed after a time; test_filters.py has the rest of `$filter` and
+`$orderby`), `$top`, `$skip`, `$inlinecount` and `$select`; any other option refused 400. The
+system's own answers to the common scenarios.
 """
 
 from datetime import UTC, datetime
@@ -18,6 +19,15 @@ from fcon_simulator.kit import Setting, SystemState
 
 START_MS = int(START.timestamp() * 1000)
 NO_END_MS = 253402214400000  # 9999-12-31, as the ERP writes "no end"
+FROTHING_JUG = {
+    "ProductType": "FERT",
+    "BaseUnit": "PC",
+    "ProductGroup": "COFFEE",
+    "GlobalTradeItemNumber": "8900000010066",
+    "SalesAreas": "1000/10",
+    "TaxClassification": "1",
+    "ProductDescription": "Frothing jug",
+}
 
 
 @pytest.fixture
@@ -47,6 +57,7 @@ def test_the_products_are_a_list_of_entities(client: TestClient, signed_in: dict
         "ProductGroup": "COFFEE",
         "ProductDescription": "Espresso machine",
         "LastChangeDateTime": f"/Date({START_MS}+0000)/",
+        "CreationDate": "/Date(1801353600000)/",  # 2027-01-31, the day the starting set was put in place
     }
 
 
@@ -92,6 +103,28 @@ def test_a_key_with_a_quote_doubled_is_read_as_one_quote(client: TestClient, sig
     assert answer.json()["error"]["message"]["value"] == 'Products hold no "O\'Brien".'
 
 
+def product_link(client: TestClient, signed_in: dict[str, str], key: str) -> str:
+    """The link a read of the products gives the product `key`."""
+    products = results(client.get(PRODUCTS, headers=signed_in).json())
+    return next(product["__metadata"]["uri"] for product in products if product["Product"] == key)
+
+
+@pytest.mark.parametrize("key", ["FG#100", "FG 100", "FG/100", "FG'100"], ids=["hash", "space", "slash", "quote"])
+def test_an_entity_link_leads_back_to_it(client: TestClient, signed_in: dict[str, str], state: SystemState, key: str):
+    state.add("products", {**FROTHING_JUG, "Product": key})
+
+    followed = client.get(product_link(client, signed_in, key), headers=signed_in)
+
+    assert (followed.status_code, followed.json()["d"]["Product"]) == (200, key)
+
+
+def test_an_entity_link_encodes_a_percent_sign(client: TestClient, signed_in: dict[str, str], state: SystemState):
+    # Checked on the link itself: Starlette's TestClient decodes a path twice, a server once.
+    state.add("products", {**FROTHING_JUG, "Product": "FG%100"})
+
+    assert product_link(client, signed_in, "FG%100").endswith("A_Product('FG%25100')")
+
+
 def test_only_the_prices_changed_after_a_time_are_read(
     client: TestClient, signed_in: dict[str, str], state: SystemState, clock: Clock
 ):
@@ -126,14 +159,20 @@ def test_the_prices_come_in_pages_with_their_count(client: TestClient, signed_in
 
     body = answer.json()["d"]
     assert [price["ConditionRecord"] for price in body["results"]] == ["0000001004", "0000001005"]
-    assert body["__count"] == "6"
+    assert body["__count"] == "8"
 
 
 def test_a_list_holds_every_entity_without_top(client: TestClient, signed_in: dict[str, str], state: SystemState):
     for number in range(2001, 3094):  # 1,093 more, numbered clear of the starting set
         state.add("prices", {**state.entry("prices", "0000001002"), "ConditionRecord": f"{number:010d}"})
 
-    assert len(results(client.get(PRICES, headers=signed_in).json())) == 1099
+    assert len(results(client.get(PRICES, headers=signed_in).json())) == 1101
+
+
+def test_a_field_kept_for_a_related_record_cannot_be_selected(client: TestClient, signed_in: dict[str, str]):
+    answer = client.get(PRODUCTS, params={"$select": "GlobalTradeItemNumber"}, headers=signed_in)
+
+    assert answer.json()["error"]["message"]["value"] == "Products have no field 'GlobalTradeItemNumber' to select."
 
 
 def test_select_keeps_only_the_fields_named(client: TestClient, signed_in: dict[str, str]):
@@ -146,10 +185,7 @@ def test_select_keeps_only_the_fields_named(client: TestClient, signed_in: dict[
 @pytest.mark.parametrize(
     ("option", "value", "says"),
     [
-        ("$orderby", "Product", "The query option $orderby is not supported here."),
-        ("$expand", "to_Description", "The query option $expand is not supported here."),
         ("sap-client", "100", "The query option sap-client is not supported here."),
-        ("$filter", "Product eq 'FG-1001'", "The only filter supported is LastChangeDateTime gt datetimeoffset'<time>'."),
         ("$filter", "LastChangeDateTime gt datetimeoffset'yesterday'", "'yesterday' is not a time such as 2027-01-31T08:00:00Z."),
         ("$top", "ten", "$top must be a whole number from 0 to 10000, not 'ten'."),
         ("$skip", "10001", "$skip must be a whole number from 0 to 10000, not '10001'."),
@@ -157,7 +193,7 @@ def test_select_keeps_only_the_fields_named(client: TestClient, signed_in: dict[
         ("$format", "xml", "Only $format=json is answered here."),
         ("$select", "Price", "Products have no field 'Price' to select."),
     ],
-    ids=["orderby", "expand", "sap-client", "another-filter", "a-bad-time", "top", "skip", "inlinecount", "format",
+    ids=["sap-client", "a-bad-time", "top", "skip", "inlinecount", "format",
          "select"],
 )  # fmt: skip
 def test_a_query_option_not_supported_is_refused_naming_it(
@@ -208,3 +244,44 @@ def test_a_call_limit_says_when_to_try_again(client: TestClient, signed_in: dict
     state.set_scenario("call-limit-reached", Setting(on=True))
 
     assert client.get(PRODUCTS, headers=signed_in).headers["retry-after"] == "60"
+
+
+def test_products_are_filtered_by_the_day_they_were_made(client: TestClient, state: SystemState, clock: Clock):
+    clock.advance(2 * 24 * 3600.0)
+    state.add("products", {**state.entry("products", "FG-1001"), "Product": "FG-2001"})
+    state.change("products", "FG-1001", {"ProductDescription": "Espresso machine 2"})
+    signed_in = sign_in(client)
+
+    answer = client.get(
+        PRODUCTS, params={"$filter": "CreationDate ge datetime'2027-02-01T00:00:00'"}, headers=signed_in
+    )
+
+    assert [each["Product"] for each in answer.json()["d"]["results"]] == ["FG-2001"]
+
+
+# -- one entity and the data faults (design decision 2 of simulator-fixes) -------------------
+
+
+def test_one_price_changed_moments_ago_is_not_found_while_rows_are_late(
+    client: TestClient, signed_in: dict[str, str], state: SystemState, clock: Clock
+):
+    state.set_scenario("late-rows", Setting(on=True))
+    clock.advance(60)
+    state.change("prices", "0000001002", {"ConditionRateValue": "135.00"})
+    clock.advance(10)
+
+    answer = client.get(one(PRICES, "0000001002"), headers=signed_in)
+
+    assert (answer.status_code, answer.json()["error"]["message"]["value"]) == (404, "Prices hold no '0000001002'.")
+
+
+def test_one_product_carries_the_added_field(client: TestClient, signed_in: dict[str, str], state: SystemState):
+    state.set_scenario("field-added", Setting(on=True))
+
+    assert "added_field" in client.get(one(PRODUCTS, "FG-1001"), headers=signed_in).json()["d"]
+
+
+def test_one_product_lacks_the_removed_field(client: TestClient, signed_in: dict[str, str], state: SystemState):
+    state.set_scenario("field-removed", Setting(on=True))
+
+    assert "ProductDescription" not in client.get(one(PRODUCTS, "FG-1001"), headers=signed_in).json()["d"]

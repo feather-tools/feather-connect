@@ -398,9 +398,11 @@ def keep_definitions(tx: Transaction, definitions: PackageDefinitions) -> Kept:
     return Kept(version_id, already=False)
 
 
-def _moved_entry(tx: Transaction, entry: _Entry, kept: _KeptDefinition, version_id: UUID) -> bool:
+def _moved_entry(
+    tx: Transaction, entry: _Entry, kept: _KeptDefinition, version_id: UUID, *, keeps_dataset: bool
+) -> bool:
     """Moves one entry to the kept version's name and version, in the code; whether a route is new to its dataset."""
-    is_new_to_dataset = entry.kind == Kind.ROUTE and (not entry.is_in_code or entry.dataset != kept.dataset)
+    is_new_to_dataset = entry.kind == Kind.ROUTE and not (entry.is_in_code and keeps_dataset)
     values = {"name": kept.name, "package_version_id": version_id, "is_in_code": True}
     tx.update(CATALOG_ENTRY, {"id": entry.id}, values, entry.row_version)
     return is_new_to_dataset
@@ -421,11 +423,16 @@ def move_entries(tx: Transaction, package: str, version_id: UUID) -> Moved:
     entries = {entry.id: entry for entry in tx.fetch_all(_Entry, _ENTRIES, {"package": package})}
     renamed: list[Renamed] = []
     new_routes: list[UUID] = []
-    for kept in tx.fetch_all(_KeptDefinition, _KEPT, {"version_id": version_id}):
+    definitions = tx.fetch_all(_KeptDefinition, _KEPT, {"version_id": version_id})
+    # A dataset renamed is the same one, so its name is looked up on each side; one of another package keeps its name.
+    was: dict[str | None, UUID] = {entry.name: entry.id for entry in entries.values()}
+    now: dict[str | None, UUID] = {kept.name: kept.entry_id for kept in definitions}
+    for kept in definitions:
         entry = entries.pop(kept.entry_id)
+        keeps_dataset = was.get(entry.dataset, entry.dataset) == now.get(kept.dataset, kept.dataset)
         if entry.name != kept.name:
             renamed.append(Renamed(entry.name, kept.name))
-        if _moved_entry(tx, entry, kept, version_id):
+        if _moved_entry(tx, entry, kept, version_id, keeps_dataset=keeps_dataset):
             new_routes.append(entry.id)
     dropped_flows: list[UUID] = []
     for entry in entries.values():

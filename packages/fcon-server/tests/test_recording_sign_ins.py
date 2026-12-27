@@ -74,8 +74,8 @@ def flows(package: str, version: str = "1.0", **connectors: dict[str, Any]) -> P
     return read_definitions({"package": package, "version": version, "datasets": datasets})
 
 
-def developer(context: Context) -> Caller:
-    return Caller(context, Role.DEVELOPER)
+def recorder(context: Context) -> Caller:
+    return Caller(context, Role.OPERATOR)
 
 
 def recorded_names(store: Store, context: Context) -> list[str]:
@@ -83,7 +83,7 @@ def recorded_names(store: Store, context: Context) -> list[str]:
 
 
 def test_a_version_whose_connector_signs_in_is_recorded(store: Store, tenant: Context):
-    record(store, developer(tenant), flows("shop-flows", invoices=connector()))
+    record(store, recorder(tenant), flows("shop-flows", invoices=connector()))
 
     assert recorded_names(store, tenant) == ["shop-flows.invoices"]
 
@@ -92,7 +92,7 @@ def test_a_sign_in_spelled_wrong_is_refused_writing_nothing(store: Store, tenant
     spelled_wrong = connector() | {"sign_in": {"grant": "refresh_token"}}
 
     with pytest.raises(SignInDeclarationError) as refused:
-        record(store, developer(tenant), flows("shop-flows", invoices=spelled_wrong))
+        record(store, recorder(tenant), flows("shop-flows", invoices=spelled_wrong))
 
     assert (refused.value.code, recorded_names(store, tenant)) == ("bad-sign-in", [])
 
@@ -102,7 +102,7 @@ def test_a_client_secret_kept_as_a_plain_setting_is_refused_saying_it_must_be_a_
     plain["settings_schema"]["properties"]["client_secret"] = {"type": "string", "x-fcon-sign-in": True}
 
     with pytest.raises(SignInDeclarationError) as refused:
-        record(store, developer(tenant), flows("shop-flows", invoices=plain))
+        record(store, recorder(tenant), flows("shop-flows", invoices=plain))
 
     assert "shop-flows.invoices: the client secret of the sign-in must be a secret" in str(refused.value)
 
@@ -112,7 +112,7 @@ def test_a_connection_declaring_the_access_token_is_refused(store: Store, tenant
     declaring["settings_schema"]["properties"]["access_token"] = {"type": "string", "x-fcon-secret": "pos-token"}
 
     with pytest.raises(SignInDeclarationError) as refused:
-        record(store, developer(tenant), flows("shop-flows", invoices=declaring))
+        record(store, recorder(tenant), flows("shop-flows", invoices=declaring))
 
     assert refused.value.code == "access-token-reserved"
 
@@ -122,7 +122,7 @@ def test_a_sign_in_field_left_unmarked_is_refused(store: Store, tenant: Context)
     del unmarked["settings_schema"]["properties"]["refresh_token"]["x-fcon-sign-in"]
 
     with pytest.raises(SignInDeclarationError) as refused:
-        record(store, developer(tenant), flows("shop-flows", invoices=unmarked))
+        record(store, recorder(tenant), flows("shop-flows", invoices=unmarked))
 
     assert (refused.value.code, "refresh_token" in str(refused.value)) == ("sign-in-field-not-marked", True)
 
@@ -132,64 +132,64 @@ def test_a_field_marked_that_the_sign_in_does_not_name_is_refused(store: Store, 
     marked["settings_schema"]["properties"]["page_size"]["x-fcon-sign-in"] = True
 
     with pytest.raises(SignInDeclarationError) as refused:
-        record(store, developer(tenant), flows("shop-flows", invoices=marked))
+        record(store, recorder(tenant), flows("shop-flows", invoices=marked))
 
     assert refused.value.code == "sign-in-field-not-marked"
 
 
 def test_a_second_package_signing_in_to_the_connection_another_way_is_refused(store: Store, tenant: Context):
-    record(store, developer(tenant), flows("shop-flows", invoices=connector()))
+    record(store, recorder(tenant), flows("shop-flows", invoices=connector()))
 
     with pytest.raises(SignInConflictError) as refused:
-        record(store, developer(tenant), flows("stock-flows", stock=connector(AT_ANOTHER_ADDRESS)))
+        record(store, recorder(tenant), flows("stock-flows", stock=connector(AT_ANOTHER_ADDRESS)))
 
     assert str(refused.value) == "shop-pos already signs in another way in shop-flows"
     assert recorded_names(store, tenant) == ["shop-flows.invoices"]
 
 
 def test_a_second_package_signing_in_to_the_connection_the_same_way_is_recorded(store: Store, tenant: Context):
-    record(store, developer(tenant), flows("shop-flows", invoices=connector()))
+    record(store, recorder(tenant), flows("shop-flows", invoices=connector()))
 
-    assert not record(store, developer(tenant), flows("stock-flows", stock=connector(side="write"))).already
+    assert not record(store, recorder(tenant), flows("stock-flows", stock=connector(side="write"))).already
 
 
 def test_a_second_package_using_the_connection_without_signing_in_is_refused(store: Store, tenant: Context):
-    record(store, developer(tenant), flows("shop-flows", invoices=connector()))
+    record(store, recorder(tenant), flows("shop-flows", invoices=connector()))
 
     with pytest.raises(SignInConflictError):
-        record(store, developer(tenant), flows("stock-flows", stock=connector(None)))
+        record(store, recorder(tenant), flows("stock-flows", stock=connector(None)))
 
 
 def test_a_package_signing_in_to_a_connection_another_package_uses_without_is_refused(store: Store, tenant: Context):
-    record(store, developer(tenant), flows("shop-flows", invoices=connector(None)))
+    record(store, recorder(tenant), flows("shop-flows", invoices=connector(None)))
 
     with pytest.raises(SignInConflictError) as refused:
-        record(store, developer(tenant), flows("stock-flows", stock=connector()))
+        record(store, recorder(tenant), flows("stock-flows", stock=connector()))
 
     assert str(refused.value) == "shop-pos already signs in another way in shop-flows"
 
 
 def test_a_package_signing_in_to_another_connection_is_recorded(store: Store, tenant: Context):
-    record(store, developer(tenant), flows("shop-flows", invoices=connector()))
+    record(store, recorder(tenant), flows("shop-flows", invoices=connector()))
 
     stock = connector(AT_ANOTHER_ADDRESS, connection="stock-pos")
 
-    assert not record(store, developer(tenant), flows("stock-flows", stock=stock)).already
+    assert not record(store, recorder(tenant), flows("stock-flows", stock=stock)).already
 
 
 def test_a_packages_next_version_may_sign_in_another_way(store: Store, tenant: Context):
-    record(store, developer(tenant), flows("shop-flows", invoices=connector()))
+    record(store, recorder(tenant), flows("shop-flows", invoices=connector()))
 
     assert not record(
-        store, developer(tenant), flows("shop-flows", "2.0", invoices=connector(AT_ANOTHER_ADDRESS))
+        store, recorder(tenant), flows("shop-flows", "2.0", invoices=connector(AT_ANOTHER_ADDRESS))
     ).already
 
 
 def test_a_connection_a_package_no_longer_uses_may_sign_in_another_way(store: Store, tenant: Context):
-    record(store, developer(tenant), flows("shop-flows", invoices=connector()))
-    record(store, developer(tenant), flows("shop-flows", "2.0"))
+    record(store, recorder(tenant), flows("shop-flows", invoices=connector()))
+    record(store, recorder(tenant), flows("shop-flows", "2.0"))
 
-    assert not record(store, developer(tenant), flows("stock-flows", stock=connector(AT_ANOTHER_ADDRESS))).already
+    assert not record(store, recorder(tenant), flows("stock-flows", stock=connector(AT_ANOTHER_ADDRESS))).already
 
 
 def test_two_connectors_of_one_version_signing_in_to_a_connection_differently_are_refused(
@@ -198,7 +198,7 @@ def test_two_connectors_of_one_version_signing_in_to_a_connection_differently_ar
     with pytest.raises(SignInConflictError) as refused:
         record(
             store,
-            developer(tenant),
+            recorder(tenant),
             flows("shop-flows", invoices=connector(), refunds=connector(AT_ANOTHER_ADDRESS)),
         )
 
@@ -206,7 +206,7 @@ def test_two_connectors_of_one_version_signing_in_to_a_connection_differently_ar
 
 
 def test_a_route_signing_in_another_way_than_another_packages_is_refused(store: Store, tenant: Context):
-    record(store, developer(tenant), flows("shop-flows", invoices=connector()))
+    record(store, recorder(tenant), flows("shop-flows", invoices=connector()))
     prices = {
         "name": "stock-flows.prices",
         "dataset": "stock-flows.stock",
@@ -215,7 +215,7 @@ def test_a_route_signing_in_another_way_than_another_packages_is_refused(store: 
 
     with pytest.raises(SignInConflictError):
         record(
-            store, developer(tenant), read_definitions({"package": "stock-flows", "version": "1.0", "routes": [prices]})
+            store, recorder(tenant), read_definitions({"package": "stock-flows", "version": "1.0", "routes": [prices]})
         )
 
 
@@ -232,39 +232,39 @@ def table_of_stores(package: str, sign_in: OAuth2 | None) -> PackageDefinitions:
 
 
 def test_a_table_row_signing_in_another_way_than_another_packages_is_refused(store: Store, tenant: Context):
-    record(store, developer(tenant), flows("shop-flows", invoices=connector()))
+    record(store, recorder(tenant), flows("shop-flows", invoices=connector()))
 
     with pytest.raises(SignInConflictError):
-        record(store, developer(tenant), table_of_stores("stock-flows", AT_ANOTHER_ADDRESS))
+        record(store, recorder(tenant), table_of_stores("stock-flows", AT_ANOTHER_ADDRESS))
 
 
 def test_another_packages_table_row_is_compared_with(store: Store, tenant: Context):
-    record(store, developer(tenant), table_of_stores("shop-flows", BY_REFRESH_TOKEN))
+    record(store, recorder(tenant), table_of_stores("shop-flows", BY_REFRESH_TOKEN))
 
     with pytest.raises(SignInConflictError):
-        record(store, developer(tenant), flows("stock-flows", stock=connector(AT_ANOTHER_ADDRESS)))
+        record(store, recorder(tenant), flows("stock-flows", stock=connector(AT_ANOTHER_ADDRESS)))
 
 
 def test_another_tenants_sign_in_is_never_compared_with(
     store: Store, tenant: Context, new_tenant: Callable[[], Context]
 ):
-    record(store, developer(new_tenant()), flows("shop-flows", invoices=connector()))
+    record(store, recorder(new_tenant()), flows("shop-flows", invoices=connector()))
 
-    assert not record(store, developer(tenant), flows("stock-flows", stock=connector(AT_ANOTHER_ADDRESS))).already
+    assert not record(store, recorder(tenant), flows("stock-flows", stock=connector(AT_ANOTHER_ADDRESS))).already
 
 
 def test_a_connector_naming_no_connection_is_checked_but_compared_with_nothing(store: Store, tenant: Context):
     unnamed = connector()
     del unnamed["connection"]
 
-    assert not record(store, developer(tenant), flows("shop-flows", invoices=unnamed)).already
+    assert not record(store, recorder(tenant), flows("shop-flows", invoices=unnamed)).already
 
 
 def test_a_schema_property_spelled_wrong_beside_a_sign_in_is_no_sign_in_field(store: Store, tenant: Context):
     spelled_wrong = connector()
     spelled_wrong["settings_schema"]["properties"]["note"] = "a text"
 
-    assert not record(store, developer(tenant), flows("shop-flows", invoices=spelled_wrong)).already
+    assert not record(store, recorder(tenant), flows("shop-flows", invoices=spelled_wrong)).already
 
 
 def test_a_table_row_spelled_wrong_is_no_connector(store: Store, tenant: Context):
@@ -277,5 +277,5 @@ def test_a_table_row_spelled_wrong_is_no_connector(store: Store, tenant: Context
     }
 
     assert not record(
-        store, developer(tenant), read_definitions({"package": "shop-flows", "version": "1.0", "datasets": [invoices]})
+        store, recorder(tenant), read_definitions({"package": "shop-flows", "version": "1.0", "datasets": [invoices]})
     ).already

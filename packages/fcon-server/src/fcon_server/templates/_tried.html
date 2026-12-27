@@ -1,0 +1,5 @@
+{#- What a value tried would have held, and Save (waits_views.Open). The page sets `open`. -#}
+{% if open.tried %}<div class="tried-value" role="status">
+<p class="tried">{{ open.tried }}</p>
+{% set form = open.save %}{% include "_action_form.html" %}
+</div>{% endif %}

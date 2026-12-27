@@ -77,6 +77,19 @@ def test_rows_without_a_cursor_value_leave_the_position_at_the_last_one_read(sho
     assert _read(source, shop, context)[-1].cursor == "2026-12-20T10:00:00+00:00"
 
 
+def test_a_first_read_gives_the_rows_without_a_cursor_value_before_any_position(shop: Shop, context: MakeContext):
+    shop.execute(ORDERS)
+    shop.execute("INSERT INTO orders VALUES (1003, 70, true, NULL);")
+    source = TableSource(table=shop.table("orders"), key="order_id", cursor="updated_at", block_size=1)
+
+    first = _read(source, shop, context)[0]
+
+    assert (_keys([first]), first.cursor) == (
+        [1003],
+        None,
+    )  # the hub may stop after a block, and go on from its position
+
+
 def test_a_read_comes_in_blocks_of_the_block_size(shop: Shop, context: MakeContext):
     shop.execute(ORDERS)
     shop.execute("INSERT INTO orders VALUES (1003, 70, true, '2026-12-20 10:05+00');")

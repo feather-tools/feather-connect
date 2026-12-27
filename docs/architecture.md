@@ -21,6 +21,29 @@ queries of a Postgres database outside Feather Connect, with the read side's use
 rows with the write side's, keeping a record of its changes, `fcon_change`, in that database so a
 delivery can be reversed (ADR 0042). That database is the operator's, never the product's.
 
+The SAP S4 CPI connector (`packages/connectors/fcon-connector-sap-s4-cpi`, #124) reads SAP
+S/4HANA's products and selling prices through one pass-through integration flow (iFlow) in the
+customer's SAP Integration Suite (CPI), which passes calls on its allow-list to SAP's standard
+APIs and refuses the rest (ADR 0047). The worker signs in at CPI's token address with the read
+side's client details (ADR 0044); the package's code calls only the iFlow's read entry point,
+`/http/fcon/read`. The package ships the iFlow's source and builds the archive the customer
+imports into CPI; the iFlow and its technical users are the customer's.
+
+The HTTP connector (`packages/connectors/fcon-connector-http`, #210) reads and writes the records
+of any system that answers JSON over a web API, with no connector written for it. The flow
+describes the API: the path, where the records are and their key, how pages follow, how to ask for
+what changed, the path of one record, and how a write sent twice does no harm. The operator gives
+each side's address and chooses how it signs in (ADR 0057). A record missing from a list is kept:
+the hub deletes one only by the mark the flow names, or when an event names it and the API answers
+its own path with "not found", which counts only while that path finds another record. Asking the API about a missing record waits for #206.
+
+Every call to these web APIs leaves the package host, through the kit's web client
+(`ctx.http.signed_in`), which sends what the side signs in with only to the side's own address,
+over https. An OAuth2 sign-in itself is the worker's: it calls the token address and gives the host
+only the access token (ADR 0044). An API key, or a user and password, has no such step: the worker
+opens it and gives it to the host for the web client to send, apart from the settings and secrets
+the package's code reads.
+
 ## Containers: what runs, and where data lives
 
 ```mermaid
@@ -99,6 +122,14 @@ seal task, its row locked first. The sweeper reclaims expired leases (failing a 
 claims with no recorded end), catches missed wakes and closes ended days; the scheduler's leader
 runs it every 30 seconds.
 
+Of one flow's waiting work, the claim takes what started it in this order (`fcon.task.trigger`, ADR
+0056): `manual` (a sync by id or a force push, once issue 208 builds them), `event`, `poll`,
+`comparison`. The first two are urgent: scheduled work takes at most all but one of a flow's places,
+and all but one of a worker's. Once a minute, for each trigger, a task that has waited that long
+goes ahead of the order if none of its trigger was claimed meanwhile, so nothing is shut out.
+A deliver task has the trigger of the read behind it, and lends an urgent one to the deliveries in
+front of it.
+
 **The scheduler** (#44, ADR 0035) runs in every `fcon server`; one leads at a time. Each tries a
 Postgres session lock on a connection of its own every 5 seconds; the holder raises the term in
 `fcon.scheduler_leader` and every decision's transaction checks that term first, so a frozen old
@@ -118,7 +149,10 @@ the other rows'.
 transaction: each event's id is taken once in `fcon.inbox_event_id` (a repeat is counted, not
 stored), the event lands in `fcon.inbox_event`, split by day, in the slice its key's hash names,
 and that slice gets its seal task in the flow's day's run, due a few seconds later or at once
-when many wait. That seal task is *hosted* (`task.is_hosted`): a worker hosting the package
+when many wait. When the dataset's source can fetch, every event is kept by its key alone: one
+that sends the whole record, or says it was deleted, has the rest dropped at the edge, and the
+source is asked for the record as it is now; only an event with no key to be found, or whose two
+keys differ, is refused. That seal task is *hosted* (`task.is_hosted`): a worker hosting the package
 claims the slice's events row by row, sends their records (or, for events that only name a
 record, the keys to `fetch`, once per key) to the host, which runs the dataset's transforms and
 shape check as on any read, and seals what comes back in one transaction that marks the events
@@ -167,6 +201,7 @@ sequenceDiagram
         H->>S: lookup (keys) when a transform looks up
         S->>H: lookup_result
         H->>S: block (records beside their source keys, cursor, counted calls)
+        H->>S: calls (a block of the budget's calls), for a task with a budget
         Note over S: second shape check and key check;<br/>write the block and renew the lease in one transaction
         S->>H: ack (cancel asked for?) or stop (lease lost)
     end
@@ -222,6 +257,55 @@ looked up, and an owner that has ended looks nothing up. An attempt reads each k
 once, only that key's record, and answers it again from what it read. The host answers a block with each piece's outcome and the source keys
 its transforms skipped; a key with neither breaks the protocol. The in-memory engine answers
 lookups from the state the other datasets had when the run started.
+
+## Call budgets: blocks over the host's wire
+
+A **budget** is a name the code gives a dataset (its reads and event fetches) or a route (its
+deliveries and reversals); an operator sets its limits per environment, calls a second, minute,
+hour and day and a reserved share for high-priority work (`fcon.budget`, audited). The **budget
+service** (`fcon_server.budgets`) counts each budget's windows in `fcon.budget_window`, one row
+per budget and window length, fixed windows in UTC by the database's clock, written by the
+service alone without an audit record (ADR 0048). A task's budget and priority come from the
+catalog when it is claimed (its dataset or route, its flow's or route's `call-priority` setting),
+never from its host. When a dataset in the code reads through the budget from a source that can fetch
+by key, urgent work (a sync by hand, an event) and scheduled work each leave the other a tenth of every
+limit: the window's urgent calls are counted apart (`used_urgent`, ADR 0056).
+
+```mermaid
+sequenceDiagram
+    participant H as Package host (shared web client)
+    participant S as Supervisor (fcon_server.hosting.calls)
+    participant B as Budget service (fcon_server.budgets)
+    S->>H: read or deliver frame naming the budget
+    H->>S: calls (want up to 50, the call's cost, the calls spent since the last report)
+    S->>B: give back what the last block did not spend; take a block
+    Note over B: one short transaction: every window locked<br/>in order, each checked and counted at once
+    B-->>S: granted, wait until the window ends, or never fits
+    S->>H: calls (granted n for s seconds) or wait or never
+    H->>S: block, outcomes or end, each with the calls spent since the last report
+    Note over S: an ending the host says gives back<br/>what the block did not spend
+```
+
+The shared web client keeps its block's calls, by its own steady clock, and asks again when a
+call costs more than it has left; a wait or a never is raised in the connector's call as an error
+its code can't catch. The host then ends the read, or the delivery's block, `waiting`, or lasting
+with the reason. The supervisor parks the task (`waiting`, reason `budget`, `waits_for_budget`,
+not before the full window's end, no try spent): a read keeps its open version, cursor and read
+lock, its versions' lease let go, and its next claim resumes from the cursor; a delivery's
+attempt ends kept, the delivery moves from applying back to waiting with the park, and its next
+start sends the block again under its idempotency keys; an event seal hands its events back
+untried. The park locks the budget's window rows first and looks again, so a task whose block
+fits by now is queued at once, and a read or seal asked to cancel ends cancelled there. A delivery's blocks, and a seal's
+fetch, are cut to the calls the budget's smallest window allows, so each finishes in one window.
+Only work
+that could never finish fails at once: one call whose cost is over the shortest window's
+allowance (R6.12; the owner, 23-Dec-2026). Work that needs more calls than a window allows waits
+and carries on. The budget's
+waiters are woken together, in one statement: when calls given back leave room for a call at
+normal priority (the urgent and the scheduled each when there is room for theirs), when an operator changes the limits, and by the scheduler leader's tick when
+their window has ended. A
+host that went without saying gives nothing back: its unspent calls are lost until the window ends,
+slight under-use, never over-use.
 
 ## Workers
 
@@ -320,7 +404,14 @@ different and without touching the others:
    each with its own settings and sealed secrets, kept on the server as `read.<name>` and
    `write.<name>` (see Data below). A read's task is handed only the read side, a write's only
    the write side; a side with no value stops the call before it reaches the other system
-   ("read not configured", "write not configured").
+   ("read not configured", "write not configured"). A package signs in by one fixed kind, or
+   offers several (`SignInChoice`: none, an API key, a user and password, OAuth2 by client details
+   or by refresh token), and an operator chooses one for each side (ADR 0057). The kind is a
+   setting of the side, `read.sign_in`, versioned and audited as any other. The connection's page
+   saves the kind, the address and the values in one transaction; the command line sets them one at
+   a time. A side whose kind lacks a value, or whose secret was set for another address, fails its
+   work before any call; the page, `fcon connections show` and the switch-on checks call it not
+   ready by the same rule. Another kind, or another address, removes the secrets kept for the old one.
 4. **A binding**: a flow uses a stream or an operation by name
    (`till.stream("invoices", connection="shop-till")`) and gets today's `Source` or
    `Destination`, carrying which package, version, stream or operation and side it is. Any
@@ -339,14 +430,16 @@ side it is bound to, and with each package version the connector packages it use
 catalog. A package's code runs in the package host, as flow code does. Testing a connector
 package's connection runs the package's self-check there, the only task given both sides: each
 side signs in, each stream reads one block, each operation tries a write that changes nothing
-where it can; the server adds a warning when both sides share their credentials, and keeps the
+where it can; the server adds a warning when both sides share their credentials (one client id, API
+key or user counts as sharing), and keeps the
 lines with the test. Each self-check and each refused binding logs one line on `fcon.connectors`.
 
 A package may offer *general* streams and operations, for any table or report of its system: the
 flow names what it reads or writes, its key and how change is found when it binds one (`general=`,
 `needs=` on `Stream` and `Operation`); the self-check reports a general stream as not tried, since
 only a flow names what it reads. The Postgres package's `table` and `query` streams and its
-`upsert`, `replace_slice` and `append` operations are general.
+`upsert`, `replace_slice` and `append` operations are general, and so are the HTTP package's one
+stream and one operation, both named `records`.
 
 ## The package registry: publishing a package version
 
@@ -379,6 +472,16 @@ Postgres (`fcon_server.registry`):
   registry and 20 publishes an hour unless set.
 - **The sweeper** removes versions and files left incomplete for a day, so a publish that broke
   can simply be run again.
+
+**Forms** have a size limit, 1 MB, which the gate checks as they arrive; only the Packages page takes
+a file. Webhooks and the API have limits of their own.
+
+**From the dashboard** (#189): the Packages page's form posts the file to `/packages`, for an operator
+or above. The gate reads only the form's first field, its token, before it lets the file through
+(`fcon_server.gate`); the file is written to a temporary file as it arrives, under the same cap
+(`fcon_server.uploads`), and, one file at a time, `fcon_server.registry.publishing_files` reads its package, version and
+checksum and calls the same `publish`. "Install it now" then asks for the install as the package's
+page does.
 
 Publishing only keeps a version.
 
@@ -438,7 +541,7 @@ flowchart LR
   api -- "state row: switching to B" --> pg[("Postgres")]
   worker["fcon worker<br/>every 10 s"] -- "reads the versions to host" --> pg
   worker -- "builds B, load check, host in a free slot" --> host["host of B"]
-  worker -- "first started: B switched on,<br/>catalog moved, dropped flows' work cancelled" --> pg
+  worker -- "first started: B switched on,<br/>catalog moved, dropped flows' work cancelled,<br/>their deliveries moved to B or ended" --> pg
   worker -- "a failed start, with its error" --> pg
 ```
 
@@ -457,7 +560,8 @@ flowchart LR
 - **Retries and failure**: a failed start is counted on the row with its error; each worker waits
   1, 2, 4, 8, then 10 minutes before its next try; the tenth failed start fails the switch, and
   the version before it stays on. `fcon switch --cancel` ends a switch in progress or a failed
-  one; `--restart` starts a failed one again from no failed starts.
+  one; `--restart` starts a failed one again from no failed starts. A switch to the version already
+  on its way leaves it, and its count, as it is.
 - **The catalog follows the switched-on version**: entries move to it; each flow keeps its on or
   off switch, a new flow starts off, a flow the version no longer has leaves the code and its
   queued or waiting tasks are cancelled. Runs started keep the version they started on.
@@ -466,6 +570,77 @@ flowchart LR
 - `fcon packages --env <name>` lists each package's switched-on version, its checksum, and the
   switch in progress or failed; a withdrawn version still switched on is flagged. Withdraw of
   the switched-on version is allowed and flagged; uninstall of it is refused.
+
+## The dashboard's Packages, Flows and Workers pages
+
+Three pages (OpenSpec change `packages-flows-workers-pages`, #173) read and act through the services
+the command line and the API use, so the rights, the refusals and the audit are the same:
+
+- **Packages** (`/packages`, `fcon_server.package_pages`), for an operator or above: each package's
+  switched-on version and state, in the words of `fcon packages` (`registry.state_words`). A
+  package's page lists its versions, newest first, a page at a time (`registry.package_versions`).
+  Install is answered at once with a redirect; after the answer, the request waits for the worker
+  and finishes the install, as `fcon install`'s route does before its answer, four at once at
+  most, and the sweeper finishes one this leaves. Switch leads to a confirmation at an address of its own
+  (`registry.switch_preview`): the flows added, dropped, renamed and staying, read without a lock,
+  or each switch-on check the version fails with a link to the connection, flow or package that
+  fixes it; a connection's page shows the fields an installed version names before its switch. A switch in progress can be cancelled there, a failed one tried again.
+- **Flows** (`/flows`, `fcon_server.flow_pages`), for an operator or above: each flow the code
+  declares, its switch, its schedule in force and where it is from, and its last run
+  (`catalog.flows`). A flow's page shows every setting in force; its switch, schedule and time zone
+  are changed there, through the operator settings' service.
+- **Workers** (`/workers`, `fcon_server.worker_pages`), for anyone signed in: what `fcon workers`
+  lists, how a worker isolates its hosts only to an operator or above.
+
+Each form posts the version its page read (of the package's state, which a worker's failed start
+does not move, or of the operator's value; 0 when there is none yet). The service refuses another version, so a page read before
+someone else's change overwrites nothing (409), and writes nothing for what is so already, so a
+second press changes nothing. In a protected environment a switch and a flow's change need a
+reason. While an install or a switch is in progress the package's page refreshes itself every 5 s by
+a `<meta http-equiv="refresh">`, unless it asks for a reason or answers a refusal, or no worker is
+running (then it says to start one). The refresh's address carries `refreshed=1`, which the gate
+does not count as use, so a page left open is still signed out for idleness.
+
+## The dashboard's Routes, Data, Holds, Overview and Administration pages
+
+These pages (OpenSpec change `dashboard-pages`, #174 to #177 and #188) follow the same rules: a
+service checks the right and writes the audit record, a form posts the version its page read, a
+list is paged by key, and what a page is narrowed to is in its address. A page looks through a
+bounded number of stored blocks and versions, then offers to look further or says why it can't.
+
+| Pages | Who | What they read and change |
+|---|---|---|
+| **Routes** (`/routes`, `/deliveries/<id>`; `route_pages`, `delivery_pages`) | operator | Each route's state, open work and last delivery; its deliveries, the failed ones grouped by their last attempt's error; its set-aside records, sent again or dismissed with a reason (`delivery.acting`); pause for 1 hour, 4 hours, 1 day or 7 days, resume, switch, settings. A delivery's counts, attempts, answers and what was sent; **Retry** on a failed one requeues its last task, as `fcon retry` does |
+| **What waits** (`/routes/<name>/what-waits`; `waits_pages`) | operator | The approval settings, which of them the flow requires, and how many of the last 7 days' changes each rule or limit would have held, a value typed and not saved included (`delivery.trying`: 20,000 changes at most, each rule counted alone whatever the mode; no count of a rule with a limit for someone without the personal-data right, where the dataset has personal fields) |
+| **Holds** (`/holds`; `hold_pages`) | approver, an operator or above | The holds, waiting ones first, oldest on top; one by reason, by the route's group field or by record; a confirmation that says what a decision will do, then the decision |
+| **Data** (`/data`; `data_pages`) | anyone signed in; settings changed by an operator | The datasets, their slices and versions; two versions compared, at most 200 versions and 20,000 changes apart; one record by its key, through its versions and on each route |
+| **Overview** (`/`, `/flow-picture`, `/record-counts`, `/readiness`, `/budgets`, `/search`; `overview_pages`) | anyone signed in | Today's record counts and what needs a look; the flow picture, an SVG placed and drawn on the server (200 boxes at most) with a table of the same links under it; record counts for today (UTC), the last 24 hours or a day; the periods flows wait for; the budgets; the header's search, for part of a name or exactly a record's key |
+| **Administration** (`/users`, `/tokens`, `/audit`, `/registry`; `user_pages`, `token_pages`, `audit_pages`, `registry_pages`) | administrator | What `fcon users`, `fcon tokens` and `fcon registry` do (ADR 0050), and the audit log, narrowed by who, action, kind and item. A new token is shown once, in the answer to its form |
+
+**Personal data.** On the Data pages each field a dataset's definition names as personal, now or
+in any older definition, and the person key, reads `****` for everyone, in a slice's name too
+(`data.masking`). On the Routes, delivery and Holds pages, in `fcon holds` and in the holds API, a
+slice's name is whole for a person with the personal-data right only. What a route sends is made by its transforms, which may have renamed such a field:
+so a hold and a delivery show values only to a person with the personal-data right, and the others
+see keys, kinds of change, rules and counts, and `****` for a destination's id that is a key a
+transform made. What was there before a change sent is what the route had sent last (at most 200
+blocks of answers back): what an approver was shown is deleted once the changes are sent (ADR 0049).
+The right, like the approver's, is given on the Users
+page or with `fcon users`, and is read with each request. The server's access log leaves out an
+address's query, which may hold a key searched for.
+
+**Deciding a hold.** A hold of up to 5,000 changes is read whole, grouped, and shown with the
+biggest change first by the fields the route's `review` names; a bigger one is shown in the order
+it is kept, as it is to an approver without the personal-data right, since the order would tell
+them how big. A group is named by one of its changes, never by its value or a digest of it, which
+could be guessed. Deletes are approved apart from other changes; a delivery held as one, decided
+whole, asks for a tick for its deletes. The hold's row version makes a second press decide nothing.
+
+**Record counts** are by when the data was read or the delivery made: new, changed and deleted
+records from the versions sealed in the period, unchanged ones from the read tasks that ended in it
+(a read from the command line has no task, so its unchanged records are not counted), and what has
+become by now of the deliveries made in it. An API token's last use is kept to the hour, so a busy
+token adds at most one audit record an hour; the audit page leaves those out.
 
 ## The dashboard's Connectors pages
 
@@ -540,6 +715,12 @@ connection made by a connector package has a read side and a write side, each fi
 `<side>.<name>` (`read.api-key`) in the same tables; a task is handed its own side's values only,
 and its test is the package's self-check, whose lines are kept with the test (ADR 0041).
 
+When the key is changed, `fcon secrets reseal` (`fcon_server.resealing`) seals again under the
+current key everything the previous one sealed: connection secrets, the OAuth2 tokens of a side,
+package indexes' passwords, and the keyed hash of a refresh token. It takes one row at a time,
+locked, in a transaction of its own, across every tenant, beside a running server; a row keeps
+its version and who changed it, and the run has one audit record in each tenant (ADR 0051).
+
 ## Deliveries: the ledger
 
 Sealing a version makes one delivery per route that takes its dataset, for the version's slice
@@ -551,7 +732,9 @@ starts the oldest open delivery, and holds a lease on its attempt that it renews
 A delivery behind a failed, held or applying one waits; a paused route keeps its deliveries
 waiting; a route switched off makes none.
 
-A version's records go out in blocks of the route's `batch-size`. Each block has an idempotency
+A version's records go out in blocks of the route's `batch-size`: an operator's value, else the
+one its destination asks for (`records_per_block`; the connector for JSON web APIs asks for 1, since
+it makes a call for each record), else 5000. Each block has an idempotency
 key, the delivery's id with the block's number, which the destination receives; a block done is
 recorded once (`delivery_block`), so a sender killed part-way resumes at the first block not
 done, and the destination's key makes a block sent but not recorded harmless. What the
@@ -565,8 +748,24 @@ Around the ledger:
   a later change updates that record there. An operator can correct one.
 - **Set-aside records**: a record the destination refused is set aside while the rest go on, to
   be sent again or dismissed; a newer version of the key replaces it.
-- **Holds**: a route with approval holds a delivery, or one record, until a person with the
-  approver right (on the user and on the token) approves or rejects it (`fcon holds`).
+- **The approval gate** (issue #171, ADR 0049): a judged block crosses to the package host twice.
+  A `shape` frame has the route's transforms run, writing nothing, and gives the pieces that would
+  be written and what the flow's own precondition said of each; where a rule compares, a `current`
+  frame asks the destination what it has (`Destination.current`), else the route's last sent value
+  is read from the answers. The worker judges the pieces (`fcon_sdk.core.gate_judging`, so package
+  code can't skip an operator's limit), commits what waits, then sends the rest in a `deliver`
+  frame marked `ready`. What needs the whole delivery (a mass delete, a rule that holds its group
+  or the delivery, a route that replaces slices) is shaped once in full before the first write,
+  and its verdict kept with a fingerprint of the policy. A delivery that can't trip the gate keeps
+  one frame a block.
+- **Holds**: what waits is a hold, of records, of a group, or of a whole delivery, until a person
+  with the approver right (on the user and on the token) approves or rejects it, whole or in part
+  (`fcon holds`, or the Holds pages). Each waiting change is kept as it would be sent, with what the
+  destination had, in zstd Parquet blocks (`kept_change_block`, written in bulk and never audited,
+  ADR 0049); an approval sends that copy, in the original order, after reading the destination once
+  more: a value changed there since waits again. Later changes of a waiting record or group wait
+  behind it (`waiting_record`, `earlier`), and a delivery waiting whole holds back its slice's later
+  ones. The in-memory engine and `fcon data deliver` apply the same gate.
 - **Parent before child**: a route that names a parent route keeps a child record waiting until
   its parent's key has reached the destination, then releases it in a `released` delivery; after
   the route's `parent-wait-limit` it is set aside.

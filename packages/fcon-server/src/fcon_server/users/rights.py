@@ -6,6 +6,9 @@ fresh on each request. A refusal is audited against the tenant, as the caller (d
 Deciding holds needs a grant besides the role (delivery-ledger, design decision 9):
 `require_hold_approver`. A token that may only publish is refused every action but publishing,
 whatever its role (package-registry, design decision 7).
+
+The developer role is retired (ADR 0052): `role_given` refuses it from a form or a command, and
+`role_kept` reads it in the database as an operator's.
 """
 
 from dataclasses import dataclass
@@ -16,6 +19,7 @@ from fcon_server.store.tables import TENANT
 from fcon_server.store.transaction import Store
 
 ONLY_PUBLISH = "the token may only publish"  # a publishing token's refusal (package-registry, spec)
+_RETIRED = "developer"  # the role there is no longer (ADR 0052)
 
 
 class Role(StrEnum):
@@ -23,13 +27,38 @@ class Role(StrEnum):
 
     VIEWER = "viewer"
     OPERATOR = "operator"
-    DEVELOPER = "developer"
     ADMINISTRATOR = "administrator"
 
     @property
     def rank(self) -> int:
         """The role's place, from 0 for a viewer up to the administrator's."""
         return list(Role).index(self)
+
+
+class RetiredRoleError(Exception):
+    """The role someone gives is the developer's, which is retired."""
+
+    def __init__(self) -> None:
+        super().__init__("the developer role is retired: give the operator role instead")
+
+
+def role_given(text: str) -> Role:
+    """The role someone gives, in a form or a command.
+
+    Raises `RetiredRoleError` for the developer's, and `ValueError` for any other text that is no role.
+    """
+    if text == _RETIRED:
+        raise RetiredRoleError
+    return Role(text)
+
+
+def role_kept(text: str) -> Role:
+    """The role the database keeps, a developer's read as an operator's.
+
+    During an upgrade the version before may still write one after the rows were changed: that
+    person must still get in.
+    """
+    return Role.OPERATOR if text == _RETIRED else Role(text)
 
 
 class Action(StrEnum):
@@ -53,9 +82,13 @@ class Action(StrEnum):
     SEE_CONNECTIONS = "see connections"
     CHANGE_CONNECTIONS = "change connections"
     TEST_CONNECTIONS = "test connections"
+    # A budget's limits (call-budgets, design decision 2); seeing them is seeing settings.
+    CHANGE_BUDGETS = "change budgets"
     # The package registry (package-registry, design decisions 6 and 7).
     PUBLISH = "publish package versions"
     MANAGE_REGISTRY = "manage the package registry"
+    # Sealing every stored secret again under a new key (reseal-secrets, design § Threats).
+    RESEAL_SECRETS = "seal the secrets again"
     # Installing, withdrawing and uninstalling (package-install, design decision 5).
     INSTALL_VERSIONS = "install package versions"
     WITHDRAW_VERSIONS = "withdraw package versions"
@@ -63,8 +96,16 @@ class Action(StrEnum):
     # Switching a package's version, and seeing each package's (package-switch, design decision 7).
     SWITCH_VERSIONS = "switch package versions"
     SEE_PACKAGES = "see packages"
+    # The dashboard's Packages and Flows pages (packages-flows-workers-pages, design decision 1).
+    SEE_PACKAGE_VERSIONS = "see package versions"
+    SEE_FLOWS = "see flows"
     # Whether package hosts run unisolated, for the dashboard's warning (host-isolation, design decision 8).
     SEE_HOST_ISOLATION = "see whether package hosts run unisolated"
+    # The routes' deliveries, the set-aside records, the stored data and the audit log (dashboard-pages, design decision 1).
+    SEE_DELIVERIES = "see deliveries"
+    ACT_ON_SET_ASIDE = "send set-aside records again or dismiss them"
+    SEE_STORED_DATA = "see stored data"
+    SEE_AUDIT_LOG = "see the audit log"
 
 
 RIGHTS = {
@@ -72,24 +113,32 @@ RIGHTS = {
     Action.MANAGE_USERS: Role.ADMINISTRATOR,
     Action.SEE_SETTINGS: Role.VIEWER,
     Action.CHANGE_SETTINGS: Role.OPERATOR,
-    Action.RECORD_CATALOG: Role.DEVELOPER,
+    Action.RECORD_CATALOG: Role.OPERATOR,
     Action.SEE_RUNS: Role.VIEWER,
     Action.RETRY_TASKS: Role.OPERATOR,
     Action.RUN_FLOWS: Role.OPERATOR,
-    Action.CHECK_PROJECT: Role.DEVELOPER,
+    Action.CHECK_PROJECT: Role.OPERATOR,
     Action.MANAGE_TOKENS: Role.ADMINISTRATOR,
     Action.DECIDE_HOLDS: Role.OPERATOR,
     Action.SEE_CONNECTIONS: Role.OPERATOR,
     Action.CHANGE_CONNECTIONS: Role.OPERATOR,
     Action.TEST_CONNECTIONS: Role.OPERATOR,
+    Action.CHANGE_BUDGETS: Role.OPERATOR,
     Action.PUBLISH: Role.OPERATOR,
     Action.MANAGE_REGISTRY: Role.ADMINISTRATOR,
+    Action.RESEAL_SECRETS: Role.ADMINISTRATOR,
     Action.INSTALL_VERSIONS: Role.OPERATOR,
     Action.WITHDRAW_VERSIONS: Role.OPERATOR,
     Action.UNINSTALL_VERSIONS: Role.OPERATOR,
     Action.SWITCH_VERSIONS: Role.OPERATOR,
     Action.SEE_PACKAGES: Role.VIEWER,
+    Action.SEE_PACKAGE_VERSIONS: Role.OPERATOR,
+    Action.SEE_FLOWS: Role.OPERATOR,
     Action.SEE_HOST_ISOLATION: Role.OPERATOR,
+    Action.SEE_DELIVERIES: Role.OPERATOR,
+    Action.ACT_ON_SET_ASIDE: Role.OPERATOR,
+    Action.SEE_STORED_DATA: Role.VIEWER,
+    Action.SEE_AUDIT_LOG: Role.ADMINISTRATOR,
 }
 
 

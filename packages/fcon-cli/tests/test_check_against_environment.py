@@ -60,9 +60,9 @@ def package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fcon: Fcon) -> str:
 
 @pytest.fixture
 def staging(serve: Serve, make_token: Callable[..., str], monkeypatch: pytest.MonkeyPatch) -> None:
-    """The environment "staging", and a developer's token for it."""
+    """The environment "staging", and an operator's token for it."""
     monkeypatch.setenv("FCON_ENV_STAGING_URL", serve())
-    monkeypatch.setenv("FCON_ENV_STAGING_TOKEN", make_token(Role.DEVELOPER))
+    monkeypatch.setenv("FCON_ENV_STAGING_TOKEN", make_token(Role.OPERATOR))
 
 
 def declared(store: Store, package: str, name: str) -> UUID:
@@ -149,3 +149,21 @@ def test_a_package_that_cannot_be_imported_is_not_sent(
     code, output = fcon("check", "--env", "staging", "--json")
 
     assert (code, "cannot-reach" in output) == (1, False)
+
+
+def test_a_package_the_catalog_refuses_is_not_sent(
+    fcon: Fcon, package: str, free_port: int, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv("FCON_ENV_STAGING_URL", f"http://127.0.0.1:{free_port}")
+    monkeypatch.setenv("FCON_ENV_STAGING_TOKEN", "fcon_" + "x" * 43)
+    with (Path("src") / package.replace("-", "_") / "orders_sync.py").open("a", encoding="utf-8") as file:
+        file.write(
+            "\nfrom fcon_sdk.testing import MemorySource\n"
+            'kept = MemorySource(key="id")\n'
+            'kept.deletes_note = fc.CheckNote("missing-records-kept", "a record missing is kept", "Give one=.")\n'
+            'sales = fc.Dataset("sales", kept, key="id", change=fc.Full())\n'
+        )
+
+    code, output = fcon("check", "--env", "staging", "--json")
+
+    assert (code, "full-deletes-unasked" in output, "cannot-reach" in output) == (1, True, False)

@@ -164,5 +164,19 @@ def test_a_keyed_hash_for_another_purpose_differs(key: EncryptionKey):
     assert key.keyed_hash(VALUE, b"fcon refresh token hash") != key.keyed_hash(VALUE, b"another purpose")
 
 
+def test_a_hash_made_before_the_key_changed_is_known_as_the_values():
+    old, replaced = EncryptionKey(OTHER_TEXT), EncryptionKey(KEY_TEXT, OTHER_TEXT)
+    hashed = old.keyed_hash(VALUE, b"a purpose")
+
+    assert replaced.is_hash_of(hashed, old.key_id, VALUE, b"a purpose")
+    assert not replaced.is_hash_of(hashed, old.key_id, "another value", b"a purpose")
+
+
+def test_a_hash_under_a_key_not_given_is_no_values(key: EncryptionKey):
+    lost = EncryptionKey(OTHER_TEXT)
+
+    assert not key.is_hash_of(lost.keyed_hash(VALUE, b"a purpose"), lost.key_id, VALUE, b"a purpose")
+
+
 def test_a_keyed_hash_does_not_hold_the_value(key: EncryptionKey):
     assert VALUE not in key.keyed_hash(VALUE, b"fcon refresh token hash")

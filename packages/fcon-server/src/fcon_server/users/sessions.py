@@ -35,12 +35,14 @@ from fcon_server.store.tables import SESSION, SIGN_IN_ATTEMPT, USER
 from fcon_server.store.transaction import Store, Transaction
 from fcon_server.users.accounts import ACTIVE
 from fcon_server.users.passwords import hash_password, needs_rehash, password_matches
-from fcon_server.users.rights import Caller, Role
+from fcon_server.users.rights import Caller, Role, role_kept
 from fcon_server.users.rules import LONGEST, normal_name
 
 IDLE = timedelta(hours=12)
 LONGEST_SESSION = timedelta(days=7)
 SEEN_EVERY = timedelta(minutes=1)
+# A page's own refresh asks with this field: it is not use, so the idle sign-out still comes (#173, the owner, 23-Dec-2026).
+REFRESHED_FIELD = "refreshed"
 NAME_KEPT = 100  # characters of the name tried kept with an attempt: no user's is longer than 64
 BY_PASSWORD = "password"  # noqa: S105 - how the session was made, not a secret
 SUCCEEDED = "succeeded"
@@ -89,11 +91,12 @@ class _Session:
     state: str
     must_choose_password: bool
     is_hold_approver: bool
+    is_personal_data_reader: bool
 
 
 @dataclass(frozen=True)
 class SignedIn:
-    """Who a request's session belongs to, read fresh with the request: the role, and the approver grant the menu shows holds by."""
+    """Who a request's session belongs to, read fresh with the request."""
 
     caller: Caller
     session_id: UUID
@@ -103,7 +106,6 @@ class SignedIn:
     role: Role
     must_choose_password: bool
     form_token: str
-    is_hold_approver: bool = False
 
 
 def _id_hash(session_id: str) -> str:
@@ -233,7 +235,8 @@ def sign_in(store: Store, clock: Clock, context: Context, attempt: Attempt) -> s
 
 _SESSION_BY_ID_HASH = """
     SELECT s.id, s.row_version, s.form_token, s.last_seen_at, s.expires_at,
-        u.id AS user_id, u.name, u.display_name, u.role, u.state, u.must_choose_password, u.is_hold_approver
+        u.id AS user_id, u.name, u.display_name, u.role, u.state, u.must_choose_password,
+        u.is_hold_approver, u.is_personal_data_reader
     FROM fcon.session s
     JOIN fcon.user u ON u.tenant_id = s.tenant_id AND u.id = s.user_id
     WHERE s.tenant_id = %(tenant_id)s AND u.tenant_id = %(tenant_id)s
@@ -246,11 +249,12 @@ def _has_ended(session: _Session, now: datetime) -> bool:
     return session.state != ACTIVE or now >= session.expires_at or now - session.last_seen_at >= IDLE
 
 
-def signed_in(store: Store, clock: Clock, context: Context, session_id: str) -> SignedIn | None:
+def signed_in(store: Store, clock: Clock, context: Context, session_id: str, *, is_use: bool = True) -> SignedIn | None:
     """The session the cookie names, with its user, or None when there is none or it has ended.
 
     One that has run out, or whose user is disabled, is ended here; "last seen" is written at most
-    once a minute. What is written about the session is written by its user.
+    once a minute, and not for a request that is no one's use (`is_use` false: a page's own refresh).
+    What is written about the session is written by its user.
     """
     now = clock.now()
     with store.transaction(context) as tx:
@@ -263,12 +267,17 @@ def signed_in(store: Store, clock: Clock, context: Context, session_id: str) -> 
         with store.transaction(as_user) as tx, contextlib.suppress(ChangedBySomeoneElseError):
             tx.update(SESSION, key, {"ended_at": now}, session.row_version)  # unless another request ended it first
         return None
-    if now - session.last_seen_at >= SEEN_EVERY:
+    if is_use and now - session.last_seen_at >= SEEN_EVERY:
         with store.transaction(as_user) as tx, contextlib.suppress(ChangedBySomeoneElseError):
             tx.update(SESSION, key, {"last_seen_at": now}, session.row_version)  # unless another wrote it first
-    role = Role(session.role)
+    role = role_kept(session.role)
     return SignedIn(
-        caller=Caller(as_user, role),
+        caller=Caller(
+            as_user,
+            role,
+            may_see_personal_data=session.is_personal_data_reader,
+            may_decide_holds=session.is_hold_approver,
+        ),
         session_id=session.id,
         user_id=session.user_id,
         name=session.name,
@@ -276,7 +285,6 @@ def signed_in(store: Store, clock: Clock, context: Context, session_id: str) -> 
         role=role,
         must_choose_password=session.must_choose_password,
         form_token=session.form_token,
-        is_hold_approver=session.is_hold_approver,
     )
 
 
@@ -313,14 +321,17 @@ def sign_out(store: Store, clock: Clock, signed_in: SignedIn) -> None:
 
 
 FOREIGN_ORIGIN = "the form came from another site"
+NO_FILE_TAKEN = "a file was sent to a page that takes none"
+FORM_TOO_LARGE = "the form was larger than any page sends"
 WRONG_FORM_TOKEN = "the form's token is not the session's"  # noqa: S105 - a reason, not a secret
 
 
 def refuse_form(store: Store, context: Context, session_id: UUID | None, reason: str) -> None:
     """Records a refused form, and changes nothing else (design point 5).
 
-    `reason` says why: it came from another site, or its form token was wrong; the person sees the
-    form-expired page either way. Audited against its session, or the tenant when it came with none (decision 3).
+    `reason` says why: it came from another site, held a file no page takes, was too large, or its
+    form token was wrong. The gate answers the page. Audited against its session, or the tenant when
+    it came with none (decision 3).
     """
     with store.transaction(context) as tx:
         tx.refuse(SESSION, "" if session_id is None else str(session_id), reason)

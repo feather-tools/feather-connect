@@ -3,14 +3,15 @@
 from fcon_server.run_views import RUNS_PATH, Who, shell
 
 
-def test_an_operators_menu_is_grouped_under_monitor_and_configure() -> None:
+def test_an_operators_menu_is_grouped_under_headings() -> None:
     operator = Who("staging", "olive", "operator")
 
     groups = shell(operator, current=RUNS_PATH, heading="Runs", path=RUNS_PATH).groups
 
     assert [(group.heading, [item.text for item in group.items]) for group in groups] == [
-        ("Monitor", ["Overview", "Runs", "Deliveries"]),
+        ("Monitor", ["Overview", "Runs", "Data", "Workers"]),
         ("Configure", ["Connections", "Connectors"]),
+        ("Build", ["Flows", "Routes", "Packages"]),
     ]
 
 

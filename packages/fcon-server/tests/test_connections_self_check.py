@@ -19,6 +19,8 @@ from fcon_server.connections.self_check import (
         (CheckLine("side", "read", "ok"), "read side: ok, signed in"),
         (CheckLine("stream", "invoices", "ok"), "stream invoices: ok, read one block"),
         (CheckLine("operation", "prices", "ok"), "operation prices: ok, checked without writing"),
+        (CheckLine("dataset", "orders", "ok"), "dataset orders: ok, read as its flow reads it"),
+        (CheckLine("dataset", "orders", "warning", "the list is empty"), "dataset orders: warning, the list is empty"),
         (CheckLine("side", "write", "not_configured"), "write side: not configured"),
         (
             CheckLine("operation", "stock", "not_tried", "it can't be checked without writing"),
@@ -30,7 +32,17 @@ from fcon_server.connections.self_check import (
         ),
         (SHARED_CREDENTIALS, "warning: writes are not separated from reads: both sides use the same credentials"),
     ],
-    ids=["side", "stream", "operation", "not configured", "not tried", "failed", "warning"],
+    ids=[
+        "side",
+        "stream",
+        "operation",
+        "dataset",
+        "a datasets warning",
+        "not configured",
+        "not tried",
+        "failed",
+        "warning",
+    ],
 )
 def test_each_line_is_said_in_words(line: CheckLine, text: str):
     assert line_text(line) == text

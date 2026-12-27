@@ -1,0 +1,5 @@
+{#- The links to the first and the next page of a list that goes on by name or key. -#}
+<p class="paging">
+{% if view.first %}<a href="{{ view.first.href }}">{{ view.first.text }}</a>{% endif %}
+{% if view.next %}<a href="{{ view.next.href }}" rel="next">{{ view.next.text }}</a>{% endif %}
+</p>

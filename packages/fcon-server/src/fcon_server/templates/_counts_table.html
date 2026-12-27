@@ -1,0 +1,15 @@
+{#- A table of record counts. The page sets `caption`, `names` (the columns before the numbers),
+    `columns` and `lines` (CountLines). -#}
+<table class="compact values">
+<caption>{{ caption }}</caption>
+<thead><tr>{% for name in names %}<th scope="col">{{ name }}</th>{% endfor %}{% for column in columns %}<th scope="col" class="number">{{ column }}</th>{% endfor %}</tr></thead>
+<tbody>
+{% for line in lines %}
+<tr{% if loop.last %} class="total"{% endif %}>
+<th scope="row">{% set link = line.name %}{% include "_link.html" %}</th>
+{% if line.beside is not none %}<td>{% set link = line.beside %}{% include "_link.html" %}</td>{% endif %}
+{% for number in line.numbers %}<td class="number">{{ number }}</td>{% endfor %}
+</tr>
+{% endfor %}
+</tbody>
+</table>

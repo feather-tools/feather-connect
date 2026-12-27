@@ -160,8 +160,10 @@ Nobody can sign in until there is a user. Make the first administrator one of tw
   `docker compose -f deploy/compose.yaml logs server`. Sign in with it and choose your own.
   Once there is a user, the setting does nothing; remove it.
 
-Then add the others from the command line: `fcon users add <name> --role operator` (or
-`viewer`, `developer`, `--admin`). Their password works once: they choose their own at the
+Then add the others, on the dashboard's **Administration**, **Users**, or from the command line:
+`fcon users add <name> --role operator` (or `viewer`, `--admin`). A developer has no user on a
+production server: they hand the package file they built to an administrator, who publishes it on
+the **Packages** page. On a team's test server a developer gets the operator role. Their password works once: they choose their own at the
 first sign-in. `fcon users list`, `disable`, `enable` and `set-role` do the rest.
 
 ### The visitor's address
@@ -180,6 +182,15 @@ give Docker other address pools, set `FCON_TRUSTED_PROXIES` in `deploy/.env` to 
 Where Docker hides the visitor's address from Caddy (Docker Desktop, or IPv6 without
 `ip6tables`), every visitor arrives from one address, so the slowing by address slows everyone
 at once. A Linux machine taking visitors over IPv4 is fine.
+
+### Package files while they arrive
+
+A package file published on the dashboard, up to 500 MB unless an administrator raises the limit, is
+written to disk while it arrives and removed when the request ends; the registry keeps its own copy
+in Postgres. The server's disk is read-only and its `/tmp` is memory, so `deploy/compose.yaml` gives
+it the volume `server_uploads` and names it in `TMPDIR`. Leave twice the largest file free there: a
+server receives two at a time. On a host with a writable disk, nothing is needed; where `/tmp` is
+memory, set `TMPDIR` to a folder on disk.
 
 ### Logs
 
@@ -284,8 +295,8 @@ The same image runs twice per deploy: once for the upgrade, then as the product.
 | `FCON_LOG_FORMAT` | Either | `text` or `json`. Unset: text on a terminal, one JSON object per line elsewhere. |
 | `FCON_SECRET_KEY` | Both | At least 32 random characters, signing the sign-in form. Required. Make one with `openssl rand -hex 32`. |
 | `FCON_ENCRYPTION_KEY` | Both, server and worker | A Fernet key (32 random bytes in URL-safe base64, 44 characters), another than `FCON_SECRET_KEY`, encrypting connection secrets in the database (ADR 0036). Unset: secrets can't be set, and tasks get none. Keep a copy apart from the database's backups; losing it means setting every secret again. |
-| `FCON_SIGN_IN_ALLOW_HTTP` | Worker, and `fcon` commands that test connections or run flows | `true` lets an OAuth2 connection sign in, and send its access token, over plain http: only for simulated systems in development. Default `false`: a sign-in at an http address fails (#88). Never set it in production. |
-| `FCON_ENCRYPTION_KEY_PREVIOUS` | Both, while changing the key | The old encryption key, so secrets sealed under it still open. Remove it once every secret was set again. |
+| `FCON_SIGN_IN_ALLOW_HTTP` | Server and worker, and `fcon` commands that change or test connections or run flows | `true` lets a connection's side sign in over plain http, with OAuth2, an API key or a user and password: only for simulated systems in development. Default `false`: a sign-in at an http address fails (#88), and the server refuses to save such an address for a side whose operator chooses its sign-in (#210). A side with no sign-in may use http either way. Set it the same for the server and the workers. Never set it in production. `deploy/compose.yaml` gives it to the worker only. |
+| `FCON_ENCRYPTION_KEY_PREVIOUS` | Both, while changing the key | The old encryption key, so secrets sealed under it still open. Remove it once `fcon secrets reseal` says so. |
 | `FCON_SECRET_KEY_PREVIOUS` | Both, while changing the key | The old key, so sign-in forms already open still work. Remove it a day later. |
 | `FCON_FIRST_ADMIN` | Either | A user name: on a start with no users, made an administrator with a one-time password, written in the log once. |
 | `FCON_TRUSTED_PROXIES` | Both | The proxies whose `X-Forwarded-For` is believed: addresses or ranges, comma-separated, or `*` where only the proxy can reach the server. Unset: none. The setup on one machine sets Docker's private ranges. |
@@ -293,7 +304,7 @@ The same image runs twice per deploy: once for the upgrade, then as the product.
 | `FCON_ENVIRONMENT` | Either | The install's name, shown on every page, such as `production` or `staging`. Default `development`. |
 | `FCON_DATABASE_POOL_SIZE` | Either | The product's connections to the database. Default 5. |
 | `FCON_DATABASE_PREPARE` | Either | `off` behind a connection pooler that cannot keep prepared statements. Default `on`. |
-| `FCON_WORKER_TASKS` | Worker | Tasks a worker runs at once. Default 4; with a pool of host users, at most its size (8), or the worker refuses to start. |
+| `FCON_WORKER_TASKS` | Worker | Tasks a worker runs at once. Default 4. From 2 up, the last one is kept for urgent work (events, syncs by hand), so 4 run at most 3 scheduled reads and their deliveries; with a pool of host users, at most its size (8), or the worker refuses to start. |
 | `FCON_HOST_USERS` | Worker, set by the image | The number of host users the image makes. Set: hosts run each as a pool user, or the worker refuses to start; unset (a developer's machine): hosts run as the worker's own user. Leave it as the image sets it. |
 | `FCON_HOSTS_UNISOLATED` | Worker | `on` runs hosts as the worker's own user on purpose, where the machine can't keep them apart: package code can then read the worker's database password; shown in `fcon workers` and on every dashboard page, and audited. Default `off`. |
 | `FCON_HOST_MEMORY_MB` | Worker | The address space one host may use, in MB. Default 4096. A host past it ends as out of memory; its task is tried again. |
@@ -306,10 +317,10 @@ The same image runs twice per deploy: once for the upgrade, then as the product.
 signed in: sessions are kept in the database, not signed with the key.
 
 **Changing the encryption key:** set the new one as `FCON_ENCRYPTION_KEY` and the old one as
-`FCON_ENCRYPTION_KEY_PREVIOUS`, for the product and its workers, and restart. Secrets sealed
-under the old key still open; each secret set again is sealed under the new one. Remove the old
-key once every secret was set again (`fcon connections show` lists them); a command that seals
-them all again comes with R10.14.
+`FCON_ENCRYPTION_KEY_PREVIOUS`, for the product and its workers, and restart; run
+`fcon secrets reseal` in the server's container, which encrypts every stored secret again under
+the new key; and remove the old one once it says so. The steps are in the runbook,
+[Changing the key secrets are encrypted with](runbook.md#changing-the-key-secrets-are-encrypted-with).
 
 ## Not yet
 

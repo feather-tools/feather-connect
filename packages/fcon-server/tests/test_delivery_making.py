@@ -2,7 +2,7 @@
 
 A seal makes one live delivery of each version it stored for every route of the dataset that is in
 the code and on; a route that replaces whole slices gets the slice's state, and the old slice a
-record moved out of; approval holds them; a complete version supersedes a failed delivery when
+record moved out of; approval holds none as it is made; a complete version supersedes a failed delivery when
 the route says so.
 """
 
@@ -12,6 +12,7 @@ from decimal import Decimal
 from uuid import UUID
 
 import pytest
+from server_kit import Ledger
 
 from fcon_sdk.core.partitions import Field, Scheme, Values
 from fcon_server.data.reading import start_read
@@ -200,16 +201,11 @@ def test_a_record_moved_out_of_a_slice_sends_no_old_slice_to_a_route_of_changes(
     assert [made.kind for made in deliveries(store, tenant, dataset_id)] == ["live", "live"]
 
 
-@dataclass(frozen=True)
-class HoldRow:
-    kind: str
-    route_id: UUID
-    delivery_state: str
-    state: str
-
-
-@pytest.mark.parametrize("approval", ["always", "per-record"])  # per-record holds the whole delivery until #92
-def test_a_route_needing_approval_gets_its_delivery_held(
+@pytest.mark.parametrize(
+    "approval",
+    ["every-delivery", "always", "every-record", "per-record", "exceptions", "by-group", "watch", "never"],
+)
+def test_a_delivery_is_made_waiting_whatever_the_routes_approval(
     store: Store, tenant: Context, new_catalog: NewCatalog, set_setting: SetSetting, approval: str
 ):
     dataset_id, routes = new_catalog(tenant, {"warehouse": {}})
@@ -217,20 +213,10 @@ def test_a_route_needing_approval_gets_its_delivery_held(
 
     read_once(store, tenant, dataset_id, [an_order(1001)], None)
 
-    with store.transaction(tenant) as tx:
-        holds = tx.fetch_all(
-            HoldRow,
-            "SELECT h.kind, h.route_id, d.state AS delivery_state, h.state FROM fcon.hold h"
-            " JOIN fcon.delivery d ON d.tenant_id = h.tenant_id AND d.id = h.delivery_id"
-            " WHERE h.tenant_id = %(tenant_id)s AND d.tenant_id = %(tenant_id)s AND h.dataset_id = %(dataset_id)s",
-            {"dataset_id": dataset_id},
-        )
-    assert [(hold.kind, hold.route_id, hold.delivery_state, hold.state) for hold in holds] == [
-        ("delivery", routes["warehouse"], "held", "waiting")
-    ]
+    assert [made.state for made in deliveries(store, tenant, dataset_id)] == ["waiting"]
 
 
-def test_a_moved_out_delivery_needing_approval_is_held_too(
+def test_a_moved_out_delivery_needing_approval_is_made_waiting_too(
     store: Store, tenant: Context, new_catalog: NewCatalog, set_setting: SetSetting
 ):
     dataset_id, routes = new_catalog(tenant, {"warehouse": {"write_mode": "replace_slice"}})
@@ -239,7 +225,7 @@ def test_a_moved_out_delivery_needing_approval_is_held_too(
 
     read_once(store, tenant, dataset_id, [an_order(1001, day="2026-10-19")], None)
 
-    assert {made.state for made in deliveries(store, tenant, dataset_id) if made.kind == "moved_out"} == {"held"}
+    assert {made.state for made in deliveries(store, tenant, dataset_id) if made.kind == "moved_out"} == {"waiting"}
 
 
 def fail_first_delivery(store: Store, tenant: Context, dataset_id: UUID) -> UUID:
@@ -408,7 +394,7 @@ def test_records_moved_out_of_one_slice_to_two_send_its_state_once(
     assert [made.kind for made in deliveries(store, tenant, dataset_id)].count("moved_out") == 1
 
 
-def test_a_version_held_for_approval_supersedes_nothing(
+def test_a_version_that_will_need_approval_supersedes_a_failed_delivery(
     store: Store, tenant: Context, new_catalog: NewCatalog, set_setting: SetSetting
 ):
     dataset_id, routes = new_catalog(tenant, {"warehouse": {}})
@@ -419,4 +405,18 @@ def test_a_version_held_for_approval_supersedes_nothing(
 
     read_once(store, tenant, dataset_id, [an_order(1001, amount="12.00")], [ON_18_OCT])
 
-    assert state_of(store, tenant, failed) == "failed"
+    assert state_of(store, tenant, failed) == "superseded"
+
+
+def test_a_held_delivery_is_never_superseded_by_a_later_version(
+    store: Store, tenant: Context, new_catalog: NewCatalog, set_setting: SetSetting
+):
+    dataset_id, routes = new_catalog(tenant, {"warehouse": {}})
+    set_setting(tenant, routes["warehouse"], "supersede-automatically", "on")
+    warehouse = Ledger(store, tenant, dataset_id, routes["warehouse"])
+    held = warehouse.seal(an_order(1001))
+    warehouse.hold_whole(held)
+
+    read_once(store, tenant, dataset_id, [an_order(1001, amount="12.00")], [ON_18_OCT])
+
+    assert state_of(store, tenant, held) == "held"

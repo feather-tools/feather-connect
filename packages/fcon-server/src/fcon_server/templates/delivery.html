@@ -1,0 +1,99 @@
+{#- A delivery's page: where it went, its counts, its attempts and what the destination answered for each
+    record, and what was sent of the same records, with nothing to decide (dashboard-pages, #174, #188). -#}
+{% extends "app.html" %}
+{% block content %}
+{% include "_alert.html" %}
+<dl class="facts">
+<div><dt>State</dt><dd><span class="badge state-{{ view.state }}">{{ view.state }}</span>{% if view.detail %} <span class="detail">{{ view.detail }}</span>{% endif %}</dd></div>
+<div><dt>Route</dt><dd>{% if view.route.href %}<a href="{{ view.route.href }}">{{ view.route.text }}</a>{% else %}{{ view.route.text }}{% endif %}</dd></div>
+<div><dt>Slice</dt><dd><a href="{{ view.slice.href }}">{{ view.slice.text }}</a></dd></div>
+{% if view.version %}<div><dt>Version</dt><dd><a href="{{ view.version.href }}">{{ view.version.text }}</a></dd></div>{% endif %}
+<div><dt>Kind</dt><dd>{{ view.kind }}</dd></div>
+<div><dt>Made</dt><dd>{{ view.made_at }}</dd></div>
+{% for what, other in view.others %}<div><dt>{{ what }}</dt><dd><a href="{{ other.href }}">{{ other.text }}</a></dd></div>
+{% endfor %}
+</dl>
+{% if view.retry %}<div class="actions">{% set form = view.retry %}{% include "_action_form.html" %}</div>{% endif %}
+<section aria-labelledby="counts">
+<h2 id="counts">Records</h2>
+<dl class="facts counts">
+{% for each in view.counts %}<div><dt>{{ each.name }}</dt><dd>{{ each.number }}</dd></div>
+{% endfor %}
+</dl>
+</section>
+<section aria-labelledby="attempts">
+<h2 id="attempts">Attempts</h2>
+{% if view.attempts %}
+<table class="compact attempts">
+<caption class="visually-hidden">Attempts</caption>
+<thead><tr><th scope="col" class="number">Attempt</th><th scope="col">Started</th><th scope="col">Took</th><th scope="col">State</th><th scope="col">Error</th></tr></thead>
+<tbody>
+{% for line in view.attempts %}
+<tr>
+<th scope="row" class="number">{{ line.number }}</th>
+<td class="time">{{ line.started_at }}</td>
+<td>{{ line.took }}</td>
+<td><span class="badge state-{{ line.state }}">{{ line.state }}</span></td>
+<td class="long">{{ line.error }}{% if line.error_kind %} <span class="detail">{{ line.error_kind }}</span>{% endif %}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% else %}
+<p>{{ view.not_tried }}</p>
+{% endif %}
+</section>
+<section aria-labelledby="answers">
+<h2 id="answers">The destination's answers</h2>
+<form class="filter" method="get" action="{{ view.shell.reload_path }}">
+<label for="outcome-filter">Outcome</label>
+<select id="outcome-filter" name="outcome">
+{% for choice in view.outcomes %}<option value="{{ choice.value }}"{% if choice.is_chosen %} selected{% endif %}>{{ choice.text }}</option>{% endfor %}
+</select>
+<label for="key-filter">Record</label>
+<input id="key-filter" name="key" type="text" maxlength="200" value="{{ view.key }}">
+<button type="submit">Show</button>
+</form>
+{% if view.answers %}
+<table class="compact answers">
+<caption class="visually-hidden">Answers</caption>
+<thead><tr><th scope="col">Record</th><th scope="col">Asked</th><th scope="col">Outcome</th><th scope="col">Destination's id</th><th scope="col">Reason</th></tr></thead>
+<tbody>
+{% for line in view.answers %}
+<tr>
+<th scope="row" class="long">{{ line.key }}</th>
+<td>{{ line.asked }}</td>
+<td><span class="badge state-{{ line.badge }}">{{ line.outcome }}</span></td>
+<td class="long">{{ line.destination_id }}</td>
+<td class="long">{{ line.reason }}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% else %}
+<p>{{ view.no_answer }}</p>
+{% endif %}
+</section>
+<section aria-labelledby="sent">
+<h2 id="sent">What was sent</h2>
+{% if view.changes %}
+<p class="detail">{{ view.sent_note }}</p>
+<ul class="changes-list">
+{% for line in view.changes %}<li>{% include "_change_line.html" %}</li>
+{% endfor %}
+</ul>
+{% elif not view.left_out %}
+<p>{{ view.no_change }}</p>
+{% endif %}
+{% if view.left_out %}
+<p>{{ view.left_out.says }}</p>
+{% if view.left_out.changes %}
+<ul class="changes-list left-out">
+{% for line in view.left_out.changes %}<li>{% include "_change_line.html" %}</li>
+{% endfor %}
+</ul>
+{% endif %}
+{% endif %}
+</section>
+{% if view.more or view.first %}<p class="paging">{% if view.first %}<a href="{{ view.first.href }}">{{ view.first.text }}</a>{% endif %}{% if view.more %}<a href="{{ view.more.href }}" rel="next">{{ view.more.text }}</a>{% endif %}</p>{% endif %}
+{% endblock %}

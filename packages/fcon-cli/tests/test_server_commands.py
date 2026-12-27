@@ -92,7 +92,7 @@ def as_json(output: str) -> dict[str, Any]:
 
 
 def test_the_status_names_the_environment(fcon: Fcon, staging: Callable[[Role], None]):
-    staging(Role.DEVELOPER)
+    staging(Role.OPERATOR)
 
     code, output = fcon("status", "--env", "staging", "--json")
 
@@ -208,6 +208,28 @@ def test_the_runs_as_text_name_each_failed_task(
         [flow, "failed"],
         f"  failed read task {read}: fcon retry {read} --env staging",
     )
+
+
+def test_the_runs_as_text_say_a_task_waits_for_a_budget(
+    fcon: Fcon, staging: Callable[[Role], None], store: Store, database_url: str
+):
+    staging(Role.VIEWER)
+    flow = a_flow(store)
+    read = failed_task(store, database_url, flow)
+    with psycopg.connect(database_url) as connection:
+        connection.execute(
+            "UPDATE fcon.run SET state = 'running' FROM fcon.task WHERE fcon.run.id = fcon.task.run_id AND fcon.task.id = %s",
+            [read],
+        )
+        connection.execute(
+            "UPDATE fcon.task SET state = 'waiting', waiting_reason = 'budget', waits_for_budget = 'shop-api',"
+            " not_before = '2026-12-21T14:05:00Z' WHERE id = %s",
+            [read],
+        )
+
+    lines = fcon("runs", "--env", "staging", "--flow", flow)[1].splitlines()
+
+    assert lines[2] == f"  waiting read task {read}: waiting for budget shop-api until 2026-12-21 14:05 UTC"
 
 
 def skipped_run(store: Store, database_url: str, flow: str) -> None:

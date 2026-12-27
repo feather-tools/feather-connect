@@ -24,6 +24,13 @@ many). A read runs in a read-only, repeatable-read transaction through a server-
 `block_size` rows a block (500 unless set). Text, numbers, decimals, booleans, dates, times and
 JSON are read as they are; any other type (a UUID, an interval, bytes) as its text.
 
+Both streams can also read rows by their keys (`fetch`), for a dataset told of changes by events that
+only name the record (`change=fc.Events()`): each row comes as it is now, and a key with no row is a
+delete. An error is never taken for a missing row. An index on the key column keeps it fast. The key
+column holds numbers, text, a uuid, a date, a time or an enum, or a domain over one of those; a key
+of another type, such as `jsonb` or an array, fails the fetch, since its text may not cast back to the
+same value. A write's approval check reads a key of any type.
+
 Operations (the write side), each general: the flow names the table and its key.
 
 | Operation | Writes | Deletes | Options |
@@ -39,6 +46,12 @@ Postgres's message, and the block's other rows are written. A slice is matched b
 named as its values (a dataset sliced by `store` replaces the rows whose `store` column holds the
 slice's value); a slice by day or month also needs `time_column`, the table's column whose time
 falls in the slice.
+
+`upsert` and `replace_slice` also say what the table has now for a change (`current`), so an
+approval rule compares with the table's own values, whoever changed them. A block's rows are read
+by key in one read-only query, without waiting for a lock; only the fields the change carries are
+given, and a row marked deleted counts as gone where `deletes` is `soft`. An `append` is compared
+with the last value sent instead: its table may have many rows of one key.
 
 A delivery can be reversed for 30 days: rows it added are removed, rows it changed or removed are
 put back as they were.

@@ -1,12 +1,14 @@
 """The test kit (fcon_sdk.testing): memory connectors, the connector kit's checks, the pytest fixtures, and a broken engine failing the contract."""
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping, Sequence
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from typing import cast
 
 import pytest
 
 import fcon_sdk as fc
+from fcon_sdk.changes import Record
 from fcon_sdk.engine import ControlledClock, MemoryEngine, RunResult
 from fcon_sdk.engine.context import context_for
 from fcon_sdk.testing import (
@@ -14,6 +16,8 @@ from fcon_sdk.testing import (
     MemoryDestination,
     MemorySource,
     SearchFirstDestination,
+    check_current,
+    check_fetch,
     check_resend_after_crash,
     check_resend_after_retry,
     check_source_resumes,
@@ -193,6 +197,206 @@ def test_the_resume_check_names_the_record_lost_and_where_the_read_resumed() -> 
 def test_the_resume_check_needs_a_last_block() -> None:
     with pytest.raises(KitFailure, match="the read did not end with a last block"):
         check_source_resumes(NoLastBlock(), key="order_id")
+
+
+class Fetches(MemorySource):
+    """A memory source that fetches by key; its subclasses each get it wrong in one way."""
+
+    def fetch(self, ctx: fc.Context, keys: Sequence[str]) -> Iterator[fc.Block]:
+        held = {str(record["order_id"]): record for record in ORDERS}
+        gone = [fc.Deleted(key) for key in keys if key not in held]
+        yield fc.Block([held[key] for key in keys if key in held], deletes=gone, last=True)
+
+
+def _check_fetch(source: MemorySource) -> None:
+    check_fetch(source, key="order_id", missing="9999", ctx=_ctx())
+
+
+def test_the_fetch_check_passes_a_source_that_gives_each_record_as_it_is_read() -> None:
+    _check_fetch(Fetches(ORDERS, key="order_id"))
+
+
+class DeletesAll(Fetches):
+    """Says every key asked for is gone."""
+
+    def fetch(self, ctx: fc.Context, keys: Sequence[str]) -> Iterator[fc.Block]:
+        yield fc.Block(deletes=[fc.Deleted(key) for key in keys], last=True)
+
+
+class SaysNothingOfAny(Fetches):
+    """Answers nothing about any key."""
+
+    def fetch(self, ctx: fc.Context, keys: Sequence[str]) -> Iterator[fc.Block]:
+        yield fc.Block(last=True)
+
+
+class SpellsTotalsOtherwise(Fetches):
+    """Gives each record's total as text, where its read gives a number."""
+
+    def fetch(self, ctx: fc.Context, keys: Sequence[str]) -> Iterator[fc.Block]:
+        for block in super().fetch(ctx, keys):
+            yield fc.Block(
+                [{**each, "total": str(each["total"])} for each in block.records], deletes=block.deletes, last=True
+            )
+
+
+class ScalesTotalsOtherwise(Fetches):
+    """Gives each record's total to one place, 12.0 where its read gives 12.00: equal numbers, another fingerprint."""
+
+    def fetch(self, ctx: fc.Context, keys: Sequence[str]) -> Iterator[fc.Block]:
+        for block in super().fetch(ctx, keys):
+            records = [
+                {**each, "total": cast(Decimal, each["total"]).quantize(Decimal("0.1"))} for each in block.records
+            ]
+            yield fc.Block(records, deletes=block.deletes, last=True)
+
+
+class DeletesOneNotAsked(Fetches):
+    """Answers every key well, and also says a key no one asked for is gone."""
+
+    def fetch(self, ctx: fc.Context, keys: Sequence[str]) -> Iterator[fc.Block]:
+        for block in super().fetch(ctx, keys):
+            yield fc.Block(block.records, deletes=[*block.deletes, fc.Deleted("5555")], last=True)
+
+
+class LeavesOutTheMissing(Fetches):
+    """Never says a key is not there."""
+
+    def fetch(self, ctx: fc.Context, keys: Sequence[str]) -> Iterator[fc.Block]:
+        yield from (fc.Block(block.records, last=True) for block in super().fetch(ctx, keys))
+
+
+class NeverEnds(Fetches):
+    """Fetches with no last block."""
+
+    def fetch(self, ctx: fc.Context, keys: Sequence[str]) -> Iterator[fc.Block]:
+        yield from (fc.Block(block.records, deletes=block.deletes) for block in super().fetch(ctx, keys))
+
+
+@pytest.mark.parametrize(
+    ("source", "why"),
+    [
+        (DeletesAll, r"1001 is at the source, and fetch\(\) said Deleted"),
+        (SaysNothingOfAny, r"1001 is at the source, and fetch\(\) gave no record"),
+        (SpellsTotalsOtherwise, "1001 is not fetched as it is read"),
+        (ScalesTotalsOtherwise, "1001 is not fetched as it is read"),
+        (DeletesOneNotAsked, r"5555 was not asked for, and fetch\(\) said Deleted for it"),
+        (LeavesOutTheMissing, r"9999 is not at the source, and fetch\(\) did not say Deleted"),
+        (NeverEnds, "the fetch did not end with a last block"),
+    ],
+)
+def test_the_fetch_check_names_what_a_source_gets_wrong(source: type[Fetches], why: str) -> None:
+    with pytest.raises(KitFailure, match=why):
+        _check_fetch(source(ORDERS, key="order_id"))
+
+
+class Readable(MemoryDestination):
+    """A memory destination that says what it has now; its subclasses each get it wrong in one way."""
+
+    def current(self, ctx: fc.Context, changes: Sequence[fc.Change]) -> Mapping[str, Record | None]:
+        return {change.change_id: self.records.get(change.change_id) for change in changes}
+
+
+def _check_current(destination: MemoryDestination) -> None:
+    check_current(destination, ORDERS, lambda: destination.records.values(), key="order_id")
+
+
+def test_the_current_check_passes_a_destination_that_says_what_it_has() -> None:
+    _check_current(Readable("tills"))
+
+
+def test_the_current_check_asks_nothing_of_a_destination_that_cannot_be_read() -> None:
+    crm = MemoryDestination("crm")
+    _check_current(crm)
+    assert crm.records == {}
+
+
+def test_the_current_check_catches_a_read_that_changes_the_destination() -> None:
+    class Touches(Readable):
+        def current(self, ctx: fc.Context, changes: Sequence[fc.Change]) -> Mapping[str, Record | None]:
+            self.records["seen"] = {"order_id": len(self.records)}
+            return super().current(ctx, changes)
+
+    with pytest.raises(KitFailure, match=r"current\(\) changed what tills has"):
+        _check_current(Touches("tills"))
+
+
+def test_the_current_check_catches_a_record_given_for_one_not_there() -> None:
+    class Invents(Readable):
+        def current(self, ctx: fc.Context, changes: Sequence[fc.Change]) -> Mapping[str, Record | None]:
+            return {change.change_id: change.record for change in changes}
+
+    with pytest.raises(KitFailure, match=r"1001#0 is not at tills, and current\(\) did not say None for it"):
+        _check_current(Invents("tills"))
+
+
+def test_the_current_check_catches_a_record_not_there_left_unanswered() -> None:
+    class SaysNothing(Readable):
+        def current(self, ctx: fc.Context, changes: Sequence[fc.Change]) -> Mapping[str, Record | None]:
+            return {}
+
+    with pytest.raises(KitFailure, match=r"1001#0 is not at tills, and current\(\) did not say None for it"):
+        _check_current(SaysNothing("tills"))
+
+
+def test_the_current_check_catches_a_record_written_that_is_not_given_back() -> None:
+    class Forgets(Readable):
+        def current(self, ctx: fc.Context, changes: Sequence[fc.Change]) -> Mapping[str, Record | None]:
+            return dict.fromkeys((change.change_id for change in changes), None)
+
+    with pytest.raises(KitFailure, match=r"1001#0 was written to tills, and current\(\) gave no record for it"):
+        _check_current(Forgets("tills"))
+
+
+@pytest.mark.parametrize("given", [{"total": 12.5}, {"amount": Decimal(12)}], ids=["another-value", "another-name"])
+def test_the_current_check_names_a_field_not_given_back_as_it_was_written(given: Record) -> None:
+    class Garbles(Readable):
+        def current(self, ctx: fc.Context, changes: Sequence[fc.Change]) -> Mapping[str, Record | None]:
+            found = super().current(ctx, changes)
+            return {each: record and {"order_id": record["order_id"], **given} for each, record in found.items()}
+
+    with pytest.raises(KitFailure, match=r"the total of 1001#0 is not what was written to tills"):
+        _check_current(Garbles("tills"))
+
+
+def test_the_current_check_takes_a_value_kept_in_another_type() -> None:
+    class SpellsOut(Readable):
+        def current(self, ctx: fc.Context, changes: Sequence[fc.Change]) -> Mapping[str, Record | None]:
+            found = super().current(ctx, changes)
+            return {each: record and {name: str(record[name]) for name in record} for each, record in found.items()}
+
+    _check_current(SpellsOut("tills"))
+
+
+class MarksDeleted(Readable):
+    """A destination that keeps a deleted record, marked, and gives it as one still there."""
+
+    def apply(self, change: fc.Change) -> fc.Outcome:
+        if change.op == "delete":
+            self.records[change.change_id] = {**self.records[change.change_id], "deleted": True}
+            return fc.Outcome("applied")
+        return super().apply(change)
+
+
+def test_the_current_check_catches_a_deleted_record_still_given() -> None:
+    with pytest.raises(KitFailure, match=r"1001#0 is not at tills, and current\(\) did not say None for it"):
+        _check_current(MarksDeleted("tills"))
+
+
+def test_the_current_check_deletes_nothing_at_a_destination_that_skips_deletes() -> None:
+    tills = MarksDeleted("tills")
+    tills.deletes = "skip"
+    _check_current(tills)
+    assert list(tills.records.values()) == ORDERS
+
+
+def test_the_current_check_hands_over_the_ids_the_destination_gave() -> None:
+    class ReadsById(Readable):
+        def current(self, ctx: fc.Context, changes: Sequence[fc.Change]) -> Mapping[str, Record | None]:
+            by_id = {change.change_id: change.dest_ids.get(change.change_id) for change in changes}
+            return {each: None if dest_id is None else self.records.get(dest_id) for each, dest_id in by_id.items()}
+
+    _check_current(ReadsById("tills"))
 
 
 def test_the_fixtures_give_an_empty_engine_on_the_tests_clock(

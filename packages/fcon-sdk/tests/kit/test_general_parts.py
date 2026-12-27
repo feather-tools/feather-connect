@@ -200,6 +200,24 @@ def test_the_flows_own_general_stream_takes_its_key_from_its_defaults(shop_till:
 # -- the catalog's listing ----------------------------------------------------------------
 
 
+def test_a_missing_option_is_refused_with_the_packages_words_for_why_it_is_needed():
+    why = {"outlet": "two outlets may share a sheet", "key": "never said, as it is given"}
+    offered = sheet(needs=("sheet", "key", "outlet"), overridable=("sheet", "key", "outlet"), why_needed=why)
+    till = ConnectorPackage(TILL, system="Till", connection=TillConnection, operations=[offered])
+
+    with pytest.raises(fc.FlowCodeError) as refused:
+        till.operation("sheet", connection="shop-till", key="sku")
+
+    assert (refused.value.code, refused.value.message) == (
+        "needs-option",
+        "the operation sheet needs a sheet and an outlet from the flow: two outlets may share a sheet",
+    )
+
+
+def test_why_an_option_is_needed_is_not_listed_in_the_catalog():
+    assert sheet(why_needed={"key": "a sheet has rows"}).as_json() == sheet().as_json()
+
+
 def test_a_general_stream_is_listed_as_general_with_what_it_needs():
     listed = report().as_json()
 

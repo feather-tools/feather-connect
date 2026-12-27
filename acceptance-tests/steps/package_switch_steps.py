@@ -105,6 +105,20 @@ def step_run_queued(context, flow, package):
     _switching(context).queued_run(flow, package, later=True)
 
 
+@given('a delivery of the flow "{flow:Said}" on "{package:Said}" is waiting to be sent')
+def step_delivery_waiting(context, flow, package):
+    _switching(context).waiting_delivery(flow)
+
+
+@given(
+    'the operator has installed "{package:Said}", whose flow "{taker:Said}" takes over the route of "{flow:Said}", '
+    'on "{environment:Said}"'
+)
+def step_installed_taking_over(context, package, taker, flow, environment):
+    _switching(context).with_flow_taken_over(package, flow, taker)
+    _switching(context).installed(environment, package)
+
+
 @given('"{first:Said}" served on "{environment:Said}", and "{second:Said}" is switched on now')
 def step_served_before(context, first, environment, second):
     _switching(context).switched_on(environment, first)
@@ -239,6 +253,16 @@ def step_no_longer_lists(context, environment, flow):
 @then('the queued run of "{flow:Said}" is cancelled')
 def step_run_cancelled(context, flow):
     _ok(_switching(context).eventually(_switching(context).run_cancelled, flow))
+
+
+@then('the waiting delivery is sent once, by "{package:Said}"')
+def step_delivery_sent(context, package):
+    _ok(_switching(context).eventually(_switching(context).delivery_sent_by, package))
+
+
+@then("the waiting delivery is skipped, saying its route is no longer in the code")
+def step_delivery_skipped(context):
+    _ok(_switching(context).eventually(_switching(context).delivery_skipped))
 
 
 @then('the switch is refused, saying "{package:Said}" is not installed and to install it first')

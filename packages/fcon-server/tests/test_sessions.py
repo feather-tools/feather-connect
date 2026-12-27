@@ -253,6 +253,22 @@ def test_a_session_says_who_is_signed_in(
     )
 
 
+def test_a_session_carries_its_users_grants(
+    fixed_store: Store, clock: FixedClock, anonymous: Context, cookie: str, database_url: str, ann: AddedUser
+):
+    """Whether they may decide holds and see personal data, read with each request."""
+    before = signed_in(fixed_store, clock, anonymous, cookie)
+    with psycopg.connect(database_url) as connection:
+        connection.execute(
+            "UPDATE fcon.user SET is_hold_approver = true, is_personal_data_reader = true WHERE id = %s", [ann.id]
+        )
+    after = signed_in(fixed_store, clock, anonymous, cookie)
+
+    assert before is not None and after is not None
+    assert (before.caller.may_decide_holds, before.caller.may_see_personal_data) == (False, False)
+    assert (after.caller.may_decide_holds, after.caller.may_see_personal_data) == (True, True)
+
+
 def test_a_session_carries_its_form_token(
     fixed_store: Store, clock: FixedClock, anonymous: Context, cookie: str, database_url: str
 ):

@@ -37,6 +37,7 @@ from fcon_server.worker import supervisor
 from fcon_server.worker.heartbeats import Hosted
 from fcon_server.worker.hosts import HostedCode
 from fcon_server.worker.listing import ListedWorker, list_workers
+from fcon_server.worker.reads import READ_OVER_TIME
 from fcon_server.worker.supervisor import WorkerSettings, run_worker
 
 pytestmark = [pytest.mark.database, pytest.mark.usefixtures("empty_queue")]
@@ -476,6 +477,26 @@ def test_a_worker_running_its_tasks_at_once_claims_no_more(
         assert wait_for(lambda: states() == ["done", "done"])
 
 
+def test_scheduled_reads_leave_a_workers_last_place_to_an_events_work(
+    store: Store, tenant: Context, record_package: Callable[[str], HostedCode], force_task: Callable[..., None]
+):
+    """The reads hang, as an hour of comparison would, so the last place is all there is for the event's."""
+    code = record_package(DATASETS)
+    hung = queue_read(store, tenant, code.hosted.package, "hung")
+    scheduled = queue_read(store, tenant, code.hosted.package)
+    settings = replace(QUICK, tasks_at_once=2, read_time_limit_s=10.0)  # outlasts the event's read when busy
+
+    with worker_running(store, tenant, code, settings=settings):
+        assert wait_for(lambda: task_state(store, tenant, hung) == "claimed")
+        time.sleep(0.3)  # a few claim rounds
+        assert task_state(store, tenant, scheduled) == "queued"
+
+        force_task(tenant, scheduled, trigger="event")
+
+        assert wait_for(lambda: task_state(store, tenant, scheduled) == "done")
+        assert task_state(store, tenant, hung) == "claimed"
+
+
 def test_a_claim_that_fails_is_tried_again(
     store_source: ConnectionSource, tenant: Context, caplog: pytest.LogCaptureFixture
 ):
@@ -558,7 +579,7 @@ def test_a_read_past_its_time_limit_is_stopped_to_be_tried_again(
     with worker_running(store, tenant, code, settings=replace(QUICK, read_time_limit_s=1.0)):
         assert wait_for(lambda: task_state(store, tenant, read) == "queued" and bool(attempts_of(store, tenant, read)))
 
-    assert attempts_of(store, tenant, read) == ["retried: over its time limit"]
+    assert attempts_of(store, tenant, read) == [f"retried: {READ_OVER_TIME}"]
 
 
 @dataclass(frozen=True)

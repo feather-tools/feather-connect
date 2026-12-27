@@ -1,0 +1,2 @@
+{#- How a route stands: on, off or paused, and until when. The page sets `standing`. -#}
+<span class="badge state-{{ standing.state }}">{{ standing.state }}</span>{% if standing.until %} <span class="detail">until {{ standing.until }}</span>{% endif %}

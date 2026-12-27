@@ -19,8 +19,8 @@ Reads the catalog only; never writes.
 """
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
-from typing import Any, cast
+from dataclasses import dataclass, field
+from typing import Any, LiteralString, cast
 
 from fcon_server.store.transaction import Transaction
 
@@ -35,7 +35,7 @@ class NamedConnection:
 
     `settings` maps a plain setting's name to its schema property; `secrets` a secret's name to
     the property that names it; `sign_in` is the first connector by name that signs in to it,
-    None when none does.
+    None when none does; `side_users` are the users of each side, for a connector package's.
     """
 
     name: str
@@ -43,6 +43,7 @@ class NamedConnection:
     settings: Mapping[str, Schema]
     secrets: Mapping[str, str]
     sign_in: Schema | None = None
+    side_users: Mapping[str, tuple[str, ...]] = field(default_factory=dict[str, tuple[str, ...]])
 
 
 @dataclass(frozen=True)
@@ -65,7 +66,7 @@ _IN_CODE = """
 
 # The definitions of the installed versions not withdrawn (package-switch): a version switched on
 # for the first time needs its connections' values first, while its entries are not in the code yet.
-_INSTALLED = """
+_INSTALLED: LiteralString = """
     SELECT d.name, d.definition
     FROM fcon.catalog_definition d
     JOIN fcon.catalog_entry e ON e.tenant_id = d.tenant_id AND e.id = d.entry_id
@@ -76,6 +77,7 @@ _INSTALLED = """
         AND p.tenant_id = %(tenant_id)s AND pv.tenant_id = %(tenant_id)s
         AND e.kind IN ('dataset', 'route') AND pv.installed_at IS NOT NULL AND pv.state <> 'withdrawn'
 """
+_COMING: LiteralString = _INSTALLED + " AND pv.first_served_at IS NULL"
 
 
 def as_text(value: object) -> str:
@@ -101,6 +103,11 @@ def connection_of(definition: Schema) -> str | None:
     """The connection an entry's definition uses, or None when its connector names none."""
     connector = connector_of(definition)
     return None if connector is None else connector.get("connection")
+
+
+def connector_name(connector: Schema) -> str:
+    """The connector's own name, its class without its module; "" when the definition holds none."""
+    return str(connector.get("class", "")).rpartition(".")[2]
 
 
 def of_slice(definition: Schema, values: Mapping[str, object] | None) -> Schema:
@@ -130,9 +137,9 @@ def uses(name: str, definition: Schema) -> list[Use]:
     table = cast(Schema | None, definition.get("slices"))
     if table is None:
         return [Use(name, definition)]
-    field = str(table["field"])
+    slice_field = str(table["field"])
     rows = [str(row["name"]) for row in cast(list[Schema], table["rows"])]
-    return [Use(f"{name} ({row})", of_slice(definition, {field: row}), {field: row}) for row in rows]
+    return [Use(f"{name} ({row})", of_slice(definition, {slice_field: row}), {slice_field: row}) for row in rows]
 
 
 def side_of(connector: Schema) -> str | None:
@@ -165,11 +172,11 @@ def _fields(connector: Schema) -> tuple[dict[str, Schema], dict[str, str]]:
     secrets: dict[str, str] = {}
     sides = SIDES if side_of(connector) is not None else (None,)
     for side in sides:
-        for field, property_schema in _properties(connector).items():
+        for name, property_schema in _properties(connector).items():
             if "x-fcon-secret" in property_schema:
-                secrets[side_name(side, str(property_schema["x-fcon-secret"]))] = side_name(side, field)
+                secrets[side_name(side, str(property_schema["x-fcon-secret"]))] = side_name(side, name)
             else:
-                settings[side_name(side, field)] = property_schema
+                settings[side_name(side, name)] = property_schema
     return settings, secrets
 
 
@@ -196,12 +203,15 @@ def merged(entries: Iterable[tuple[str, Schema]]) -> dict[str, NamedConnection]:
             secrets[webhook] = webhook
         before = found.get(name, NamedConnection(name, (), {}, {}))
         signs_in = connector if connector.get("sign_in") is not None and side_of(connector) is not None else None
+        side = side_of(connector)
+        side_users = {} if side is None else {side: (*before.side_users.get(side, ()), user)}
         found[name] = NamedConnection(
             name,
             (*before.users, user),
             {**settings, **before.settings},
             {**secrets, **before.secrets},
             before.sign_in or signs_in,
+            {**before.side_users, **side_users},
         )
     return found
 
@@ -222,11 +232,18 @@ def _well_formed_uses(entries: Iterable[_InCode]) -> list[tuple[str, Schema]]:
     for entry in entries:
         try:
             for use in uses(entry.name, entry.definition):
-                merged([(use.user, use.definition)])  # reads every field `merged` reads
+                read = merged([(use.user, use.definition)])  # reads every field `merged` reads
+                if any(not hasattr(each, "get") for one in read.values() for each in one.settings.values()):
+                    continue  # its settings are read as mappings too
                 found.append((use.user, use.definition))
         except AttributeError, KeyError, TypeError:
             continue
     return found
+
+
+def coming_connections(tx: Transaction) -> frozenset[str]:
+    """The names of the connections an installed version that has never served names, whose switch is still to come."""
+    return frozenset(merged(_well_formed_uses(tx.fetch_all(_InCode, _COMING))))
 
 
 def settable_connections(tx: Transaction) -> dict[str, NamedConnection]:
@@ -250,5 +267,6 @@ def settable_connections(tx: Transaction) -> dict[str, NamedConnection]:
                 {**other.settings, **known.settings},
                 {**other.secrets, **known.secrets},
                 known.sign_in or other.sign_in,
+                known.side_users,
             )
     return found

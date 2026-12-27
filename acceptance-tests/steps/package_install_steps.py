@@ -52,6 +52,11 @@ def step_published_failing(context, package, environment):
     _installing(context).published_changed(environment, package, pi.FAILS_ON_IMPORT)
 
 
+@given('the developer has built "{package:Said}", whose code fails when it is imported, carrying its libraries')
+def step_built_failing(context, package):
+    _installing(context).built_changed(package, pi.FAILS_ON_IMPORT, bundle=True)
+
+
 @given(
     'the developer has published "{package:Said}", whose code ends its own process when it is imported, '
     'to "{environment:Said}"'

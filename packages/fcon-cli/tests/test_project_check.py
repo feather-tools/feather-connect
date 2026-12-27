@@ -107,6 +107,14 @@ def test_a_settings_file_that_is_not_toml_is_an_error(project: Path, fcon: Fcon)
     assert _codes(fcon) == [("error", "bad-toml")]
 
 
+def test_files_saved_with_a_byte_order_mark_are_read(project: Path, fcon: Fcon) -> None:
+    for name in ("fcon.toml", "pyproject.toml"):  # PowerShell 5.1's Set-Content -Encoding utf8 writes one
+        (project / name).write_text((project / name).read_text(encoding="utf-8"), encoding="utf-8-sig")
+    (project / "fcon.local.toml").write_text("[secrets]\n", encoding="utf-8-sig")
+    (project / ".gitignore").write_text("fcon.local.toml\n", encoding="utf-8")
+    assert _codes(fcon) == []
+
+
 def test_a_pyproject_without_name_or_version_is_an_error(project: Path, fcon: Fcon) -> None:
     (project / "pyproject.toml").write_text('[project]\nname = "shop-flows"\n', encoding="utf-8")
     assert _codes(fcon) == [("error", "bad-pyproject")]
@@ -226,11 +234,117 @@ def test_personal_fields_must_be_in_the_shape_and_name_a_person(project: Path, f
     assert ("warning", "personal-without-person-key") in _codes(fcon)
 
 
+def test_a_source_that_says_what_it_does_with_deletes_is_warned_of_in_its_own_words(project: Path, fcon: Fcon) -> None:
+    text = (project / FLOW_MODULE).read_text(encoding="utf-8").replace("fc.Full()", 'fc.Cursor("updated_at")')
+    note = 'fc.CheckNote("missing-records-kept", "records missing from the list are never deleted", "Give one=.")'
+    text += f"records.first_source.deletes_note = {note}\n"
+    (project / FLOW_MODULE).write_text(text, encoding="utf-8")
+
+    _, output = fcon("check")
+
+    assert "records missing from the list are never deleted" in output
+    assert _codes(fcon) == [("warning", "missing-records-kept")]
+
+
+_KEEPS_MISSING = """
+class Shop(MemorySource):
+    deletes_note = fc.CheckNote("missing-records-kept", "a record missing is kept", "Give one=.")
+"""
+
+
+def test_a_full_read_of_a_source_that_keeps_missing_records_is_refused(project: Path, fcon: Fcon) -> None:
+    more = _KEEPS_MISSING + (
+        'sales = fc.Dataset("sales", source=Shop(key="id"), key="id", change=fc.Full())\n'
+        'sales_flow = fc.Flow("sales-in", sales, to=[MemoryDestination("sales-copy")])\n'
+    )
+    _flows(project, more=more)
+
+    status, output = fcon("check")
+
+    assert ("error", "full-deletes-unasked") in _codes(fcon)
+    assert status == 1
+    assert (
+        "the dataset sales is read with Full(), which deletes a record the read leaves out without asking the source, "
+        "and its source says that a missing record is not a deleted one" in output
+    )
+
+
+def test_a_full_read_of_a_tables_row_that_keeps_missing_records_is_refused(project: Path, fcon: Fcon) -> None:
+    more = _KEEPS_MISSING + (
+        'shops = fc.Slices("shop", [fc.Slice("north", source=MemorySource(key="id")), '
+        'fc.Slice("south", source=Shop(key="id"))])\n'
+        'sales = fc.Dataset("sales", source=shops, key="id", change=fc.Full())\n'
+        'sales_flow = fc.Flow("sales-in", sales, to=[MemoryDestination("sales-copy")])\n'
+    )
+    _flows(project, more=more)
+
+    assert ("error", "full-deletes-unasked") in _codes(fcon)
+
+
 def test_two_flows_sending_one_dataset_and_change_stamps_are_warnings(project: Path, fcon: Fcon) -> None:
     text = (project / FLOW_MODULE).read_text(encoding="utf-8").replace("fc.Full()", 'fc.Cursor("updated_at")')
     text += 'again = fc.Flow("orders-again", records, to=[MemoryDestination("again")])\n'
     (project / FLOW_MODULE).write_text(text, encoding="utf-8")
     assert _codes(fcon) == [("warning", "dataset-shared"), ("warning", "cursor-misses-deletes")]
+
+
+_PRICES = """
+prices = fc.Dataset("prices", source=MemorySource(key="id"), key="id", change=fc.Full()%(shape)s)
+tills = fc.Route(MemoryDestination("tills"), approval=fc.Approval(rules={"unusual": "%(rule)s"}))
+prices_flow = fc.Flow("prices-sync", prices, to=[tills])
+"""
+_PRICE_SHAPE = ', shape={"id": int, "price": Decimal | None, "stock": int, "unit": str, "is_on_sale": bool}'
+
+
+def _priced(project: Path, rule: str, shape: str = _PRICE_SHAPE, more: str = "") -> None:
+    """Writes a flow whose route has one approval rule, its dataset with that shape."""
+    text = "from decimal import Decimal" + "\n\n" + _PRICES % {"shape": shape, "rule": rule} + more
+    _settings(project, '[settings.api]\nendpoint = "e"')
+    _flows(project, deletes="apply", more=text)
+
+
+@pytest.mark.parametrize("rule", ["unit moves over 30%", "is_on_sale below 1", "unit above 5, hold delivery"])
+def test_a_rule_about_a_number_on_a_field_that_is_none_is_an_error(project: Path, fcon: Fcon, rule: str) -> None:
+    _priced(project, rule)
+
+    assert _codes(fcon) == [("error", "rule-not-on-a-number")]
+
+
+def test_the_error_names_the_rule_with_its_field_and_what_it_is(project: Path, fcon: Fcon) -> None:
+    _priced(project, "unit moves over 30%")
+
+    _, output = fcon("check")
+
+    assert (
+        'error: route tills: the rule unusual, "unit moves over 30%", is about a number, and unit is a text' in output
+    )
+
+
+@pytest.mark.parametrize("rule", ["price moves over 30%", "stock below 1", "unit changes", "any new", "colour above 5"])
+def test_a_rule_that_fits_its_field_or_whose_field_the_shape_lacks_passes(project: Path, fcon: Fcon, rule: str) -> None:
+    _priced(project, rule)
+
+    assert _codes(fcon) == []
+
+
+def test_a_rule_about_a_number_passes_where_the_dataset_says_no_shape(project: Path, fcon: Fcon) -> None:
+    _priced(project, "unit moves over 30%", shape="")
+
+    assert _codes(fcon) == []
+
+
+@pytest.mark.parametrize("decorator", ["transform", "transform_table"])
+def test_a_rule_about_a_field_the_route_may_have_changed_passes(project: Path, fcon: Fcon, decorator: str) -> None:
+    changing = f"\n@tills.{decorator}\ndef to_number(change, ctx):\n    return change\n"
+    _priced(project, "unit moves over 30%", more=changing)
+
+    assert _codes(fcon) == []
+
+
+def test_a_line_that_is_no_rule_is_an_error(project: Path, fcon: Fcon) -> None:
+    _priced(project, "price jumps over 30%")
+
+    assert ("error", "bad-rule") in _codes(fcon)
 
 
 @pytest.mark.parametrize(("deletes", "words"), [("skip", "skips deletes"), ("soft", "marked as deleted")])

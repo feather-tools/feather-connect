@@ -14,6 +14,9 @@ It answers the token calls the hub makes, as a scenario has set it to answer (`a
 - SHORT_LIVED: as FORWARD, the access token said to last 300 seconds.
 - CLIENT_REFUSED: 400 `{"error": "invalid_client"}`, the client not accepted.
 - REFUSED: 400 `{"error": "invalid_code"}`, as POS 1 refuses a refresh token.
+- ACCOUNTS: its own accounts server, for a system that has none (support/json_shop.py): an access token
+  of its own making for the client details and refresh token named with `signs_in`, sent in a
+  basic header or in the form; 400 `{"error": "invalid_client"}` or `invalid_grant` for any other.
 - TURNED_DOWN: 200 with an access token of its own making, which the system always turns down.
 
 It keeps every call it gets, of any method (`calls`), so a second one serves as "another
@@ -22,6 +25,7 @@ sent and the tokens it gave back only in memory, for the steps to ask which refr
 sign-in sent, and to look for an access token where none may be held in plain.
 """
 
+import base64
 import json
 import secrets
 import threading
@@ -35,7 +39,8 @@ TOKEN_PATH = "/oauth/v2/token"  # the path of its token address; any path is ans
 PAGE_PATH = "/elsewhere/api/v1/invoices"  # the page a package's code may be made to ask for at it
 FORWARD, ROTATING, BUSY, SHORT_LIVED = "forward", "rotating", "busy", "short-lived"
 CLIENT_REFUSED, REFUSED, TURNED_DOWN = "client-refused", "refused", "turned-down"
-MODES = (FORWARD, ROTATING, BUSY, SHORT_LIVED, CLIENT_REFUSED, REFUSED, TURNED_DOWN)
+ACCOUNTS = "accounts"
+MODES = (FORWARD, ROTATING, BUSY, SHORT_LIVED, CLIENT_REFUSED, REFUSED, TURNED_DOWN, ACCOUNTS)
 SHORT_LIFETIME_S = 300  # the 5 minutes the hub refuses (B9)
 TOKEN_LIFETIME_S = 3600  # what a token it makes up says it lasts
 MAX_BODY_BYTES = 64 * 1024  # a token call is a small form
@@ -65,6 +70,8 @@ class TokenAddress:
         self.upstream = upstream
         self.system_refresh_token = system_refresh_token
         self.mode = FORWARD
+        self._client = None  # (id, secret) it signs in, as its own accounts server
+        self._refresh_token = None  # the refresh token that client must send; None: its details are enough
         self._known = set()  # refresh tokens it replaces by the system's when it passes a call on
         self._calls = []
         self._lock = threading.Lock()
@@ -77,6 +84,12 @@ class TokenAddress:
         if mode not in MODES:
             raise ValueError("no mode %r: one of %s" % (mode, ", ".join(MODES)))
         self.mode = mode
+
+    def signs_in(self, client_id, client_secret, refresh_token=None):
+        """From now on it is its own accounts server (ACCOUNTS): a token for these client details, sent with
+        `refresh_token` when one is given."""
+        self._client, self._refresh_token = (client_id, client_secret), refresh_token
+        self.answer_as(ACCOUNTS)
 
     def takes(self, refresh_token):
         """A refresh token of its own it takes in place of the system's when it passes a call on."""
@@ -118,8 +131,27 @@ class TokenAddress:
 
     # -- answering ---------------------------------------------------------------------------
 
-    def _answer(self, form):
+    def _own_answer(self, form, authorization):
+        """As its own accounts server: (status, JSON answer) for the client details and the grant a call sends."""
+        basic = base64.b64encode(("%s:%s" % self._client).encode("utf-8")).decode("ascii")
+        in_form = (form.get("client_id"), form.get("client_secret"))
+        if authorization != "Basic " + basic and in_form != self._client:
+            return 400, {"error": "invalid_client"}
+        grant = "client_credentials" if self._refresh_token is None else "refresh_token"
+        if form.get("grant_type") != grant or form.get("refresh_token") != self._refresh_token:
+            return 400, {"error": "invalid_grant"}
+        return 200, self._made_up()
+
+    @staticmethod
+    def _made_up():
+        """An answer giving an access token of its own making."""
+        made_up = "1000.%s.%s" % (secrets.token_hex(16), secrets.token_hex(16))
+        return {"access_token": made_up, "expires_in": TOKEN_LIFETIME_S, "token_type": "Bearer"}
+
+    def _answer(self, form, authorization=None):
         """(status, JSON answer, refresh token given) for a token call carrying `form`, as the mode says."""
+        if self.mode == ACCOUNTS:
+            return *self._own_answer(form, authorization), None
         if self.mode == BUSY:
             return 503, {"error": "temporarily_unavailable"}, None
         if self.mode == CLIENT_REFUSED:
@@ -127,8 +159,7 @@ class TokenAddress:
         if self.mode == REFUSED:
             return 400, {"error": "invalid_code"}, None
         if self.mode == TURNED_DOWN:
-            made_up = "1000.%s.%s" % (secrets.token_hex(16), secrets.token_hex(16))
-            return 200, {"access_token": made_up, "expires_in": TOKEN_LIFETIME_S, "token_type": "Bearer"}, None
+            return 200, self._made_up(), None
         status, answer = self._pass_on(form)
         given = None
         if status == 200 and self.mode == SHORT_LIVED:
@@ -171,7 +202,7 @@ class TokenAddress:
                 text = self.rfile.read(length).decode("utf-8", errors="replace") if length else ""
                 form = dict(urllib.parse.parse_qsl(text))
                 call = TokenCall("POST", self.path, form)
-                status, answer, given = stand_in._answer(form)
+                status, answer, given = stand_in._answer(form, self.headers.get("Authorization"))
                 call.status, call.refresh_token_given = status, given
                 if status == 200 and isinstance(answer.get("access_token"), str):
                     call.access_token_given = answer["access_token"]

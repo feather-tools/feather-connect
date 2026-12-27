@@ -227,6 +227,18 @@ class Store:
                 "INSERT OR REPLACE INTO deletion VALUES (?, ?, ?, ?)", (system, kind, key, deleted_at.isoformat())
             )
 
+    def delete_entry(self, system: str, kind: str, key: str) -> None:
+        """An entry deleted from a system that keeps no deletions: it is no longer served, and no deletion is kept."""
+        self._write("DELETE FROM entry WHERE system = ? AND kind = ? AND key = ?", system, kind, key)
+
+    def forget_deletion(self, system: str, kind: str, key: str) -> None:
+        """Forget that an entry was deleted: the oldest past the limit a system keeps."""
+        self._write("DELETE FROM deletion WHERE system = ? AND kind = ? AND key = ?", system, kind, key)
+
+    def forget_deletions(self, system: str) -> None:
+        """Forget every deletion of `system`: one that keeps none."""
+        self._write("DELETE FROM deletion WHERE system = ?", system)
+
     def put_received(self, system: str, kind: str, key: str, values: Mapping[str, object]) -> None:
         """An entry the system was sent, in place of one sent before with the same key."""
         self._write("INSERT OR REPLACE INTO received VALUES (?, ?, ?, ?)", system, kind, key, json.dumps(dict(values)))

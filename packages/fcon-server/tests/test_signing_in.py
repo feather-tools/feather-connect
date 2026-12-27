@@ -295,14 +295,13 @@ def test_the_header_says_who_is_signed_in_with_which_role(client: TestClient):
 def test_the_header_signs_out_with_a_form_carrying_the_sessions_token(client: TestClient):
     sign_in(client)
 
-    form = banner(client).find("form")
+    form = banner(client).select_one('form[action="/sign-out"]')
 
-    assert isinstance(form, Tag)
+    assert form is not None
     token = form.find("input", attrs={"name": "csrf_token", "type": "hidden"})
     buttons = [button.get_text(strip=True) for button in form.find_all("button")]
-    assert (form["method"], form["action"], isinstance(token, Tag) and len(str(token["value"])) >= 43, buttons) == (
+    assert (form["method"], isinstance(token, Tag) and len(str(token["value"])) >= 43, buttons) == (
         "post",
-        "/sign-out",
         True,
         ["Sign out"],
     )

@@ -29,7 +29,7 @@ from urllib.parse import quote, urljoin, urlparse
 import psycopg
 
 from pages import run_monitoring as rm
-from pages.connection_pages import DashboardScreen
+from pages.connection_pages import FORM_TOKEN_FIELD, DashboardScreen
 from support.presses import answer_forms_slowly, press_twice
 
 RUN_NOW = "Run now"
@@ -37,7 +37,6 @@ CANCEL_RUN = "Cancel run"
 RETRY = "Retry"
 REASON_FIELD = "Reason"
 VERSION_FIELD = "version"
-FORM_TOKEN_FIELD = "csrf_token"  # every form's token (fcon_server.gate)
 CANCEL_PATH = "%s/cancel"  # of a run's path
 STARTED_BY_HAND = "hand"
 RUNS_COLUMNS = {"flow": "Flow", "started by": "Started by", "state": "State"}
@@ -73,10 +72,6 @@ class RunActions(DashboardScreen):
         self.posts = []  # the addresses of the forms the server received, in order
         self.posted_status = None  # the status a form posted without a button was answered
 
-    def as_person(self, who):
-        """From now on the pages are `who`'s: the first or the second operator."""
-        self.who = who
-
     # -- setup ------------------------------------------------------------------------
 
     def record_flow(self, flow):
@@ -104,11 +99,6 @@ class RunActions(DashboardScreen):
         return row[0]
 
     # -- the pages ----------------------------------------------------------------------
-
-    def _open(self, path):
-        self._go(path)
-        if self.response is None or self.response.status != 200:
-            raise AssertionError("%s did not open: %s" % (path, self.where()))
 
     def open_runs_of(self, flow):
         self._open(runs_of_path(flow))
