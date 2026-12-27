@@ -863,6 +863,10 @@ fewer than 10.
   changes each rule or limit would have held, and tries a value before it is saved. It gives no number
   for a rule with a limit to someone without the personal-data right, where the dataset has personal
   fields. "No change read sends its field" means the rule's field is misspelled, or no longer sent.
+- **A rule shows with symbols but was saved in words:** rules are written `price change > 30%`,
+  `price < 1.00`, `price > 9999` (ADR 0058); one stored earlier as `price moves over 30%` still holds
+  the same and is shown with symbols. A version from before that ADR refuses a rule saved with
+  symbols: after going back to one, set the rule again in words.
 - **To stop the gate at once:** `fcon settings set <route> approval never --reason "..."`, or the
   same mode on the What waits tab. A rule or limit the flow requires stays.
 - **Going back to the version before the gate:** decide every waiting hold first. That version
