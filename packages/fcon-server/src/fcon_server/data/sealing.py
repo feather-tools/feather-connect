@@ -352,7 +352,7 @@ _CANDIDATES = """
         block_created_at timestamptz NOT NULL, row_index integer NOT NULL, key text COLLATE pg_c_utf8 NOT NULL,
         fingerprint bytea, asked bigint, answered bigint, has_copy boolean NOT NULL, new_id uuid NOT NULL,
         outcome text, old_partition_id uuid
-    ) ON COMMIT DROP
+    ) WITH (fillfactor = 50) ON COMMIT DROP
 """
 _CANDIDATE_COLUMNS = (
     "version_id",
