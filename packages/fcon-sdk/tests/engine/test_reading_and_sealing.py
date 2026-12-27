@@ -1,6 +1,6 @@
 """The in-memory engine's read and seal (engine/reading.py, engine/sealing.py): slices, incomplete reads, transforms, failures, deletes."""
 
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from decimal import Decimal
 
 import pytest
@@ -239,28 +239,41 @@ def _skips_1002(flow: fc.Flow) -> fc.Flow:
     return flow
 
 
+def _shape_only(flow: fc.Flow) -> fc.Flow:
+    return flow
+
+
 @pytest.mark.parametrize(
-    ("unusable", "dataset"),
+    ("unusable", "dataset", "transformed"),
     [
-        (_order(1002), {}),
-        ({"order_id": 1002, "updated_at": 1}, {"shape": {"order_id": int, "total": Decimal}}),
+        (_order(1002), {}, _skips_1002),
+        ({"order_id": 1002, "updated_at": 1}, {"shape": {"order_id": int, "total": Decimal}}, _shape_only),
     ],
     ids=["skipped by a transform", "set aside by the shape check"],
 )
 def test_a_list_whose_every_record_is_left_out_is_refused_before_what_it_lacked_is_fetched(
-    unusable: dict[str, object], dataset: dict[str, object]
+    unusable: dict[str, object], dataset: dict[str, object], transformed: Callable[[fc.Flow], fc.Flow]
 ) -> None:
-    """Review 5, level 2.1: a worker counts the records that pass, so a list of none that pass is empty."""
+    """Review 5, level 2.1: a worker counts the records that pass, so a list of none that pass is empty.
+
+    Only the first case has the transform, so the second's record reaches the shape check (check of round 5, level 2.3).
+    """
     source, engine = ListsADelete(_order(1001), unusable), MemoryEngine(ControlledClock())
-    flow = _skips_1002(_flow(source, fc.Full(delete_cap=1), **dataset))
+    flow = transformed(_flow(source, fc.Full(delete_cap=1), **dataset))
     source.unlisted.add("1002")
     engine.run(flow)
+    held = dict(engine.store.snapshot["orders"])
     source.unlisted.clear()
     source.remove("1001")  # the list gives 1002 alone; a fetch would say 1001 is gone
 
     result = engine.run(flow)
 
-    assert (result.read_failure is not None, source.asked, _sent(result)) == (True, [], [])
+    assert (result.read_failure is not None, source.asked, _sent(result), engine.store.snapshot["orders"]) == (
+        True,
+        [],
+        [],
+        held,
+    )
 
 
 class TwoBlocks(fc.Source):
