@@ -11,15 +11,15 @@
 - [x] 2.3 events-and-readiness: an order made, and an order removed, during the comparison
 - [x] 2.4 events-and-readiness: the shop was asked twice, and no event waits
 - [x] 2.5 events-and-readiness: a record that keeps changing is set aside, saying so
-- [ ] 2.6 events-and-readiness: the check refuses a shop that can only list its orders; a schedule set by the operator fails, and the events go on
+- [x] 2.6 events-and-readiness: the check refuses a shop that can only list its orders; a schedule set by the operator fails, and the events go on
 - [x] 2.7 events-and-readiness: the two existing comparison scenarios pass with the shop that also fetches
 - [x] 2.8 running-work: a cancelled order is asked for and deleted; one the list left out is kept
 - [x] 2.9 running-work: an incomplete list fails the run after 100 checks
 - [x] 2.10 running-work: checks within a budget, each order asked for once
-- [ ] 2.11 running-work and project-commands: a source that can't fetch deletes nothing, and the check warns
-- [ ] 2.12 running-work: a killed command's slice is read again
+- [x] 2.11 running-work and project-commands: a source that can't fetch deletes nothing, and the check warns
+- [x] 2.12 running-work: a killed command's slice is read again
 - [x] 2.13 events-and-readiness: an event that says an order was deleted, trusted without `fetch` and checked with it
-- [ ] 2.14 stored-data: a read of a file into data a flow reads is refused
+- [x] 2.14 stored-data: a read of a file into data a flow reads is refused
 - [ ] 2.15 running-work: an order the source always fails on is kept, and the rest delivered
 - [x] 2.16 package-switch: a switch, and a switch back, that take `fetch` away from the pushed orders are refused
 
