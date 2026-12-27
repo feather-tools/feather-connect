@@ -39,7 +39,7 @@
 - [x] 3.12 The host fetches for one slice of a table; the catalog says so; a package built earlier counts as having no fetch
 - [x] 3.13 The in-memory engine, `MemorySource` and `fcon data read` in full delete by the same rule
 - [ ] 3.14 A comparison of a million unchanged records sealed: its time measured, noted in this file
-- [ ] 3.15 `comparison-without-fetch` and `full-read-without-fetch` in the flow library, and the plan's lasting failure in the same words; `fcon data read` refused for a dataset a flow reads, at its start and at its seal
+- [x] 3.15 `comparison-without-fetch` and `full-read-without-fetch` in the flow library, and the plan's lasting failure in the same words; `fcon data read` refused for a dataset a flow reads, at its start and at its seal
 - [ ] 3.16 Every fault test of 3.1 passes, none still marked expected to fail
 
 ## 4. Completion
