@@ -210,6 +210,19 @@ class TestAWorker:
 
         assert hub.task_states("seal") == ["claimed"]
 
+    def test_work_left_claimed_by_no_worker_fails_a_run_until_quiet(self, hub: Hub, force_task: Callable[..., None]):
+        hub.shop.has({str(ORDER): order(ORDER, "new")})
+        hub.start_comparison()
+        hub.run_next(hub.worker(), "plan")
+        hub.run_next(hub.worker(), "read")
+        claimed = hub.claimed(["seal"])
+        assert claimed is not None
+        force_task(hub.tenant, claimed.id, claim_token=new_id())
+        hub.worker().run(claimed)  # given up on its store error: claimed still, and run by no one
+
+        with pytest.raises(AssertionError, match="left claimed by no worker"):
+            hub.run_until_quiet(hub.worker())
+
 
 class TestTheClocks:
     def test_a_skewed_clock_is_the_real_time_moved(self):

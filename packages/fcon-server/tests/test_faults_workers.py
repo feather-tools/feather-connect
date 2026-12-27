@@ -15,7 +15,7 @@ from itertools import count
 from pathlib import Path
 
 import pytest
-from fault_kit import BackwardsClock, Hub, SkewedClock, Worker, open_hub, order
+from fault_kit import Background, BackwardsClock, Hub, SkewedClock, Worker, open_hub, order, wait_for
 
 from fcon_server.data.reading import Read, ReadSettings, start_read
 from fcon_server.data.sealing import lock_partitions
@@ -224,8 +224,11 @@ def test_14_a_comparisons_seal_and_an_event_seal_at_the_same_moment_both_end_don
     claimed = {each.is_hosted: each for each in (hub.claimed(["seal"]), hub.claimed(["seal"])) if each is not None}
     seals = [lambda: hub.worker().run(claimed[False]), lambda: hub.worker().run(claimed[True])]  # both claimed first
 
-    with slice_locked(hub):  # both wait for the slice's lock, then go at once
-        steps = [hub.background(each) for each in (seals if comparison_first else seals[::-1])]
+    with slice_locked(hub):  # both wait for the slice's lock, in the order named, then go at once
+        steps: list[Background] = []
+        for waiting, each in enumerate(seals if comparison_first else seals[::-1], start=1):
+            steps.append(hub.background(each))
+            wait_for(lambda waiting=waiting: hub.lock_waiters() >= waiting, f"seal {waiting} to wait for the lock")
     for step in steps:
         step.join()
 
@@ -235,22 +238,46 @@ def test_14_a_comparisons_seal_and_an_event_seal_at_the_same_moment_both_end_don
 # 16. A poll sealed in parts, with another read of its slice waiting for the lock.
 
 
-def test_16_a_poll_sealed_in_parts_keeps_another_read_of_its_slice_out_between_its_parts(
-    hub: Hub, monkeypatch: pytest.MonkeyPatch
-):
-    """The other read is a command's: a second run of the flow, or another flow's, plans no read while this one's seal is open."""
+def a_poll_sealed_in_parts(hub: Hub, monkeypatch: pytest.MonkeyPatch) -> Background:
+    """A poll of three pages, its first part sealed, its second page asked and held; its read goes on in the background."""
     monkeypatch.setattr("fcon_server.worker.reads.start_read", partial(start_read, settings=ReadSettings(seal_every=1)))
     hub.shop.has({str(key): order(key, "new") for key in (1, 2, 3)})
     hub.shop.hold("page")
     hub.start_poll()
     hub.run_next(hub.worker(), "plan")
-    hub.background(lambda: hub.run_next(hub.worker(), "read"))
+    reading = hub.background(lambda: hub.run_next(hub.worker(), "read"))
     hub.shop.wait_asked("page", 1)
     hub.shop.let_go("page", 1)
     hub.shop.wait_asked("page", 2)  # its first part is sealed: the host asks for page 2 once block 1 is answered
+    return reading
+
+
+def pages_read(hub: Hub) -> Read:
+    """A command's read of the pages' slice."""
+    return start_read(hub.store, hub.tenant, Dataset(hub.entry("pages"), "id"), [{}])
+
+
+def test_16_a_poll_sealed_in_parts_keeps_another_read_of_its_slice_out_between_its_parts(
+    hub: Hub, monkeypatch: pytest.MonkeyPatch
+):
+    """The other read is a command's: a second run of the flow, or another flow's, plans no read while this one's seal is open."""
+    a_poll_sealed_in_parts(hub, monkeypatch)
 
     with pytest.raises(ReadInProgressError):
-        start_read(hub.store, hub.tenant, Dataset(hub.entry("pages"), "id"), [{}])
+        pages_read(hub)
+
+
+def test_16_a_poll_sealed_in_parts_lets_another_read_of_its_slice_in_once_its_last_part_is_sealed(
+    hub: Hub, monkeypatch: pytest.MonkeyPatch
+):
+    reading = a_poll_sealed_in_parts(hub, monkeypatch)
+    hub.shop.let_all_go()
+    reading.join()
+    hub.run_next(hub.worker(), "seal")
+
+    pages_read(hub)
+
+    assert (hub.run_states("pages-copy")[-1], hub.open_versions("pages")) == ("succeeded", 1)
 
 
 # 18. A command killed mid-read; a slow command that lost its slice.

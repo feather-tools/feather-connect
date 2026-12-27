@@ -33,10 +33,11 @@ def hub(
         yield opened
 
 
-def compared(hub: Hub, dataset: str = "orders") -> None:
-    """A comparison of the dataset runs, and all the work it brings, until none is left."""
+def compared(hub: Hub, dataset: str = "orders", ends: str = "succeeded") -> None:
+    """A comparison of the dataset runs, and all the work it brings, until none is left: its run `ends` so, no read left open."""
     hub.start_comparison(f"{dataset}-copy")
     hub.run_until_quiet(hub.worker())
+    assert (hub.run_states(f"{dataset}-copy")[-1], hub.open_versions(dataset)) == (ends, 0)
 
 
 # 12. An incomplete list, an error, a time-out and a silent source each delete nothing.
@@ -65,7 +66,7 @@ def an_incomplete_list(hub: Hub) -> list[int]:
 def test_12_an_incomplete_list_deletes_nothing(hub: Hub):
     keys = an_incomplete_list(hub)
 
-    compared(hub)
+    compared(hub, ends="failed")
 
     assert hub.held(keys) == len(keys)
 
@@ -73,7 +74,7 @@ def test_12_an_incomplete_list_deletes_nothing(hub: Hub):
 def test_12_an_incomplete_list_fails_the_read_saying_so(hub: Hub):
     an_incomplete_list(hub)
 
-    compared(hub)
+    compared(hub, ends="failed")
 
     assert [error for error in hub.errors("seal") + hub.errors("read") if "the source's list is incomplete" in error]
 
@@ -135,6 +136,7 @@ def checked_window_by_window(hub: Hub, *, killed_after: int | None = None, token
             worker.kill_after(killed_after)
         hub.run_until_quiet(worker)
         if hub.run_states("stock-copy")[-1] not in ("queued", "running"):
+            assert (hub.run_states("stock-copy")[-1], hub.open_versions("stock")) == ("succeeded", 0)
             return
         if token_expiring and window % 2:
             hub.expire_token()
@@ -189,13 +191,16 @@ def test_13_checks_that_fail_for_now_in_every_window_end_keeping_their_records(h
 
 def test_13_an_incomplete_list_judged_after_a_crash_cut_its_sample_still_fails(hub: Hub):
     an_incomplete_list(hub)
+    hub.set("orders", "fetch-batch-size", "10")  # answers stored ten at a time
     hub.start_comparison()
     hub.run_next(hub.worker(), "plan")
     killed = hub.worker()
-    killed.kill_after(6)  # mid-way through its first check's answers
+    killed.kill_when(lambda: 0 < hub.answers() < 100)  # mid-way through its sample
     hub.run_next(killed, "read")
+    sampled = hub.answers()
     hub.take_over()
 
     hub.run_until_quiet(hub.worker())
 
-    assert [error for error in hub.errors("read") if "the source's list is incomplete" in error]
+    incomplete = [error for error in hub.errors("read") if "the source's list is incomplete" in error]
+    assert (0 < sampled < 100, len(hub.shop.asked("list")), len(incomplete)) == (True, 1, 1)

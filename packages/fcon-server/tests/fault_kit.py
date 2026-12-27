@@ -61,7 +61,7 @@ from fcon_server.catalog.definitions import read_definitions
 from fcon_server.catalog.recording import record
 from fcon_server.connections.changing import Target, set_secret, set_setting
 from fcon_server.connections.sealing import EncryptionKey
-from fcon_server.data.missing import missing_keys
+from fcon_server.data.missing import answers_since, missing_keys
 from fcon_server.data.partitions import parse_scheme
 from fcon_server.data.snapshot import last_commit, records_as_of
 from fcon_server.data.versions import Dataset
@@ -76,7 +76,7 @@ from fcon_server.store.context import Context
 from fcon_server.store.errors import StoreError
 from fcon_server.store.ids import new_id
 from fcon_server.store.tables import OPERATOR_SETTING
-from fcon_server.store.transaction import ConnectionSource, Store
+from fcon_server.store.transaction import ConnectionSource, Store, Transaction
 from fcon_server.users.rights import Caller, Role
 from fcon_server.worker.event_seals import run_event_seal
 from fcon_server.worker.heartbeats import Hosted
@@ -472,6 +472,13 @@ _EXPIRE = (
     "UPDATE fcon.version SET lease_expires_at = now() - interval '1 second'"  # noqa: ISC004
     " WHERE tenant_id = %(tenant_id)s AND state = 'open' AND lease_expires_at IS NOT NULL",
 )
+# The work a fault test runs not done (`KINDS`): tasks queued, claimed or waiting, versions open, events waiting.
+_OUTSTANDING: dict[str, LiteralString] = {
+    "tasks": "SELECT count(*) AS count FROM fcon.task WHERE tenant_id = %(tenant_id)s"
+    " AND state IN ('queued', 'claimed', 'waiting') AND kind <> 'deliver'",
+    "versions": "SELECT count(*) AS count FROM fcon.version WHERE tenant_id = %(tenant_id)s AND state = 'open'",
+    "events": "SELECT count(*) AS count FROM fcon.inbox_event WHERE tenant_id = %(tenant_id)s AND state = 'waiting'",
+}
 _EVENTS_OF_KEY = """
     SELECT count(*) AS count FROM fcon.inbox_event
     WHERE tenant_id = %(tenant_id)s AND dataset_id = %(dataset_id)s AND key = %(key)s
@@ -511,6 +518,8 @@ class Worker:
         self.store = Store(self._connections, clock, new_id)
         self._hosts: dict[str, Host] = {}  # by package version
         self.killed = False
+        self.running: set[UUID] = set()  # the tasks it runs now, claimed while they run
+        self.held_when_killed: set[UUID] = set()  # the tasks its kill left claimed, till their lease runs out
 
     @property
     def transactions(self) -> int:
@@ -557,6 +566,7 @@ class Worker:
         """
         task = RunningTask(claimed, SETTINGS, key=KEY, allow_http=True)
         context, version = self.hub.tenant, claimed.package_version
+        self.running.add(claimed.id)
         try:
             if claimed.is_hosted:
                 run_event_seal(self.store, context, task, self.host(version), self.hub.codes[version], TIME_LIMIT_S)
@@ -570,8 +580,11 @@ class Worker:
             pass  # given up, as the supervisor gives it up: the sweeper returns it
         except WorkerKilled:
             self.killed = True
+            self.held_when_killed.add(claimed.id)
             for host in self._hosts.values():
                 host.stop("lease_lost")  # a killed worker's hosts die with it
+        finally:
+            self.running.discard(claimed.id)
 
 
 @dataclass
@@ -746,13 +759,28 @@ class Hub:
         return claimed
 
     def run_until_quiet(self, worker: Worker) -> None:
-        """Runs the tenant's work with `worker` until none is left; work that never ends fails the test."""
+        """Runs the tenant's work with `worker` until none is left; work that never ends fails the test.
+
+        Nothing left to claim is not all done: a task given up on a store error stays claimed till
+        its lease runs out, so a task left claimed that no worker runs, nor a killed one held, fails
+        the test too. Waiting for a budget is no such task.
+        """
         for _ in range(STEPS):
             claimed = self.claimed()
             if claimed is None:
+                stranded = self._claimed_ids() - {
+                    each for one in self.workers for each in one.running | one.held_when_killed
+                }
+                assert not stranded, f"{len(stranded)} tasks left claimed by no worker: given up, not done"
                 return
             worker.run(claimed)
         raise AssertionError(f"work still left after {STEPS} tasks: it never ends")
+
+    def _claimed_ids(self) -> set[UUID]:
+        """The tenant's tasks claimed now."""
+        with self.store.transaction(self.tenant) as tx:
+            rows = tx.fetch_all(_Id, "SELECT id FROM fcon.task WHERE tenant_id = %(tenant_id)s AND state = 'claimed'")
+        return {row.id for row in rows}
 
     def take_over(self) -> None:
         """What a dead worker held is freed, as once its leases ran out: the sweeper returns its tasks and adds missing seals."""
@@ -823,16 +851,55 @@ class Hub:
             )
         return [row.state for row in rows]
 
+    def _checking(self, tx: Transaction, data: Dataset) -> list[_Read]:
+        """The dataset's open complete reads whose list ended: their checks under way."""
+        return tx.fetch_all(
+            _Read,
+            "SELECT DISTINCT read_id, list_asked FROM fcon.version WHERE tenant_id = %(tenant_id)s"
+            " AND dataset_id = %(dataset_id)s AND state = 'open' AND kind = 'complete' AND list_asked IS NOT NULL",
+            {"dataset_id": data.id},
+        )
+
+    def answers(self, dataset: str = "orders") -> int:
+        """How many answers the checks under way of the dataset have stored, a lasting lack of one included."""
+        data = self._dataset(dataset)
+        with self.store.transaction(self.tenant) as tx:
+            reads = self._checking(tx, data)
+            return sum(answers_since(tx, data, read.read_id, read.list_asked + 1).count() for read in reads)
+
+    def candidates(self, dataset: str = "orders") -> int:
+        """How many records the dataset's open versions hold to seal: those found different from what the hub holds."""
+        with self.store.transaction(self.tenant) as tx:
+            found = tx.fetch_one(
+                _Count,
+                "SELECT coalesce(sum(block.row_count), 0)::int AS count FROM fcon.record_block AS block"
+                " JOIN fcon.version AS version ON version.tenant_id = block.tenant_id AND version.id = block.version_id"
+                " WHERE block.tenant_id = %(tenant_id)s AND version.tenant_id = %(tenant_id)s"
+                " AND version.dataset_id = %(dataset_id)s AND version.state = 'open' AND block.kind = 'records'",
+                {"dataset_id": self.entry(dataset)},
+            )
+        assert found is not None
+        return found.count
+
+    def outstanding(self) -> dict[str, int]:
+        """The tenant's work a fault test runs not done, each kind counted, those of none left out: tasks, versions, events."""
+        with self.store.transaction(self.tenant) as tx:
+            counts = {name: tx.fetch_one(_Count, query, {}) for name, query in _OUTSTANDING.items()}
+        return {name: found.count for name, found in counts.items() if found is not None and found.count}
+
+    def lock_waiters(self) -> int:
+        """How many transactions of the database wait for a lock now."""
+        with psycopg.connect(self.database_url) as connection:
+            row = connection.execute(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
+            ).fetchone()
+        return 0 if row is None else int(row[0])
+
     def noted_unanswered(self, key: int, dataset: str = "orders") -> bool:
         """Whether an open complete read whose list ended has order `key` no more to check: answered, or noted as never to be."""
         data = self._dataset(dataset)
         with self.store.transaction(self.tenant) as tx:
-            reads = tx.fetch_all(
-                _Read,
-                "SELECT read_id, list_asked FROM fcon.version WHERE tenant_id = %(tenant_id)s"
-                " AND dataset_id = %(dataset_id)s AND state = 'open' AND kind = 'complete' AND list_asked IS NOT NULL",
-                {"dataset_id": data.id},
-            )
+            reads = self._checking(tx, data)
             return any(str(key) not in missing_keys(tx, data, read.read_id, read.list_asked) for read in reads)
 
     def held(self, keys: Sequence[int], dataset: str = "orders") -> int:

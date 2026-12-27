@@ -182,21 +182,38 @@ def test_05_a_copy_answered_before_the_kept_one_was_asked_is_dropped_with_no_que
 # 6. The kept record changes after a read found it unchanged, and before that read is sealed.
 
 
-def test_06_a_record_a_comparison_found_unchanged_keeps_the_change_sealed_since(hub: Hub):
-    reading = comparison_lists(hub, {str(ORDER): order(ORDER, "new")})  # unchanged: the read keeps its key alone
-    event_seals(hub, {str(ORDER): order(ORDER, "shipped")})
+def found_unchanged_then_changed(hub: Hub) -> None:
+    """An event's fetch asks for "shipped", held back; a comparison reads "new", unchanged; then the event is sealed.
 
-    comparison_ends(hub, reading)
-    hub.run_until_quiet(hub.worker())
+    The comparison's read keeps the order's key and fingerprint alone, no record of it: the path
+    where the change sealed since is found at the comparison's seal, not at its read.
+    """
+    hub.shop.has({str(ORDER): order(ORDER, "shipped")})
+    hub.shop.hold("fetch")
+    hub.push(ORDER)
+    sealing = hub.background(lambda: hub.run_next(hub.worker(), "event-seal"))
+    hub.shop.wait_asked("fetch", 2)  # the first was the fixture's own seal
+    hub.shop.has({str(ORDER): order(ORDER, "new")})
+    hub.start_comparison()
+    hub.run_next(hub.worker(), "plan")
+    hub.run_next(hub.worker(), "read")
+    assert hub.candidates("orders") == 0, "the comparison found the order unchanged"
+    hub.shop.let_all_go()
+    sealing.join()
+
+
+def test_06_a_record_a_comparison_found_unchanged_keeps_the_change_sealed_since(hub: Hub):
+    found_unchanged_then_changed(hub)
+
+    hub.run_next(hub.worker(), "seal")
 
     assert statuses(hub) == ["new", "shipped"]
 
 
 def test_06_a_record_found_unchanged_by_an_overlapped_read_and_changed_since_is_asked_for_again(hub: Hub):
-    reading = comparison_lists(hub, {str(ORDER): order(ORDER, "new")})
-    event_seals(hub, {str(ORDER): order(ORDER, "shipped")})
+    found_unchanged_then_changed(hub)
 
-    comparison_ends(hub, reading)
+    hub.run_next(hub.worker(), "seal")
 
     assert hub.questions(ORDER) == 1
 

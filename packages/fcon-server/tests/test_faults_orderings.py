@@ -2,8 +2,10 @@
 
 Each seed draws a story over three orders: the shop changes, deletes and makes them again, their
 events come, event seals run, and comparisons list, held back while the rest goes on, then seal.
-After every step no order went back to a copy the shop had before the one the hub held; once all
-is quiet, the hub holds what the shop has. A few seeds run by default, in well under a minute;
+After every step the copies the hub held of each order, and the times it held none, came in the
+order the shop had them: none went back to an earlier copy, and no delete came back after a newer
+copy. Once all is quiet no work is left over, and with every order's event come, the hub holds
+what the shop has. A few seeds run by default, in well under a minute;
 FCON_FAULT_SEEDS=1000 runs a thousand, and FCON_FAULT_SEED=<n> the one a failure printed.
 """
 
@@ -31,7 +33,8 @@ class Story:
     hub: Hub
     rng: random.Random
     turn: int = 0
-    had: dict[int, list[int]] = field(default_factory=dict[int, list[int]])  # the turns of each order's copies
+    # what the shop had of each order, in order: a copy's turn, or None once deleted
+    had: dict[int, list[int | None]] = field(default_factory=dict[int, list[int | None]])
     reading: Background | None = None
 
     def change(self) -> None:
@@ -41,6 +44,7 @@ class Story:
         holds = self.hub.shop.holds()
         if str(key) in holds and self.rng.random() < 0.25:
             del holds[str(key)]
+            self.had.setdefault(key, []).append(None)
         else:
             holds[str(key)] = order(key, "on", turn=self.turn)
             self.had.setdefault(key, []).append(self.turn)
@@ -73,10 +77,28 @@ class Story:
             self.hub.run_next(self.hub.workers[0], "seal")
 
     def check(self) -> None:
-        """No order went back to a copy the shop had before the one the hub held."""
+        """What the hub held of each order, copies and deletes, came in the order the shop had them."""
         for key in KEYS:
-            turns = [each["turn"] for each in self.hub.history(key) if each is not None]
-            assert turns == sorted(turns), f"order {key} went back: held turns {turns}"
+            held = [None if each is None else each["turn"] for each in self.hub.history(key)]
+            assert in_shops_order(held, self.had.get(key, [])), (
+                f"order {key} went back: held {held}, had {self.had.get(key)}"
+            )
+
+
+def in_shops_order(held: list[int | None], had: list[int | None]) -> bool:
+    """Whether `held` follows `had` in its order: each copy at a later place, each None at a delete after the last one held.
+
+    A None before any copy is the time the hub held nothing yet.
+    """
+    place = -1
+    for each in held:
+        later = [at for at in range(place + 1, len(had)) if had[at] == each]
+        if each is None and place == -1:
+            continue
+        if not later:
+            return False
+        place = later[0]
+    return True
 
 
 def told(story: Story) -> None:
@@ -88,6 +110,8 @@ def told(story: Story) -> None:
     if story.reading is not None:
         story.comparison()
     story.hub.shop.let_all_go()
+    story.hub.run_until_quiet(story.hub.workers[0])
+    assert story.hub.outstanding() == {}, "work left over before every order's event came"
     story.hub.push(*KEYS)
     story.hub.run_until_quiet(story.hub.workers[0])
     story.check()
