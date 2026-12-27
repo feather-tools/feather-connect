@@ -7,8 +7,11 @@ is one line on stderr: `simulator <system> <METHOD> <path> <status> <ms>ms`.
 
 import logging
 import os
+import signal
 import sys
 from collections.abc import Callable, Mapping
+from types import FrameType
+from typing import NoReturn
 
 import uvicorn
 from fastapi import FastAPI
@@ -20,6 +23,9 @@ from fcon_simulator.settings import Settings, read_settings
 from fcon_simulator.store import Store
 
 PROBLEM_EXIT_CODE = 2  # the settings could not be used; nothing was started
+# What a host or a person at a terminal sends to stop it (Windows: Ctrl+Break). Uvicorn shuts down
+# gracefully, then raises the signal again to the handler it found: `_stop`.
+STOP_SIGNALS = [sig for sig in (signal.SIGINT, signal.SIGTERM, getattr(signal, "SIGBREAK", None)) if sig is not None]
 
 logger = logging.getLogger("fcon_simulator")
 
@@ -58,7 +64,17 @@ def run(environ: Mapping[str, str], serve_app: Serve) -> int:
 
 
 def serve(app: FastAPI, settings: Settings) -> None:
-    """Serve `app` with Uvicorn until stopped; one line per call answered, on stderr."""
+    """Serve `app` with Uvicorn until stopped; one line per call answered, on stderr.
+
+    A stop signal ends it with exit status 0 once Uvicorn has shut down, as `fcon server` does.
+    """
     logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stderr)
     logger.info("Feather Connect simulator on http://%s:%d/ (stop it with Ctrl+C)", settings.host, settings.port)
+    for stop_signal in STOP_SIGNALS:
+        signal.signal(stop_signal, _stop)
     uvicorn.run(app, host=settings.host, port=settings.port, access_log=False, log_level="warning")
+
+
+def _stop(_signum: int, _frame: FrameType | None) -> NoReturn:
+    """End the command on a stop signal, with exit status 0 (the state file is closed on the way out)."""
+    raise SystemExit(0)

@@ -19,6 +19,15 @@ from fcon_simulator.kit import Setting, SystemState
 
 START_MS = int(START.timestamp() * 1000)
 NO_END_MS = 253402214400000  # 9999-12-31, as the ERP writes "no end"
+FROTHING_JUG = {
+    "ProductType": "FERT",
+    "BaseUnit": "PC",
+    "ProductGroup": "COFFEE",
+    "GlobalTradeItemNumber": "8900000010066",
+    "SalesAreas": "1000/10",
+    "TaxClassification": "1",
+    "ProductDescription": "Frothing jug",
+}
 
 
 @pytest.fixture
@@ -92,6 +101,28 @@ def test_a_key_with_a_quote_doubled_is_read_as_one_quote(client: TestClient, sig
     answer = client.get(one(PRODUCTS, "O''Brien"), headers=signed_in)
 
     assert answer.json()["error"]["message"]["value"] == 'Products hold no "O\'Brien".'
+
+
+def product_link(client: TestClient, signed_in: dict[str, str], key: str) -> str:
+    """The link a read of the products gives the product `key`."""
+    products = results(client.get(PRODUCTS, headers=signed_in).json())
+    return next(product["__metadata"]["uri"] for product in products if product["Product"] == key)
+
+
+@pytest.mark.parametrize("key", ["FG#100", "FG 100", "FG/100", "FG'100"], ids=["hash", "space", "slash", "quote"])
+def test_an_entity_link_leads_back_to_it(client: TestClient, signed_in: dict[str, str], state: SystemState, key: str):
+    state.add("products", {**FROTHING_JUG, "Product": key})
+
+    followed = client.get(product_link(client, signed_in, key), headers=signed_in)
+
+    assert (followed.status_code, followed.json()["d"]["Product"]) == (200, key)
+
+
+def test_an_entity_link_encodes_a_percent_sign(client: TestClient, signed_in: dict[str, str], state: SystemState):
+    # Checked on the link itself: Starlette's TestClient decodes a path twice, a server once.
+    state.add("products", {**FROTHING_JUG, "Product": "FG%100"})
+
+    assert product_link(client, signed_in, "FG%100").endswith("A_Product('FG%25100')")
 
 
 def test_only_the_prices_changed_after_a_time_are_read(
@@ -226,3 +257,31 @@ def test_products_are_filtered_by_the_day_they_were_made(client: TestClient, sta
     )
 
     assert [each["Product"] for each in answer.json()["d"]["results"]] == ["FG-2001"]
+
+
+# -- one entity and the data faults (design decision 2 of simulator-fixes) -------------------
+
+
+def test_one_price_changed_moments_ago_is_not_found_while_rows_are_late(
+    client: TestClient, signed_in: dict[str, str], state: SystemState, clock: Clock
+):
+    state.set_scenario("late-rows", Setting(on=True))
+    clock.advance(60)
+    state.change("prices", "0000001002", {"ConditionRateValue": "135.00"})
+    clock.advance(10)
+
+    answer = client.get(one(PRICES, "0000001002"), headers=signed_in)
+
+    assert (answer.status_code, answer.json()["error"]["message"]["value"]) == (404, "Prices hold no '0000001002'.")
+
+
+def test_one_product_carries_the_added_field(client: TestClient, signed_in: dict[str, str], state: SystemState):
+    state.set_scenario("field-added", Setting(on=True))
+
+    assert "added_field" in client.get(one(PRODUCTS, "FG-1001"), headers=signed_in).json()["d"]
+
+
+def test_one_product_lacks_the_removed_field(client: TestClient, signed_in: dict[str, str], state: SystemState):
+    state.set_scenario("field-removed", Setting(on=True))
+
+    assert "ProductDescription" not in client.get(one(PRODUCTS, "FG-1001"), headers=signed_in).json()["d"]

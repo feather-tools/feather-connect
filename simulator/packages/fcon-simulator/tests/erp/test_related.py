@@ -203,3 +203,13 @@ def test_an_expand_of_the_sales_delivery_s_own_tax_name_is_refused(client: TestC
     answer = client.get(PRODUCTS, params={"$expand": "to_SalesTax"}, headers=signed_in)
 
     assert answer.status_code == 400  # A_Product's tax classifications are to_ProductSalesTax
+
+
+def test_a_related_record_link_encodes_its_key_inside_the_quotes():
+    entry: dict[str, str | int] = {"Product": "FG#1 00", "ProductDescription": "Frothing jug"}
+
+    related: Any = product_related(entry, "http://erp/", frozenset({"to_Description"}))
+
+    assert related["to_Description"]["results"][0]["__metadata"]["uri"] == (
+        "http://erp/sap/opu/odata/sap/API_PRODUCT_SRV/A_ProductDescription(Product='FG%231%2000',Language='EN')"
+    )

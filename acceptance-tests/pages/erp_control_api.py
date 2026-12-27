@@ -8,7 +8,8 @@ openspec/changes/erp-simulator, design decisions 3, 5, 7 and 8, and
 
 Routes, under /api/systems/erp-1 (the kit's control API, simulator/README.md):
 `GET` (its whole state: `serves.products`, `serves.prices`, entries in the kit's form, decimals as
-"349.00", dates as "2026-01-01"), `PUT mode`, `POST automatic/rounds`, `PUT scenarios/<scenario>`,
+"349.00", dates as "2026-01-01"), `PUT mode`, `POST automatic/rounds`, `PUT scenarios/<scenario>`, `POST entries/products` and
+`DELETE entries/products/<product>`,
 `PUT entries/prices/<condition record>`, `GET events` (`{"events": [{"at", "event", "key",
 "answer"}]}`, newest first) and `GET calls` (each call with `"headers": {"X-Fcon-Source": ...}`).
 The whole state also holds the sales orders and material documents posted (`serves.sales-orders`,
@@ -33,7 +34,7 @@ token fetched (a GET through the write iFlow of the entity set) before each POST
 import time
 from datetime import datetime
 from decimal import Decimal
-from urllib.parse import quote, unquote
+from urllib.parse import quote, unquote, urlsplit
 
 SYSTEM = "erp-1"
 TITLE = "ERP 1"
@@ -47,7 +48,8 @@ MODE_PATH = SYSTEM_PATH + "/mode"
 ROUNDS_PATH = SYSTEM_PATH + "/automatic/rounds"
 SCENARIO_PATH = SYSTEM_PATH + "/scenarios/%s"
 PRICE_PATH = SYSTEM_PATH + "/entries/prices/%s"
-ENTRY_PATH = SYSTEM_PATH + "/entries/%s/%s"
+ENTRIES_PATH = SYSTEM_PATH + "/entries/%s"
+ENTRY_PATH = ENTRIES_PATH + "/%s"
 EVENTS_PATH = SYSTEM_PATH + "/events"
 CALLS_PATH = SYSTEM_PATH + "/calls"
 
@@ -66,6 +68,15 @@ KEY_SEPARATOR = "|"  # between the parts of the key a push names a price by
 # A push, as the hub's webhook receiver takes it: {"id", "key", "time", "source", "type"}.
 PUSH_ID, PUSH_KEY, PUSH_TIME, PUSH_SOURCE, PUSH_TYPE = "id", "key", "time", "source", "type"
 ERP_SOURCE = "erp-1"  # how ERP 1 marks what it pushes, in the event and in X-Fcon-Source
+# The fields of a product a test adds beside its number and description: those of the starting set's.
+NEW_PRODUCT = {
+    "ProductType": "FERT",
+    "BaseUnit": "PC",
+    "ProductGroup": "COFFEE",
+    "GlobalTradeItemNumber": "8900000010066",
+    "SalesAreas": "1000/10",
+    "TaxClassification": "1",
+}
 PRICE_CHANGED = "price.changed"
 SOURCE_HEADER = "X-Fcon-Source"
 
@@ -104,12 +115,40 @@ class ErpControlApi:
         """Starts the scenario's simulator with ERP 1 alone (unless not `alone`) and, given
         `hub_address`, set to push price changes there, signed with WEBHOOK_SECRET.
         """
+        self.set_up(hub_address, alone)
+        return self.simulator.start()
+
+    def set_up(self, hub_address=None, alone=True):
+        """Names ERP 1 alone (unless not `alone`) in the simulator's settings and, given
+        `hub_address`, the hub's address it pushes price changes to and WEBHOOK_SECRET it
+        signs them with; starts nothing.
+        """
         if alone:
             self.simulator.name_in_settings(SYSTEMS_SETTING, SYSTEM)
         if hub_address is not None:
             self.simulator.name_in_settings(WEBHOOK_SETTING, hub_address)
             self.simulator.name_in_settings(WEBHOOK_SECRET_SETTING, WEBHOOK_SECRET)
-        return self.simulator.start()
+
+    @staticmethod
+    def hub_address_refusal_problems(said, address):
+        """What is missing from a refusal to start over the hub's address `address`, given
+        what the simulator printed (`said`): it names the setting and says the address is
+        not one it can use, never shows the address (it may hold a secret) or the webhook
+        secret, and shows no traceback. An empty list when nothing is missing.
+        """
+        problems = []
+        lowered = " ".join(said.lower().split())
+        if WEBHOOK_SETTING not in said:
+            problems.append("it does not name the setting %s" % WEBHOOK_SETTING)
+        if "address" not in lowered:
+            problems.append("it does not say the setting is not a usable address")
+        if address in said or urlsplit(address).netloc in said:
+            problems.append("it shows the address")
+        if WEBHOOK_SECRET in said:
+            problems.append("it shows the webhook secret")
+        if "traceback" in lowered:
+            problems.append("it shows a traceback")
+        return problems
 
     # -- calls ------------------------------------------------------------------
 
@@ -181,6 +220,15 @@ class ErpControlApi:
                 return price[RECORD]
         raise AssertionError("ERP 1 holds no price of %s for %s" % (amount, product))
 
+    def add_product(self, number, name):
+        """Adds the product `number` ("FG#100") described as `name`, with the starting set's other fields."""
+        self._send("POST", ENTRIES_PATH % PRODUCTS, {PRODUCT: number, DESCRIPTION: name, **NEW_PRODUCT})
+
+    def delete_every_product(self):
+        """Deletes every product ERP 1 holds (their prices stay)."""
+        for product in self.state()["serves"][PRODUCTS]:
+            self.delete_product(product[PRODUCT])
+
     def change_price(self, record, amount):
         """Changes the price `record` to `amount` ("359.00")."""
         self._send("PUT", PRICE_PATH % quote(record, safe=""), {AMOUNT: amount})
@@ -199,7 +247,7 @@ class ErpControlApi:
 
     def add_price(self, record, price):
         """Adds the price `record` with the fields of `price` (a dict of ERP 1's field names)."""
-        self._send("POST", SYSTEM_PATH + "/entries/%s" % PRICES, {RECORD: record, **price})
+        self._send("POST", ENTRIES_PATH % PRICES, {RECORD: record, **price})
 
     @staticmethod
     def customer_price(product, sales_area, amount, customer, start):
@@ -263,6 +311,16 @@ class ErpControlApi:
         self.noted_prices = {price[RECORD] for price in self.prices()}
         self._send("PUT", MODE_PATH, {"mode": "manual", "adds": adds, "changes": 0, "deletes": 0})
         self._send("POST", ROUNDS_PATH, {"rounds": rounds})
+
+    def make_round(self, adds, changes, deletes):
+        """Notes the prices held, then makes one round of automatic changes now, adding
+        `adds`, changing `changes` and deleting `deletes` entries of each kind.
+        """
+        self.noted_prices = {price[RECORD] for price in self.prices()}
+        # The no-product scenario relies on a round doing products before prices, and on its mix
+        # (add 1, change 1, delete 2) deleting the product just added before prices come.
+        self._send("PUT", MODE_PATH, {"mode": "manual", "adds": adds, "changes": changes, "deletes": deletes})
+        self._send("POST", ROUNDS_PATH, {"rounds": 1})
 
     # -- what it shows ------------------------------------------------------------
 

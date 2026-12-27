@@ -14,7 +14,7 @@ from shop_system import PRODUCTS, START
 
 from fcon_simulator import state as state_module
 from fcon_simulator.automatic import AutomaticTimers, make_round
-from fcon_simulator.kit import Change, EntryKind, Field, Making, SimulatedSystem, SystemState
+from fcon_simulator.kit import Change, EntryKind, Field, Making, Refusal, SimulatedSystem, SystemState
 from fcon_simulator.state import Mix, Setting
 
 WAIT_S = 5.0
@@ -232,7 +232,12 @@ def test_a_round_goes_on_when_a_change_listener_fails(state: SystemState):
 
 
 def price_for_a_product_held(rng: object, number: int, making: Making) -> dict[str, object]:
-    """A price made for the first product held, valid from the system's today: a maker that takes `making`."""
+    """A price made for the first product held, valid from the system's today: a maker that takes `making`.
+
+    Refused while no product is held, as ERP 1's maker of prices is.
+    """
+    if not making.held["products"]:
+        raise Refusal("A price needs a product.")
     return {"code": f"PR-{number}", "product": making.held["products"][0], "valid_from": making.today.isoformat()}
 
 
@@ -265,3 +270,48 @@ def test_a_maker_that_takes_two_arguments_still_makes_entries(shop: SimulatedSys
     make_round(state)
 
     assert state.keys("things") == ["T-1"]
+
+
+# -- a maker that refuses for want of another kind's entries (design decision 4 of simulator-fixes) ---
+
+
+def prices_with_no_product(shop: SimulatedSystem, mix: Mix) -> SystemState:
+    """A state serving prices, then products, holding two prices and no product, in automatic mode with `mix`."""
+    state = SystemState(replace(shop, serves=(PRICES, PRODUCTS), starting_set=None), clock=lambda: START)
+    for code in ("PR-A", "PR-B"):
+        state.add("prices", {"code": code, "product": "P-1", "valid_from": "2027-01-31"})
+    state.set_mode("automatic", mix)
+    return state
+
+
+def test_a_kind_whose_maker_refuses_gets_no_new_entry_in_the_round(shop: SimulatedSystem):
+    state = prices_with_no_product(shop, Mix(adds=1, changes=0, deletes=0))
+
+    make_round(state)
+
+    assert state.keys("prices") == ["PR-A", "PR-B"]
+
+
+def test_a_kind_whose_maker_refuses_gets_no_changed_entry_in_the_round(shop: SimulatedSystem):
+    state = prices_with_no_product(shop, Mix(adds=0, changes=1, deletes=0))
+    before = state.entries("prices")
+
+    make_round(state)
+
+    assert state.entries("prices") == before
+
+
+def test_a_kind_whose_maker_refuses_still_has_entries_deleted_in_the_round(shop: SimulatedSystem):
+    state = prices_with_no_product(shop, Mix(adds=1, changes=1, deletes=1))
+
+    make_round(state)
+
+    assert len(state.keys("prices")) == 1
+
+
+def test_the_other_kinds_go_on_when_a_maker_refuses(shop: SimulatedSystem):
+    state = prices_with_no_product(shop, Mix(adds=1, changes=0, deletes=0))
+
+    make_round(state)
+
+    assert state.keys("products") == ["products-00002"]

@@ -210,7 +210,10 @@ class Warehouse(fc.Destination):
         posting = {"dest_id": dest_id, "key": change.key, "idem_key": change.idem_key,
                    "partition": json.dumps(block.partition.values, sort_keys=True, default=_plain),
                    "record": dict(change.record or {})}
-        (self._folder() / (dest_id + ".json")).write_text(json.dumps(posting, default=_plain), encoding="utf-8")
+        # Put in place whole: deliveries of other partitions read this folder at the same time.
+        whole = self._folder() / (dest_id + ".part")
+        whole.write_text(json.dumps(posting, default=_plain), encoding="utf-8")
+        whole.replace(self._folder() / (dest_id + ".json"))
         held = self._index("keys", change.key)
         ids = set(json.loads(held.read_text(encoding="utf-8"))) if held.exists() else set()
         held.write_text(json.dumps(sorted(ids | {dest_id})), encoding="utf-8")
