@@ -45,6 +45,16 @@ the UI checklist in #88): one Sign-in line per side, an element of class `sign-i
 (the reason in the hub's words), "paused until <when>: <why>" or "not signed in yet". `fcon connections
 show` prints the same words (pages/connection_commands.py), which shares them from here.
 
+What the page adds for a write side that signs in with the read side's client unless it has its own
+(openspec/changes/write-side-read-client, the UI checklist in #218): the setting `write.client_id` the
+operator has not set shows the read side's value, its Source "read side"; the secret
+`write.client-secret` the operator has not set shows the badge "Set", a detail (an element of class
+`detail`) "the read side's" and a link "Set its own", or, when the read side's secret was saved for other
+addresses, the badge "Not set" and the detail "the read side's is for other addresses". The write side's
+own secret, while set, has in its row a form of its own with a field "Reason" and a button "Clear", as a
+setting's Clear. The write side's Sign-in line ends ", same client as the read side" while both sides
+sign in with one client id.
+
 Every route, caption, label, column and text the steps rely on lives here; the steps only ask
 questions.
 """
@@ -108,6 +118,14 @@ SIGN_IN_LINE = ".sign-in[data-side='%s']"  # one side's Sign-in line
 SIGNED_IN_UNTIL = re.compile(r"signed in until %s" % WHEN)
 SIGN_IN_FAILED_AT = re.compile(r"sign-in failed at %s: (?P<reason>.+)$" % WHEN)
 PAUSED_UNTIL = "paused until"
+NOT_SIGNED_IN_YET = "not signed in yet"
+SAME_CLIENT = ", same client as the read side"  # how a write side's Sign-in line ends when it uses the read side's client
+READ_SIDE_SOURCE = "read side"  # a write side's setting the operator has not set, taken from the read side
+SECRET_BADGE, SECRET_DETAIL = ".badge", ".detail"  # a secret's state and the note beside it
+SECRET_SET, SECRET_NOT_SET = "Set", "Not set"
+READ_SIDES_SECRET = "the read side's"
+READ_SIDES_SECRET_ELSEWHERE = "the read side's is for other addresses"
+SET_ITS_OWN = "Set its own"
 
 # What a refusal says, lower case, by what it refuses (as the command's error line names it).
 NEEDS_A_REASON = ("reason",)
@@ -357,6 +375,14 @@ class ConnectionPage(DashboardScreen):
     def _setting_row(self, setting):
         return self._row(SETTINGS_CAPTION, cp.SETTING_FIELDS[setting])
 
+    def _clear_in(self, row, what, reason):
+        """Fills the Reason of the row's Clear form and presses Clear: keeps the page it led to."""
+        form = row.locator("form").filter(has=self.page.get_by_role("button", name=CLEAR, exact=True))
+        if form.count() != 1:
+            raise AssertionError("%d Clear forms of %s (expected 1) at %s" % (form.count(), what, self.where()))
+        form.get_by_label(REASON_FIELD, exact=True).fill(reason)
+        self._follow(form.get_by_role("button", name=CLEAR, exact=True), "Clear buttons of %s" % what)
+
     def _edit_form(self, setting):
         return self._setting_row(setting).locator("form").filter(has=self.page.get_by_label(VALUE_FIELD, exact=True))
 
@@ -385,12 +411,17 @@ class ConnectionPage(DashboardScreen):
     def clear(self, name, setting, reason):
         """The operator's Clear of the setting on the connection's page, with the reason."""
         self.open(name)
-        form = self._setting_row(setting).locator("form").filter(
-            has=self.page.get_by_role("button", name=CLEAR, exact=True))  # fmt: skip
-        if form.count() != 1:
-            raise AssertionError("%d Clear forms of the %s (expected 1) at %s" % (form.count(), setting, self.where()))
-        form.get_by_label(REASON_FIELD, exact=True).fill(reason)
-        self._follow(form.get_by_role("button", name=CLEAR, exact=True), "Clear buttons of the %s" % setting)
+        self._clear_in(self._setting_row(setting), "the %s" % setting, reason)
+
+    def clear_field(self, name, field, reason):
+        """The operator's Clear of a setting named as the page names it (`write.client_id`), with the reason."""
+        self.open(name)
+        self._clear_in(self._row(SETTINGS_CAPTION, field), field, reason)
+
+    def clear_secret(self, name, secret, reason):
+        """The operator's Clear of the secret (`write.client-secret`) on the connection's page, with the reason."""
+        self.open(name)
+        self._clear_in(self._row(SECRETS_CAPTION, secret), "the secret %s" % secret, reason)
 
     def set_secret(self, name, secret, value, reason):
         """The operator's Set (or Replace) of the secret on the connection's page, saved."""
@@ -587,6 +618,40 @@ class ConnectionPage(DashboardScreen):
         if found is None or found["at"][11:16] != clock_time or found["reason"] != reason:
             return "expected the %s side's sign-in failed at %s, %r; its Sign-in line reads %r at %s" % (
                 side, clock_time, reason, line, self.where())  # fmt: skip
+        return None
+
+    def signed_in_same_client_problem(self, side):
+        """Why the side's Sign-in line does not say it is signed in with the same client as the read side, if not."""
+        line = self.sign_in_line(side)
+        if SIGNED_IN_UNTIL.search(line or "") is None or not (line or "").endswith(SAME_CLIENT):
+            return "expected the %s side signed in until a time%s; its Sign-in line reads %r at %s" % (
+                side, SAME_CLIENT, line, self.where())  # fmt: skip
+        return None
+
+    # -- a write side's values taken from the read side -------------------------------------------------
+
+    def shows_from_read_side_problem(self, field, value):
+        """Why the page does not show the setting (`write.client_id`) with that value, from the read side, if not."""
+        rows = self._rows(SETTINGS_CAPTION, SETTING_COLUMNS)
+        found = next((row for row in rows or [] if row["setting"] == field), None)
+        if found is None or (found["value"], found["source"]) != (value, READ_SIDE_SOURCE):
+            return "expected the %s %r from the %s; the settings shown: %r at %s" % (
+                field, value, READ_SIDE_SOURCE, rows, self.where())  # fmt: skip
+        return None
+
+    def shows_secret_of_read_side_problem(self, secret):
+        """Why the page does not show the secret (`write.client-secret`) as set, being the read side's, with a link to
+        set its own, if it does not."""
+        row = self._row(SECRETS_CAPTION, secret)
+        if row.count() != 1:
+            return "%d rows of the secret %s (expected 1) at %s" % (row.count(), secret, self.where())
+        badge, detail = row.locator(SECRET_BADGE), row.locator(SECRET_DETAIL)
+        shown = (_words(badge.first.inner_text()) if badge.count() else None,
+                 _words(detail.first.inner_text()) if detail.count() else None)  # fmt: skip
+        links = row.get_by_role("link", name=SET_ITS_OWN, exact=True).count()
+        if shown != (SECRET_SET, READ_SIDES_SECRET) or links != 1:
+            return "expected the secret %s %r, %r, with a link %r; it shows %r and %d such links at %s" % (
+                secret, SECRET_SET, READ_SIDES_SECRET, SET_ITS_OWN, shown, links, self.where())  # fmt: skip
         return None
 
     def refused_for_no_reason(self):
