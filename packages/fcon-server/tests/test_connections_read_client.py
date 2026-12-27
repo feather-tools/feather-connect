@@ -12,18 +12,21 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Any
 
+import psycopg
 import pytest
-from connections_kit import KEY_TEXT, operator, recorder
+from connections_kit import KEY_TEXT, operator, recorder, viewer
 
 import fcon_sdk as fc
 from fcon_sdk.kit import OAuth2
 from fcon_server.catalog.definitions import PackageDefinitions, read_definitions
 from fcon_server.catalog.recording import record
-from fcon_server.connections.changing import Target, set_secret, set_setting
+from fcon_server.connections.changing import Changed, Target, clear_secret, set_secret, set_setting
+from fcon_server.connections.refusals import NeedsAReasonError, SecretNotClearableError, UnknownSecretError
 from fcon_server.connections.sealing import EncryptionKey
 from fcon_server.connections.sign_in_values import SideSignIn, SideValues, read_side_values, side_sign_in
 from fcon_server.store.context import Context
 from fcon_server.store.transaction import Store
+from fcon_server.users.rights import NotAllowedError
 
 pytestmark = pytest.mark.database
 
@@ -244,3 +247,118 @@ def test_a_new_read_side_client_leaves_alone_a_write_side_that_keeps_its_own(sto
     set_secret_value(store, tenant, "read.client-secret", "n3w-r34d-s3cr3t")
 
     assert write_generation(store, tenant) == before
+
+
+# -- clearing the write side's own client secret -----------------------------------------------
+
+ONE_CLIENT = "one client again"
+
+
+def clear(
+    store: Store, context: Context, name: str = "write.client-secret", reason: str | None = ONE_CLIENT
+) -> Changed:
+    return clear_secret(store, operator(context, reason), Target(ERP, name))
+
+
+def given_own_secret(store: Store, context: Context, sign_in: OAuth2 | None = None) -> None:
+    given_erp(store, context, sign_in)
+    set_secret_value(store, context, "write.client-secret", WRITE_SECRET)
+
+
+def audit(database_url: str, context: Context) -> list[tuple[Any, ...]]:
+    with psycopg.connect(database_url) as connection:
+        return connection.execute(
+            "SELECT action, row_key, reason FROM fcon.audit"
+            " WHERE tenant_id = %s AND table_name = 'fcon.connection_secret' ORDER BY created_at, id",
+            (context.tenant_id,),
+        ).fetchall()
+
+
+def test_clearing_the_write_sides_own_client_secret_brings_back_the_read_sides(store: Store, tenant: Context):
+    given_own_secret(store, tenant)
+
+    clear(store, tenant)
+
+    assert values(store, tenant).parts["client_secret"] == READ_SECRET
+
+
+def test_a_cleared_secret_has_no_version(store: Store, tenant: Context):
+    given_own_secret(store, tenant)
+
+    assert clear(store, tenant) == Changed(ERP, "write.client-secret", 0)
+
+
+def test_clearing_a_secret_not_set_changes_nothing(store: Store, tenant: Context, database_url: str):
+    given_erp(store, tenant)
+    before = audit(database_url, tenant)
+
+    assert (clear(store, tenant), audit(database_url, tenant)) == (Changed(ERP, "write.client-secret", 0), before)
+
+
+def test_clearing_a_secret_is_audited_with_its_reason(store: Store, tenant: Context, database_url: str):
+    given_own_secret(store, tenant)
+
+    clear(store, tenant)
+
+    assert audit(database_url, tenant)[-1][::2] == ("delete", ONE_CLIENT)
+
+
+def test_clearing_the_write_sides_own_client_secret_starts_the_write_side_afresh(store: Store, tenant: Context):
+    given_own_secret(store, tenant)
+    before = write_generation(store, tenant)
+
+    clear(store, tenant)
+
+    assert write_generation(store, tenant) == before + 1
+
+
+def test_clearing_the_read_sides_client_secret_is_refused(store: Store, tenant: Context):
+    given_erp(store, tenant)
+
+    with pytest.raises(SecretNotClearableError) as refused:
+        clear(store, tenant, "read.client-secret")
+
+    assert str(refused.value) == (
+        "only the write side's client secret can be cleared: the write side then uses the read side's"
+    )
+
+
+def test_clearing_a_write_side_secret_its_package_keeps_apart_is_refused(store: Store, tenant: Context):
+    given_own_secret(store, tenant, declared(write_uses_read_client=False))
+
+    with pytest.raises(SecretNotClearableError):
+        clear(store, tenant)
+
+
+def test_a_refused_clear_is_audited(store: Store, tenant: Context, database_url: str):
+    given_erp(store, tenant)
+
+    with pytest.raises(SecretNotClearableError):
+        clear(store, tenant, "read.client-secret")
+
+    assert audit(database_url, tenant)[-1][:2] == ("refused", f"{ERP}/read.client-secret")
+
+
+def test_a_clear_without_a_reason_is_refused(store: Store, tenant: Context):
+    given_own_secret(store, tenant)
+
+    with pytest.raises(NeedsAReasonError):
+        clear(store, tenant, reason=None)
+
+
+def test_a_viewer_cannot_clear_a_secret(store: Store, tenant: Context):
+    given_own_secret(store, tenant)
+
+    with pytest.raises(NotAllowedError):
+        clear_secret(store, viewer(tenant), Target(ERP, "write.client-secret"))
+
+
+def test_clearing_a_secret_the_connection_lacks_is_audited_without_its_name(
+    store: Store, tenant: Context, database_url: str
+):
+    given_erp(store, tenant)
+
+    with pytest.raises(UnknownSecretError):
+        clear(store, tenant, "write.typed-in-place")
+
+    assert audit(database_url, tenant)[-1][:2] == ("refused", f"{ERP}/(an unknown secret)")

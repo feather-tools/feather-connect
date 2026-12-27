@@ -173,6 +173,10 @@ class HeldSide:
             start_afresh(tx, self.row, {})
             self._start_taker_afresh(tx)
 
+    def secret_cleared(self, tx: Transaction) -> None:
+        """Starts the side afresh as one of its sign-in secrets is cleared, before the secret's row goes."""
+        start_afresh(tx, self.row, {})
+
 
 def hold(tx: Transaction, edited: EditedPart) -> HeldSide:
     """Locks the side's token row and reads the addresses in force: before the edit writes.
