@@ -34,6 +34,13 @@ there, a value for a setting that is a `Secret`, and an address with a password.
 secret's value comes from the environment variable `FCON_SECRET_<NAME>` (the name upper-cased,
 `-` as `_`), else from `fcon.local.toml`'s `[secrets]`.
 
+A source or destination whose connector lets an operator choose how a side signs in, such as the
+HTTP connector, signs in for a local run by its local settings: `sign_in`, `base_url` and what that
+kind needs, under its `[settings.<dataset or route>]`, and its secrets as above. One that isn't
+complete stops the run before any call (`sign-in-failed`), saying what is not set. An address must
+start with https, unless `sign_in` is `none` or `FCON_SIGN_IN_ALLOW_HTTP` is `true`, for simulated
+systems in development only.
+
 ## Approval in a flow
 
 A route says what waits for a person (issue #171; the operator's side is in
@@ -117,9 +124,12 @@ A finding:
   `contract-missing`, `literal-secret`, `local-file-not-ignored`, `settings-for-unknown-name`,
   `connector-without-settings`, `name-used-twice`, `no-such-parent-route`, `parent-cycle`,
   `personal-not-in-shape`, `personal-without-person-key`, `dataset-shared`,
-  `cursor-misses-deletes`, `deletes-not-applied`, `read-failed`, `delivery-failed`, `set-aside`,
+  `cursor-misses-deletes`, `missing-records-kept`, `deletes-not-applied`, `read-failed`, `delivery-failed`, `set-aside`,
   `held`, `test-failed`, `no-tests`, `tests-did-not-run`, `pytest-missing`, `uv-missing`,
   `build-failed`, `lock-failed`, `lock-refused`, `package-file-refused`, `bundle-failed`).
+  `missing-records-kept` is the HTTP connector's, a warning in place of `cursor-misses-deletes`: a
+  record missing from the list is kept. It says what the flow can give so deletes are seen: the
+  path of one record (`one=`), the mark of a deleted one (`deleted=`), or events for deleted records.
 - `where`: the declaration, file or setting it is about (`dataset orders`, `fcon.toml [secrets]`,
   `route crm`, a test's `module::name`).
 - `message`: what is wrong, a sentence without its full stop; `fix`: what to do. Neither ever

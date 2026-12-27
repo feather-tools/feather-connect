@@ -264,6 +264,12 @@ _TRY_NOW = """
     UPDATE fcon.task SET not_before = statement_timestamp() WHERE id = %(id)s AND state = 'queued' RETURNING id
 """
 
+# The same for every task of a run that waits before its next try.
+_TRY_RUN_NOW = """
+    UPDATE fcon.task SET not_before = statement_timestamp()
+    WHERE run_id = %(id)s AND state = 'queued' AND tries_spent > 0 AND not_before > statement_timestamp() RETURNING id
+"""
+
 # A run (#43's fcon.run), its tasks, the dataset's sealed versions and the route's deliveries (#36).
 SUCCEEDED = "succeeded"
 RUN_ENDED_STATES = (SUCCEEDED, FAILED, "cancelled", "skipped")
@@ -590,6 +596,12 @@ class Workers:
         else:
             os.killpg(self.process.pid, signal.SIGTERM)
         self.world.screen.note("the worker asked to stop")
+
+    def stop(self):
+        """The latest worker stopped, its process ended: the next one started takes its place."""
+        self.ask_to_stop()
+        if self._ended(stack.COMMAND_TIMEOUT_S) is None:
+            raise AssertionError("the worker did not stop when asked to:\n%s" % self.output())
 
     def close(self):
         """Every worker of the scenario stopped, its package folders removed."""
@@ -955,6 +967,17 @@ class Workers:
     def run_ended(self, run_id):
         """The run's state once it ended, succeeded or not, or once RUN_ENDS_WITHIN_S or the worker ran out."""
         return self._run_ended(run_id)
+
+    def run_ended_waits_skipped(self, run_id):
+        """The run's state once it ended, each wait before a task's next try skipped ("time passes"), its tries all its own;
+        or once RUN_ENDS_WITHIN_S or the worker ran out."""
+        deadline = time.monotonic() + RUN_ENDS_WITHIN_S
+        while self.run_state(run_id) not in RUN_ENDED_STATES and time.monotonic() < deadline:
+            if self.process.poll() is not None:
+                break
+            self._rows(_TRY_RUN_NOW, run_id)
+            time.sleep(POLL_S)
+        return self.run_state(run_id)
 
     def run_succeeded(self, run_id):
         """Why the run did not end succeeded within RUN_ENDS_WITHIN_S, if it did not."""

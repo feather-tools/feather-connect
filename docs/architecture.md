@@ -29,6 +29,21 @@ side's client details (ADR 0044); the package's code calls only the iFlow's read
 `/http/fcon/read`. The package ships the iFlow's source and builds the archive the customer
 imports into CPI; the iFlow and its technical users are the customer's.
 
+The HTTP connector (`packages/connectors/fcon-connector-http`, #210) reads and writes the records
+of any system that answers JSON over a web API, with no connector written for it. The flow
+describes the API: the path, where the records are and their key, how pages follow, how to ask for
+what changed, the path of one record, and how a write sent twice does no harm. The operator gives
+each side's address and chooses how it signs in (ADR 0057). A record missing from a list is kept:
+the hub deletes one only by the mark the flow names, or when an event names it and the API answers
+its own path with "not found", which counts only while that path finds another record. Asking the API about a missing record waits for #206.
+
+Every call to these web APIs leaves the package host, through the kit's web client
+(`ctx.http.signed_in`), which sends what the side signs in with only to the side's own address,
+over https. An OAuth2 sign-in itself is the worker's: it calls the token address and gives the host
+only the access token (ADR 0044). An API key, or a user and password, has no such step: the worker
+opens it and gives it to the host for the web client to send, apart from the settings and secrets
+the package's code reads.
+
 ## Containers: what runs, and where data lives
 
 ```mermaid
@@ -389,7 +404,14 @@ different and without touching the others:
    each with its own settings and sealed secrets, kept on the server as `read.<name>` and
    `write.<name>` (see Data below). A read's task is handed only the read side, a write's only
    the write side; a side with no value stops the call before it reaches the other system
-   ("read not configured", "write not configured").
+   ("read not configured", "write not configured"). A package signs in by one fixed kind, or
+   offers several (`SignInChoice`: none, an API key, a user and password, OAuth2 by client details
+   or by refresh token), and an operator chooses one for each side (ADR 0057). The kind is a
+   setting of the side, `read.sign_in`, versioned and audited as any other. The connection's page
+   saves the kind, the address and the values in one transaction; the command line sets them one at
+   a time. A side whose kind lacks a value, or whose secret was set for another address, fails its
+   work before any call; the page, `fcon connections show` and the switch-on checks call it not
+   ready by the same rule. Another kind, or another address, removes the secrets kept for the old one.
 4. **A binding**: a flow uses a stream or an operation by name
    (`till.stream("invoices", connection="shop-till")`) and gets today's `Source` or
    `Destination`, carrying which package, version, stream or operation and side it is. Any
@@ -408,14 +430,16 @@ side it is bound to, and with each package version the connector packages it use
 catalog. A package's code runs in the package host, as flow code does. Testing a connector
 package's connection runs the package's self-check there, the only task given both sides: each
 side signs in, each stream reads one block, each operation tries a write that changes nothing
-where it can; the server adds a warning when both sides share their credentials, and keeps the
+where it can; the server adds a warning when both sides share their credentials (one client id, API
+key or user counts as sharing), and keeps the
 lines with the test. Each self-check and each refused binding logs one line on `fcon.connectors`.
 
 A package may offer *general* streams and operations, for any table or report of its system: the
 flow names what it reads or writes, its key and how change is found when it binds one (`general=`,
 `needs=` on `Stream` and `Operation`); the self-check reports a general stream as not tried, since
 only a flow names what it reads. The Postgres package's `table` and `query` streams and its
-`upsert`, `replace_slice` and `append` operations are general.
+`upsert`, `replace_slice` and `append` operations are general, and so are the HTTP package's one
+stream and one operation, both named `records`.
 
 ## The package registry: publishing a package version
 
@@ -708,7 +732,9 @@ starts the oldest open delivery, and holds a lease on its attempt that it renews
 A delivery behind a failed, held or applying one waits; a paused route keeps its deliveries
 waiting; a route switched off makes none.
 
-A version's records go out in blocks of the route's `batch-size`. Each block has an idempotency
+A version's records go out in blocks of the route's `batch-size`: an operator's value, else the
+one its destination asks for (`records_per_block`; the connector for JSON web APIs asks for 1, since
+it makes a call for each record), else 5000. Each block has an idempotency
 key, the delivery's id with the block's number, which the destination receives; a block done is
 recorded once (`delivery_block`), so a sender killed part-way resumes at the first block not
 done, and the destination's key makes a block sent but not recorded harmless. What the

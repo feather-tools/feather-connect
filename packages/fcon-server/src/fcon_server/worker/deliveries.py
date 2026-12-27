@@ -168,7 +168,7 @@ class _Sending:
 
     def mask(self, text: str) -> str:
         """The text with the task's secrets masked."""
-        return Redactor(self.request.secrets.values()).text(text)
+        return Redactor(self.request.hidden_values()).text(text)
 
 
 def _delivery_of(claimed: ClaimedTask) -> UUID:
@@ -323,7 +323,7 @@ def _delivered(  # noqa: PLR0913  # the task, where it runs, its host, what the 
         return _failed_unstarted(store, context, task, timing.jitter, str(err))
     if isinstance(answer, Started):
         package_log = PackageLog(
-            task.claimed, Redactor(handed.request.secrets.values()), TaskLogLines(store, context, task.claimed)
+            task.claimed, Redactor(handed.request.hidden_values()), TaskLogLines(store, context, task.claimed)
         )
         request = replace(handed.request, reverse=started_state == "reversing")  # as it started, not as first read
         pinned = PinnedLookups(store, context, request.package, lookups.of_delivery(answer.delivery_id))
