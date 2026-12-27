@@ -183,6 +183,14 @@ class OAuth2:
                 f"the auth scheme {scheme!r} cannot start an Authorization header",
                 'Give one word, such as "Bearer" or the one the system asks for.',
             )
+        sharing = cast(object, self.write_uses_read_client)  # likewise: "false" must not read as true
+        if not isinstance(sharing, bool):
+            raise FlowCodeError(
+                "bad-write-uses-read-client",
+                _WHERE,
+                f"write_uses_read_client is {sharing!r}",
+                "Give True or False: whether the write side takes the read side's client where it has none.",
+            )
         if self.grant == "refresh_token" and self.refresh_token is None:
             raise FlowCodeError(
                 "sign-in-without-refresh-token",

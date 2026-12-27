@@ -266,3 +266,8 @@ def test_a_write_side_using_the_read_sides_client_spelled_as_no_yes_or_no_is_ref
     spelled = by_refresh_token().as_json() | {"write_uses_read_client": value}
 
     assert refusal(lambda: OAuth2.from_json(spelled, "shop-flows.invoices")).code == "bad-sign-in"
+
+
+@pytest.mark.parametrize("value", ["false", 1, None])
+def test_a_write_side_using_the_read_sides_client_given_as_no_yes_or_no_is_refused_when_declared(value: object):
+    assert refusal(lambda: by_refresh_token(write_uses_read_client=value)).code == "bad-write-uses-read-client"
