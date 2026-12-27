@@ -66,12 +66,21 @@ def test_17_a_seal_begun_before_fetch_came_in_seals_no_event_record_after(
         hub.start_comparison(version="2.0")
         for kind in ("plan", "read", "seal"):
             hub.run_next(hub.worker(), kind)
+        hub.shop.has({str(ORDER): order(ORDER, "as-fetched-later")})  # so only a fetch of the event's key finds it
+        fetched_before = len(hub.shop.asked("fetch"))
 
         old.go_on()
         sealing.join()
         hub.run_until_quiet(hub.worker())
 
-        assert [(each or {}).get("status") for each in hub.history(ORDER)] == ["as-fetched"]
+        fetched = [key for keys in hub.shop.asked("fetch")[fetched_before:] for key in keys or []]
+        history = [(each or {}).get("status") for each in hub.history(ORDER)]
+        # review 2, test 2: the event is handed back and fetched by the next seal, not dropped
+        assert (history, str(ORDER) in fetched, hub.events_waiting(ORDER)) == (
+            ["as-fetched", "as-fetched-later"],
+            True,
+            0,
+        )
 
 
 def test_17_a_schedule_cleared_while_its_comparison_is_open_still_lets_no_older_copy_win(hub: Hub):

@@ -963,6 +963,17 @@ class Hub:
             )
         return [row.state for row in rows]
 
+    def events_waiting(self, key: int) -> int:
+        """How many events of order `key` wait to be sealed."""
+        with self.store.transaction(self.tenant) as tx:
+            found = tx.fetch_one(
+                _Count,
+                "SELECT count(*) AS count FROM fcon.inbox_event"
+                " WHERE tenant_id = %(tenant_id)s AND key = %(key)s AND state = 'waiting'",
+                {"key": str(key)},
+            )
+        return 0 if found is None else found.count
+
     def event_wait_s(self, key: int) -> float:
         """How long order `key`'s waiting event waits for its next try, from its last move, in seconds."""
         with self.store.transaction(self.tenant) as tx:
