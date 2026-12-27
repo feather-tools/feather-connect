@@ -23,7 +23,7 @@ from fcon_sdk.change_detection import Full
 from fcon_sdk.changes import Record, SourceChange
 from fcon_sdk.connectors import Context, Source, implements
 from fcon_sdk.core.keys import record_key
-from fcon_sdk.core.order import last_copies
+from fcon_sdk.core.order import last_answers, last_copies
 from fcon_sdk.core.partitions import partition_of, values_key
 from fcon_sdk.core.shape import check_records
 from fcon_sdk.declarations import Dataset
@@ -179,8 +179,9 @@ def _check_missing(store: Store, dataset: Dataset, readers: Readers, open_read: 
     """Asks the source for each stored record a complete `Full()` read lacked; gives the keys it said are gone.
 
     The records it found are added to the read's records, each set to its row for a table's slice.
-    A key of a slice this read did not read, or whose source can't fetch, is left as it is; one a
-    block said is deleted is not missing: that is the source's own word, as on a worker.
+    Each key's last answer counts, as on a worker (`last_answers`). A key of a slice this read did
+    not read, or whose source can't fetch, is left as it is; one a block said is deleted is not
+    missing: that is the source's own word, as on a worker.
     """
     if not _is_checked(dataset, open_read):
         return []
@@ -197,10 +198,10 @@ def _check_missing(store: Store, dataset: Dataset, readers: Readers, open_read: 
         source, ctx = readers(slices[slice_key])
         if not keys or not implements(source, "fetch"):
             continue
-        for block in source.fetch(ctx, keys):
-            found = [record for record in block.records if str(record.get(dataset.key_field)) in keys]
-            open_read.records.extend(_owned(dataset, slices[slice_key], found))
-            gone += [each.key for each in block.deletes if each.key in keys]
+        answers = last_answers(source.fetch(ctx, keys), dataset.key_field)
+        found = [record for key, record in answers.items() if record is not None and key in keys]
+        open_read.records.extend(_owned(dataset, slices[slice_key], found))
+        gone += [key for key, record in answers.items() if record is None and key in keys]
     return gone
 
 

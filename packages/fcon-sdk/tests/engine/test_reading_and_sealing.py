@@ -146,6 +146,35 @@ def test_a_record_a_complete_read_lacked_that_its_source_still_has_goes_on_as_re
     assert _sent(engine.run(flow)) == [("upsert", "1002")]
 
 
+class AnswersTwice(ListsSome):
+    """A memory source whose fetch answers each key twice, in two blocks: `deleted_last` says which answer comes last."""
+
+    def __init__(self, *orders: dict[str, object]) -> None:
+        super().__init__(*orders)
+        self.deleted_last = True
+
+    def fetch(self, ctx: fc.Context, keys: Sequence[str]) -> Iterator[fc.Block]:
+        found = fc.Block([self.records[key] for key in keys])
+        gone = fc.Block(deletes=[fc.Deleted(key) for key in keys])
+        yield from (found, gone) if self.deleted_last else (gone, found)
+
+
+@pytest.mark.parametrize(
+    ("deleted_last", "sent"), [(True, [("delete", "1002")]), (False, [("upsert", "1002")])], ids=["gone", "found"]
+)
+def test_a_record_a_complete_read_lacked_takes_the_last_answer_its_fetch_gave(
+    deleted_last: bool, sent: list[tuple[str, str]]
+) -> None:
+    """Review 4, level 1.3: a fetch's answers keep the source's order, as a worker's do."""
+    source, engine = AnswersTwice(_order(1001), _order(1002)), MemoryEngine(ControlledClock())
+    flow = _flow(source, fc.Full(delete_cap=1))
+    engine.run(flow)
+    source.unlisted.add("1002")
+    source.put({**_order(1002), "total": Decimal("13.00")})
+    source.deleted_last = deleted_last
+    assert _sent(engine.run(flow)) == sent
+
+
 class ListsADelete(ListsSome):
     """A memory source whose list also says the keys it names are deleted; it notes the keys it is asked for."""
 
