@@ -3,38 +3,35 @@
 ## ADDED Requirements
 
 ### Requirement: The menu shows what the person may use
-The system SHALL show a signed-in person only the parts of the menu their role allows. Everyone
-can watch work; an operator also sees setting up connections; a developer also sees building
-flows; an administrator also sees managing users. A person with the approver grant, the extra right
-to decide held deliveries, also sees holds.
+The system SHALL group the menu's pages and show each signed-in person only the groups for them: Monitor for everyone; Configure for an operator or above; Approvals for an operator or above with the right to decide holds; Administration for an administrator. Hiding is display only: a page a person may not use still refuses them at its address. A viewer's menu leaves out Connectors, though a viewer may open it by its address.
 
 #### Scenario Outline: The menu grows with the role
 
 ```gherkin
 Given the user is signed in as "ann", <role>
 When the user opens the dashboard
-Then the menu shows <shown>
-And the menu does not show <hidden>
+Then the menu shows the groups <groups>, and no other
 
 Examples:
-  | role                                | shown                           | hidden                           |
-  | a viewer                            | runs                            | connections, flows, users, holds |
-  | an operator                         | runs, connections               | flows, users, holds              |
-  | a developer                         | runs, connections, flows        | users, holds                     |
-  | an administrator                    | runs, connections, flows, users | holds                            |
-  | an operator with the approver grant | runs, connections, holds        | flows, users                     |
+  | role                                              | groups                                        |
+  | a viewer                                          | Monitor                                       |
+  | an operator                                       | Monitor, Configure                            |
+  | an operator with the right to decide holds        | Monitor, Approvals, Configure                 |
+  | an administrator                                  | Monitor, Configure, Administration            |
+  | an administrator with the right to decide holds   | Monitor, Approvals, Configure, Administration |
 ```
 
-### Requirement: Planned items show when they come
-The system SHALL show a menu item that isn't built yet as not available, with when it is expected
-(the release it is planned for, or "later" when none is set yet), and choosing it SHALL not take
-the user anywhere.
-
-#### Scenario: Flows show they are coming in a later release
+#### Scenario Outline: Each group holds its pages
 
 ```gherkin
-Given the user is signed in as "ann", an administrator
+Given the user is signed in as "ann", an administrator with the right to decide holds
 When the user opens the dashboard
-Then the menu shows flows as not available yet, planned for M1.1
-And choosing flows leaves the user on the same page
+Then the menu's group <group> holds <pages>
+
+Examples:
+  | group          | pages                                            |
+  | Monitor        | Overview, Runs, Data, Workers                    |
+  | Approvals      | Holds                                            |
+  | Configure      | Flows, Routes, Packages, Connections, Connectors |
+  | Administration | Users, API tokens, Audit log, Registry           |
 ```
