@@ -231,6 +231,69 @@ def test_an_empty_list_is_refused_before_what_it_lacked_is_fetched() -> None:
     assert (engine.run(flow).read_failure is not None, source.asked) == (True, [])
 
 
+def _skips_1002(flow: fc.Flow) -> fc.Flow:
+    @flow.dataset.transform
+    def skip(change: fc.SourceChange, ctx: fc.Context) -> object:
+        return fc.Skip if change.key == "1002" else change
+
+    return flow
+
+
+@pytest.mark.parametrize(
+    ("unusable", "dataset"),
+    [
+        (_order(1002), {}),
+        ({"order_id": 1002, "updated_at": 1}, {"shape": {"order_id": int, "total": Decimal}}),
+    ],
+    ids=["skipped by a transform", "set aside by the shape check"],
+)
+def test_a_list_whose_every_record_is_left_out_is_refused_before_what_it_lacked_is_fetched(
+    unusable: dict[str, object], dataset: dict[str, object]
+) -> None:
+    """Review 5, level 2.1: a worker counts the records that pass, so a list of none that pass is empty."""
+    source, engine = ListsADelete(_order(1001), unusable), MemoryEngine(ControlledClock())
+    flow = _skips_1002(_flow(source, fc.Full(delete_cap=1), **dataset))
+    source.unlisted.add("1002")
+    engine.run(flow)
+    source.unlisted.clear()
+    source.remove("1001")  # the list gives 1002 alone; a fetch would say 1001 is gone
+
+    result = engine.run(flow)
+
+    assert (result.read_failure is not None, source.asked, _sent(result)) == (True, [], [])
+
+
+class FetchFails(ListsSome):
+    """A memory source whose list leaves out the keys it names, and whose fetch raises."""
+
+    def fetch(self, ctx: fc.Context, keys: Sequence[str]) -> Iterator[fc.Block]:
+        raise ConnectionError("the shop's database went away")
+
+
+def test_an_error_of_the_fetch_fails_the_read() -> None:
+    source, engine = FetchFails(_order(1001), _order(1002)), MemoryEngine(ControlledClock())
+    flow = _flow(source, fc.Full(delete_cap=1))
+    engine.run(flow)
+    source.unlisted.add("1002")
+
+    result = engine.run(flow)
+
+    assert result.read_failure is not None and "ConnectionError: the shop's database went away" in result.read_failure
+
+
+def test_a_fetched_record_the_shape_check_fails_the_version_for_fails_the_read() -> None:
+    """The records a fetch finds go through the checks after the list's, each once (review 5, level 2.1)."""
+    source, engine = ListsSome(_order(1001), _order(1002)), MemoryEngine(ControlledClock())
+    flow = _flow(source, fc.Full(delete_cap=1), shape={"order_id": int, "total": Decimal}, on_invalid="fail_version")
+    engine.run(flow)
+    source.unlisted.add("1002")
+    source.records["1002"] = {"order_id": 1002, "updated_at": 2}
+
+    result = engine.run(flow)
+
+    assert result.read_failure == "the shape check failed the read: record 1002: total is missing"
+
+
 def test_an_empty_list_of_a_slice_never_loaded_is_refused() -> None:
     """Review 4, level 2.2: as a worker, which refuses a complete version that read nothing, held or not."""
     source = ShopSlices()
@@ -449,7 +512,8 @@ def test_each_slice_of_a_table_is_read_through_its_rows_source() -> None:
 
 def test_a_source_given_to_the_run_reads_every_row_of_a_table() -> None:
     table = fc.Slices("shop", [fc.Slice("shop-a", source=NeverLast()), fc.Slice("shop-b", source=NeverLast())])
-    orders = fc.Dataset("orders", source=table, key="order_id", change=fc.Full())
+    # shop-b's one record is shop-a's key: none of its own passes, an empty list a worker refuses unless allowed
+    orders = fc.Dataset("orders", source=table, key="order_id", change=fc.Full(), allow_empty=True)
     flow = fc.Flow("orders-sync", orders, to=[MemoryDestination("dw")])
 
     result = MemoryEngine(ControlledClock()).run(flow, sources={"orders": NeverLast(_order(1001), last=True)})
