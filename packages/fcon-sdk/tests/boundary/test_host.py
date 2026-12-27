@@ -244,6 +244,46 @@ class TestARead:
 
         assert block.header["skipped"] == ["1"]
 
+    @pytest.mark.parametrize(
+        ("records", "crossed", "skipped"),
+        [
+            ('[{"order_id": 1, "amount": 12}, {"order_id": 1, "drop": True}]', [], ["1"]),
+            ('[{"order_id": 1, "drop": True}, {"order_id": 1, "amount": 12}]', ["1"], []),
+        ],
+        ids=["a usable copy then a skipped one", "a skipped copy then a usable one"],
+    )
+    def test_a_key_given_twice_in_a_block_crosses_as_its_last_copy_alone(
+        self, package: WritePackage, records: str, crossed: list[str], skipped: list[str]
+    ) -> None:
+        module = package(f"""
+            import fcon_sdk as fc
+            class Shop(fc.Source):
+                def read(self, ctx, pos, partition=None):
+                    yield fc.Block({records} + [{{"order_id": 2}}], last=True)
+            orders = fc.Dataset("orders", source=Shop(), key="order_id", change=fc.Full())
+            @orders.transform
+            def drop_marked(change, ctx):
+                return fc.Skip if change.record.get("drop") else change
+        """)
+
+        (block, _) = host(read_task(module), ACK)
+
+        crossing_keys = [each.source_key for each in decode_block(block.body)]
+        assert (crossing_keys, block.header.get("skipped", [])) == ([*crossed, "2"], skipped)
+
+    def test_a_usable_copy_followed_by_one_that_fails_its_shape_crosses_set_aside(self, package: WritePackage) -> None:
+        module = package("""
+            import fcon_sdk as fc
+            class Shop(fc.Source):
+                def read(self, ctx, pos, partition=None):
+                    yield fc.Block([{"order_id": 1, "amount": 12}, {"order_id": 1, "amount": "ten"}], last=True)
+            orders = fc.Dataset("orders", source=Shop(), key="order_id", change=fc.Full(), shape={"order_id": int, "amount": int})
+        """)
+
+        (block, _) = host(read_task(module), ACK)
+
+        assert [(each.source_key, each.invalid is not None) for each in decode_block(block.body)] == [("1", True)]
+
     def test_a_deleted_key_crosses_masked_as_the_record_it_names_does(self, package: WritePackage) -> None:
         module = package(gives(f'[], deletes=[fc.Deleted("{TOKEN}")], last=True'))
 

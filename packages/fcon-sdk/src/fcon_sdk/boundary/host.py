@@ -247,6 +247,21 @@ def _of_slice(dataset: Dataset, partition: Partition | None, records: Sequence[R
     ]
 
 
+def _last_of_each_key(dataset: Dataset, records: Sequence[Record]) -> Sequence[Record]:
+    """Each key's last copy in the block, before the transforms: a later answer the transforms skip still wins.
+
+    The rule of `last_copies`, which the engine reads by; records without their key all stay, each
+    set aside on its own.
+    """
+    field = dataset.key_field
+    last = {record_key(record, field): at for at, record in enumerate(records) if record.get(field) is not None}
+    return [
+        record
+        for at, record in enumerate(records)
+        if record.get(field) is None or last[record_key(record, field)] == at
+    ]
+
+
 def _block_body(
     task: ReadTask, dataset: Dataset, block: Block, ctx: HostContext, redactor: Redactor
 ) -> tuple[bytes, list[str]]:
@@ -255,7 +270,7 @@ def _block_body(
     And the keys of those a transform skipped, masked: read all the same, so a complete read keeps them.
     """
     listed = _of_slice(dataset, task.partition, block.records) if task.list_all else block.records
-    records = _owned(dataset, task.partition, listed)
+    records = _last_of_each_key(dataset, _owned(dataset, task.partition, listed))
     crossed: list[CrossingRecord] = []
     skipped: list[str] = []
     for record in records:
