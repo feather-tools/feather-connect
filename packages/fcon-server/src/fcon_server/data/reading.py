@@ -306,10 +306,9 @@ class Read:
             if fence is not None:
                 fence(tx)
             slices = {each.partition_id: _SliceOfBlock(each) for each in self._still_held(tx)}
-            met = {values_key(row.values): row.values for row in rows}  # every slice the block may open, at once
-            self._take_over(tx, [self._partition(tx, values) for values in met.values()])
-            partition_ids = [self._version_for(tx, row.values, slices).version.partition_id for row in rows]
             brings_more = closed_through is not None or position is not None  # than records
+            self._take_over(tx, self._may_open(tx, rows, read_keys, home=brings_more))
+            partition_ids = [self._version_for(tx, row.values, slices).version.partition_id for row in rows]
             if brings_more and not slices and self.home is not None:
                 self._version_for(tx, self.home, slices)
             states = self._look_up(tx, rows)
@@ -359,6 +358,7 @@ class Read:
             slice_of = {key: held_in[states[key].partition_id].values for key in present}
             answered_before = dict.fromkeys(key for key in keys if self._dataset.is_pushed or key in self._candidates)
             slice_of = {key: slice_values(self._dataset.scheme, {}, key) for key in answered_before} | slice_of
+            self._take_over(tx, [self._partition(tx, values) for values in slice_of.values()])
             for key, values in slice_of.items():
                 part = self._version_for(tx, values, slices)
                 part.records_read += int(counted)
@@ -502,6 +502,7 @@ class Read:
             )
             self._held.clear()
             if not read_through and self.home is not None:
+                self._take_over(tx, [self._partition(tx, self.home)])
                 self._version_for(tx, self.home, {})
         self._candidates.clear()
         return results
@@ -543,7 +544,9 @@ class Read:
         the slice is read already.
         """
         with self._transaction() as tx:
-            self._open_version(tx, self._partition(tx, values), "changes_only")
+            partition = self._partition(tx, values)
+            self._take_over(tx, [partition])
+            self._open_version(tx, partition, "changes_only")
 
     def resume(self, tx: Transaction, versions: Sequence[VersionRow]) -> None:
         """Takes over the claimed open versions of a read whose worker died, renewing their leases.
@@ -577,10 +580,11 @@ class Read:
     def _open_version(self, tx: Transaction, partition: Partition, kind: VersionKind) -> VersionRow:
         """Opens a version of the slice for this read: its read lock of the read's way, with a lease and the read's start.
 
-        A command's read of the way whose lease ran out is cleaned up first (design decision 5).
-        Raises `ReadInProgressError`, naming the open version, when the slice has another of the way.
+        Its caller has cleaned up first, at once, the commands whose lease ran out holding the
+        slices it may open (`_take_over`, design decision 5); a lease that runs out after that is
+        the ordinary read in progress, taken over by the next try (review 3, level 3.1). Raises
+        `ReadInProgressError`, naming the open version, when the slice has another of the way.
         """
-        self._take_over(tx, [partition])
         found = tx.fetch_one(_Open, _OPEN_OF_PARTITION, {"partition_id": partition.id, "way": self.way})
         if found is not None:
             name = business_name(self._dataset.scheme, partition.values, partition.labels)
@@ -621,6 +625,22 @@ class Read:
         for read_id in sorted(abandoned):
             if all(each.is_abandoned for each in locked if each.read_id == read_id):
                 clean_up_in(tx, read_id)
+
+    def _may_open(
+        self, tx: Transaction, rows: Sequence[_Record], read_keys: Sequence[str], *, home: bool
+    ) -> list[Partition]:
+        """Every slice a block may open a version of, for one take-over of them all.
+
+        Its records' slices, the read's own when the block brings more than records (`home`), and
+        the slice of each key a pushed dataset's read lists.
+        """
+        met = [row.values for row in rows]
+        if home and self.home is not None:
+            met.append(self.home)
+        if self._dataset.is_pushed:
+            met += [slice_values(self._dataset.scheme, {}, key) for key in read_keys]
+        unique = {values_key(values): values for values in met}
+        return [self._partition(tx, values) for values in unique.values()]
 
     def _partition(self, tx: Transaction, values: Values) -> Partition:
         """The slice's row for `values`, made the first time any read sees them, then kept by the read."""
