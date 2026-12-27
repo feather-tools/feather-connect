@@ -53,7 +53,7 @@ from fcon_sdk.boundary.crossing import crossing
 from fcon_sdk.boundary.delivering import decode_changes, encode_outcomes
 from fcon_sdk.boundary.endings import ended
 from fcon_sdk.boundary.event_reads import EventRecord, events_of, read_events, read_fetched
-from fcon_sdk.boundary.frames import BLOCK_CAP, HEADER_CAP, Frame, ProtocolError, read_frame
+from fcon_sdk.boundary.frames import BLOCK_CAP, DELETED_KEYS_CAP, Frame, ProtocolError, read_frame
 from fcon_sdk.boundary.judging import ShapedBlock, encode_current, encode_shaped
 from fcon_sdk.boundary.secrets import Redactor
 from fcon_sdk.boundary.self_check import CheckTask, run_check
@@ -85,7 +85,6 @@ from fcon_sdk.settings import Settings
 from fcon_sdk.values import JsonValue, Partition, Position
 
 OUT_OF_MEMORY_EXIT = 3  # the host's exit status after it reported running out of memory
-DELETED_KEYS_CAP = HEADER_CAP // 2  # bytes of deleted keys in a block's header: room is left for its other fields
 
 
 @dataclass(frozen=True)
@@ -248,6 +247,21 @@ def _of_slice(dataset: Dataset, partition: Partition | None, records: Sequence[R
     ]
 
 
+def _last_of_each_key(dataset: Dataset, records: Sequence[Record]) -> Sequence[Record]:
+    """Each key's last copy in the block, before the transforms: a later answer the transforms skip still wins.
+
+    The rule of `last_copies`, which the engine reads by; records without their key all stay, each
+    set aside on its own.
+    """
+    field = dataset.key_field
+    last = {record_key(record, field): at for at, record in enumerate(records) if record.get(field) is not None}
+    return [
+        record
+        for at, record in enumerate(records)
+        if record.get(field) is None or last[record_key(record, field)] == at
+    ]
+
+
 def _block_body(
     task: ReadTask, dataset: Dataset, block: Block, ctx: HostContext, redactor: Redactor
 ) -> tuple[bytes, list[str]]:
@@ -256,7 +270,7 @@ def _block_body(
     And the keys of those a transform skipped, masked: read all the same, so a complete read keeps them.
     """
     listed = _of_slice(dataset, task.partition, block.records) if task.list_all else block.records
-    records = _owned(dataset, task.partition, listed)
+    records = _last_of_each_key(dataset, _owned(dataset, task.partition, listed))
     crossed: list[CrossingRecord] = []
     skipped: list[str] = []
     for record in records:
@@ -288,6 +302,44 @@ def _deleted_keys(dataset: Dataset, block: Block) -> list[str]:
     return deleted
 
 
+def _in_headers(keys: list[str]) -> list[list[str]]:
+    """The keys, in order, in runs whose list takes at most half of `DELETED_KEYS_CAP`, as `json.dumps` spells it; one run at least.
+
+    A block's skipped keys are its dataset's, whatever key its source measured its blocks by
+    (check of round 5, level 2.2): the last run rides with the block, beside its deletes.
+    """
+    runs: list[list[str]] = [[]]
+    size = 2
+    for key in keys:
+        more = len(json.dumps(key)) + 2
+        if runs[-1] and size + more > DELETED_KEYS_CAP // 2:
+            runs.append([])
+            size = 2
+        runs[-1].append(key)
+        size += more
+    return runs
+
+
+_GO_ON: dict[str, object] = {"outcome": "go on"}  # a block's answer that lets the read go on
+
+
+def _answered(wire: Wire, ctx: HostContext) -> dict[str, object] | None:
+    """The supervisor's answer to a block: None for `stop`, the end of a cancelled read, else `_GO_ON`.
+
+    Raises `ProtocolError` for an answer that is neither.
+    """
+    answer = wire.receive()
+    if answer.type == "stop":
+        return None
+    if answer.type != "ack":
+        raise ProtocolError(f"a block was answered with {answer.type}")
+    ctx.next_block()
+    if answer.header.get("cancel") is True:
+        ctx.cancelled = True
+        return {"outcome": "cancelled", "complete": False}
+    return _GO_ON
+
+
 def _read(task: ReadTask, dataset: Dataset, ctx: HostContext, wire: Wire) -> dict[str, object] | None:
     """Reads the dataset block by block, waiting for the supervisor's answer after each.
 
@@ -302,6 +354,11 @@ def _read(task: ReadTask, dataset: Dataset, ctx: HostContext, wire: Wire) -> dic
             if len(body) > task.block_cap:
                 raise Fail(f"a block of {len(body)} bytes is over the cap of {task.block_cap}: yield smaller blocks")
             deleted_keys = _deleted_keys(dataset, block)
+            *earlier, skipped = _in_headers(skipped)
+            for keys in earlier:  # more skipped keys than the block's header takes: theirs cross first
+                wire.send_block(b"", cursor=None, deletes=0, last=False, read=0, skipped=keys)
+                if (end := _answered(wire, ctx)) is not _GO_ON:
+                    return end
             wire.send_block(
                 body,
                 cursor=block.cursor,
@@ -313,15 +370,8 @@ def _read(task: ReadTask, dataset: Dataset, ctx: HostContext, wire: Wire) -> dic
                 **({"deleted_keys": deleted_keys} if deleted_keys else {}),
                 **({"skipped": skipped} if skipped else {}),
             )
-            answer = wire.receive()
-            if answer.type == "stop":
-                return None
-            if answer.type != "ack":
-                raise ProtocolError(f"a block was answered with {answer.type}")
-            ctx.next_block()
-            if answer.header.get("cancel") is True:
-                ctx.cancelled = True
-                return {"outcome": "cancelled", "complete": False}
+            if (end := _answered(wire, ctx)) is not _GO_ON:
+                return end
             if block.last:
                 return {"outcome": "done", "complete": True}
         return {"outcome": "done", "complete": False}
@@ -336,7 +386,7 @@ def _read_of(task: ReadTask, dataset: Dataset, ctx: HostContext, wire: Wire) -> 
     if task.events is not None:
         return read_events(dataset, task.events, ctx, wire)
     if task.fetch is not None:
-        return read_fetched(dataset, task.fetch, task.fetch_batch_size, ctx, wire)
+        return read_fetched(dataset, task.fetch, task.fetch_batch_size, ctx, wire, task.partition)
     return _read(task, dataset, ctx, wire)
 
 

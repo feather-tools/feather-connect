@@ -90,8 +90,8 @@ class _Moved:
 # Fenced by the scanned token and rechecked as still expired, so a task finished, or claimed
 # again, since the scan is left as it is. A task whose cancel was asked for is cancelled, as its
 # worker would have ended it. The claim count is kept: it is what fails a task that kills its
-# worker every time. An event seal (hosted) whose slice has its next seal task queued or waiting
-# is cancelled for it: a slice has one of those at a time, and the next one cleans up what this
+# worker every time. An event seal (hosted) whose slice has its next event seal queued or waiting
+# is cancelled for it: a slice has one of each kind at a time, and the next one cleans up what this
 # one left open and takes its events (`worker.event_seals`), so neither waits for the other. A
 # batch seal never is: it seals only its own run's reads, which the next one would never seal.
 _RECLAIM = """
@@ -102,7 +102,7 @@ _RECLAIM = """
             WHEN kind = 'seal' AND is_hosted AND EXISTS (
                 SELECT FROM fcon.task AS next
                 WHERE next.tenant_id = %(tenant_id)s AND next.partition_id = task.partition_id
-                    AND next.kind = 'seal' AND next.state IN ('queued', 'waiting')
+                    AND next.kind = 'seal' AND next.is_hosted AND next.state IN ('queued', 'waiting')
             ) THEN 'cancelled'
             ELSE 'queued'
         END,

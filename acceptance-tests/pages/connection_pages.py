@@ -254,9 +254,12 @@ class DashboardScreen:
         if button.count() != 1:
             raise AssertionError("%d %s (expected 1) at %s" % (button.count(), what, self.where()))
         action = urlparse(button.evaluate("button => button.form.action")).path
-        with self.page.expect_response(lambda response: urlparse(response.url).path == action) as answer:
+        # The form's answer comes before the page it leads to: wait for the browser's navigation to that page to
+        # load too, else a slow machine reads the old page, or the new one before its body is in.
+        with self.page.expect_navigation(), self.page.expect_response(
+            lambda response: urlparse(response.url).path == action
+        ) as answer:
             press_twice(self.page, button)
-        self.page.wait_for_load_state()
         self.response = answer.value
 
     def _post_by_hand(self, path, fields, has_file=False):

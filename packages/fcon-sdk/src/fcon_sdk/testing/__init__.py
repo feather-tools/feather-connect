@@ -17,6 +17,7 @@ from fcon_sdk.testing.connector_kit import (
 )
 from fcon_sdk.testing.memory import (
     Faults,
+    FetchingMemorySource,
     MemoryDestination,
     MemorySource,
     RecordingDestination,
@@ -27,6 +28,7 @@ __all__ = [
     "ControlledClock",
     "EngineSettings",
     "Faults",
+    "FetchingMemorySource",
     "Killed",
     "KitFailure",
     "MemoryDestination",

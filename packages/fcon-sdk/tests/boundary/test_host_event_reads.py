@@ -64,6 +64,49 @@ def shouted(change, ctx):
     return fc.SourceChange(change.key, {**change.record, "status": change.record["status"].upper()})
 """
 
+TABLE = """
+import fcon_sdk as fc
+
+class Store(fc.Source):
+    def __init__(self, store):
+        self.store = store
+
+    def read(self, ctx, pos, partition=None):
+        yield fc.Block(last=True)
+
+    def fetch(self, ctx, keys):
+        yield fc.Block([{"sale_id": int(key), "store": self.store} for key in keys], last=True)
+
+table = fc.Slices("store", [fc.Slice("store-01", source=Store("one")), fc.Slice("store-02", source=Store("two"))])
+orders = fc.Dataset("orders", table, key="sale_id", change=fc.Full())
+"""
+
+# A source whose fetch answers a key twice, in two blocks: the last answer counts (newest-version-wins, review 4).
+TWICE = """
+import fcon_sdk as fc
+
+FIRST = {"30": "record", "31": "delete", "33": "record"}
+THEN = {"30": "delete", "31": "record", "33": "dropped"}
+
+def block(keys, said):
+    records = [{"order_id": int(key), "drop": said[key] == "dropped"} for key in keys if said[key] != "delete"]
+    return fc.Block(records, deletes=[fc.Deleted(key) for key in keys if said[key] == "delete"])
+
+class Shop(fc.Source):
+    def fetch(self, ctx, keys):
+        if "32" in keys:
+            yield fc.Block([{"order_id": 32}], deletes=[fc.Deleted("32")], last=True)
+            return
+        yield block(keys, FIRST)
+        yield block(keys, THEN)
+
+orders = fc.Dataset("orders", source=Shop(), key="order_id", change=fc.Events())
+
+@orders.transform
+def drop_marked(change, ctx):
+    return fc.Skip if change.record["drop"] else change
+"""
+
 ACK: dict[str, object] = {"type": "ack", "cancel": False}
 
 type WritePackage = Callable[[str], Path]
@@ -174,6 +217,15 @@ class TestAFetchRead:
 
         assert module.with_suffix(".asked").read_text() == '[["1", "2"], ["3"]]'
 
+    def test_a_slice_of_a_table_fetches_through_its_rows_source(self, package: WritePackage) -> None:
+        """Newest-version-wins, design decision 7: a complete read of a table's slice checks what it lacked there."""
+        partition = {"values": {"store": "store-02"}, "starts_at": None, "ends_at": None}
+        task = read_task(package(TABLE), fetch=["7"], fetch_batch_size=10, partition=partition)
+
+        (block,) = blocks(host(task, ACK))
+
+        assert [each.record for each in decode_block(block.body)] == [{"sale_id": 7, "store": "store-02"}]
+
     def test_a_fetched_record_crosses_transformed(self, package: WritePackage) -> None:
         (block,) = blocks(host(read_task(package(PUSHED), fetch=["1"], fetch_batch_size=10), ACK))
 
@@ -198,6 +250,26 @@ class TestAFetchRead:
         (block,) = blocks(host(read_task(package(PUSHED), fetch=["16"], fetch_batch_size=10), ACK))
 
         assert block.header["deleted_keys"] == []
+
+    @pytest.mark.parametrize(
+        ("key", "crossed", "deleted"),
+        [("30", [], ["30"]), ("31", ["31"], []), ("33", [], [])],
+        ids=["a record then a delete", "a delete then a record", "a record then one the transforms skip"],
+    )
+    def test_a_key_a_fetch_answers_twice_takes_its_last_answer(
+        self, package: WritePackage, key: str, crossed: list[str], deleted: list[str]
+    ) -> None:
+        (block,) = blocks(host(read_task(package(TWICE), fetch=[key], fetch_batch_size=10), ACK))
+
+        assert ([each.source_key for each in decode_block(block.body)], block.header["deleted_keys"]) == (
+            crossed,
+            deleted,
+        )
+
+    def test_a_fetched_block_that_gives_and_deletes_one_key_fails_its_batch(self, package: WritePackage) -> None:
+        (block,) = blocks(host(read_task(package(TWICE), fetch=["32"], fetch_batch_size=10), ACK))
+
+        assert failed_keys(block) == ["32"]
 
     def test_a_fetch_closed_through_a_time_says_so_in_its_block(self, package: WritePackage) -> None:
         (block,) = blocks(host(read_task(package(PUSHED), fetch=["21"], fetch_batch_size=10), ACK))

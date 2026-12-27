@@ -33,6 +33,7 @@ from fcon_sdk.engine.results import RunResult, SetAside
 from fcon_sdk.partitioning import ByValue
 from fcon_sdk.testing.memory import (
     Faults,
+    FetchingMemorySource,
     MemoryDestination,
     MemorySource,
     RecordingDestination,
@@ -102,8 +103,8 @@ def _source(*orders: Record) -> MemorySource:
 
 
 def _whole(*orders: Record) -> MemorySource:
-    """A memory source of the orders, read whole each time."""
-    return MemorySource(orders or (_order(1001), _order(1002)), key="order_id")
+    """A memory source of the orders, read whole each time, which fetches an order by its key."""
+    return FetchingMemorySource(orders or (_order(1001), _order(1002)), key="order_id")
 
 
 def _sent(result: RunResult) -> list[tuple[str, str]]:

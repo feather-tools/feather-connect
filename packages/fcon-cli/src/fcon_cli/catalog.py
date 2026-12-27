@@ -16,6 +16,7 @@ from fcon_cli.services import cli_caller, open_store
 from fcon_cli.settings import DatabaseSettings
 from fcon_cli.table import print_table
 from fcon_server.catalog.definitions import LARGEST, CodeValueError, NotDefinitionsError, parse_definitions
+from fcon_server.catalog.fetch_kept import FetchTakenAwayError
 from fcon_server.catalog.known_settings import DecidedByCodeError, UnknownSettingError
 from fcon_server.catalog.listing import list_catalog
 from fcon_server.catalog.recording import (
@@ -57,6 +58,8 @@ def _refusals(file: str) -> Generator[None]:
         raise ProblemError(problems.rename_across_kinds(str(err))) from None
     except SharedWebhookSecretError as err:
         raise ProblemError(problems.shared_webhook_secret(str(err))) from None
+    except FetchTakenAwayError as err:
+        raise ProblemError(problems.fetch_taken_away(str(err), err.fix)) from None
     except SignInDeclarationError as err:
         raise ProblemError(problems.bad_sign_in(str(err), err.fix)) from None
     except SignInConflictError as err:

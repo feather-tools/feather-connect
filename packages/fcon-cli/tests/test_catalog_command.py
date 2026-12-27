@@ -261,6 +261,28 @@ def test_a_webhook_secret_another_packages_dataset_has_is_refused_saying_what_to
     assert "its own webhook secret" in err
 
 
+def pushed_orders(version: str, *, fetches: bool) -> dict[str, Any]:
+    """shop-flows `version`, its orders pushed as events, their source able to fetch one by its key or not."""
+    source = {"implements": ["read", "fetch"] if fetches else ["read"]}
+    return shop(
+        version, datasets=[{"name": ORDERS, "key": ["order_id"], "change": {"kind": "events"}, "source": source}]
+    )
+
+
+def test_a_version_taking_fetch_away_from_pushed_orders_is_refused_saying_what_to_do(
+    database: str, capsys: pytest.CaptureFixture[str]
+):
+    record(capsys, pushed_orders("1.0", fetches=True))
+
+    code, _, err = record(capsys, pushed_orders("1.1", fetches=False))
+
+    assert code == 2
+    assert err == (
+        "error: the source of shop-flows.orders can't fetch a record by its key, as its last version could.\n"
+        "  Keep `fetch` in the source, or put that data in a new dataset.\n"
+    )
+
+
 SIGN_IN = {
     "grant": "client_credentials",
     "token_url": "token_url",

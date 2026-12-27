@@ -22,15 +22,19 @@ PARTITION = [{"name": "shop", "kind": "value", "source": "shop"}, {"name": "day"
 TIME_ZONE = "UTC"
 
 
-def add_dataset(database_url, personal=()):
+def add_dataset(database_url, personal=(), read_by=None):
     """Records a dataset of the scenario's own in the catalog of that
-    database, under the default tenant, its fields `personal` marked so.
-    Returns its full name."""
+    database, under the default tenant, its fields `personal` marked so, and
+    a flow of the local name `read_by` reading it, when given. Returns its
+    full name."""
     package = PACKAGE_PREFIX + uuid.uuid4().hex[:6]
     name = "%s.%s" % (package, DATASET_LOCAL_NAME)
     dataset = {"name": name, "source": SOURCE, "key": KEY, "partition": PARTITION, "time_zone": TIME_ZONE,
                "personal": list(personal)}  # fmt: skip
     declared = {"package": package, "version": "1.0", "datasets": [dataset]}
+    if read_by is not None:
+        declared["flows"] = [{"name": "%s.%s" % (package, read_by), "dataset": name}]
+        declared["routes"] = []
     folder = Path(tempfile.mkdtemp(prefix="fcon-definitions-"))
     try:
         path = folder / "definitions.json"

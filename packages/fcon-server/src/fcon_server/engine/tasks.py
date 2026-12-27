@@ -73,10 +73,11 @@ _DELAY = """
     WHERE tenant_id = %(tenant_id)s AND id = %(id)s
 """
 
+# The slice's open seal task of a kind: a run's, or an event seal (newest-version-wins, decision 5).
 _OPEN_SEAL_TASK = """
     SELECT id FROM fcon.task
     WHERE tenant_id = %(tenant_id)s AND kind = 'seal' AND partition_id = %(partition_id)s
-        AND state IN ('queued', 'waiting')
+        AND is_hosted = %(is_hosted)s AND state IN ('queued', 'waiting')
 """
 
 
@@ -130,11 +131,16 @@ def _refuse_unless_open(tx: Transaction, run_id: UUID) -> None:
 
 
 def add_seal_task(tx: Transaction, task: NewTask) -> UUID:
-    """Adds the seal task `task` unless its partition has one queued or waiting; gives the id of the open one."""
+    """Adds the seal task `task` unless its partition has one of its kind queued or waiting; gives the id of the open one.
+
+    A slice has one open seal task of each kind, a run's and an event seal (`is_hosted`), so
+    neither takes the other's work (newest-version-wins, design decision 5).
+    """
     added = add_task(tx, task)
     if added is not None:
         return added
-    open_task = tx.fetch_one(_TaskId, _OPEN_SEAL_TASK, {"partition_id": task.partition_id})
+    params = {"partition_id": task.partition_id, "is_hosted": task.is_hosted}
+    open_task = tx.fetch_one(_TaskId, _OPEN_SEAL_TASK, params)
     if open_task is None:  # pragma: no cover - the open one ended between the insert and this read
         raise StoreError("the partition's open seal task ended while another was asked for; ask again")
     return open_task.id

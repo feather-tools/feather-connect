@@ -24,6 +24,10 @@ from fcon_server.store.transaction import Store, Transaction
 type VersionKind = Literal["complete", "changes_only", "starting"]
 type VersionState = Literal["open", "sealed", "cleaned_up", "lost", "expired"]
 type BlockKind = Literal["records", "keys"]
+# How a read takes its slice (newest-version-wins, design decision 5; ADR 0054): a slice has one open
+# read of each way. A batch read (a poll, a `Full()` read, a command), a pushed dataset's comparison,
+# and an event seal's fetch by key; where the definition in force can't fetch, every read is `read`.
+type Way = Literal["read", "comparison", "fetch"]
 
 # The state machine of a version (design point 2): every other move is refused.
 _MOVES: dict[str, frozenset[str]] = {
@@ -40,7 +44,9 @@ class Dataset:
     fingerprint covers; `allows_empty`, whether a complete read may empty a slice (R3.9);
     `package_version_id`, the package version whose code reads it, or None. `row_field`, for a
     dataset read from a table of slices, is the table's field, and `row_names` its rows: a key stays
-    the row's that holds it while that row is in the table (#94).
+    the row's that holds it while that row is in the table (#94). `is_pushed`: the dataset is fed by
+    events, so its reads may overlap and its seals note the tickets of every answer
+    (newest-version-wins, design decision 3).
     """
 
     id: UUID
@@ -51,6 +57,7 @@ class Dataset:
     package_version_id: UUID | None = None
     row_field: str | None = None
     row_names: tuple[str, ...] = ()
+    is_pushed: bool = False
 
 
 @dataclass(frozen=True)
@@ -87,23 +94,50 @@ class VersionRow:
     read_started_at: datetime
     row_version: int
     closed_through: datetime | None = None  # the latest time the read's blocks said its source closed through
+    way: Way = "read"
+    list_asked: int | None = None  # a complete read's list's asked ticket, kept once its list ended (decision 7)
 
 
 VERSION_COLUMNS = """
     id, partition_id, read_id, kind, state, number, commit_number, records_read, added, changed, deleted,
-    unchanged, read_cursor, position, block_count, records_refused, read_started_at, row_version, closed_through
+    unchanged, read_cursor, position, block_count, records_refused, read_started_at, row_version, closed_through, way,
+    list_asked
 """
 
 
 @dataclass(frozen=True)
 class NewBlock:
-    """A block to write: its version, number in the read, kind, rows, and its Parquet bytes."""
+    """A block to write: its version, number in the read, kind, rows, its Parquet bytes, and its tickets.
+
+    `asked` is the ticket its read drew before the question this block answers, `answered` the one
+    drawn in the transaction that stores it (ADR 0053); None for a block that answers no question,
+    such as the deletes a seal works out.
+    """
 
     version_id: UUID
     number: int
     kind: BlockKind
     row_count: int
     data: bytes
+    asked: int | None = None
+    answered: int | None = None
+
+
+_DRAW = "SELECT nextval('fcon.read_ticket') AS ticket"
+
+
+@dataclass(frozen=True)
+class _Ticket:
+    """A ticket drawn."""
+
+    ticket: int
+
+
+def draw_ticket(tx: Transaction) -> int:
+    """A new ticket of the sequence `fcon.read_ticket`: later than every one drawn before, on any machine (ADR 0053)."""
+    drawn = tx.fetch_one(_Ticket, _DRAW, {})
+    assert drawn is not None  # noqa: S101 - nextval gives one row
+    return drawn.ticket
 
 
 class StateMoveError(Exception):
@@ -111,12 +145,22 @@ class StateMoveError(Exception):
 
 
 class ReadInProgressError(Exception):
-    """A slice already has an open read; a second is refused at once (design decision 5)."""
+    """A slice already has an open read of the way; a second is refused at once (design decision 5)."""
 
-    def __init__(self, slice_name: str, version_id: UUID) -> None:
-        super().__init__(f'the slice "{slice_name}" is being read already: open version {version_id}')
+    def __init__(self, slice_name: str, version_id: UUID, message: str | None = None) -> None:
+        super().__init__(message or f'the slice "{slice_name}" is being read already: open version {version_id}')
         self.slice_name = slice_name
         self.version_id = version_id
+
+
+class SliceTakenOverError(ReadInProgressError):
+    """A command's read, silent past its lease, found its version cleaned up by another read: it stops.
+
+    Newest-version-wins, design decision 5: it writes nothing more, and the person reads again.
+    """
+
+    def __init__(self, slice_name: str, version_id: UUID) -> None:
+        super().__init__(slice_name, version_id, "another read took the slice over: read again")
 
 
 class EmptySliceError(Exception):
@@ -152,30 +196,37 @@ def move_state(tx: Transaction, version: VersionRow, to: VersionState, values: M
 _BLOCK_ROWS = """
     CREATE TEMPORARY TABLE IF NOT EXISTS new_block (
         tenant_id text NOT NULL, id uuid NOT NULL, version_id uuid NOT NULL, number integer NOT NULL,
-        kind text NOT NULL, row_count integer NOT NULL, data bytea NOT NULL
+        kind text NOT NULL, row_count integer NOT NULL, data bytea NOT NULL, asked bigint, answered bigint
     ) ON COMMIT DROP
 """
 _WRITE_BLOCKS = """
-    INSERT INTO fcon.record_block (tenant_id, id, created_at, created_by, version_id, number, kind, row_count, data)
-    SELECT b.tenant_id, b.id, %(stamped_at)s, %(stamped_by)s, b.version_id, b.number, b.kind, b.row_count, b.data
+    INSERT INTO fcon.record_block (
+        tenant_id, id, created_at, created_by, version_id, number, kind, row_count, data, asked, answered
+    )
+    SELECT b.tenant_id, b.id, %(stamped_at)s, %(stamped_by)s, b.version_id, b.number, b.kind, b.row_count, b.data,
+        b.asked, b.answered
     FROM pg_temp.new_block b WHERE b.tenant_id = %(tenant_id)s
 """
 
 
 def write_blocks(tx: Transaction, blocks: Sequence[NewBlock]) -> None:
-    """Writes the blocks set-based, stamped by the clock and the actor, with no audit record each (ADR 0022)."""
+    """Writes the blocks set-based, stamped by the clock and the actor, with their tickets, and no audit record each (ADR 0022)."""
     if not blocks:
         return
     tx.execute(_BLOCK_ROWS)
-    rows = [(new_id(), block.version_id, block.number, block.kind, block.row_count, block.data) for block in blocks]
-    tx.copy_rows("new_block", ["id", "version_id", "number", "kind", "row_count", "data"], rows)
+    rows = [
+        (new_id(), block.version_id, block.number, block.kind, block.row_count, block.data, block.asked, block.answered)
+        for block in blocks
+    ]
+    columns = ["id", "version_id", "number", "kind", "row_count", "data", "asked", "answered"]
+    tx.copy_rows("new_block", columns, rows)
     tx.execute(_WRITE_BLOCKS, tx.stamp())
     tx.execute("DELETE FROM pg_temp.new_block")
 
 
 @dataclass(frozen=True)
 class StoredBlock:
-    """A block as stored: its id and day, version, number in the read, kind, left-out rows and bytes."""
+    """A block as stored: its id and day, version, number in the read, kind, left-out rows, bytes and tickets."""
 
     id: UUID
     created_at: datetime
@@ -184,10 +235,12 @@ class StoredBlock:
     kind: BlockKind
     left_out_rows: list[int]
     data: bytes
+    asked: int | None = None
+    answered: int | None = None
 
 
 _READ_BLOCKS = """
-    SELECT id, created_at, version_id, number, kind, left_out_rows, data FROM fcon.record_block
+    SELECT id, created_at, version_id, number, kind, left_out_rows, data, asked, answered FROM fcon.record_block
     WHERE tenant_id = %(tenant_id)s AND version_id = ANY(%(version_ids)s)
     ORDER BY number, version_id, kind
 """
@@ -214,9 +267,10 @@ _OPEN_OF_READ = (
 )
 
 
-def open_versions(tx: Transaction, read_id: UUID) -> list[VersionRow]:
-    """The read's open versions, in partition id order."""
-    return tx.fetch_all(VersionRow, _OPEN_OF_READ, {"read_id": read_id})
+def open_versions(tx: Transaction, read_id: UUID, *, locked: bool = False) -> list[VersionRow]:
+    """The read's open versions, in partition id order; `locked` till the transaction ends, as a seal locks them."""
+    query = _OPEN_OF_READ + " FOR UPDATE" if locked else _OPEN_OF_READ
+    return tx.fetch_all(VersionRow, query, {"read_id": read_id})
 
 
 _PARTITIONS = """

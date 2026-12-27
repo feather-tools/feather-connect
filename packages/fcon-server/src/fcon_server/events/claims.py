@@ -40,6 +40,7 @@ from fcon_server.store.transaction import Transaction
 RETRY_WAITS = (timedelta(seconds=30), timedelta(minutes=2), timedelta(minutes=10), timedelta(hours=1))
 FETCH_FAILED = "fetch_failed"  # the set-aside record's reason kind for a fetch failed
 INVALID = "invalid"  # and for a record the transforms or the shape check set aside
+KEPT_CHANGING = "it kept changing while it was read: send its event again"  # a record no seal was sure of
 
 
 @dataclass(frozen=True)
@@ -71,8 +72,10 @@ class ClaimedEvent:
 # earliest stored first, locked row by row so two seals never take the same event. A claim cut short
 # (by a budget's window) so takes no key before one stored earlier, which by key first could wait
 # for ever (adversarial round 6), and leaves of each key only later-stored events (review F3);
-# and none is taken while an earlier-stored one of its key waits a try, which would else be sealed
-# over it when its wait ends (adversarial H1).
+# and none is taken while an earlier-stored one of its key waits a try, whose record would else be
+# sealed over it when its wait ends (adversarial H1). Where the dataset's definition in force
+# `fetches`, none holds back any: every event is fetched, and tickets order the answers
+# (newest-version-wins, decision 4).
 _CLAIM = """
     WITH chosen AS (
         SELECT tenant_id, id, created_at FROM fcon.inbox_event AS event
@@ -82,7 +85,7 @@ _CLAIM = """
             AND NOT EXISTS (
                 SELECT FROM fcon.inbox_event AS earlier
                 WHERE earlier.tenant_id = %(tenant_id)s AND earlier.partition_id = %(partition_id)s
-                    AND earlier.state = 'waiting' AND earlier.key = event.key
+                    AND earlier.state = 'waiting' AND earlier.key = event.key AND NOT %(fetches)s
                     AND earlier.not_before > statement_timestamp()
                     AND (earlier.created_at, earlier.id) < (event.created_at, event.id)
             )
@@ -101,15 +104,23 @@ _CLAIM = """
 """
 
 
-def claim_events(
-    tx: Transaction, partition_id: UUID, token: UUID, expiry: timedelta, most: int = SEAL_AT
+def claim_events(  # noqa: PLR0913  # the slice, the claim's token and expiry, how many, and whether they are fetched
+    tx: Transaction,
+    partition_id: UUID,
+    token: UUID,
+    expiry: timedelta,
+    most: int = SEAL_AT,
+    *,
+    fetches: bool = False,
 ) -> list[ClaimedEvent]:
     """Claims the slice's events ready to seal, up to `SEAL_AT` or `most`, with `token` until `expiry` from the database's clock.
 
     Gives them in the claim's order: by key, then the order stored. `most` is smaller for a seal
     whose fetch a budget limits (call-budgets, design decision 9); the slice's next seal takes the rest.
+    Where the dataset's definition in force `fetches`, an event waiting a try holds back none of its key's.
     """
     params = {"partition_id": partition_id, "token": token, "expiry": expiry, "seal_at": min(SEAL_AT, most)}
+    params["fetches"] = fetches
     kept, let_go = cut_to_fit(tx.fetch_all(ClaimedEvent, _CLAIM, params | {"now": tx.now(), "engine": ENGINE}))
     if let_go:
         ids = [each.id for each in let_go]
@@ -190,6 +201,22 @@ def fitting(claimed: Sequence[ClaimedEvent]) -> int:
     return len(claimed)
 
 
+REPLY_FIELDS = 4_096  # bytes of a fetch's answer header besides its keys: its type, counts, failure, closure
+# Bytes of the keys a fetch may name: within a `read` frame's share, and twice within its answer's
+# header, which names a key gone both as deleted and as answered.
+KEYS_SHARE = min(HEADER_SHARE, (HEADER_CAP - REPLY_FIELDS) // 2)
+
+
+def keys_fitting(keys: Sequence[str]) -> int:
+    """How many of the keys, in order, one fetch can name: within `KEYS_SHARE`, as `fitting`; at least one."""
+    header = 0
+    for count, key in enumerate(keys):
+        header += len(json.dumps(key)) + 2
+        if count and header > KEYS_SHARE:
+            return count
+    return len(keys)
+
+
 def _header_bytes(event: ClaimedEvent) -> int:
     """The bytes a `read` frame's header takes to spell the event, its fields sent as null among them."""
     may_have_nulls = event.payload_text is not None and "null" in event.payload_text  # else not worth reading
@@ -213,14 +240,16 @@ class Chosen:
     superseded: frozenset[UUID] = field(default_factory=frozenset[UUID])
 
 
-def chosen(claimed: Sequence[ClaimedEvent], kept: Mapping[str, EventMark]) -> Chosen:
+def chosen(claimed: Sequence[ClaimedEvent], kept: Mapping[str, EventMark], *, fetches: bool = False) -> Chosen:
     """What goes to the host for the claimed events, given the mark kept for each key.
 
-    Trigger events fetch each key once. A full event older than the one kept for its key is left
-    out first, so it never hides a newer one; of the key's others, the newest is sealed, and every
-    other is older than it.
+    Where the dataset's definition in force `fetches` by key, or any event only names its record,
+    each key is fetched once: an event's own copy is never used then (newest-version-wins, design
+    decision 6). Else a full event older than the one kept for its key is left out first, so it
+    never hides a newer one; of the key's others, the newest is sealed, and every other is older
+    than it.
     """
-    if any(each.kind == "trigger" for each in claimed):
+    if fetches or any(each.kind == "trigger" for each in claimed):
         return Chosen(fetch=tuple(dict.fromkeys(each.key for each in claimed)))
     older = {each.id for each in claimed if each.key in kept and is_older(each.mark, kept[each.key])}
     by_key: dict[str, list[ClaimedEvent]] = defaultdict(list)
@@ -408,7 +437,8 @@ class Sealed:
     `failed_for_good` are the unanswered keys whose fetch batch failed for good, each with its
     reason, set aside at once too; `failed_for_now` those whose batch failed for now, with its
     reason; `fetch_waits` those whose batch asked for a wait, which they wait when longer than the
-    schedule's.
+    schedule's. `changing` are the unanswered keys whose answer the seal was not sure of: another
+    read sealed other content meanwhile (newest-version-wins, decision 4).
     """
 
     dataset_id: UUID
@@ -426,6 +456,7 @@ class Sealed:
     failed_for_good: Mapping[str, str] = field(default_factory=dict[str, str])
     failed_for_now: Mapping[str, str] = field(default_factory=dict[str, str])
     fetch_waits: Mapping[str, timedelta] = field(default_factory=dict[str, timedelta])
+    changing: frozenset[str] = field(default_factory=frozenset[str])
 
 
 def mark_sealed(tx: Transaction, sealed: Sealed, fetch_tries: int, retry_for: str) -> Marked:
@@ -465,9 +496,9 @@ def mark_sealed(tx: Transaction, sealed: Sealed, fetch_tries: int, retry_for: st
         },
     )
     for key in sorted({each.key for each in invalid}):
-        _set_aside(tx, sealed.dataset_id, key, (INVALID, sealed.invalid[key]))
+        set_aside(tx, sealed.dataset_id, key, (INVALID, sealed.invalid[key]))
     for key in sorted({each.key for each in moved if each.state == "set_aside"}):
-        _set_aside(tx, sealed.dataset_id, key, _reason_set_aside(sealed, key, fetch_tries, retry_for))
+        set_aside(tx, sealed.dataset_id, key, _reason_set_aside(sealed, key, fetch_tries, retry_for))
     return Marked(
         done=sum(not each.is_older for each in done),
         older=sum(each.is_older for each in done),
@@ -481,6 +512,8 @@ def _reason_set_aside(sealed: Sealed, key: str, fetch_tries: int, retry_for: str
 
     The reason is the last failure's: its fetch batch's, or the seal's.
     """
+    if key in sealed.changing:
+        return FETCH_FAILED, KEPT_CHANGING
     if key in sealed.failed_for_good:
         return FETCH_FAILED, f"the record could not be fetched, it failed for good: {sealed.failed_for_good[key]}"
     if sealed.failure is None:
@@ -493,7 +526,7 @@ def _reason_set_aside(sealed: Sealed, key: str, fetch_tries: int, retry_for: str
     return INVALID, f"the seal failed for {retry_for}: {sealed.failure}"
 
 
-def _set_aside(tx: Transaction, dataset_id: UUID, key: str, why: tuple[str, str]) -> None:
+def set_aside(tx: Transaction, dataset_id: UUID, key: str, why: tuple[str, str]) -> None:
     """Sets the key's record aside for every route of the dataset, for `why`'s kind and reason; kept as it is when one is open."""
     tx.insert_if_absent(
         SET_ASIDE_RECORD,
@@ -551,8 +584,9 @@ class _Wait:
     wait: timedelta | None
 
 
-# The time each waiting event may be claimed again: its live claim's expiry, and the latest "not
-# before" of its key's events stored up to it, its own included, as the claim waits for those (H1).
+# The time each waiting event may be claimed again: its live claim's expiry, its own "not before",
+# and, unless the dataset's definition in force fetches, the latest of its key's events stored
+# before it, as the claim waits for those (H1).
 _NEXT_WAIT = """
     SELECT greatest(min(greatest(
             coalesce(key_not_before, '-infinity'::timestamptz),
@@ -560,7 +594,8 @@ _NEXT_WAIT = """
         )) - statement_timestamp(), interval '0') AS wait
     FROM (
         SELECT event_claim_token, claim_expires_at,
-            max(not_before) OVER (PARTITION BY key ORDER BY created_at, id) AS key_not_before
+            greatest(not_before, max(CASE WHEN NOT %(fetches)s THEN not_before END)
+                OVER (PARTITION BY key ORDER BY created_at, id)) AS key_not_before
         FROM fcon.inbox_event
         WHERE tenant_id = %(tenant_id)s AND partition_id = %(partition_id)s AND state = 'waiting'
     ) AS waiting
@@ -568,7 +603,10 @@ _NEXT_WAIT = """
 """
 
 
-def next_wait(tx: Transaction, partition_id: UUID) -> timedelta | None:
-    """How long until the slice's first waiting event may be claimed, by the database's clock; None when none waits."""
-    found = tx.fetch_one(_Wait, _NEXT_WAIT, {"partition_id": partition_id})
+def next_wait(tx: Transaction, partition_id: UUID, *, fetches: bool) -> timedelta | None:
+    """How long until the slice's first waiting event may be claimed, by the database's clock; None when none waits.
+
+    As the claim (`claim_events`): where the dataset's definition in force `fetches`, no event waits for an earlier one.
+    """
+    found = tx.fetch_one(_Wait, _NEXT_WAIT, {"partition_id": partition_id, "fetches": fetches})
     return None if found is None else found.wait

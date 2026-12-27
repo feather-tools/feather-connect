@@ -137,6 +137,7 @@ class Calls:
         self.cursors_seen = cursors_seen  # the keys of cursors earlier claims of the read were at (`cursor_key`)
         self.cursors_now: set[str] = set()  # this claim's: where it started, and each cursor it wrote
         self.waited: MustWait | None = None
+        self.batch: int | None = None  # keys per batch of a complete read's checks, once they started (decision 7)
 
     @property
     def budget(self) -> str:
@@ -157,12 +158,22 @@ class Calls:
                 self.spent_from = dict(taken.block.windows)
             return {"granted": taken.block.calls, "for_s": taken.block.lasts_s}
         if isinstance(taken, MustWait):
-            never = taken.never_finishes(self.since_progress, ask.cost, self.spent_from) or self._stuck(taken)
+            never = self._never_finishes(taken, ask.cost) or self._stuck(taken)
             if never is not None:
                 return {"never": never}
             self.waited = replace(taken, progressed=self.made_progress, cursors=tuple(sorted(self.cursors_now)))
             return {"wait": taken.budget, "until": taken.until.astimezone(UTC).isoformat()}
         return {"never": taken.reason}
+
+    def _never_finishes(self, waited: MustWait, cost: int) -> str | None:
+        """Why the work never finishes in a window (`MustWait.never_finishes`); for a check's batch, saying what to lower."""
+        never = waited.never_finishes(self.since_progress, cost, self.spent_from)
+        if never is None or self.batch is None:
+            return never
+        return (
+            f"a batch of {self.batch} needs more calls than budget {waited.budget} allows in a window: raise the limit,"
+            " or lower `fetch-batch-size`"
+        )
 
     def _stuck(self, waited: MustWait) -> str | None:
         """Why the task is stopped instead of waiting once more: it waited too often in a row without progress; else None.
@@ -172,14 +183,20 @@ class Calls:
         same end as its last is that same wait, woken early by calls given back (adversarial round 4).
         """
         budget = waited.budget
-        if self.made_progress or self.waits_without_progress < MOST_WAITS_WITHOUT_PROGRESS:
-            return None
-        if self.waited_until is not None and waited.until == self.waited_until:
+        if self.made_progress or self.waits_after(waited.until) <= MOST_WAITS_WITHOUT_PROGRESS:
             return None
         return (
             f"made no progress through budget {budget} in {self.waits_without_progress} waits: other work takes "
             "its calls, or each try replays the same calls; raise the limit, give this work a reserved share, or retry"
         )
+
+    def waits_after(self, until: datetime) -> int:
+        """The task's waits without progress in a row once it parks until `until`, as the budget service counts them.
+
+        A wait until the same end as its last is that wait, woken early by calls given back: not
+        one more (`fcon_server.engine.waits`).
+        """
+        return self.waits_without_progress + (until != self.waited_until)
 
     def _taken(self, want: int, cost: int) -> Granted | MustWait | NeverFits:
         """A take, a short wait (a second's window, say) slept through and tried again, up to `SHORT_WAIT_TRIES` times.

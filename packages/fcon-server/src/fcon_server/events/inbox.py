@@ -388,6 +388,43 @@ def _taken(accepted: Sequence[_Accepted], taken_ids: set[str]) -> tuple[list[_Ac
     return taken, repeats
 
 
+# -- the hub's own questions ------------------------------------------------------------------------------
+
+# A trigger event naming each record a seal was not sure of (newest-version-wins, decision 4): stored
+# as any event, waiting in its slice, even when one of the key waits already; it locks no event.
+_ASK_AGAIN = """
+    INSERT INTO fcon.inbox_event (
+        tenant_id, id, created_at, created_by, updated_at, updated_by, row_version, dataset_id, partition_id, kind,
+        key, event_id, state
+    )
+    SELECT asked.tenant_id, asked.id, %(stamped_at)s, %(stamped_by)s, %(stamped_at)s, %(stamped_by)s, 1,
+        %(dataset_id)s, asked.partition_id, 'trigger', asked.key, 'fcon-asked-' || asked.id, 'waiting'
+    FROM (
+        SELECT %(tenant_id)s::text AS tenant_id, id, partition_id, key
+        FROM unnest(%(ids)s::uuid[], %(partition_ids)s::uuid[], %(keys)s::text[]) AS each (id, partition_id, key)
+    ) AS asked
+    WHERE asked.tenant_id = %(tenant_id)s
+"""
+
+
+def ask_again(tx: Transaction, dataset_name: str, unsure: Sequence[tuple[UUID, str]]) -> PushedDataset | None:
+    """Stores a trigger event for each record a seal was not sure of, by slice and key, in the seal's transaction.
+
+    Only a pushed dataset whose definition in force fetches by key asks again: gives it then, for
+    its seal tasks to be added in the next transaction (an event seal locks its run before its
+    slice, so adding them here, under the slice's lock, could lock both out). None, storing
+    nothing, for any other dataset, or when nothing was unsure: the copies are left out.
+    """
+    found = tx.fetch_one(_Definition, _DATASET, {"name": dataset_name})
+    if not unsure or found is None or found.definition.get("event_kind") != "trigger":
+        return None
+    ids = [new_id() for _ in unsure]
+    params = {"ids": ids, "partition_ids": [each[0] for each in unsure], "keys": [each[1] for each in unsure]}
+    tx.execute(_ASK_AGAIN, {"dataset_id": found.id, **params, **tx.stamp()})
+    logger.info("dataset %s of tenant %s: %d records asked for again", found.id, tx.tenant_id, len(unsure))
+    return pushed_dataset(tx, dataset_name)
+
+
 # -- the seal tasks ---------------------------------------------------------------------------------------
 
 
@@ -431,8 +468,8 @@ _DAYS_RUN = """
 
 # The slice's queued seal task starts no later than `delay` from now, as new events came; and now
 # once `SEAL_AT` events of the slice wait that a seal may claim (design decision 2): events waiting
-# out a failed fetch, held by a seal, or behind an earlier-stored one of their key waiting a try
-# (the claim's rule, adversarial I2), do not count. A task with an attempt already ended waits
+# out a failed fetch, held by a seal, or behind an earlier-stored one of their key waiting a try where
+# the dataset can't fetch (the claim's rule, adversarial I2), do not count. A task with an attempt already ended waits
 # out the engine's retry wait, which new events never shorten (adversarial G1).
 _START_SOONER = """
     UPDATE fcon.task
@@ -457,7 +494,7 @@ _START_NOW = """
                     AND NOT EXISTS (
                         SELECT FROM fcon.inbox_event AS earlier
                         WHERE earlier.tenant_id = %(tenant_id)s AND earlier.partition_id = %(partition_id)s
-                            AND earlier.state = 'waiting' AND earlier.key = event.key
+                            AND earlier.state = 'waiting' AND earlier.key = event.key AND NOT %(fetches)s
                             AND earlier.not_before > statement_timestamp()
                             AND (earlier.created_at, earlier.id) < (event.created_at, event.id)
                     )
@@ -515,6 +552,7 @@ def ensure_seal_tasks(
         )
         task_id = add_seal_task(tx, task)
         params = {"id": task_id, "partition_id": partition_id, "seal_at": SEAL_AT, "now": tx.now(), "engine": ENGINE}
+        params["fetches"] = dataset.event_kind == "trigger"
         tx.execute(_START_SOONER, params | {"delay": delay})
         tx.execute(_START_NOW, params)
 

@@ -8,7 +8,7 @@ destination.
 """
 
 import fcon_sdk as fc
-from fcon_sdk.testing import MemoryDestination, MemorySource
+from fcon_sdk.testing import FetchingMemorySource, MemoryDestination
 
 SAMPLE = [
     {"id": 1, "name": "first"},
@@ -16,5 +16,5 @@ SAMPLE = [
     {"id": 3, "name": "third"},
 ]
 
-records = fc.Dataset("$dataset", source=MemorySource(SAMPLE, key="id"), key="id", change=fc.Full())
+records = fc.Dataset("$dataset", source=FetchingMemorySource(SAMPLE, key="id"), key="id", change=fc.Full())
 flow = fc.Flow("$flow", records, to=[MemoryDestination("$destination")])

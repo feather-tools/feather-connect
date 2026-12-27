@@ -12,6 +12,7 @@ from decimal import Decimal
 from uuid import UUID
 
 import pytest
+from whole_reads import seal_whole
 
 from fcon_sdk.core.partitions import Field, Scheme, Values
 from fcon_server.data import snapshot
@@ -44,9 +45,7 @@ def read_once(
     records: list[dict[str, object]],
     slices: list[Values] | None = None,
 ) -> list[SliceResult]:
-    read = start_read(store, tenant, dataset, slices)
-    read.add(records)
-    return read.seal()
+    return seal_whole(store, tenant, start_read(store, tenant, dataset, slices), records)
 
 
 def first_read_of_three(store: Store, tenant: Context, dataset: Dataset) -> UUID:

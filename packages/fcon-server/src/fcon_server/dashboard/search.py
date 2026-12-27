@@ -15,6 +15,7 @@ from fcon_server.catalog.known_settings import Kind
 from fcon_server.connections.named import settable_connections
 from fcon_server.dashboard.in_code import Entry, entries_in_code
 from fcon_server.data.masking import personal_of
+from fcon_server.data.sealing import NOT_THERE
 from fcon_server.delivery.routes import dataset_of
 from fcon_server.store.transaction import Store, Transaction
 from fcon_server.users.rights import RIGHTS, Action, Caller, require
@@ -70,13 +71,14 @@ class _Record:
     is_present: bool
 
 
-# By the unique index of record state on a dataset and a key.
+# By the unique index of record state on a dataset and a key; a record never held, kept "not there", is no record.
 _RECORDS = """
     SELECT r.dataset_id, p."values", p.labels, v.number AS version, r.is_present
     FROM fcon.record_state r
     JOIN fcon.partition p ON p.tenant_id = %(tenant_id)s AND p.id = r.partition_id
     LEFT JOIN fcon.version v ON v.tenant_id = %(tenant_id)s AND v.id = r.changed_version_id
     WHERE r.tenant_id = %(tenant_id)s AND r.dataset_id = ANY(%(datasets)s) AND r.key = %(key)s
+        AND r.changed_version_id <> %(not_there)s
     ORDER BY r.dataset_id
     LIMIT %(limit)s
 """
@@ -100,7 +102,9 @@ def _names(tx: Transaction, caller: Caller, entries: Sequence[Entry], words: str
 def _records(tx: Transaction, entries: Sequence[Entry], key: str) -> list[FoundRecord]:
     """The record of exactly this key in each dataset of the code, by the dataset's name: one more than are shown, if there is one."""
     names = {each.id: each.name for each in entries if each.kind == Kind.DATASET}
-    rows = tx.fetch_all(_Record, _RECORDS, {"datasets": list(names), "key": key, "limit": MOST_FOUND + 1})
+    rows = tx.fetch_all(
+        _Record, _RECORDS, {"datasets": list(names), "key": key, "limit": MOST_FOUND + 1, "not_there": NOT_THERE}
+    )
     datasets = {each: dataset_of(tx, each) for each in {row.dataset_id for row in rows}}
     personal = {each: personal_of(tx, each, dataset.key_field) for each, dataset in datasets.items()}
     found = [

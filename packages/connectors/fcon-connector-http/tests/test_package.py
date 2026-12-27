@@ -62,10 +62,26 @@ def test_a_list_asked_for_what_changed_is_read_by_its_field_less_the_look_back()
     assert (source.binding.key, source.binding.change) == ("id", Cursor("updated_at", timedelta(minutes=10)))
 
 
-def test_a_list_read_whole_is_never_declared_complete():
+def test_a_list_read_whole_with_no_path_for_one_record_is_never_declared_complete():
     source = http.package.stream("records", connection="shop-api", path="/orders", key="id")
 
     assert source.binding is not None and source.binding.change == Cursor("")
+
+
+def test_a_list_read_whole_with_a_path_for_one_record_is_a_full_read():
+    source = http.package.stream("records", connection="shop-api", path="/orders", key="id", one="/orders/{key}")
+
+    assert source.binding is not None and source.binding.change == fc.Full()
+    assert fc.Dataset("orders", source).change == fc.Full()
+
+
+def test_a_list_asked_for_what_changed_with_a_path_for_one_record_stays_a_read_by_change():
+    changed = http.ChangedSince("updated_since", field="updated_at")
+    source = http.package.stream(
+        "records", connection="shop-api", path="/orders", key="id", one="/orders/{key}", changed=changed
+    )
+
+    assert source.binding is not None and source.binding.change == Cursor("updated_at")
 
 
 def test_a_dataset_told_of_changes_by_events_fetches_one_record():
@@ -112,11 +128,20 @@ def test_the_check_warns_that_a_list_with_no_path_for_one_record_keeps_the_missi
     assert (source.deletes_note.code, "one=" in source.deletes_note.fix) == ("missing-records-kept", True)
 
 
-def test_the_check_says_when_a_list_with_a_path_for_one_record_deletes_a_missing_one():
-    source = http.package.stream("records", connection="shop-api", path="/orders", key="id", one="/orders/{key}")
+def test_the_check_says_when_a_list_asked_for_what_changed_deletes_a_missing_one():
+    changed = http.ChangedSince("updated_since", field="updated_at")
+    source = http.package.stream(
+        "records", connection="shop-api", path="/orders", key="id", one="/orders/{key}", changed=changed
+    )
 
     assert source.deletes_note is not None
     assert "only once /orders/{key} says it is not there" in source.deletes_note.message
+
+
+def test_the_check_says_nothing_of_a_list_read_whole_that_asks_for_a_missing_record():
+    source = http.package.stream("records", connection="shop-api", path="/orders", key="id", one="/orders/{key}")
+
+    assert source.deletes_note is None
 
 
 def test_the_readmes_flow_declares_its_flows():

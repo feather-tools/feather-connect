@@ -4,7 +4,10 @@ The task names its partition: a slice of a dataset, the whole dataset being its 
 From it come the dataset's definition at the task's package version and the slice's values. A
 `Full()` read is a complete read of the slice, and so is a pushed dataset's, which lists every
 record (`list_all`, webhooks decision 8); any other a changes-only read from the slice's position, less
-the dataset's look-back in force (`look_back.starts_from`). #53's session (`fcon_server.hosting.session.run_read`) hands the read to the host,
+the dataset's look-back in force (`look_back.starts_from`). The read opens its slice's version under
+the task's id before its source is asked, and holds it to its last seal, in its way: a pushed
+dataset's comparison takes the way `comparison` where the definition in force fetches by key, any
+other read `read` (newest-version-wins, decision 5; `start_task_read`). #53's session (`fcon_server.hosting.session.run_read`) hands the read to the host,
 checks each block again and writes it fenced by the task's token, so a worker that lost its
 claim writes nothing; its transforms' lookups are pinned per read, under the task's id, which
 every attempt shares (route-transforms, decision 4). Here its ending becomes the engine's: done with the read's counts on the
@@ -44,7 +47,7 @@ from fcon_server.connections.tokens import (
 from fcon_server.data import lookups
 from fcon_server.data.lookups import PinnedLookups
 from fcon_server.data.reading import Read, clean_up_in, park_read, resume_parked, start_read
-from fcon_server.data.versions import Dataset, ReadInProgressError
+from fcon_server.data.versions import Dataset, ReadInProgressError, Way
 from fcon_server.engine.attempts import (
     LastingError,
     PassingError,
@@ -61,12 +64,14 @@ from fcon_server.engine.claims import ClaimedTask
 from fcon_server.engine.errors import LeaseLostError
 from fcon_server.engine.leases import renew
 from fcon_server.engine.settings import Settings
+from fcon_server.events.inbox import pushed_dataset
 from fcon_server.hosting import session
 from fcon_server.hosting.calls import Calls, TaskBudgets
 from fcon_server.hosting.session import DatasetChecks, ReadEnding, ReadRequest
 from fcon_server.store.context import Context
 from fcon_server.store.errors import StoreError
 from fcon_server.store.transaction import Store, Transaction
+from fcon_server.worker.checks import Checked, Checks, can_fetch, check_missing, count_missing
 from fcon_server.worker.definitions import PartitionDefinition, change_kind, dataset_of, partition_of
 from fcon_server.worker.handing import connection_values
 from fcon_server.worker.hosts import Host, HostedCode
@@ -203,6 +208,7 @@ def end_read(  # noqa: PLR0913  # where it runs, the task, its read and ending, 
     *,
     started_at: JsonValue = None,
     resumable: bool = True,
+    got_on: bool = False,
 ) -> None:
     """Ends the task as its read ended: done with its counts; parked for its budget; else its read cleaned up, then as the ending says.
 
@@ -210,20 +216,62 @@ def end_read(  # noqa: PLR0913  # where it runs, the task, its read and ending, 
     `started_at` the slice's position as the attempt found it, which a seal partway moves. A host
     the supervisor stopped for a lost lease or a stopping worker ends nothing: the sweeper returns
     the task. A read waiting for its budget keeps its read for its next claim, when `resumable`:
-    a pushed dataset's comparison lists every record again whatever its cursor, so it is not.
+    a pushed dataset's comparison lists every record again whatever its cursor, so it is not,
+    until its list has ended. A complete read whose list ended keeps its read however the attempt
+    ends, and spends no try when its checks `got_on` (`_end_kept`).
     """
     if ending.outcome == "done":
         with store.transaction(context) as tx:
             finish_read(tx, task.claimed, read.counts())
         return
     if ending.waited is not None and not is_given_up(task, ending):
-        _park(store, context, task, read, ending.waited, keep=resumable)
+        _park(store, context, task, read, ending.waited, keep=resumable or read.list_asked is not None)
+        return
+    if read.list_asked is not None and not is_given_up(task, ending):
+        _end_kept(store, context, task, read, (ending, handed), got_on=got_on)
         return
     if is_given_up(task, ending) or not fenced_clean_up(store, context, task, read.read_id):
         log.warning("task %s: given up, nothing more written; the sweeper returns it", task.claimed.id)
         return
     with store.transaction(context) as tx:
         end_attempt(tx, task, ending, handed, got_on=_got_on(tx, task.claimed, read, started_at))
+
+
+@dataclass(frozen=True)
+class _TaskState:
+    """A task's state."""
+
+    state: str
+
+
+_TASK_STATE = "SELECT state FROM fcon.task WHERE tenant_id = %(tenant_id)s AND id = %(id)s"
+
+
+def _end_kept(  # noqa: PLR0913  # where it runs, the task, its read, how it ended, whether its checks got on
+    store: Store,
+    context: Context,
+    task: RunningTask,
+    read: Read,
+    ended: tuple[ReadEnding, HandedToken | None],
+    *,
+    got_on: bool,
+) -> None:
+    """Ends the attempt of a read whose list ended, its read kept for the next attempt, which goes on from what is stored.
+
+    Spending no try when its checks `got_on`; cleaned up once the task has failed or was
+    cancelled, so nothing of it is kept (newest-version-wins, design decision 7). In one
+    transaction fenced by the task's claim: a lost claim writes nothing, and raises `LeaseLostError`.
+    """
+    ending, handed = ended
+    if ending.outcome == "passing":
+        ending = replace(ending, spends_try=ending.spends_try and not got_on)
+    with store.transaction(context) as tx:
+        park_read(tx, read.read_id)
+        end_attempt(tx, task, ending, handed, got_on=got_on)
+        found = tx.fetch_one(_TaskState, _TASK_STATE, {"id": task.claimed.id})
+        assert found is not None  # noqa: S101 - the task it just ended
+        if found.state in ("failed", "cancelled"):
+            clean_up_in(tx, read.read_id)
 
 
 def _got_on(tx: Transaction, claimed: ClaimedTask, read: Read, started_at: JsonValue) -> bool:
@@ -349,23 +397,21 @@ _ORPHAN = """
     JOIN fcon.task AS task ON task.tenant_id = version.tenant_id AND task.id = version.read_id AND task.kind = 'read'
     JOIN fcon.run AS run ON run.tenant_id = task.tenant_id AND run.id = task.run_id
     WHERE version.tenant_id = %(tenant_id)s AND task.tenant_id = %(tenant_id)s AND run.tenant_id = %(tenant_id)s
-        AND (version.id = %(version_id)s OR version.partition_id = %(partition_id)s) AND version.state = 'open'
+        AND version.id = %(version_id)s AND version.state = 'open'
         AND task.state <> 'claimed' AND (run.state IN ('succeeded', 'failed', 'cancelled') OR task.state = 'cancelled')
 """
 
 
-def clean_up_ended_reads(
-    store: Store, context: Context, *, version_id: UUID | None = None, partition_id: UUID | None = None
-) -> bool:
-    """Cleans up the reads holding `version_id`, or a version of `partition_id`, of read tasks whose run ended or that were cancelled.
+def _clean_up_ended_read(store: Store, context: Context, version_id: UUID) -> bool:
+    """Cleans up the read holding `version_id` when it is a read task's whose run ended, or that was cancelled; whether it did.
 
-    Gives whether it cleaned any. Their seal failed on its last try, their run was cancelled
-    between its read and its seal, or the task was cancelled while it waited for its budget with
-    its read kept (convention 19), so nothing will ever seal them. A read made outside a task
-    (`fcon data read`), and one whose task is still claimed, is never touched.
+    Its seal failed on its last try, its run was cancelled between its read and its seal, or the
+    task was cancelled while it waited for its budget with its read kept (convention 19), so
+    nothing will ever seal it. A read made outside a task (`fcon data read`), and one whose task is
+    still claimed, is never touched.
     """
     with store.transaction(context) as tx:
-        found = tx.fetch_all(_Orphan, _ORPHAN, {"version_id": version_id, "partition_id": partition_id})
+        found = tx.fetch_all(_Orphan, _ORPHAN, {"version_id": version_id})
         for orphan in found:
             clean_up_in(tx, orphan.read_id)
     for orphan in found:
@@ -375,27 +421,67 @@ def clean_up_ended_reads(
     return bool(found)
 
 
+def fetches_in_force(store: Store, context: Context, partition: PartitionDefinition) -> bool:
+    """Whether the task's pushed dataset can fetch by key in its definition in force, the catalog's latest, whatever the task's version."""
+    with store.transaction(context) as tx:
+        return pushed_dataset(tx, partition.dataset_name).event_kind == "trigger"
+
+
+def _way(store: Store, context: Context, partition: PartitionDefinition) -> Way:
+    """How the read task takes its slice: a pushed dataset's comparison by its own way, where it can fetch; any other a batch read.
+
+    Without `fetch` nothing could settle which of two overlapping copies is newer, so every read
+    of the slice takes turns (newest-version-wins, design decision 5).
+    """
+    if _lists_all(partition) and fetches_in_force(store, context, partition):
+        return "comparison"
+    return "read"
+
+
+def checks_of_read(partition: PartitionDefinition, way: Way) -> DatasetChecks:
+    """What the supervisor checks a read's blocks against: as a fetching dataset's where its source fetches, or where it compares.
+
+    A comparison runs beside the slice's event fetches because the definition in force fetches
+    (`_way`), even when the task's pinned version does not; so a package built with an earlier
+    fcon-sdk is refused for it too (Codex's round 6, level 1).
+    """
+    return DatasetChecks(fetches=way == "comparison" or can_fetch(partition))
+
+
+def start_task_read(  # noqa: PLR0913  # where it runs, what it reads, the task, its slice, and how
+    store: Store, context: Context, dataset: Dataset, task: ClaimedTask, values: Values, *, complete: bool, way: Way
+) -> Read:
+    """Starts the task's read of its slice of `values` under its id, holding the slice from now to its last seal.
+
+    A complete read of the slice, or a changes-only one whose version is opened now, before its
+    source is asked (newest-version-wins, design decision 5). A slice held in the same way by a
+    read no seal will take (an ended run's, a failed event seal's) is cleaned up first. Raises
+    `ReadInProgressError` when another read of the way, still to be sealed, holds it.
+    """
+    partition_id = cast(UUID, task.partition_id)  # a read or seal task names its slice
+
+    def opened() -> Read:
+        read = start_read(store, context, dataset, [values] if complete else None, read_id=task.id, way=way)
+        if not complete:
+            read.open_changes(values)
+        return read
+
+    try:
+        return opened()
+    except ReadInProgressError as err:
+        cleaned = _clean_up_ended_read(store, context, err.version_id)
+        if not cleaned and not clean_up_seal_orphans(store, context, partition_id, way):
+            raise
+        return opened()
+
+
 def _started(
     store: Store, context: Context, dataset: Dataset, partition: PartitionDefinition, task: ClaimedTask
 ) -> Read:
-    """Starts the task's read under its id; a slice held by the read of a run that has ended is cleaned up first.
-
-    A changes-only read meets the slice's open version only mid-read, so its orphans are looked
-    for before it starts. Raises `ReadInProgressError` when another read, still to be sealed,
-    holds a slice.
-    """
-    complete = _is_complete(partition)
-    slices = [cast(Values, partition.values)] if complete else None
-    if not complete:
-        clean_up_ended_reads(store, context, partition_id=task.partition_id)
-    try:
-        read = start_read(store, context, dataset, slices, read_id=task.id)
-    except ReadInProgressError as err:
-        cleaned = clean_up_ended_reads(store, context, version_id=err.version_id)
-        partition_id = cast(UUID, task.partition_id)  # a read task names its slice
-        if not cleaned and not clean_up_seal_orphans(store, context, partition_id):  # a failed event seal's
-            raise
-        read = start_read(store, context, dataset, slices, read_id=task.id)
+    """Starts the task's read (`start_task_read`) by its way, and sets where it starts."""
+    way = _way(store, context, partition)
+    values = cast(Values, partition.values)
+    read = start_task_read(store, context, dataset, task, values, complete=_is_complete(partition), way=way)
     _set_start(store, context, read, partition)
     return read
 
@@ -489,6 +575,45 @@ def run_read(store: Store, context: Context, task: RunningTask, host: Host, code
     if read is None:
         return
     host.process.lines_logged = 0  # the host's output is capped per task, so a later task's crash is still logged
+    calls = calls_of(store, context, task.claimed)
+    ending = _listed(store, context, task, (host, code, partition), read, values, calls)
+    checks = Checks(store, context, task.claimed, task.settings, task.sign_in_kit, host, code, partition, calls)
+    checked = _checked(checks, read, ending) if complete and ending.outcome == "done" else Checked(ending)
+    if isinstance(checked.ending, ReadEnding):
+        handed = checked.handed or values.handed
+        end_read(
+            store,
+            context,
+            task,
+            read,
+            checked.ending,
+            handed,
+            started_at=partition.position,
+            resumable=not _lists_all(partition),
+            got_on=checked.got_on,
+        )
+        return
+    with store.transaction(context) as tx:  # a check's connection gave it no token: the read is kept for the next try
+        park_read(tx, read.read_id)
+        end_without_sign_in(tx, task, checked.ending)
+
+
+def _listed(  # noqa: PLR0913  # where it runs, the task, what reads it, its read, its connection's values, its calls
+    store: Store,
+    context: Context,
+    task: RunningTask,
+    hosted: tuple[Host, HostedCode, PartitionDefinition],
+    read: Read,
+    values: TaskValues,
+    calls: Calls | None,
+) -> ReadEnding:
+    """The read of the source through the host, from its start or its cursor; done at once for a list that had ended.
+
+    A complete read said done before its last block fails: a seal would take the unseen keys as gone.
+    """
+    host, code, partition = hosted
+    if read.list_asked is not None:
+        return ReadEnding("done", complete=True)
     try:
         ending = session.run_read(
             host.process,
@@ -496,10 +621,10 @@ def run_read(store: Store, context: Context, task: RunningTask, host: Host, code
             task.settings,
             read,
             _request(code, partition, _handed_start(read), values),
-            DatasetChecks(),
+            checks_of_read(partition, cast(Way, read.way)),
             PinnedLookups(store, context, partition.package, lookups.of_read(task.claimed.id)),
             TaskLogLines(store, context, task.claimed),
-            calls_of(store, context, task.claimed),
+            calls,
         )
     except BaseException:
         host.stop("protocol")  # it waits for an answer to a block that was not written
@@ -507,15 +632,21 @@ def run_read(store: Store, context: Context, task: RunningTask, host: Host, code
         raise
     if ending.crash is not None or host.process.stopped_for is not None:
         host.is_spent = True  # it ended, or the session stopped it
-    if ending.outcome == "done" and complete and not ending.complete:  # a seal would take the unseen keys as gone
+    if ending.outcome == "done" and _is_complete(partition) and not ending.complete:
         ending = replace(ending, outcome="lasting", reason=INCOMPLETE)
-    end_read(
-        store,
-        context,
-        task,
-        read,
-        ending,
-        values.handed,
-        started_at=partition.position,
-        resumable=not _lists_all(partition),
-    )
+    return ending
+
+
+def _checked(checks: Checks, read: Read, ending: ReadEnding) -> Checked:
+    """A complete read's checks of what its list lacked, once its list ended (newest-version-wins, design decision 7).
+
+    An empty list is refused by the seal before any check, unless the dataset allows one. A source
+    that can't fetch by key checks nothing: the missing records are counted and kept. A lease
+    lost while the checks write raises `LeaseLostError`, a store error: the supervisor gives the task up.
+    """
+    if read.list_asked is None and read.counts().records_read == 0 and not read.dataset.allows_empty:
+        return Checked(ending)
+    if not can_fetch(checks.partition):
+        count_missing(checks, read)
+        return Checked(ending)
+    return check_missing(checks, read)

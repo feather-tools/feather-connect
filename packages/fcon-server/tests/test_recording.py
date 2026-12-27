@@ -14,6 +14,7 @@ import pytest
 from psycopg import sql
 
 from fcon_server.catalog.definitions import PackageDefinitions, read_definitions
+from fcon_server.catalog.fetch_kept import FetchTakenAwayError
 from fcon_server.catalog.known_settings import Kind
 from fcon_server.catalog.listing import ListedEntry, list_catalog
 from fcon_server.catalog.recording import (
@@ -439,3 +440,32 @@ def test_a_webhook_secret_another_package_brought_into_the_code_since_it_was_kep
 
     assert "refund-flows.orders's webhook secret shop_webhook" in str(refused.value)
     assert "shop-flows.orders of shop-flows" in str(refused.value)
+
+
+def pushed(version: str, *, fetches: bool) -> PackageDefinitions:
+    """shop-flows `version`, its orders pushed as events, their source able to fetch one by its key or not."""
+    source = {"implements": ["read", "fetch"] if fetches else ["read"]}
+    return shop(
+        version, datasets=[{"name": ORDERS, "key": ["order_id"], "change": {"kind": "events"}, "source": source}]
+    )
+
+
+def test_a_version_taking_fetch_away_from_a_pushed_dataset_is_refused(store: Store, tenant: Context):
+    record(store, recorder(tenant), pushed("1.0", fetches=True))
+
+    with pytest.raises(FetchTakenAwayError) as refused:
+        record(store, recorder(tenant), pushed("1.1", fetches=False))
+
+    assert (str(refused.value), refused.value.fix) == (
+        "the source of shop-flows.orders can't fetch a record by its key, as its last version could",
+        "Keep `fetch` in the source, or put that data in a new dataset.",
+    )
+
+
+def test_a_version_refused_for_taking_fetch_away_is_not_recorded(store: Store, tenant: Context):
+    record(store, recorder(tenant), pushed("1.0", fetches=True))
+
+    with pytest.raises(FetchTakenAwayError):
+        record(store, recorder(tenant), pushed("1.1", fetches=False))
+
+    assert [entry.version for entry in list_catalog(store, Caller(tenant, Role.VIEWER))] == ["1.0"] * 3

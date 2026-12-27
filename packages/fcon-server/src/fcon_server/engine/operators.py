@@ -26,22 +26,23 @@ class _Task:
     run_id: UUID | None
     delivery_id: UUID | None
     partition_id: UUID | None
+    is_hosted: bool
     row_version: int
 
 
 _TASK = """
-    SELECT state, kind, run_id, delivery_id, partition_id, row_version FROM fcon.task
+    SELECT state, kind, run_id, delivery_id, partition_id, is_hosted, row_version FROM fcon.task
     WHERE tenant_id = %(tenant_id)s AND id = %(id)s
 """
 _OPEN_OF_DELIVERY = """
     SELECT 1 AS found FROM fcon.task
     WHERE tenant_id = %(tenant_id)s AND delivery_id = %(delivery_id)s AND state IN ('queued', 'claimed', 'waiting')
 """
-# A slice has one seal task queued or waiting at a time (index `task_seal_open`).
+# A slice has one seal task of each kind queued or waiting at a time (index `task_seal_open_per_kind`).
 _NEXT_SEAL_OF_SLICE = """
     SELECT 1 AS found FROM fcon.task
     WHERE tenant_id = %(tenant_id)s AND kind = 'seal' AND partition_id = %(partition_id)s
-        AND state IN ('queued', 'waiting')
+        AND is_hosted = %(is_hosted)s AND state IN ('queued', 'waiting')
 """
 
 
@@ -100,7 +101,7 @@ def retry_task(tx: Transaction, task_id: UUID, row_version: int) -> None:
     A failed run is final (#42 round 3 fix 5): its plan, read and seal tasks are retried by a new
     run started by hand. Raises `StateMoveError` for any other task, a deliver task whose
     delivery has an open task already (one per delivery), or a seal task whose slice has its next
-    seal task queued or waiting (one per slice), `NotFoundError` for none, and
+    seal task of its kind queued or waiting (one of each kind per slice), `NotFoundError` for none, and
     `ChangedBySomeoneElseError` when it is no longer at `row_version`.
     """
     task = _read_task(tx, task_id, row_version)
@@ -111,7 +112,8 @@ def retry_task(tx: Transaction, task_id: UUID, row_version: int) -> None:
         )
     if task.delivery_id is not None and tx.fetch_one(_Found, _OPEN_OF_DELIVERY, {"delivery_id": task.delivery_id}):
         raise StateMoveError("the delivery has an open task already")  # `fcon data retry <delivery>` added one
-    if task.kind == "seal" and tx.fetch_one(_Found, _NEXT_SEAL_OF_SLICE, {"partition_id": task.partition_id}):
+    next_seal = {"partition_id": task.partition_id, "is_hosted": task.is_hosted}
+    if task.kind == "seal" and tx.fetch_one(_Found, _NEXT_SEAL_OF_SLICE, next_seal):
         raise StateMoveError("the slice has its next seal task queued already")  # it takes the slice's events
     tx.update(
         TASK,

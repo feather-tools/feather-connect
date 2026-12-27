@@ -2,9 +2,10 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import timedelta
 from uuid import UUID
 
-from fcon_server.catalog.known_settings import Kind, setting_named
+from fcon_server.catalog.known_settings import Kind, length_of, setting_named
 from fcon_server.store.transaction import Transaction
 
 
@@ -40,3 +41,27 @@ def dataset_settings(tx: Transaction, dataset_id: UUID) -> Callable[[str], str]:
         return chosen_values.get(name, setting_named(Kind.DATASET, name).default)
 
     return value
+
+
+@dataclass(frozen=True)
+class FetchSettings:
+    """The dataset's fetch settings in force: keys per batch, tries of crashes, the time limit, how long to retry.
+
+    `retry_for` stays as the setting spells it, such as `7d`, for the reason of a record set aside.
+    """
+
+    batch_size: int
+    tries: int
+    time_limit: timedelta
+    retry_for: str
+
+
+def fetch_settings(tx: Transaction, dataset_id: UUID) -> FetchSettings:
+    """The dataset's fetch settings in force: the operator's, else the code's, else the product's defaults."""
+    value = dataset_settings(tx, dataset_id)
+    return FetchSettings(
+        int(value("fetch-batch-size")),
+        int(value("fetch-tries")),
+        length_of(value("fetch-time-limit")),
+        value("retry-for"),
+    )

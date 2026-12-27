@@ -347,6 +347,17 @@ def test_a_dataset_read_from_a_table_lists_its_rows_with_their_sources(
     ]
 
 
+def test_a_dataset_read_from_a_table_says_its_host_fetches_through_a_rows_source(shop: fc.Source, crm: fc.Destination):
+    """Newest-version-wins, design decision 7: a package built with an earlier library says nothing, so fetches none."""
+    sales = fc.Dataset(
+        "sales", fc.Slices("store", [fc.Slice("store-01", source=shop)]), key="sale_id", change=fc.Full()
+    )
+
+    dataset = item(catalog(fc.Flow("store-sales", sales, to=[crm])), "datasets", "shop-flows.sales")
+
+    assert dataset["slices"]["fetches_by_row"] is True
+
+
 def test_a_flow_over_a_table_lists_its_rows_with_their_schedules(shop: fc.Source, crm: fc.Destination):
     table = fc.Slices(
         "store", [fc.Slice("store-01", source=shop, schedule="5 * * * *"), fc.Slice("store-02", source=shop)]
@@ -442,13 +453,11 @@ class KeepsMissing(fc.Source):
     ],
     ids=["its-source", "a-row-of-its-table"],
 )
-def test_a_full_read_of_a_source_that_keeps_missing_records_is_refused(source: fc.Source | fc.Slices):
+def test_a_full_read_of_a_source_that_keeps_missing_records_is_written(source: fc.Source | fc.Slices):
+    """A full read deletes a missing record only once the source says it is not there (#206): nothing to refuse."""
     orders = fc.Dataset("orders", source, key="order_id", change=fc.Full())
 
-    with pytest.raises(fc.FlowCodeError) as refused:
-        catalog(datasets=[orders])
-
-    assert (refused.value.code, refused.value.where) == ("full-deletes-unasked", "dataset orders")
+    assert item(catalog(datasets=[orders]), "datasets", "shop-flows.orders")["change"]["kind"] == "full"
 
 
 def test_a_read_by_change_of_a_source_that_keeps_missing_records_is_written():
