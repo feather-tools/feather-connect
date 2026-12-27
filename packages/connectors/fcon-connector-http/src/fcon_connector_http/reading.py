@@ -12,9 +12,8 @@ logged.
 """
 
 import json
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from datetime import timedelta
-from itertools import batched
 from typing import Any, Self, cast
 
 from fcon_connector_http.answers import answer_in, holding, key_in
@@ -87,14 +86,18 @@ class RecordSource(Source):
         held: tuple[Record, ...] = ()  # the block to give next: the last one waits for what the read's end says
         for page in self.list.pages_from(Api(ctx), self._asked(since)):
             pages += 1
-            for records in batched(seen.kept(page.records), BLOCK_RECORDS, strict=False):
+            for records in _in_blocks(seen.kept(page.records), self._key_text, BLOCK_RECORDS):
                 if held:
                     yield Block(held)
-                held = records
+                held = tuple(records)
         seen.refuse_wrong_change_field(self.path)
         ctx.log.info("read %d records of %s in %d pages", seen.records, self.path, pages)
-        yield from (Block(deletes=deletes) for deletes in _in_blocks(seen.deleted))
+        yield from (Block(deletes=[Deleted(key) for key in keys]) for keys in _in_blocks(seen.deleted, str, most=None))
         yield Block(seen.not_deleted(held), seen.position(since, began, of), last=True)
+
+    def _key_text(self, record: Record) -> str:
+        """The record's key as the host names it when a transform skips it; none for a record without one."""
+        return key_in(record, self.key) or ""
 
     def _asked(self, since: Moment | None) -> Mapping[str, object]:
         """The list's parameters, with the one that asks for what changed since a time."""
@@ -103,21 +106,22 @@ class RecordSource(Source):
         return {**self.params, self.changed.param: spelled(since)}
 
 
-def _in_blocks(keys: Iterable[str]) -> list[list[Deleted]]:
-    """The deletes of `keys`, in order, in blocks whose keys the hub takes in one block's header (`DELETED_KEYS_CAP`).
+def _in_blocks[T](items: Iterable[T], key_of: Callable[[T], str], most: int | None) -> list[list[T]]:
+    """The items, in order, in blocks of at most `most`, whose keys the hub takes in one block's header (`DELETED_KEYS_CAP`).
 
-    Measured as the hub measures them, the length of their list as `json.dumps` spells it: two
-    brackets, each key in quotes and escaped, and ", " between two.
+    A block's header names its deletes' keys, or the keys of its records a transform skips, which
+    may be every one (review 5, level 2.2). Measured as the hub measures them, the length of their
+    list as `json.dumps` spells it: two brackets, each key in quotes and escaped, and ", " between two.
     """
-    blocks: list[list[Deleted]] = []
+    blocks: list[list[T]] = []
     size = 0
-    for key in keys:
-        more = len(json.dumps(key))
-        if blocks and size + 2 + more <= DELETED_KEYS_CAP:
-            blocks[-1].append(Deleted(key))
+    for item in items:
+        more = len(json.dumps(key_of(item)))
+        if blocks and size + 2 + more <= DELETED_KEYS_CAP and (most is None or len(blocks[-1]) < most):
+            blocks[-1].append(item)
             size += 2 + more
         else:
-            blocks.append([Deleted(key)])
+            blocks.append([item])
             size = 2 + more
     return blocks
 
