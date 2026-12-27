@@ -685,8 +685,10 @@ A flow runs an event's work before its scheduled reads, and those before its ful
   GROUP BY 1, 2, 3, 4, 5 ORDER BY 1, 2;
   ```
 
-- **A comparison is reading the same slice:** the slice's seal is the comparison's, and the event waits
-  for that read to end (issue 206 lets the two run side by side).
+- **A comparison is sealing the same slice:** a comparison and an event's fetch read side by side, but
+  the slice's events wait while the comparison seals, once per comparison: about 110 s per million
+  unchanged records of a pushed dataset (about 11 s per 100,000), so a pause of that length during the
+  nightly comparison is expected. They go on once its seal ends.
 - **Every place of the workers is taken:** a worker keeps its last place for urgent work only when
   `FCON_WORKER_TASKS` is 2 or more. Raise it, or start another worker.
 - **It waits for a budget:** see "Work waits for a budget".

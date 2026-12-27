@@ -85,8 +85,10 @@ For that, its reads keep the key and fingerprint of all they read. Any other dat
 #207: its reads never overlap, so it writes what it writes today. Whether a dataset is compared isn't asked: an
 operator can clear the schedule while a comparison is open.
 
-*Cost:* a comparison writes two numbers on every record it listed, in place, usually once a night. Expected at a few
-seconds for a million records; measured in task 3.12. *Rejected:* writing them only while another read is open. It
+*Cost:* a comparison writes two numbers on every record it listed, in place, usually once a night. Measured in task
+3.14: its seal takes about 110 s per million unchanged records of a pushed dataset (about 11 s per 100,000), against
+2.6 s for one not pushed; the slice's events wait during that seal, once per comparison. The owner accepted that
+time (option A, 27-Dec-2026): one write per record stays. *Rejected:* writing them only while another read is open. It
 saves most of that, but adds a condition that a poll sealed in parts, a resumed read and a crash each have to keep
 true (round 1, finding 1). Also one mark per slice: one event during the first load of a million products would make
 the hub ask for them all.
