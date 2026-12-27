@@ -5,6 +5,10 @@ as one read, `versions` lists the dataset's slices and their versions, `record` 
 `system:fcon-data` in the request's tenant (`default` until M2) and find the dataset by its full name among the
 catalog's datasets. Every refusal is a problem through the error helper.
 
+`read` is refused for a dataset any flow in the code reads, on a schedule, by events or run by hand: a command must
+never share a dataset with a task (newest-version-wins, design decision 6). It is checked at the command's start, and
+again before its seal, in case a switch added such a flow meanwhile.
+
 Until the catalog holds a dataset's key and scheme (the connector kit will write them), `read` keeps the ones it is
 given (`--key`, `--by`, `--time-zone`) in the labels of each slice it reads, and `versions` and `record` take them
 from there.
@@ -82,6 +86,46 @@ _DATASET = """
     SELECT id FROM fcon.catalog_entry
     WHERE tenant_id = %(tenant_id)s AND kind = 'dataset' AND name = %(name)s
 """
+
+
+@dataclass(frozen=True)
+class _Name:
+    """A catalog entry's name."""
+
+    name: str
+
+
+# The first flow in the code that reads the dataset, at the version its entry is on.
+_FLOW_READING = """
+    SELECT flow.name FROM fcon.catalog_entry AS flow
+    JOIN fcon.catalog_definition AS definition
+        ON definition.tenant_id = flow.tenant_id AND definition.package_version_id = flow.package_version_id
+            AND definition.entry_id = flow.id
+    JOIN fcon.catalog_entry AS dataset
+        ON dataset.tenant_id = flow.tenant_id AND dataset.kind = 'dataset'
+            AND dataset.name = definition.definition ->> 'dataset'
+    WHERE flow.tenant_id = %(tenant_id)s AND definition.tenant_id = %(tenant_id)s AND dataset.tenant_id = %(tenant_id)s
+        AND flow.kind = 'flow' AND flow.is_in_code AND dataset.id = %(dataset_id)s
+    ORDER BY flow.name
+    LIMIT 1
+"""
+
+
+def _refuse_if_a_flow_reads(store: Store, context: Context, dataset_id: UUID, name: str) -> None:
+    """Raises ProblemError, naming the flow, when a flow in the code reads the dataset."""
+    with store.transaction(context) as tx:
+        found = tx.fetch_one(_Name, _FLOW_READING, {"dataset_id": dataset_id})
+    if found is not None:
+        raise ProblemError(problems.read_by_a_flow(found.name, name))
+
+
+def _refuse_before_seal(store: Store, context: Context, started: Read, name: str) -> None:
+    """Cleans the read up and raises ProblemError when a flow came to read the dataset meanwhile, as by a switch."""
+    try:
+        _refuse_if_a_flow_reads(store, context, started.dataset.id, name)
+    except ProblemError:
+        started.clean_up()
+        raise
 
 
 def _dataset_id(store: Store, context: Context, name: str) -> UUID:
@@ -205,6 +249,7 @@ def read(settings: DatabaseSettings, options: ReadOptions, out: TextIO) -> None:
     records = read_records(options.file)
     store, context = open_store(settings), _context()
     dataset_id = _dataset_id(store, context, options.dataset)
+    _refuse_if_a_flow_reads(store, context, dataset_id, options.dataset)
     _check_kept(store, context, options, Dataset(dataset_id, options.key, scheme))
     dataset = Dataset(dataset_id, options.key, scheme, options.fields, options.allow_empty)
     values = _values_of(dataset, options.file, records)
@@ -218,6 +263,7 @@ def read(settings: DatabaseSettings, options: ReadOptions, out: TextIO) -> None:
         started.add(record for _, record in records)
         if complete is not None:  # the file is the whole source: what it lacks is not there
             started.delete_missing()
+        _refuse_before_seal(store, context, started, options.dataset)
         results = _seal(started)
     except ReadInProgressError as err:
         started.clean_up()

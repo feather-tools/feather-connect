@@ -2,7 +2,8 @@
 
 A worker killed after each of its transactions (8), workers whose clocks disagree (9), two seals of
 a slice at the same moment (14), a poll sealed in parts (16), and a `fcon data read` command killed,
-slow, or overtaken by a flow (18). The hub, its shop and its workers are `fault_kit`'s.
+or slow (18). The hub, its shop and its workers are `fault_kit`'s. Test 18's command overtaken by a flow
+is refused by the command itself, so it is the command line's test (`fcon-cli`'s `test_data_command.py`).
 """
 
 import threading
@@ -14,7 +15,7 @@ from itertools import count
 from pathlib import Path
 
 import pytest
-from fault_kit import CODE, BackwardsClock, Hub, SkewedClock, Worker, open_hub, order, record_code
+from fault_kit import BackwardsClock, Hub, SkewedClock, Worker, open_hub, order
 
 from fcon_server.data.reading import Read, ReadSettings, start_read
 from fcon_server.data.sealing import lock_partitions
@@ -252,7 +253,7 @@ def test_16_a_poll_sealed_in_parts_keeps_another_read_of_its_slice_out_between_i
         start_read(hub.store, hub.tenant, Dataset(hub.entry("pages"), "id"), [{}])
 
 
-# 18. A command killed mid-read; a slow command that lost its slice; a command over a dataset a flow came to read.
+# 18. A command killed mid-read; a slow command that lost its slice.
 
 
 def test_18_a_read_meeting_a_killed_commands_slice_waits_while_its_lease_runs(hub: Hub):
@@ -283,14 +284,3 @@ def test_18_a_slow_command_that_lost_its_slice_writes_nothing_more(hub: Hub):
 
     with pytest.raises(ReadInProgressError, match="another read took the slice over: read again"):
         slow.add([{"id": 3}])
-
-
-@pytest.mark.xfail(strict=True, reason="task 3.15: `fcon data read` refused at its seal for a dataset a flow reads")
-def test_18_a_command_over_a_dataset_a_flow_came_to_read_meanwhile_is_refused_at_its_seal(hub: Hub, tmp_path: Path):
-    command = command_read(hub.store, hub.tenant, hub)
-    command.add([{"id": 1}])
-    reads_notes = CODE + 'notes_flow = fc.Flow("notes-copy", notes, to=[MemoryDestination("notes-out")])\n'
-    record_code(hub.store, hub.tenant, tmp_path / "2.0", hub.package, "2.0", reads_notes)  # a flow reads notes now
-
-    with pytest.raises(Exception, match="run the flow instead"):
-        command.seal()

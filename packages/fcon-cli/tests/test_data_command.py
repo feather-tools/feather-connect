@@ -591,3 +591,61 @@ def test_a_stream_that_is_not_a_console_prints_a_slice_name_as_it_is():
     stream.write(SHOP_12_ON_18_OCT)
 
     assert stream.getvalue() == SHOP_12_ON_18_OCT
+
+
+def a_flow_reads_the_orders(database_url: str, version: str = "2.0") -> None:
+    """shop-flows `version` recorded, whose flow orders-sync reads the orders."""
+    definitions = read_definitions(
+        {
+            "package": "shop-flows",
+            "version": version,
+            "flows": [{"name": "shop-flows.orders-sync", "dataset": DATASET}],
+            "datasets": [{"name": DATASET, "key": ["order_id"]}],
+        }
+    )
+    store = Store(OneConnectionEach(database_url, "test"), SystemClock(), new_id)
+    record(
+        store, Caller(Context(tenant_id="default", actor="system:test", request_id="test"), Role.OPERATOR), definitions
+    )
+
+
+def kept_versions(database_url: str) -> list[str]:
+    """The states of the versions of the tenant default that are open or sealed."""
+    with psycopg.connect(database_url) as connection:
+        rows = connection.execute(
+            "SELECT state FROM fcon.version WHERE tenant_id = 'default' AND state IN ('open', 'sealed')"
+        ).fetchall()
+    return [row[0] for row in rows]
+
+
+def test_a_read_into_a_dataset_a_flow_reads_is_refused_naming_the_flow(
+    database: str, capsys: pytest.CaptureFixture[str], tmp_path: Path
+):
+    a_flow_reads_the_orders(database)
+
+    code, _, err = fcon(capsys, "data", "read", DATASET, a_file(tmp_path, an_order(1)), *BY_SHOP_AND_DAY)
+
+    assert code == 2
+    assert err == (
+        f"error: the flow shop-flows.orders-sync reads {DATASET}: run the flow instead.\n"
+        "  Read a file only into a dataset no flow reads.\n"
+    )
+
+
+def test_18_a_read_into_a_dataset_a_flow_came_to_read_meanwhile_is_refused_at_its_seal(
+    database: str, capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Fault test 18 (newest-version-wins): a switch records a flow over the dataset while the command reads."""
+
+    def recorded_meanwhile(
+        store: Store, context: Context, dataset: Dataset, complete: list[dict[str, object]] | None
+    ) -> object:
+        opened = start_read(store, context, dataset, complete)
+        a_flow_reads_the_orders(database)  # as a switch would, while the command reads
+        return opened
+
+    monkeypatch.setattr("fcon_cli.data.start_read", recorded_meanwhile)
+
+    code, _, err = fcon(capsys, "data", "read", DATASET, a_file(tmp_path, an_order(1)), *BY_SHOP_AND_DAY)
+
+    assert (code, "run the flow instead" in err, kept_versions(database)) == (2, True, [])
