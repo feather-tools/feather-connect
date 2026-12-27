@@ -1,24 +1,28 @@
-"""What a route's What waits page prints: its mode, its rules and its mass-delete limits, each with its source (dashboard-pages, #188).
+"""What a route's What waits page prints: its mode, the boxes of what needs approval, its rules about a column, the rule maker, and its mass-delete limits, each with its source (dashboard-pages, #188; approval-ticks, #198).
 
 `waits_view` takes the settings in force (`fcon_server.delivery.browsing`) and what they would have
 held of the last 7 days (`fcon_server.delivery.trying`), and gives a frozen dataclass of texts,
 addresses and forms, so the template only prints. A rule or a limit is tried before it is saved: its
-field asks for the page again with the value in the address, and Save comes with what it would have
-held. No text here holds a record's key or value.
+field, or the rule maker, asks for the page again with the value in the address, and Save comes with
+what it would have held. The boxes are `fcon_server.waits_box_views`'s; the rules table shows the
+rules the boxes do not: those about a column, and those switched off whose flow's rule is about one.
+No text here holds a record's key or value.
 """
 
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from fcon_sdk.core.gate import MODES, Mode, read_mode
+from fcon_sdk.core.gate import MODES, Changes, Mode, Moves, Off, OutOfBounds, RuleError, read_mode, read_rule
 from fcon_sdk.core.gate_judging import HOLDS_ONLY_WHAT_IS_REQUIRED
 from fcon_sdk.core.gate_policy import BY_SLICE, GROUP, LEAST, LIMITS, MODE, NUMBER, RULE, SHARE, WHEN, is_rule_name
 from fcon_server.catalog.approval_settings import LooserThanRequiredError
 from fcon_server.catalog.known_settings import BadValueError, Kind, SettingRefusedError, quoted, setting_named
 from fcon_server.catalog.operator_settings import InForce, Layer
 from fcon_server.delivery.browsing import ShownRoute
-from fcon_server.delivery.trying import DAYS, LastWeek, Tried, WouldHold
+from fcon_server.delivery.trying import DAYS, LastWeek, Tried
 from fcon_server.route_views import route_shell, what_waits_path
+from fcon_server.rule_maker import Made, made_from
+from fcon_server.rule_maker_views import RULE_FIELD, VALUE_FIELD, Maker, maker
 from fcon_server.run_views import ActionForm, Choice, Fields, Link, Shell, Who, address
 from fcon_server.setting_views import (
     CLEAR_CHANGE,
@@ -29,9 +33,11 @@ from fcon_server.setting_views import (
     saved_text,
     source_text,
 )
+from fcon_server.waits_box_views import NeedsApproval, needs_approval
+from fcon_server.waits_counts import UNSEEN, WITHHELD, changes_text, count_cell, held_text, tried_text
 
-RULE_FIELD, VALUE_FIELD = "rule", "value"  # a new rule's name, and the value typed, in the address
 OFF = "off"
+CHOICES_CHANGED = "needs-approval"  # what was changed, in the address, after the boxes were saved
 _MODES_SAY: Mapping[Mode, str] = {
     "exceptions": "what a rule or the mass-delete limits hold",
     "every-record": "every change, each decided on its own",
@@ -132,14 +138,13 @@ class WaitsView:
     shell: Shell
     notes: tuple[str, ...]
     route: tuple[WaitLine, ...]
+    needs_approval: NeedsApproval
     rules: tuple[WaitLine, ...]
+    maker: Maker
     limits: tuple[WaitLine, ...]
     limits_would_hold: str
     counted: str
     withheld: str | None
-    adding: Open
-    new_name: str
-    asks_reason: bool
     notice: str | None
     alert: str | None
     no_rule: str
@@ -148,51 +153,14 @@ class WaitsView:
 # -- what would have been held -----------------------------------------------------------------
 
 
-def _changes(count: int) -> str:
-    """So many changes, in words."""
-    return f"{count:,} change{'' if count == 1 else 's'}"
-
-
-_WITHHELD = (
-    "How many changes {} is not shown: the dataset has personal fields, which you may not see, and one limit"
-    " after another would tell their values."
-)
-
-
-def _held_text(subject: str, verb: str, held: WouldHold) -> str:
-    """How many of the last days' changes the subject would have held, or `matched`, and what could not be told."""
-    if held.is_withheld:
-        return _WITHHELD.format(f"it would have {verb}")
-    if held.changes is None:
-        return (
-            f"How many changes the flow's own check would have {verb} is not known: only the flow's code can tell,"
-            f" and it was not asked in the last {DAYS} days."
-        )
-    count = _changes(held.changes) if held.changes else "none of the changes"
-    text = f"{subject} would have {verb} {count} of the last {DAYS} days."
-    if held.not_compared:
-        text += f" {_changes(held.not_compared)} could not be compared: what was there before is no longer known."
-    return text
-
-
-def _tried_text(tried: Tried, verb: str) -> str:
-    """What the value typed would have held, or `matched`, and that no change sends its field when none does."""
-    subject = f"'{tried.value}'" if tried.setting.startswith(RULE) else f"With {tried.value}, these limits"
-    unseen = f" {_UNSEEN}: check its name." if tried.would_hold.is_unseen else ""
-    return f"{_held_text(subject, verb, tried.would_hold)}{unseen} Nothing is saved yet."
-
-
-_UNSEEN = "No change read sends its field"
-
-
 def _counted(week: LastWeek, verb: str) -> str:
     """What the numbers were counted from."""
     if not week.sent:
         return f"This route sent nothing in the last {DAYS} days, so there is nothing to count from."
     which = (
-        f"the {_changes(week.sent)}"
+        f"the {changes_text(week.sent)}"
         if week.read == week.sent
-        else f"the newest {week.read:,} of the {_changes(week.sent)}"
+        else f"the newest {week.read:,} of the {changes_text(week.sent)}"
     )
     return (
         f"Last {DAYS} days: how many of {which} this route sent would have been {verb},"
@@ -281,7 +249,7 @@ def _open(page: _Page, value: InForce) -> Open | None:
             (None, None)
             if tried is None
             else (
-                _tried_text(tried, page.verb(is_required=value.is_required)),
+                tried_text(tried, page.verb(is_required=value.is_required)),
                 _saving(page, value, tried),
             )
         )
@@ -335,23 +303,15 @@ def _says(page: _Page, value: InForce) -> str | None:
         whole = value.value == BY_SLICE
         return "a delivery is of one slice" if whole else f"changes with the same {value.value} are decided together"
     held = page.week.rules.get(value.setting)
-    return _UNSEEN if held is not None and held.is_unseen else _LIMITS_SAY.get(value.setting)
-
-
-def _cell(held: WouldHold | None) -> str:
-    """A rule's count of the last days, or that it isn't known or shown; empty for one that is off."""
-    if held is None:
-        return ""
-    if held.changes is None:
-        return "not shown" if held.is_withheld else "not known"
-    return f"{held.changes:,}"
+    return UNSEEN if held is not None and held.is_unseen else _LIMITS_SAY.get(value.setting)
 
 
 def _line(page: _Page, value: InForce) -> WaitLine:
     """The setting's row."""
     setting, problem = value.setting, _problem(value)
     held = page.week.rules.get(setting)
-    can_switch_off = setting.startswith(RULE) and value.value != OFF and not value.is_required
+    is_rule = setting.startswith(RULE)
+    can_switch_off = is_rule and value.value != OFF and not value.is_required
     off: Fields = (("change", SET_CHANGE), (VALUE_FIELD, OFF))
     return WaitLine(
         name=_NAMES.get(setting, _short(setting)),
@@ -361,55 +321,109 @@ def _line(page: _Page, value: InForce) -> WaitLine:
         problem=problem,
         is_required=value.is_required,
         source=source_text(value),
-        would_hold=_cell(held),
+        would_hold=count_cell(held),
         not_compared=f"{held.not_compared:,} not compared" if held is not None and held.not_compared else None,
-        edit=Link("Edit", address(page.path, ((EDIT_FIELD, setting),))),
-        editing=_open(page, value),
+        edit=Link("Change", address(page.path, ((RULE_FIELD, _short(setting)),)))
+        if is_rule
+        else Link("Edit", address(page.path, ((EDIT_FIELD, setting),))),
+        editing=None if is_rule else _open(page, value),
         off=page.form(value, "Switch off", off, _short(setting)) if can_switch_off else None,
         clear=_clear(page, value, problem),
     )
 
 
-def _adding(page: _Page, new: str) -> Open:
-    """The form that adds a rule, with the one named `new` when it was tried, or refused."""
-    tried = page.week.tried if new else None
-    not_there = InForce(RULE + new, OFF, Layer.DEFAULT)
-    return Open(
-        page.path,
-        (),
-        "Rule",
-        (page.asked.typed or "") if new else "",
-        _hint(not_there.setting if new else RULE + "new"),
-        None if tried is None else _tried_text(tried, page.verb(is_required=False)),
-        None if tried is None else _saving(page, not_there, tried),
+@dataclass(frozen=True)
+class Making:
+    """The rule maker as it was asked for: its fields as chosen, and the name of the rule it changes, if one."""
+
+    made: Made | None = None
+    fixed: str | None = None
+
+
+_ABOUT_A_COLUMN = (Moves, OutOfBounds, Changes)
+
+
+def is_in_rules_table(value: InForce) -> bool:
+    """Whether the rule is one of the rules table: about a column, or switched off where the flow's is; or not applying."""
+    if _problem(value) is not None:
+        return True
+    rule, flows = read_rule(value.value), _flows(value)
+    return isinstance(rule, _ABOUT_A_COLUMN) or (
+        isinstance(rule, Off) and flows is not None and isinstance(read_rule(flows), _ABOUT_A_COLUMN)
     )
 
 
-def waits_view(who: Who, route: ShownRoute, week: LastWeek, asked: Asked, alert: str | None) -> WaitsView:
-    """The route's What waits page for `who`, the form open as `asked`, with a refusal's text if any."""
+def _flows(value: InForce) -> str | None:
+    """The flow's own line of a rule; None when the flow has no such rule."""
+    return value.value if value.layer is Layer.CODE else value.code
+
+
+def _made_of(line: str | None) -> Made | None:
+    """The maker's fields that make the line; None for no line, or one the maker does not make."""
+    try:
+        return None if line is None else made_from(read_rule(line))
+    except RuleError:  # a value sent back to the page that is no rule: the maker starts empty
+        return None
+
+
+def _made(page: _Page, settings: Mapping[str, InForce], making: Making) -> Made | None:
+    """The maker's fields: as chosen, else as the rule tried spells it, else as the rule changed is, or the flow's is."""
+    if making.made is not None:
+        return making.made
+    lines = [page.asked.typed] if page.asked.edit.startswith(RULE) else []
+    value = None if making.fixed is None else settings.get(RULE + making.fixed)
+    if value is not None:
+        lines += [value.value, _flows(value)]
+    return next((made for made in map(_made_of, lines) if made is not None), None)
+
+
+def _maker(page: _Page, settings: Mapping[str, InForce], making: Making) -> Maker:
+    """The rule maker, its fields as asked for, with what the rule tried would have held and its Save."""
+    made, fixed = _made(page, settings, making), making.fixed
+    tried = page.week.tried if page.asked.edit.startswith(RULE) else None
+    if tried is None:
+        return maker(page.path, page.week.fields, made, fixed, None, None)
+    value = settings.get(tried.setting) or InForce(tried.setting, OFF, Layer.DEFAULT)
+    text = tried_text(tried, page.verb(is_required=value.is_required))
+    return maker(page.path, page.week.fields, made, fixed, text, _saving(page, value, tried))
+
+
+def waits_view(  # noqa: PLR0913  # who asks, the route, its last days, and how the page was asked for
+    who: Who, route: ShownRoute, week: LastWeek, asked: Asked, alert: str | None, making: Making
+) -> WaitsView:
+    """The route's What waits page for `who`, the form open as `asked`, the rule maker as `making`, with a refusal's text if any."""
     name = route.entry.name
-    mode = read_mode(next(each.value for each in route.entry.settings if each.setting == MODE))
+    settings = {each.setting: each for each in route.entry.settings}
+    mode = read_mode(settings[MODE].value)
     page = _Page(name, asked, week, who.protected, mode)
     lines = {each.setting: _line(page, each) for each in route.entry.settings if is_settable(each.setting)}
-    new = asked.edit.removeprefix(RULE) if asked.edit.startswith(RULE) and asked.edit not in lines else ""
+    shown_rules = {
+        setting for setting, value in settings.items() if setting.startswith(RULE) and is_in_rules_table(value)
+    }
     return WaitsView(
         shell=route_shell(who, name, page.path, "What waits"),
         notes=_notes(page, waits_whole=route.entry.waits_whole),
         route=(lines[MODE], lines[GROUP]),
-        rules=tuple(line for setting, line in lines.items() if setting.startswith(RULE)),
+        needs_approval=needs_approval(page.path, route.entry.settings, week, mode, protected=who.protected),
+        rules=tuple(line for setting, line in lines.items() if setting in shown_rules),
+        maker=_maker(page, settings, making),
         limits=tuple(lines[setting] for setting in LIMITS),
-        limits_would_hold=_held_text("These limits", page.verb(is_required=lines[NUMBER].is_required), week.limits),
+        limits_would_hold=held_text("These limits", page.verb(is_required=lines[NUMBER].is_required), week.limits),
         counted=_counted(week, page.verb(is_required=False)),
-        withheld=_WITHHELD.format(f"a rule with a limit would have {page.verb(is_required=False)}")
+        withheld=WITHHELD.format(f"a rule with a limit would have {page.verb(is_required=False)}")
         if any(each.is_withheld for each in week.rules.values())
         else None,
-        adding=_adding(page, new),
-        new_name=new,
-        asks_reason=who.protected,
-        notice=saved_text(f"the {called(asked.changed)}") if is_settable(asked.changed) else None,
+        notice=_notice(asked.changed),
         alert=alert,
         no_rule=_no_rule(page),
     )
+
+
+def _notice(changed: str) -> str | None:
+    """The line after a change: of the boxes, or of one setting."""
+    if changed == CHOICES_CHANGED:
+        return saved_text("what needs approval")
+    return saved_text(f"the {called(changed)}") if is_settable(changed) else None
 
 
 def _notes(page: _Page, *, waits_whole: bool) -> tuple[str, ...]:

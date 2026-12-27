@@ -14,10 +14,10 @@
 
 ## 3. The What waits page
 
-- [ ] 3.1 The boxes: ticked from the rules in force, source, count ticked or not, required locked, greyed in "No approval"
-- [ ] 3.2 Saving the boxes: the fewest setting changes, each audited, a refusal told of
-- [ ] 3.3 The rule maker: columns from the last 7 days, conditions, value, what waits, the name made; Try and Save
-- [ ] 3.4 The rules table shows each line with symbols
+- [x] 3.1 The boxes: ticked from the rules in force, source, count ticked or not, required locked, greyed in "No approval"
+- [x] 3.2 Saving the boxes: the fewest setting changes, each audited, a refusal told of
+- [x] 3.3 The rule maker: columns from the last 7 days, conditions, value, what waits, the name made; Try and Save
+- [x] 3.4 The rules table shows each line with symbols
 
 ## 4. Completion
 
