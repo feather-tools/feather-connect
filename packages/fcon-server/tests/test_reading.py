@@ -581,6 +581,24 @@ def test_a_tasks_read_whose_lease_ran_out_still_holds_its_slice(
         start_read(store, tenant, dataset, [SHOP_12_ON_18_OCT])
 
 
+def test_a_command_with_a_slice_whose_lease_still_runs_is_not_taken_over(store: Store, tenant: Context):
+    """Its versions are looked at again once locked: one renewed meanwhile keeps the whole read."""
+    dataset = orders()
+    other_day: Values = {"shop": 12, "day": "2026-10-19"}
+    command = start_read(store, tenant, dataset, [SHOP_12_ON_18_OCT, other_day])
+    lease_runs_out(store, tenant, command.read_id)
+    with store.transaction(tenant) as tx:  # renewed on one slice since
+        tx.execute(
+            "UPDATE fcon.version SET lease_expires_at = statement_timestamp() + interval '1 minute'"
+            " WHERE tenant_id = %(tenant_id)s AND read_id = %(read_id)s AND id = ("
+            "SELECT id FROM fcon.version WHERE tenant_id = %(tenant_id)s AND read_id = %(read_id)s ORDER BY id DESC LIMIT 1)",
+            {"read_id": command.read_id},
+        )
+
+    with pytest.raises(ReadInProgressError):
+        start_read(store, tenant, dataset, [SHOP_12_ON_18_OCT, other_day])
+
+
 def test_a_read_cleans_up_no_expired_read_of_another_way(store: Store, tenant: Context):
     dataset = orders()
     other = start_read(store, tenant, dataset, [SHOP_12_ON_18_OCT], way="comparison")
@@ -647,13 +665,69 @@ def test_a_command_whose_slice_is_taken_over_while_it_seals_stops(store: Store, 
     assert [type(each) for each in raised] == [SliceTakenOverError]
 
 
-def waits_for_a_lock(database_url: str) -> bool:
-    """Whether a transaction of the database waits for a lock."""
+def waits_for_a_lock(database_url: str, waiting: int = 1) -> bool:
+    """Whether this many transactions of the database, or more, wait for a lock."""
     with psycopg.connect(database_url) as connection:
         row = connection.execute(
             "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
         ).fetchone()
-    return row is not None and row[0] > 0
+    return row is not None and row[0] >= waiting
+
+
+def wait_for_waiters(database_url: str, waiting: int) -> None:
+    """Waits, at most 20 seconds, until this many transactions of the database wait for a lock."""
+    deadline = time.monotonic() + 20
+    while not waits_for_a_lock(database_url, waiting):
+        assert time.monotonic() < deadline, f"{waiting} transactions never waited for a lock"
+        time.sleep(0.01)
+
+
+@dataclass(frozen=True)
+class HeldSlice:
+    id: UUID
+    values: dict[str, object]
+
+
+def test_two_reads_meeting_different_slices_of_one_abandoned_command_both_take_it_over(
+    store: Store, tenant: Context, database_url: str
+):
+    """Each would lock the slice it met, then the other's, cleaning the command up: they lock them in one order."""
+    dataset = orders()
+    abandoned = start_read(store, tenant, dataset, [SHOP_12_ON_18_OCT, {"shop": 12, "day": "2026-10-19"}])
+    lease_runs_out(store, tenant, abandoned.read_id)
+    with store.transaction(tenant) as tx:
+        first, second = tx.fetch_all(
+            HeldSlice,
+            "SELECT version.id, partition.values FROM fcon.version AS version"
+            " JOIN fcon.partition AS partition ON partition.tenant_id = version.tenant_id"
+            " AND partition.id = version.partition_id"
+            " WHERE version.tenant_id = %(tenant_id)s AND partition.tenant_id = %(tenant_id)s"
+            " AND version.read_id = %(read_id)s ORDER BY version.partition_id",
+            {"read_id": abandoned.read_id},
+        )
+    raised: list[BaseException] = []
+
+    def reading(values: dict[str, object]) -> threading.Thread:
+        def run() -> None:
+            try:
+                start_read(store, tenant, dataset, [values])
+            except BaseException as err:  # noqa: BLE001  # handed to the test's thread
+                raised.append(err)
+
+        started = threading.Thread(target=run)
+        started.start()
+        return started
+
+    with psycopg.connect(database_url) as holder:  # holds the first slice's version, so both wait for it in turn
+        holder.execute("SELECT id FROM fcon.version WHERE id = %(id)s FOR UPDATE", {"id": first.id})
+        meets_first = reading(first.values)
+        wait_for_waiters(database_url, 1)
+        meets_second = reading(second.values)
+        wait_for_waiters(database_url, 2)
+    meets_first.join(20)
+    meets_second.join(20)
+
+    assert raised == []
 
 
 def test_a_read_sealed_in_parts_holds_its_slice_between_its_parts(store: Store, tenant: Context):

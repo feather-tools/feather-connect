@@ -122,18 +122,27 @@ _LOOK_UP = """
     SELECT key, fingerprint, partition_id, is_present FROM fcon.record_state
     WHERE tenant_id = %(tenant_id)s AND dataset_id = %(dataset_id)s AND key = ANY(%(keys)s)
 """
-# The slice's open version of the way, locked, and whether it is a command's whose lease ran out: a
-# version of no task, its worker silent past its lease (design decision 5). A task's is freed by
-# what happens to its task, and a parked one has no lease.
-_OPEN_OF_PARTITION = """
-    SELECT version.id, version.read_id, version.lease_expires_at < statement_timestamp() AND NOT EXISTS (
-            SELECT FROM fcon.task AS task WHERE task.tenant_id = %(tenant_id)s AND task.id = version.read_id
-        ) AS is_abandoned
+# Whether an open version is a command's whose lease ran out: a version of no task, its worker
+# silent past its lease (design decision 5). A task's is freed by what happens to its task, and a
+# parked one has no lease.
+_IS_ABANDONED = """version.lease_expires_at < statement_timestamp() AND NOT EXISTS (
+        SELECT FROM fcon.task AS task WHERE task.tenant_id = %(tenant_id)s AND task.id = version.read_id
+    ) AS is_abandoned"""
+# The slice's open version of the way, and whether it is abandoned; not locked: a take-over locks its read's.
+_OPEN_OF_PARTITION = f"""
+    SELECT version.id, version.read_id, {_IS_ABANDONED}
     FROM fcon.version AS version
     WHERE version.tenant_id = %(tenant_id)s AND version.partition_id = %(partition_id)s AND version.state = 'open'
         AND version.way = %(way)s
+"""  # noqa: S608  # the text put in is the module's own
+# Every open version of a read, locked in slice order, as a seal locks them, and whether each is abandoned.
+_OPEN_OF_READ_LOCKED = f"""
+    SELECT version.id, version.read_id, {_IS_ABANDONED}
+    FROM fcon.version AS version
+    WHERE version.tenant_id = %(tenant_id)s AND version.read_id = %(read_id)s AND version.state = 'open'
+    ORDER BY version.partition_id
     FOR UPDATE OF version
-"""
+"""  # noqa: S608  # the text put in is the module's own
 _LEASE = "SELECT statement_timestamp() + make_interval(secs => %(seconds)s) AS at"
 
 
@@ -563,9 +572,7 @@ class Read:
         Raises `ReadInProgressError`, naming the open version, when the slice has another of the way.
         """
         found = tx.fetch_one(_Open, _OPEN_OF_PARTITION, {"partition_id": partition.id, "way": self.way})
-        if found is not None and found.is_abandoned:
-            clean_up_in(tx, found.read_id)
-        elif found is not None:
+        if found is not None and not (found.is_abandoned and _taken_over(tx, found.read_id)):
             name = business_name(self._dataset.scheme, partition.values, partition.labels)
             raise ReadInProgressError(name, found.id)
         dataset = self._dataset
@@ -687,6 +694,20 @@ class Read:
 
 
 _BY_ID = "FROM fcon.version WHERE tenant_id = %(tenant_id)s AND id = %(id)s"
+
+
+def _taken_over(tx: Transaction, read_id: UUID) -> bool:
+    """Cleans up the abandoned command's read `read_id`, its versions locked in slice order first; whether it did.
+
+    Two reads meeting different slices of it so lock them in one order, never each the other's
+    (adversarial review 1.8). None of them abandoned any more once locked, such as renewed by the
+    command come back, nothing is cleaned up.
+    """
+    versions = tx.fetch_all(_Open, _OPEN_OF_READ_LOCKED, {"read_id": read_id})
+    if not all(version.is_abandoned for version in versions):
+        return False
+    clean_up_in(tx, read_id)
+    return True
 
 
 def clean_up_read(store: Store, context: Context, read_id: UUID) -> None:
