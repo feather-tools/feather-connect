@@ -538,8 +538,8 @@ def test_a_record_marked_on_the_page_that_gave_it_is_not_given(context: MakeCont
     assert (ids_of(blocks), [d for block in blocks for d in block.deletes]) == ([2], [Deleted("1")])
 
 
-def test_a_record_marked_after_it_was_given_is_read_again_by_the_next_read(context: MakeContext):
-    """The hub may not hold the record yet, so it has nothing to delete: the next read must still find the mark."""
+def test_a_record_marked_after_it_was_given_moves_the_position_as_any_change(context: MakeContext):
+    """Review 4, rule 1: the hub deletes a record the read gave before its mark (review 3, level 1.1); none waits."""
     way, answer = pages(
         [changed(1, "08:00"), changed(2, "08:00")],
         [changed(1, "10:00", gone=True), changed(2, "09:00", gone=True), changed(3, "11:00")],
@@ -547,7 +547,7 @@ def test_a_record_marked_after_it_was_given_is_read_again_by_the_next_read(conte
 
     blocks = blocks_of(orders(changed=SINCE, deleted=Marked("gone", True), pages=way), context(answer))
 
-    assert blocks[-1].cursor == {"at": "2026-12-26T09:00:00+00:00", "of": "/orders"}
+    assert blocks[-1].cursor == {"at": "2026-12-26T11:00:00+00:00", "of": "/orders"}
 
 
 def test_deletes_come_in_blocks_whose_keys_the_hub_takes_at_once(context: MakeContext):

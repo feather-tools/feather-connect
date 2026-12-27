@@ -27,7 +27,6 @@ class Seen:
     deleted: dict[str, None] = field(default_factory=dict[str, None])  # its keys, in the order seen
     latest: Moment | None = None
     records: int = 0
-    given_deleted_at: Moment | None = None  # the earliest change that deleted a record given before it
     says_when: bool = False  # whether any record had the field its changes are asked by
 
     def kept(self, records: Iterable[Record]) -> Iterator[Record]:
@@ -42,15 +41,12 @@ class Seen:
                 continue
             if is_older(moment, self.changed_at.get(key)):
                 continue
-            was_given = key in self.changed_at and key not in self.deleted
             if moment is not None or key not in self.changed_at:  # a copy that says no time keeps the one known
                 self.changed_at[key] = moment
             if moment is not None and (self.latest is None or is_older(self.latest, moment)):
                 self.latest = moment
             if is_marked(self.mark, record):
                 self.deleted[key] = None
-                if was_given and (self.given_deleted_at is None or is_older(moment, self.given_deleted_at)):
-                    self.given_deleted_at = moment
             else:
                 self.deleted.pop(key, None)
                 yield record
@@ -68,15 +64,14 @@ class Seen:
             )
 
     def position(self, since: Moment | None, began: datetime, of: str) -> Position:
-        """Where the read got to; None, which leaves the position, when it saw no change later than it asked for.
+        """Where the read got to: the latest change it saw, never past when it began; None to leave the position.
 
-        Not past the mark of a record it had given before: the hub deletes only one it held when
-        the read began, so the next read must find that mark again.
+        None when it saw no change later than it asked for. A record it gave and then found marked is deleted by the hub within the read (newest-version-wins,
+        decision 2), so the position needs no stop at that mark.
         """
-        reached = self.latest if self.given_deleted_at is None else self.given_deleted_at
-        if reached is None or is_older(reached, since):
+        if self.latest is None or is_older(self.latest, since):
             return None
-        return position_at(reached, began, of)
+        return position_at(self.latest, began, of)
 
 
 def is_marked(mark: Marked | None, record: Record) -> bool:
