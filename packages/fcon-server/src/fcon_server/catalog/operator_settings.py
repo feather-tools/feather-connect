@@ -31,6 +31,7 @@ from enum import StrEnum
 from typing import Any, LiteralString
 from uuid import UUID
 
+from fcon_sdk.core.gate import read_rule
 from fcon_sdk.core.gate_policy import RULE, Required, has_lapsed
 from fcon_server.catalog.approval_settings import RouteApproval, applied_lines, refuse_what_cannot_apply
 from fcon_server.catalog.known_settings import Kind, Setting, SettingRefusedError, check, setting_named, settings_of
@@ -270,8 +271,13 @@ def _entry(tx: Transaction, name: str) -> _Entry:
 def _below_the_operator(entry: _Entry, setting: Setting) -> InForce:
     """The value in force without an operator's: the code's, else the product's default."""
     if setting.name in entry.code:
-        return InForce(setting.name, str(entry.code[setting.name]), Layer.CODE)
+        return InForce(setting.name, _spelled_now(setting.name, str(entry.code[setting.name])), Layer.CODE)
     return InForce(setting.name, setting.default, Layer.DEFAULT)
+
+
+def _spelled_now(setting: str, stored: str) -> str:
+    """A stored value as it is spelled now: a rule an earlier version stored in words, with symbols (ADR 0058)."""
+    return str(read_rule(stored)) if setting.startswith(RULE) else stored
 
 
 def _in_force(entry: _Entry, setting: Setting, value: _Value | None, required: Mapping[str, str]) -> InForce:
@@ -285,11 +291,12 @@ def _in_force(entry: _Entry, setting: Setting, value: _Value | None, required: M
     read = replace(below, read_version=value.row_version)
     if value.value is None:
         return read
-    if has_lapsed(setting.name, value.value, {name: str(line) for name, line in entry.code.items()}):
-        return replace(read, lapsed=value.value)
-    applies = required.get(setting.name, value.value)
-    if applies == below.value != value.value:
-        return replace(read, too_loose=value.value)
+    operators = _spelled_now(setting.name, value.value)
+    if has_lapsed(setting.name, operators, {name: str(line) for name, line in entry.code.items()}):
+        return replace(read, lapsed=operators)
+    applies = required.get(setting.name, operators)
+    if applies == below.value != operators:
+        return replace(read, too_loose=operators)
     return replace(
         read,
         value=applies,
@@ -575,4 +582,4 @@ def list_operator_values(store: Store, caller: Caller) -> list[OperatorValue]:
     require(store, caller, Action.SEE_SETTINGS)
     with store.transaction(caller.context) as tx:
         found = tx.fetch_all(_Listed, _LIST)
-    return [OperatorValue(row.name, row.setting, row.value, row.is_in_code) for row in found]
+    return [OperatorValue(row.name, row.setting, _spelled_now(row.setting, row.value), row.is_in_code) for row in found]

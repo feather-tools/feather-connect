@@ -609,9 +609,9 @@ MOVES = "approval-rule.price-moves"
 CLEARANCE = "approval-rule.clearance-items"
 
 
-def tills(version: str = "1.0", *, free: str = "price below 1.00", **item: object) -> PackageDefinitions:
+def tills(version: str = "1.0", *, free: str = "price < 1.00", **item: object) -> PackageDefinitions:
     """A route whose flow requires approval of free items and its mass-delete limits, and has two rules it does not."""
-    settings = {MOVES: "price moves over 30%", FREE: free, CLEARANCE: "flow code", "mass-delete-number": 50}
+    settings = {MOVES: "price change > 30%", FREE: free, CLEARANCE: "flow code", "mass-delete-number": 50}
     required = {"rules": ["no-free-items"], "mass_delete": True}
     route = {"name": TILLS, "dataset": ORDERS, "settings": settings, "approval_required": required}
     return shop(version, routes=[route | item])
@@ -640,8 +640,8 @@ def test_a_routes_rules_are_shown_by_name_after_its_other_settings(clocked: Stor
     assert [(each.setting, each.value, each.layer) for each in shown[-4:]] == [
         ("approval-rule.any-new", "any new", Layer.OPERATOR),
         (CLEARANCE, "flow code", Layer.CODE),
-        (FREE, "price below 1.00", Layer.CODE),
-        (MOVES, "price moves over 30%", Layer.CODE),
+        (FREE, "price < 1.00", Layer.CODE),
+        (MOVES, "price change > 30%", Layer.CODE),
     ]
 
 
@@ -656,18 +656,18 @@ def test_an_operators_rule_that_was_cleared_is_shown_no_more(clocked: Store, wit
 
 
 def test_an_operators_value_is_shown_with_the_codes_under_it(clocked: Store, with_tills: Context):
-    set_tills(clocked, with_tills, MOVES, "price moves over 20%")
+    set_tills(clocked, with_tills, MOVES, "price change > 20%")
 
     shown = of_tills(clocked, with_tills, MOVES)
 
-    assert (shown.value, shown.layer, shown.code) == ("price moves over 20%", Layer.OPERATOR, "price moves over 30%")
+    assert (shown.value, shown.layer, shown.code) == ("price change > 20%", Layer.OPERATOR, "price change > 30%")
 
 
 def test_clearing_a_rule_puts_the_flows_own_back(clocked: Store, with_tills: Context):
     set_tills(clocked, with_tills, MOVES, "off")
     clear_setting(clocked, operator(with_tills), TILLS, MOVES, protected=False)
 
-    assert of_tills(clocked, with_tills, MOVES) == InForce(MOVES, "price moves over 30%", Layer.CODE, read_version=2)
+    assert of_tills(clocked, with_tills, MOVES) == InForce(MOVES, "price change > 30%", Layer.CODE, read_version=2)
 
 
 def test_what_the_flow_requires_is_shown_as_required(clocked: Store, with_tills: Context):
@@ -685,9 +685,9 @@ def test_what_the_flow_requires_is_shown_as_required(clocked: Store, with_tills:
 @pytest.mark.parametrize(
     ("setting", "value", "required"),
     [
-        (FREE, "price below 0.50", "price below 1.00"),
-        (FREE, "off", "price below 1.00"),
-        (FREE, "any new", "price below 1.00"),
+        (FREE, "price < 0.50", "price < 1.00"),
+        (FREE, "off", "price < 1.00"),
+        (FREE, "any new", "price < 1.00"),
         ("mass-delete-number", "51", "a mass delete over 50 records or over 10%, counted from 10 deletes"),
         ("mass-delete-share", "none", "a mass delete over 50 records or over 10%, counted from 10 deletes"),
         ("mass-delete-when", "both", "a mass delete over 50 records or over 10%, counted from 10 deletes"),
@@ -717,7 +717,7 @@ def test_loosening_what_the_flow_requires_is_refused_saying_what_it_requires(
     ids=["both", "share-only", "number-only"],
 )
 def test_the_required_limits_are_said_as_they_are(clocked: Store, tenant: Context, limits: dict[str, str], said: str):
-    record(clocked, Caller(tenant, Role.OPERATOR), tills(settings={FREE: "price below 1.00", **limits}))
+    record(clocked, Caller(tenant, Role.OPERATOR), tills(settings={FREE: "price < 1.00", **limits}))
 
     with pytest.raises(LooserThanRequiredError) as refused:
         set_tills(clocked, tenant, "mass-delete-least", "500")
@@ -727,20 +727,20 @@ def test_the_required_limits_are_said_as_they_are(clocked: Store, tenant: Contex
 
 def test_a_refused_loosening_is_audited(clocked: Store, with_tills: Context, database_url: str):
     with pytest.raises(LooserThanRequiredError):
-        set_tills(clocked, with_tills, FREE, "price below 0.50")
+        set_tills(clocked, with_tills, FREE, "price < 0.50")
 
     [(row_key, _, reason, _, _)] = audit(database_url, with_tills, "refused")
     assert (row_key, reason) == (
         f"{TILLS}/{FREE}",
-        f"the {FREE} cannot be 'price below 0.50': the flow requires at least 'price below 1.00'.",
+        f"the {FREE} cannot be 'price < 0.50': the flow requires at least 'price < 1.00'.",
     )
 
 
 @pytest.mark.parametrize(
     ("setting", "value"),
     [
-        (FREE, "price below 1.00"),
-        (FREE, "price below 2.00, hold delivery"),
+        (FREE, "price < 1.00"),
+        (FREE, "price < 2.00, hold delivery"),
         ("mass-delete-number", "20"),
         ("mass-delete-share", "5%"),
         ("mass-delete-least", "0"),
@@ -756,17 +756,65 @@ def test_a_rule_that_is_not_required_can_be_switched_off(clocked: Store, with_ti
 
 
 def test_a_new_version_that_requires_more_is_shown_in_force_over_the_operators(clocked: Store, with_tills: Context):
-    set_tills(clocked, with_tills, FREE, "price below 2.00")
-    record(clocked, Caller(with_tills, Role.OPERATOR), tills("1.1", free="price below 5.00"))
+    set_tills(clocked, with_tills, FREE, "price < 2.00")
+    record(clocked, Caller(with_tills, Role.OPERATOR), tills("1.1", free="price < 5.00"))
 
     assert of_tills(clocked, with_tills, FREE) == InForce(
-        FREE, "price below 5.00", Layer.CODE, read_version=1, is_required=True, too_loose="price below 2.00"
+        FREE, "price < 5.00", Layer.CODE, read_version=1, is_required=True, too_loose="price < 2.00"
+    )
+
+
+def stored_in_words(database_url: str, context: Context, setting: str, code: str, operators: str) -> None:
+    """Puts back the rule's code and operator's values as an earlier version stored them, in words (ADR 0058)."""
+    with psycopg.connect(database_url) as connection:
+        connection.execute(
+            "UPDATE fcon.catalog_definition SET definition = jsonb_set(definition, ARRAY['settings', %s], to_jsonb(%s::text))"
+            " WHERE tenant_id = %s AND definition ? 'settings' AND definition -> 'settings' ? %s",
+            (setting, code, context.tenant_id, setting),
+        )
+        connection.execute(
+            "UPDATE fcon.operator_setting SET value = %s WHERE tenant_id = %s AND setting = %s",
+            (operators, context.tenant_id, setting),
+        )
+
+
+def test_a_rule_stored_in_the_earlier_words_is_shown_with_symbols(
+    clocked: Store, with_tills: Context, database_url: str
+):
+    set_tills(clocked, with_tills, MOVES, "price change > 20%")
+    stored_in_words(database_url, with_tills, MOVES, "price moves over 30%", "price moves over 20%")
+
+    shown = of_tills(clocked, with_tills, MOVES)
+
+    assert (shown.value, shown.code) == ("price change > 20%", "price change > 30%")
+
+
+def test_an_operators_rule_stored_in_the_earlier_words_is_listed_with_symbols(
+    clocked: Store, with_tills: Context, database_url: str
+):
+    set_tills(clocked, with_tills, MOVES, "price change > 20%")
+    stored_in_words(database_url, with_tills, MOVES, "price moves over 30%", "price moves over 20%")
+
+    [listed] = list_operator_values(clocked, viewer(with_tills))
+
+    assert listed.value == "price change > 20%"
+
+
+def test_an_operators_rule_stored_in_the_earlier_words_is_still_found_too_loose(
+    clocked: Store, with_tills: Context, database_url: str
+):
+    set_tills(clocked, with_tills, FREE, "price < 2.00")
+    record(clocked, Caller(with_tills, Role.OPERATOR), tills("1.1", free="price < 5.00"))
+    stored_in_words(database_url, with_tills, FREE, "price below 5.00", "price below 2.00")
+
+    assert of_tills(clocked, with_tills, FREE) == InForce(
+        FREE, "price < 5.00", Layer.CODE, read_version=1, is_required=True, too_loose="price < 2.00"
     )
 
 
 def test_one_limit_can_be_made_stricter_while_an_older_one_is_too_loose(clocked: Store, with_tills: Context):
     set_tills(clocked, with_tills, "mass-delete-number", "40")
-    settings = {FREE: "price below 1.00", "mass-delete-number": 30}
+    settings = {FREE: "price < 1.00", "mass-delete-number": 30}
     record(clocked, Caller(with_tills, Role.OPERATOR), tills("1.1", settings=settings))
 
     assert set_tills(clocked, with_tills, "mass-delete-share", "5%") == "5%"
@@ -783,7 +831,7 @@ def test_a_change_to_a_precondition_a_new_version_no_longer_has_is_said_to_have_
     clocked: Store, with_tills: Context
 ):
     set_tills(clocked, with_tills, CLEARANCE, "flow code, hold group")
-    record(clocked, Caller(with_tills, Role.OPERATOR), tills("1.1", settings={FREE: "price below 1.00"}))
+    record(clocked, Caller(with_tills, Role.OPERATOR), tills("1.1", settings={FREE: "price < 1.00"}))
 
     assert of_tills(clocked, with_tills, CLEARANCE) == InForce(
         CLEARANCE, "off", Layer.DEFAULT, read_version=1, lapsed="flow code, hold group"
