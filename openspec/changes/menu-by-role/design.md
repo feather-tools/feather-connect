@@ -28,8 +28,8 @@ grants through `Who`, and asks `Who.may(action)` whether to show a form.
 
 | Item | Action |
 |---|---|
-| Overview | "see the overview" |
-| Runs, Workers | "see runs" |
+| Overview, Workers | "see the overview" |
+| Runs | "see runs" |
 | Data | "see stored data" |
 | Holds | "decide holds" |
 | Flows | "see flows" |
