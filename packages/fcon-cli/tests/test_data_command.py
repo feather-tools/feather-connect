@@ -8,7 +8,7 @@ import io
 import json
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from uuid import UUID
 
@@ -28,10 +28,12 @@ from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
 from fcon_server.store.migrate import upgrade
 from fcon_server.store.pool import OneConnectionEach
-from fcon_server.store.transaction import Store
+from fcon_server.store.transaction import Store, Transaction
 from fcon_server.users.rights import Caller, Role
 
 pytestmark = pytest.mark.database
+
+type Fence = Callable[[Transaction], object]  # the command's check before each seal
 
 DATASET = "shop-flows.orders"
 BY_SHOP_AND_DAY = ("--key", "order_id", "--by", "shop,day:ordered_at")
@@ -643,9 +645,9 @@ def test_18_a_read_into_a_dataset_a_flow_came_to_read_meanwhile_is_refused_at_it
     """Fault test 18 (newest-version-wins): a switch records a flow over the dataset while the command reads."""
 
     def recorded_meanwhile(
-        store: Store, context: Context, dataset: Dataset, complete: list[dict[str, object]] | None, **given: object
+        store: Store, context: Context, dataset: Dataset, complete: list[dict[str, object]] | None, seal_fence: Fence
     ) -> object:
-        opened = start_read(store, context, dataset, complete, **given)
+        opened = start_read(store, context, dataset, complete, seal_fence=seal_fence)
         a_flow_reads_the_orders(database)  # as a switch would, while the command reads
         return opened
 
@@ -662,9 +664,11 @@ def test_18_a_changes_only_read_sealing_part_way_after_a_flow_came_to_read_the_d
     """Review 2.1 (newest-version-wins): the check before a seal fences the seals part way too, not only the last."""
 
     def recorded_meanwhile(
-        store: Store, context: Context, dataset: Dataset, complete: list[dict[str, object]] | None, **given: object
+        store: Store, context: Context, dataset: Dataset, complete: list[dict[str, object]] | None, seal_fence: Fence
     ) -> object:
-        opened = start_read(store, context, dataset, complete, settings=ReadSettings(seal_every=1), **given)
+        opened = start_read(
+            store, context, dataset, complete, settings=ReadSettings(seal_every=1), seal_fence=seal_fence
+        )
         a_flow_reads_the_orders(database)  # as a switch would, before the read's first seal part way
         return opened
 
