@@ -33,6 +33,7 @@ from pages.flow_tests import FlowTests
 from pages.hold_pages import HoldPages
 from pages.project_commands import ProjectCommands
 from pages.readiness import Readiness
+from pages.record_sync import RecordSync
 from pages.form_expired_page import FormExpiredPage
 from pages.host_isolation import HostIsolation
 from pages.http_project import HttpProject
@@ -72,6 +73,7 @@ from pages.template_project import TemplateProject
 from pages.terminal import Terminal
 from pages.user_commands import UserCommands
 from pages.store_table import StoreTable
+from pages.sync_pages import SyncPage
 from pages.waits_pages import WhatWaitsPage, WhatWasSent
 from pages.workers import Workers
 from pages.workers_page import WorkersPage
@@ -225,6 +227,10 @@ def before_scenario(context, scenario):
     context.hold_pages = HoldPages(context.world, context.approvals, context.audit_log)
     context.workers_page = WorkersPage(context.world)
     context.data_pages = DataPages(context.world)
+    context.record_sync = RecordSync(context.world, context.events_project, context.scenario_engine,
+                                     context.event_commands, context.server_commands, context.deliveries,
+                                     context.audit_log)
+    context.sync_page = SyncPage(context.world, context.dashboard)
     context.flow_picture = FlowPicturePage(context.world)
     context.record_counts = RecordCountsPage(context.world)
     context.readiness_page = ReadinessPage(context.world)
