@@ -236,7 +236,7 @@ class Read:
         self._dataset = dataset
         self._settings = settings
         self._partitions: dict[str, Partition] = {}
-        self._candidates: set[str] = set()
+        self._candidates: dict[str, Values] = {}  # the keys of the unsealed part's candidates, each with its slice
         self._held: dict[UUID, Partition] = {}  # the versions this read opened and has not sealed, by id
         self._blocks = 0
         self._is_complete = False
@@ -368,7 +368,7 @@ class Read:
                 part.blocks = self._new_blocks(part, answered)
             write_blocks(tx, [block for part in slices.values() for block in part.blocks])
             self._renew(tx, slices.values(), None, None, None)
-        self._candidates |= set(slice_of)
+        self._candidates |= slice_of
         self._records_read += len(slice_of) if counted else 0
 
     def delete_missing(self) -> None:
@@ -575,7 +575,7 @@ class Read:
             self._blocks = max(self._blocks, block.number)
             if block.kind == "records":
                 keys = decode_fingerprints(block.data, self._dataset.key_field)
-                self._candidates |= {str(key) for key, _ in keys}
+                self._candidates |= {str(key): self._held[block.version_id].values for key, _ in keys}
 
     def _open_version(self, tx: Transaction, partition: Partition, kind: VersionKind) -> VersionRow:
         """Opens a version of the slice for this read: its read lock of the read's way, with a lease and the read's start.
@@ -655,13 +655,13 @@ class Read:
         partition_ids: Sequence[UUID],
         slices: dict[UUID, _SliceOfBlock],
         states: Mapping[str, _State],
-    ) -> set[str]:
+    ) -> dict[str, Values]:
         """Counts each record in its slice, then keeps each key's last copy as a candidate unless it is unchanged.
 
         A key already a candidate in this read stays one (design decision 1). Gives the keys that
-        became candidates, for the read to keep once the block is written.
+        became candidates, each with its slice, for the read to keep once the block is written.
         """
-        new_candidates: set[str] = set()
+        new_candidates: dict[str, Values] = {}
         last = {row.key: index for index, row in enumerate(rows)}
         for index, (row, partition_id) in enumerate(zip(rows, partition_ids, strict=True)):
             part = slices[partition_id]
@@ -674,7 +674,7 @@ class Read:
             if row.key not in self._candidates and _is_unchanged(state, row.fingerprint, partition_id):
                 part.unchanged += 1
                 continue
-            new_candidates.add(row.key)
+            new_candidates[row.key] = row.values
             moved_from = _moved_from(state, partition_id)
             part.candidates.append(BlockRecord(dict(row.fields), moved_from=moved_from, fingerprint=row.fingerprint))
         return new_candidates
@@ -683,16 +683,20 @@ class Read:
         """Adds the keys read but not kept to a key list, with no fingerprint: a record set aside, never taken as different.
 
         A complete read lists them in its version; a pushed dataset's other reads in the slice of each
-        key, so its seal notes their tickets (newest-version-wins, design decision 3).
+        key, so its seal notes their tickets (newest-version-wins, design decision 3); another read
+        those it already has a candidate of, in the candidate's slice, so this later answer
+        supersedes it (decision 2, review 4 level 1.1).
         """
         listed = {key for part in slices.values() for key, _ in part.keys}
         complete = next((part for part in slices.values() if part.version.kind == "complete"), None)
         for key in sorted(set(read_keys) - listed):
             if complete is not None:
                 complete.keys.append((key, _NO_FINGERPRINT))
-            elif self._dataset.is_pushed:
-                part = self._version_for(tx, slice_values(self._dataset.scheme, {}, key), slices)
-                part.keys.append((key, _NO_FINGERPRINT))
+            elif self._dataset.is_pushed or key in self._candidates:
+                values = (
+                    self._candidates[key] if key in self._candidates else slice_values(self._dataset.scheme, {}, key)
+                )
+                self._version_for(tx, values, slices).keys.append((key, _NO_FINGERPRINT))
 
     def _new_blocks(self, part: _SliceOfBlock, answered: int) -> list[NewBlock]:
         """The block's blocks for one version: its candidates' records, and a complete read's keys; each with its tickets."""

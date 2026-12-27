@@ -451,3 +451,32 @@ def test_a_later_set_aside_answer_keeps_the_record_a_changed_copy_said(store: St
 
     found = kept(store, tenant, dataset)
     assert (status(store, tenant, dataset), found is not None and found.asked == read.asked) == ("new", True)
+
+
+def test_a_later_skipped_answer_of_a_changes_only_read_keeps_the_record_a_delete_said_gone(
+    store: Store, tenant: Context
+):
+    """Review 4, level 1.1: a dataset that is not pushed keeps the later answer of a key it already has a candidate of."""
+    dataset = orders(is_pushed=False)
+    kept_as(store, tenant, dataset, an_order("new"))
+    read = changes(store, tenant, dataset, "read")
+    read.add_deletes(["1001"])
+    read.add_block([], read_keys=["1001"])  # 1001 read again, and skipped
+
+    read.seal()
+
+    assert status(store, tenant, dataset) == "new"
+
+
+def test_a_later_set_aside_answer_of_a_changes_only_read_keeps_the_record_a_changed_copy_said(
+    store: Store, tenant: Context
+):
+    dataset = orders(is_pushed=False)
+    kept_as(store, tenant, dataset, an_order("new"))
+    read = changes(store, tenant, dataset, "read")
+    read.add_block([an_order("paid")])
+    read.add_block([], read_keys=["1001"])  # 1001 read again, and set aside
+
+    read.seal()
+
+    assert status(store, tenant, dataset) == "new"
