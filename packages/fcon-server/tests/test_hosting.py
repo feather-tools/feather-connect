@@ -19,6 +19,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from typing import cast
 from uuid import UUID
 
 import pytest
@@ -31,6 +32,7 @@ from fcon_sdk.core.shape import read_shape
 from fcon_sdk.values import Partition
 from fcon_server.data.blocks import decode_records
 from fcon_server.data.lookups import LookupFailedError
+from fcon_server.data.missing import missing_keys
 from fcon_server.data.reading import Read, start_read
 from fcon_server.data.versions import Dataset
 from fcon_server.engine.claims import ClaimedTask, claim
@@ -903,6 +905,22 @@ class TestAnEventSealsRead:
         ending = run_read(host, claimed, ENGINE, read, package.request(fetch=("1", "2", "3")), CHECKS, NoCustomers())
 
         assert ending.answered == frozenset({"1", "2", "3"})
+
+    def test_a_key_answered_with_no_record_nor_delete_is_kept_as_read(
+        self, store: Store, tenant: Context, claimed: ClaimedTask, package: Package
+    ) -> None:
+        """A transform skipped it: a host built with an earlier library names it answered, and no more (design decision 3)."""
+        dataset = Dataset(id=new_id(), key_field="order_id")
+        first = start_read(store, tenant, dataset)
+        first.add_block([{"order_id": 1, "amount": 10}])
+        first.seal()
+        read = start_read(store, tenant, dataset, [{}])
+        host = ScriptedHost(block(answered=["1"]), END)
+
+        run_read(host, claimed, ENGINE, read, package.request(fetch=("1",)), CHECKS, NoCustomers())
+
+        with store.transaction(tenant) as tx:
+            assert missing_keys(tx, dataset, read.read_id, cast(int, read.asked)) == []
 
     def test_a_batch_failed_for_good_is_kept_on_the_ending(
         self, claimed: ClaimedTask, read: Read, package: Package

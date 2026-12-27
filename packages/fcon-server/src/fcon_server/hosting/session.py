@@ -503,10 +503,10 @@ class _Session:
         deleted, answered = _keys(frame, "deleted_keys"), _keys(frame, "answered")
         failed = _failed_fetch(frame, self.redactor)
         _check_asked(self.asked, deleted + answered + sorted(failed.keys if failed else ()))
-        skipped = _keys(frame, "skipped")  # by a transform
-        if self.asked is not None:  # a fetch's skipped key is one it asked about
-            _check_asked(self.asked, skipped)
         crossed = [each.source_key for each in records if each.source_key]  # those set aside included
+        skipped = _keys(frame, "skipped")  # by a transform
+        if self.asked is not None:  # an answered key with no record nor delete: skipped, whatever the host's library
+            skipped = sorted(set(answered) - set(crossed) - set(deleted))
         read_keys = [key for key in crossed + skipped if "\x00" not in key]
         refused = self.read.add_block(
             passing, cursor, cursor, fence, closed_through=_closed_through(frame), read_keys=read_keys

@@ -189,23 +189,14 @@ def _answered(dataset: Dataset, batch: Sequence[str], answer: _Answer) -> list[s
     return [key for key in batch if key in returned]
 
 
-def _body(
-    dataset: Dataset, records: Sequence[Mapping[str, object]], ctx: HostContext, wire: Wire
-) -> tuple[bytes, list[str]]:
+def _body(dataset: Dataset, records: Sequence[Mapping[str, object]], ctx: HostContext, wire: Wire) -> bytes:
     """The block's records as they cross: transformed, checked, masked of the task's secrets.
 
-    And the keys of those a transform skipped, masked: answered all the same, so the hub notes
-    their tickets (newest-version-wins, design decision 3).
+    A record a transform skipped does not cross; its key is answered all the same, so the hub
+    notes its tickets (newest-version-wins, design decision 3).
     """
-    crossed: list[CrossingRecord] = []
-    skipped: list[str] = []
-    for record in records:
-        each = crossing(dataset, record, ctx)
-        if each is None:
-            skipped.append(wire.redactor.text(str(record[dataset.key_field])))
-        else:
-            crossed.append(each)
-    return encode_block([masked_record(wire.redactor, each) for each in crossed]), skipped
+    crossed = [each for record in records if (each := crossing(dataset, record, ctx)) is not None]
+    return encode_block([masked_record(wire.redactor, each) for each in crossed])
 
 
 def _sent(
@@ -216,7 +207,7 @@ def _sent(
     Raises `ProtocolError` for an answer that is neither, and `Fail` for a block over the cap.
     """
     for number, answer in enumerate(answers, start=1):
-        body, skipped = _body(dataset, answer.records, ctx, wire)
+        body = _body(dataset, answer.records, ctx, wire)
         if len(body) > wire.body_cap:
             raise Fail(f"a block of {len(body)} bytes is over the cap of {wire.body_cap}: records are too large")
         wire.send_block(
@@ -229,7 +220,6 @@ def _sent(
             last=number == blocks,
             read=len(answer.records),
             **closing(answer.closed_through),
-            **({"skipped": skipped} if skipped else {}),
         )
         reply = wire.receive()
         if reply.type == "stop":
