@@ -42,26 +42,25 @@ COUNTS_PATH = "/record-counts"
 READINESS_PATH = "/readiness"
 BUDGETS_PATH = "/budgets"
 SEARCH_PATH = "/search"  # the box in every page's header
-# The sidebar's items, in order, each with its group, its address, the action its page needs, and,
-# for an item not built yet, when it is expected in place of an address. An item shows only to a
-# person who may do its action, as the server's own check decides (menu-by-role, design decision 1).
-# The groups come in the order of their first item. Connectors goes with Connections, though its
-# page also answers a viewer: a viewer's menu is Monitor only (#114, checklist point 1).
+# The sidebar's items, in order, each with its group, its address and the action its page needs. An
+# item shows only to a person who may do its action, as the server's own check decides (menu-by-role,
+# design decision 1). The groups come in the order of their first item. Connectors goes with
+# Connections, though its page also answers a viewer: a viewer's menu is Monitor only (#114).
 MENU = (
-    ("Monitor", "Overview", OVERVIEW_PATH, Action.SEE_OVERVIEW, ""),
-    ("Monitor", "Runs", RUNS_PATH, Action.SEE_RUNS, ""),
-    ("Monitor", "Data", DATA_PATH, Action.SEE_STORED_DATA, ""),
-    ("Monitor", "Workers", WORKERS_PATH, Action.SEE_RUNS, ""),
-    ("Approvals", "Holds", HOLDS_PATH, Action.DECIDE_HOLDS, ""),
-    ("Configure", "Flows", FLOWS_PATH, Action.SEE_FLOWS, ""),
-    ("Configure", "Routes", ROUTES_PATH, Action.SEE_DELIVERIES, ""),
-    ("Configure", "Packages", PACKAGES_PATH, Action.SEE_PACKAGE_VERSIONS, ""),
-    ("Configure", "Connections", CONNECTIONS_PATH, Action.SEE_CONNECTIONS, ""),
-    ("Configure", "Connectors", CONNECTORS_PATH, Action.SEE_CONNECTIONS, ""),
-    ("Administration", "Users", USERS_PATH, Action.MANAGE_USERS, ""),
-    ("Administration", "API tokens", TOKENS_PATH, Action.MANAGE_TOKENS, ""),
-    ("Administration", "Audit log", AUDIT_PATH, Action.SEE_AUDIT_LOG, ""),
-    ("Administration", "Registry", REGISTRY_PATH, Action.MANAGE_REGISTRY, ""),
+    ("Monitor", "Overview", OVERVIEW_PATH, Action.SEE_OVERVIEW),
+    ("Monitor", "Runs", RUNS_PATH, Action.SEE_RUNS),
+    ("Monitor", "Data", DATA_PATH, Action.SEE_STORED_DATA),
+    ("Monitor", "Workers", WORKERS_PATH, Action.SEE_RUNS),
+    ("Approvals", "Holds", HOLDS_PATH, Action.DECIDE_HOLDS),
+    ("Configure", "Flows", FLOWS_PATH, Action.SEE_FLOWS),
+    ("Configure", "Routes", ROUTES_PATH, Action.SEE_DELIVERIES),
+    ("Configure", "Packages", PACKAGES_PATH, Action.SEE_PACKAGE_VERSIONS),
+    ("Configure", "Connections", CONNECTIONS_PATH, Action.SEE_CONNECTIONS),
+    ("Configure", "Connectors", CONNECTORS_PATH, Action.SEE_CONNECTIONS),
+    ("Administration", "Users", USERS_PATH, Action.MANAGE_USERS),
+    ("Administration", "API tokens", TOKENS_PATH, Action.MANAGE_TOKENS),
+    ("Administration", "Audit log", AUDIT_PATH, Action.SEE_AUDIT_LOG),
+    ("Administration", "Registry", REGISTRY_PATH, Action.MANAGE_REGISTRY),
 )
 # The pages shown as tabs over each of them (dashboard-pages): those under Overview, and the Administration group's.
 OVERVIEW_TABS = (
@@ -107,12 +106,11 @@ class Link:
 
 @dataclass(frozen=True)
 class MenuItem:
-    """An item of the sidebar or of a page's tabs, its address, and whether it is the page shown; for one not built yet, when it is expected."""
+    """An item of the sidebar or of a page's tabs, and whether it is the page shown."""
 
     text: str
     href: str
     is_current: bool
-    planned: str = ""
 
 
 @dataclass(frozen=True)
@@ -199,11 +197,7 @@ def shell(  # noqa: PLR0913  # the page's place: who, where in the menu, its hea
 
     `tabs` are the pages beside it, by text and address; the one at `path` is marked.
     """
-    shown = [
-        (group, MenuItem(text, href, href == current, planned))
-        for group, text, href, action, planned in MENU
-        if who.may(action)
-    ]
+    shown = [(group, MenuItem(text, href, href == current)) for group, text, href, action in MENU if who.may(action)]
     headings = dict.fromkeys(group for group, _ in shown)  # each group once, in the order of its first item
     return Shell(
         title=page_title(heading),

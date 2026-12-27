@@ -13,7 +13,7 @@ greyed items and for the developer role go.
 - [x] 2.3 dashboard-basics: `Then the menu's group <group> holds <pages>` — each item names the action its page needs (design decision 1) — red → green → commit
   - [x] 2.3.1 (added) inner: a viewer's menu is Monitor only, even with the right to decide holds
   - [x] 2.3.2 (added) inner: each Administration page, and the pages under it, marks its own item (design decision 3)
-- [ ] 2.4 Remove what nothing uses now: the greyed items' field, style and markup — refactor → commit
+- [x] 2.4 Remove what nothing uses now: the greyed items' field, style and markup — refactor → commit
 
 ## 3. Completion
 

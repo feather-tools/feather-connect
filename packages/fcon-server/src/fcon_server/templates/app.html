@@ -25,7 +25,7 @@
 <h2>{{ group.heading }}</h2>
 <ul>
 {% for item in group.items %}
-<li>{% if item.href %}<a href="{{ item.href }}"{% if item.is_current %} aria-current="page"{% endif %}>{{ item.text }}</a>{% else %}<span class="planned" aria-disabled="true">{{ item.text }} <small>{{ item.planned }}</small></span>{% endif %}</li>
+<li><a href="{{ item.href }}"{% if item.is_current %} aria-current="page"{% endif %}>{{ item.text }}</a></li>
 {% endfor %}
 </ul>
 {% endfor %}
