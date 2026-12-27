@@ -252,6 +252,7 @@ ignore_names = [
     "is_refreshed",
     "slug",
     "cards",
+    "close_connection",  # a test web server's handler: read by http.server to end the connection after an answer
     # The Administration pages' fields that only their templates print (dashboard-pages, issue 176).
     "add_href",
     "credentials",

@@ -23,13 +23,15 @@ def signed_in(client: TestClient) -> dict[str, str]:
     return sign_in(client)
 
 
-def test_the_read_iflow_says_its_version_and_the_reads_it_lets_through(client: TestClient, signed_in: dict[str, str]):
+def test_the_read_iflow_says_it_is_version_1_1_0_and_the_reads_it_lets_through(
+    client: TestClient, signed_in: dict[str, str]
+):
     answer = client.get(READ + "_info", headers=signed_in)
 
     assert (answer.status_code, answer.json()) == (
         200,
         {
-            "version": "1.0.0",
+            "version": "1.1.0",
             "entry_point": "read",
             "allow_list": [
                 "GET sap/opu/odata/sap/API_PRODUCT_SRV/A_Product",

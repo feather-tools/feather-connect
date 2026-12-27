@@ -103,7 +103,8 @@ layer puts it in front of the ERP (design: `openspec/changes/erp-simulator/`):
 - Each answer's `X-Fcon-Source` header says who gave it: `cpi` for the integration layer's own
   (the sign-in, an allow-list refusal, a call not signed in, `_info`), `sap` for the ERP's, its
   refusals included.
-- Changes: a `GET` with `X-CSRF-Token: Fetch` gets the sign-in's security token; a `PATCH` of one
+- Changes: a `GET` with `X-CSRF-Token: Fetch` gets the sign-in's security token, with a session
+  cookie (`SAP_SESSIONID_ERP1_100`) the ERP does not check; a `PATCH` of one
   product or price through the write iFlow sends it and `If-Match` with the version read (the
   `ETag`), and answers 204 with the new one (403 without the token, 428 without `If-Match`, 412
   when stale).
@@ -112,14 +113,20 @@ layer puts it in front of the ERP (design: `openspec/changes/erp-simulator/`):
   to `API_MATERIAL_DOCUMENT_SRV/A_MaterialDocumentHeader` (items in `to_MaterialDocumentItem`),
   as one deep insert: 201 with the document numbered (sales orders from 1000000001, material
   documents from 4900000001) and its items; a material it does not hold, or anything else it
-  cannot take, 400 with nothing kept. Read back with `$expand=to_Item` (or
-  `to_MaterialDocumentItem`); a material document's key names its year and its number. The
-  documents show as the tabs "Sales orders" and "Material documents", their items among what
+  cannot take, 400 with nothing kept. A sales order item may carry its pricing conditions in
+  `to_PricingElement` (`ConditionType`, `ConditionRateValue`, `ConditionCurrency`); a goods
+  movement its `ReferenceDocument` (at most 16 characters). Read back with `$expand=to_Item`
+  (`to_Item/to_PricingElement` for the items' prices too, or `to_MaterialDocumentItem`), and
+  found by `$filter=PurchaseOrderByCustomer eq '...'` or `ReferenceDocument eq '...'` through
+  either iFlow; a material document's key names its year and its number. The documents show as
+  the tabs "Sales orders" and "Material documents", their items and the items' prices among what
   ERP 1 was sent.
 - Its own scenarios: `allow-list-refused`, `stale-etag`, `csrf-fetch-failed`,
-  `csrf-token-expired`, `old-iflow` (`_info` says version 0.9.0) and `erp-refuses-products` (a
-  read of the products answered 403 by the ERP, "No authorization for API_PRODUCT_SRV"); the
-  common call faults answer in the ERP's error object.
+  `csrf-token-expired`, `csrf-token-expired-once` (the next posting's or change's token refused,
+  then off), `answer-lost` (the next document posted is made, then answered 504 by the integration
+  layer, then off), `old-iflow` (`_info` says version 0.9.0, where the iFlows are 1.1.0) and
+  `erp-refuses-products` (a read of the products answered 403 by the ERP, "No authorization for
+  API_PRODUCT_SRV"); the common call faults answer in the ERP's error object.
 - Each call's `X-Fcon-Source` header is kept in its call log. Each price added or changed is
   pushed to `FCON_SIMULATOR_ERP_1_WEBHOOK_URL` in the background: one `POST` of the hub's event
   `{"id", "key", "time", "source": "erp-1", "type": "price.changed"}`, the key

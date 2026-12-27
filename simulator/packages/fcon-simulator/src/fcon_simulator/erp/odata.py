@@ -10,15 +10,22 @@ each entry, its change time, its revision and a document's items from the system
 """
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
+from typing import cast
 
 from fastapi.responses import JSONResponse
 
 from fcon_simulator.erp.creation import created_at
 from fcon_simulator.erp.dates import odata_date, odata_time
-from fcon_simulator.erp.documents import MATERIAL_DOCUMENT_ITEMS, MATERIAL_DOCUMENTS, SALES_ORDER_ITEMS, SALES_ORDERS
+from fcon_simulator.erp.documents import (
+    MATERIAL_DOCUMENT_ITEMS,
+    MATERIAL_DOCUMENTS,
+    SALES_ORDER_ITEM_PRICES,
+    SALES_ORDER_ITEMS,
+    SALES_ORDERS,
+)
 from fcon_simulator.erp.filters import Comparison, FilterError, ValueKind, parse_filter, parse_order
 from fcon_simulator.erp.kinds import PRICES, PRODUCTS
 from fcon_simulator.erp.related import (
@@ -29,6 +36,8 @@ from fcon_simulator.erp.related import (
     Related,
 )
 from fcon_simulator.kit import Entry, EntryKind, NotFound, SystemState
+
+type Item = Mapping[str, object]  # a document's item as served: as kept, with its prices when a read expands them
 
 SERVICES = "sap/opu/odata/sap/"  # where the ERP's OData V2 services are, under each iFlow
 CHANGE_TIME = "LastChangeDateTime"  # the change time each entity carries, kept by the simulator
@@ -63,17 +72,38 @@ def error_answer(status: int, message: str, headers: Mapping[str, str] | None = 
 
 
 @dataclass(frozen=True)
-class ItemSet:
-    """A document's items: their entity set, the navigation that reaches them, the received kind they are kept as.
+class ItemPrices:
+    """An item's pricing conditions: their entity set, the navigation from the item, the received kind they are kept as.
 
-    `key_names` are the fields of an item's key, its document's first; a program reads items only
-    with their document (`$expand`), so the iFlows pass no path to the item set itself.
+    `key_names` are the fields of a condition's key, its item's first. A program reads them only
+    with their document, expanding `<items>/<navigation>` (sap-s4-cpi-writes, design decision 9).
     """
 
     name: str
     navigation: str
     kind: EntryKind
     key_names: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ItemSet:
+    """A document's items: their entity set, the navigation that reaches them, the received kind they are kept as.
+
+    `key_names` are the fields of an item's key, its document's first; a program reads items only
+    with their document (`$expand`), so the iFlows pass no path to the item set itself. `prices`
+    are each item's pricing conditions, for a set whose items take them (a sales order's).
+    """
+
+    name: str
+    navigation: str
+    kind: EntryKind
+    key_names: tuple[str, ...]
+    prices: ItemPrices | None = None
+
+    @property
+    def prices_path(self) -> str | None:
+        """What `$expand` names to read each item's prices: `to_Item/to_PricingElement`; None for items without prices."""
+        return None if self.prices is None else f"{self.navigation}/{self.prices.navigation}"
 
 
 @dataclass(frozen=True)
@@ -114,8 +144,10 @@ class EntitySet:
     def expansions(self) -> frozenset[str]:
         """The navigations `$expand` may name: a document's items, or the related records it builds."""
         related = frozenset[str]() if self.related is None else self.related.paths
-        items = frozenset[str]() if self.items is None else frozenset({self.items.navigation})
-        return related | items
+        if self.items is None:
+            return related
+        prices = self.items.prices_path
+        return related | {self.items.navigation} | (set[str]() if prices is None else {prices})
 
     @property
     def path(self) -> str:
@@ -163,7 +195,18 @@ SALES_ORDER_SET = EntitySet(
     "API_SALES_ORDER_SRV",
     "A_SalesOrder",
     SALES_ORDERS,
-    items=ItemSet("A_SalesOrderItem", "to_Item", SALES_ORDER_ITEMS, ("SalesOrder", "SalesOrderItem")),
+    items=ItemSet(
+        "A_SalesOrderItem",
+        "to_Item",
+        SALES_ORDER_ITEMS,
+        ("SalesOrder", "SalesOrderItem"),
+        prices=ItemPrices(
+            "A_SalesOrderItemPrElement",
+            "to_PricingElement",
+            SALES_ORDER_ITEM_PRICES,
+            ("SalesOrder", "SalesOrderItem", "PricingProcedureCounter"),
+        ),
+    ),
 )
 MATERIAL_DOCUMENT_SET = EntitySet(
     "API_MATERIAL_DOCUMENT_SRV",
@@ -278,7 +321,23 @@ def items_by_document(state: SystemState, items: ItemSet) -> dict[tuple[str, ...
     return by_document
 
 
-def items_of(entity_set: EntitySet, entry: Entry, by_document: Mapping[tuple[str, ...], list[Entry]]) -> list[Entry]:
+def with_prices(
+    state: SystemState, prices: ItemPrices, by_document: Mapping[tuple[str, ...], list[Entry]]
+) -> dict[tuple[str, ...], list[Item]]:
+    """`by_document`'s items, each with the pricing conditions ERP 1 was sent of it under the prices' navigation, in order."""
+    item_key = prices.key_names[:-1]
+    by_item: dict[tuple[str, ...], list[Entry]] = {}
+    for price in state.received(prices.kind.name):
+        by_item.setdefault(tuple(str(price[name]) for name in item_key), []).append(price)
+    return {
+        document: [
+            {**item, prices.navigation: by_item.get(tuple(str(item[name]) for name in item_key), [])} for item in items
+        ]
+        for document, items in by_document.items()
+    }
+
+
+def items_of(entity_set: EntitySet, entry: Entry, by_document: Mapping[tuple[str, ...], Sequence[Item]]) -> list[Item]:
     """The items of the document `entry` among `by_document` (items_by_document)."""
     return list(by_document.get(tuple(str(entry.get(name)) for name in entity_set.keys), []))
 
@@ -331,7 +390,7 @@ def entity(
     held: Held,
     base: str,
     query: EntityQuery = EntityQuery(),
-    items: list[Entry] | None = None,
+    items: Sequence[Item] | None = None,
 ) -> dict[str, object]:
     """An entry as an OData V2 entity under the iFlow at `base`: `__metadata`, its fields, its change time.
 
@@ -368,11 +427,25 @@ def entity(
     return {"__metadata": metadata, **values}
 
 
-def item_entity(service: str, items: ItemSet, item: Entry, base: str) -> dict[str, object]:
-    """A document's item as an OData V2 entity of `service`: `__metadata` and its fields, without the number it was kept under."""
-    uri = f"{base}{SERVICES}{service}/{items.name}({path_key(items.key_names, item)})"
-    metadata = {"uri": uri, "type": f"{service}.{items.name}Type"}
-    return {"__metadata": metadata, **{name: value for name, value in item.items() if name != items.kind.key}}
+def item_entity(service: str, items: ItemSet, item: Item, base: str) -> dict[str, object]:
+    """A document's item as an OData V2 entity of `service`: `__metadata` and its fields, without the number it was kept under.
+
+    An item given its prices (with_prices) holds them under their navigation, each an entity too.
+    """
+    values = _sub_entity(service, items, item, base)
+    prices = items.prices
+    if prices is not None and prices.navigation in item:
+        given = cast(list[Entry], item[prices.navigation])
+        values[prices.navigation] = {"results": [_sub_entity(service, prices, price, base) for price in given]}
+    return values
+
+
+def _sub_entity(service: str, sub: ItemSet | ItemPrices, kept: Item, base: str) -> dict[str, object]:
+    """An entry kept as one ERP 1 was sent (an item, a price) as an entity of `sub`'s set, without its number or navigations."""
+    uri = f"{base}{SERVICES}{service}/{sub.name}({path_key(sub.key_names, kept)})"
+    metadata = {"uri": uri, "type": f"{service}.{sub.name}Type"}
+    plain = {field: value for field, value in kept.items() if field != sub.kind.key and not isinstance(value, list)}
+    return {"__metadata": metadata, **plain}
 
 
 def list_query(options: Mapping[str, str], entity_set: EntitySet) -> ListQuery:

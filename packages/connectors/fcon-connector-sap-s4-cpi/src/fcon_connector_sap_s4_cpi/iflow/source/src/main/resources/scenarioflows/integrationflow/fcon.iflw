@@ -44,7 +44,7 @@
             </ifl:property>
             <ifl:property>
                 <key>allowedHeaderList</key>
-                <value>Accept|Content-Type|If-Match|X-Correlation-Id|X-Fcon-Source</value>
+                <value>Accept|Content-Type|If-Match|X-Correlation-Id|X-Fcon-Source|X-CSRF-Token|Cookie</value>
             </ifl:property>
             <ifl:property>
                 <key>ServerTrace</key>
@@ -381,7 +381,7 @@
                 </ifl:property>
                 <ifl:property>
                     <key>httpShouldSendBody</key>
-                    <value>false</value>
+                    <value>true</value>
                 </ifl:property>
                 <ifl:property>
                     <key>enableMPLAttachments</key>
@@ -437,7 +437,7 @@
                 </ifl:property>
                 <ifl:property>
                     <key>credentialName</key>
-                    <value>{{S4_CREDENTIAL}}</value>
+                    <value>{{S4_WRITE_CREDENTIAL}}</value>
                 </ifl:property>
                 <ifl:property>
                     <key>httpRequestTimeout</key>
@@ -449,11 +449,11 @@
                 </ifl:property>
                 <ifl:property>
                     <key>allowedRequestHeaders</key>
-                    <value>Accept|Content-Type|If-Match|X-Correlation-Id</value>
+                    <value>Accept|Content-Type|If-Match|X-Correlation-Id|X-CSRF-Token|Cookie</value>
                 </ifl:property>
                 <ifl:property>
                     <key>allowedResponseHeaders</key>
-                    <value>Content-Type|ETag|sap-message</value>
+                    <value>Content-Type|ETag|sap-message|X-CSRF-Token|Set-Cookie|Location</value>
                 </ifl:property>
                 <ifl:property>
                     <key>MessageProtocol</key>

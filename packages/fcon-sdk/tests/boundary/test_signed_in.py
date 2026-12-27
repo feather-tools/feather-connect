@@ -48,6 +48,7 @@ class _Answers(BaseHTTPRequestHandler):
     def _answer(self) -> None:
         server = cast(_Api, self.server)
         server.asked.append((self.path, self.headers.get("Authorization")))
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))  # a body left unread resets the socket on Windows
         place, _, number = self.path.removeprefix("/").partition("/")
         if place in ("here", "away", "moved", "to"):
             nowhere = NOWHERE[int(number)] if place == "to" else ""

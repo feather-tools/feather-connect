@@ -27,6 +27,7 @@ never is raised in that call as `BudgetWait` or `BudgetNeverFits`, which package
 catch. Without an asker no call asks anything.
 """
 
+import http.client
 import threading
 import urllib.error
 import urllib.request
@@ -59,7 +60,8 @@ UNUSABLE_GRANTS = 3  # grants ending before they can be used that a call waits o
 class WebAnswer:
     """What the other system answered: its status, its headers (names in lower case) and its body.
 
-    A header sent several times, such as `Link`, is here once, its values joined with ", " (RFC 9110).
+    A header the answer repeats holds every value: `set-cookie`'s joined by a line break, since a
+    cookie's `Expires` holds a comma, any other's by `, ` (sap-s4-cpi-writes, design decision 6).
     `redirected_to` is the address that gave it, when another than the one called: its answer says
     nothing of what the called address names, a "not found" there is no "not found" here, and a
     link in it without an address is from there.
@@ -154,13 +156,12 @@ def origin_of(url: str) -> str:
     return f"{parts.scheme.lower()}://{(parts.hostname or '').lower()}{port}"
 
 
-def _headers(sent: Message) -> dict[str, str]:
-    """An answer's headers by their names in lower case, the values of one sent several times joined with ", "."""
-    joined: dict[str, str] = {}
-    for name, value in sent.items():
-        known = joined.get(name.lower())
-        joined[name.lower()] = value if known is None else f"{known}, {value}"
-    return joined
+def _headers(given: Message) -> dict[str, str]:
+    """An answer's headers by their lower-case names, a repeated header's values joined as `WebAnswer` says."""
+    values: dict[str, list[str]] = {}
+    for name, value in given.items():
+        values.setdefault(name.lower(), []).append(value)
+    return {name: ("\n" if name == "set-cookie" else ", ").join(spelled) for name, spelled in values.items()}
 
 
 def _body(what: str, answer: Any) -> bytes:  # Any: an answer http.client gives, open to read
@@ -456,10 +457,8 @@ class WebClient:
         return call
 
     @staticmethod
-    def _sent(
-        open_: Any, call: urllib.request.Request, timeout_s: float
-    ) -> WebAnswer:  # Any: urlopen, or an opener's open
-        """Sends the call and gives the answer; raises `Retry` for one that may change on its own or no answer."""
+    def _received(open_: Any, call: urllib.request.Request, timeout_s: float) -> WebAnswer:  # Any: as `_sent`
+        """Sends the call and reads its whole answer, an error status's body too, for `_sent` to judge a cut one."""
         method, url = call.get_method(), call.full_url
         try:
             with open_(call, timeout=timeout_s) as answer:
@@ -472,5 +471,18 @@ class WebClient:
         except urllib.error.HTTPError as err:
             with err:  # its body is read here or never
                 return _answer_or_retry(method, url, err)
+
+    @staticmethod
+    def _sent(
+        open_: Any, call: urllib.request.Request, timeout_s: float
+    ) -> WebAnswer:  # Any: urlopen, or an opener's open
+        """Sends the call and gives the answer; raises `Retry` for one that may change on its own or no answer."""
+        method, url = call.get_method(), call.full_url
+        try:
+            return WebClient._received(open_, call, timeout_s)
         except (urllib.error.URLError, TimeoutError) as err:
             raise Retry(reason=f"{method} {urlsplit(url).hostname} could not be reached: {err}") from None
+        except (http.client.HTTPException, ConnectionError) as err:  # dropped or cut short after the call was sent
+            raise Retry(
+                reason=f"{method} {urlsplit(url).hostname} gave no whole answer: {type(err).__name__}"
+            ) from None

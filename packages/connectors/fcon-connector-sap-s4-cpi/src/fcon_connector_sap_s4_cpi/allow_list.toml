@@ -1,7 +1,7 @@
 # The calls each entry point of the iFlow "fcon" lets through, as a method and a path under the
 # entry point, and the iFlow version this package needs (design decision 4). The package checks
 # every call against it before sending; the iFlow build writes it into the iFlow's parameters.
-iflow_version = "1.0.0"
+iflow_version = "1.1.0"
 
 [read]
 calls = [
@@ -13,4 +13,11 @@ calls = [
 ]
 
 [write]
-calls = []
+# The postings (sap-s4-cpi-writes, design 7): each document's security token fetch and its search
+# by reference (GET), and the document posted with its items (POST); nothing else.
+calls = [
+  "GET sap/opu/odata/sap/API_SALES_ORDER_SRV/A_SalesOrder",
+  "POST sap/opu/odata/sap/API_SALES_ORDER_SRV/A_SalesOrder",
+  "GET sap/opu/odata/sap/API_MATERIAL_DOCUMENT_SRV/A_MaterialDocumentHeader",
+  "POST sap/opu/odata/sap/API_MATERIAL_DOCUMENT_SRV/A_MaterialDocumentHeader",
+]

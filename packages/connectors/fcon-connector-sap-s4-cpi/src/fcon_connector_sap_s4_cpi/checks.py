@@ -9,8 +9,10 @@ each API's `$metadata`, which changes nothing; a refusal fails as a read's does,
 that lacks an entity set, navigation or property a stream reads (its `READS`) fails naming each:
 an API's release may lack one, such as the prices' day count (design decision 3c). Each property
 and navigation is looked for in its own entity set's type, by plain searches; SAP's document is
-never parsed as XML. The streams are tried by the kit
-(their first block). Raises `Fail` with why, which the test's line shows.
+never parsed as XML. On the write side it fetches SAP's security token on each operation's
+entity set instead, which changes nothing either (sap-s4-cpi-writes, design decision 8); the
+operations declare no `check_write` of their own. The streams are tried by the kit (their first
+block). Raises `Fail` with why, which the test's line shows.
 """
 
 import re
@@ -20,6 +22,7 @@ from typing import cast
 from fcon_connector_sap_s4_cpi import prices, products
 from fcon_connector_sap_s4_cpi.allow_list import ALLOW_LIST, INFO, EntryPoint
 from fcon_connector_sap_s4_cpi.odata import ODataClient
+from fcon_connector_sap_s4_cpi.posting import MATERIAL_DOCUMENT, SALES_ORDER
 from fcon_sdk.changes import Fail
 from fcon_sdk.connectors import Context
 
@@ -42,6 +45,10 @@ def check_side(ctx: Context) -> None:
     calls = ALLOW_LIST.read if entry_point == "read" else ALLOW_LIST.write
     if missing := [call for call in calls if call not in allow_list]:
         raise Fail(f"the iFlow's {entry_point} allow-list lacks {', '.join(missing)}: {REIMPORT}")
+    if entry_point == "write":
+        for document in (SALES_ORDER, MATERIAL_DOCUMENT):
+            client.fetch_token(document.path, what=f"fetching the security token for the {document.plural}")
+        return
     for call in calls:
         if call.endswith(METADATA):
             path = call.split(" ", 1)[1]

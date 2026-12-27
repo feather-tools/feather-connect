@@ -33,16 +33,37 @@ the flow package and the simulator's start. What the datasets hold is read from 
 database (support/engine_work.py `stored`, `sealed-by-slice`); their versions and the records each
 changed or deleted from `fcon data versions <dataset> --records`. The iFlow archive is built as a
 developer builds it, `python -m fcon_connector_sap_s4_cpi.iflow <out.zip>`, with the workspace's
-Python. Every name, code text and phrase of the flow package the steps rely on lives here.
+Python.
+
+For the postings (openspec/changes/sap-s4-cpi-writes) the flow package also declares the dataset
+"sales", a shop's sales (bills) read from a file the scenario fills in its folder (`sales.jsonl`,
+one sale a line: its invoice number, its day, its plant and storage location and its lines, each a
+product, a quantity, a unit and the price charged with its condition type), compared in full at each
+run, so a sale changed in the file is a changed record. The flow "sales-out" sends it to the
+route "sales-orders" (the package's operation "sales_orders") and the route "goods-movements"
+(the operation "goods_movements"), each with a route transform mapping a sale to SAP's document in
+SAP's names (design decision 1): a sales order (`A_SalesOrder` with its items under `to_Item`, each
+priced by `to_PricingElement`) and a goods issue (`A_MaterialDocumentHeader`, goods movement code
+03, its items under `to_MaterialDocumentItem` with movement type 251). The connector sets the
+reference itself from the sale's key. The write side is set as the operator sets it, like the read
+side; a run of "sales-out" is waited for until its deliveries to both routes have ended, the
+engine's waits before a delivery's next try skipped as time passing would (its first is a
+minute). What each delivery answered for each sale is read with `fcon data follow <invoice> --route
+<route> --json`; a failed delivery's reason from the scenario's database. Every name, code text
+and phrase of the flow package the steps rely on lives here.
 """
 
+import json
 import shutil
 import subprocess
 import time
 import tomllib
 import zipfile
+from datetime import UTC, datetime
 from decimal import Decimal
+from xml.etree import ElementTree
 
+import psycopg
 from pages import data_commands as dc
 from pages import erp_control_api as api
 from pages import erp_program as erp
@@ -50,6 +71,7 @@ from pages import shop_webhook as sw
 from pages.connector_project import FIRST_VERSION, MODULE, PACKAGE, ConnectorProject
 from pages.database_commands import Result
 from pages.scheduling import ENVIRONMENT
+from pages.workers import DELIVERY_ENDED_STATES as DELIVERY_ENDED
 from support import stack
 
 SAP_PACKAGE = "fcon-connector-sap-s4-cpi"
@@ -98,6 +120,43 @@ READ_CALLS = {erp.READ_CALL % erp.PRODUCTS, erp.READ_CALL % erp.PRICES, erp.READ
               erp.READ_CALL % ("%s/%s" % (PRICE_SERVICE, METADATA))}  # fmt: skip
 
 POLL_S = 2.0
+FOLLOW, ROUTE_FLAG, JSON_FLAG = "follow", "--route", "--json"  # `fcon data follow <key> --route <route> --json`
+
+# The postings (writes' design decisions 1 to 5): the dataset of sales, its flow, its routes, the package's operations.
+SALES, SALES_OUT = "sales", "sales-out"
+SALES_FILE = "sales.jsonl"  # in the scenario's folder: one sale a line, read afresh at each run
+SALE_KEY = "invoice"  # a sale's key: its invoice number, which the connector makes the document's reference
+SALE_DAY, SALE_PLANT, SALE_LOCATION, SALE_LINES = "sold_on", "plant", "storage_location", "lines"
+LINE_PRODUCT, LINE_QUANTITY, LINE_UNIT, LINE_PRICE, LINE_CONDITION = "product", "quantity", "unit", "price", "condition"
+SALES_ORDER_ROUTE, GOODS_MOVEMENT_ROUTE = "sales-orders", "goods-movements"
+POSTING_ROUTES = (SALES_ORDER_ROUTE, GOODS_MOVEMENT_ROUTE)
+FLOW_OF[SALES] = SALES_OUT
+SALES_ORDERS_OPERATION, GOODS_MOVEMENTS_OPERATION = "sales_orders", "goods_movements"
+DEFAULT_PRICE = ("349.00", DEFAULT_CONDITION_TYPE)  # what a sale the words give no price for was charged
+DEFAULT_PLACE = erp.DEFAULT_PLACE  # where a sale the words place nowhere was sold from: plant 1010, storage location 101A
+TEST_ORDER_LINES = [(2, "PC", "FG-1001")]  # the sales order a test posts in ERP 1 as setup
+# What the hub's ledger says of a change (`fcon data follow --json`).
+FOLLOW_ANSWER, OUTCOME, DEST_ID, REASON = "answer", "outcome", "dest_id", "reason"
+APPLIED, REFUSED = "applied", "refused"
+POSTINGS_END_WITHIN_S = 120  # after the run: both routes' deliveries, a retry's included
+
+# What the package says of a posting (fcon_connector_sap_s4_cpi), as the steps check it.
+POSTING_WHAT = {SALES_ORDER_ROUTE: "posting the sales orders", GOODS_MOVEMENT_ROUTE: "posting the goods movements"}
+CPI_REFUSED_POSTING = "SAP Integration Suite refused %s, because its allow-list does not let the call through"
+TOKEN_REFUSED_TWICE = "SAP refused the security token for %s, after fetching it again"  # noqa: S105 - a message
+POSTED_ALREADY = "posted as sales order %s: change or cancel it in SAP"
+REFERENCE_TOO_LONG = "SAP's reference document holds at most 16 characters"  # a goods movement's reference
+TWO_FOUND = "SAP holds two sales orders for %s, %s and %s"  # a sale that may have been sent, found twice
+NO_SUCH_MATERIAL = "does not exist"  # SAP's message for a material it does not hold, beside the material
+# The archive's write entry point: the calls it lets through, and the users each entry point calls SAP as.
+POST_CALL = "POST %s"
+WRITE_CALLS = {erp.READ_CALL % erp.SALES_ORDERS, POST_CALL % erp.SALES_ORDERS,
+               erp.READ_CALL % erp.MATERIAL_DOCUMENTS, POST_CALL % erp.MATERIAL_DOCUMENTS}  # fmt: skip
+IFLOW_FILE = "fcon.iflw"  # the iFlow's BPMN2 flow, in the archive
+READ_ENTRY_POINT, WRITE_ENTRY_POINT = "Read entry point", "Write entry point"  # its processes, by their names
+CREDENTIAL_PROPERTY = "credentialName"  # a receiver's property: the CPI credential it calls SAP with
+READ_USER, WRITE_USER = "FCON_S4_READ", "FCON_S4_WRITE"  # the credentials' names the archive starts out with
+BPMN = "{http://www.omg.org/spec/BPMN/20100524/MODEL}"
 
 _FLOW_PYPROJECT = """[project]
 name = "%(package)s"
@@ -110,13 +169,17 @@ _FCON_TOML = "# The contract of the flow library this package is written for.\nc
 _FLOW_INIT = '"""A shop\'s flows through its ERP: written by the acceptance suite."""\n'
 _FLOWS_HEAD = '''"""A shop's flows through its ERP: version %(version)s.
 
-Read through the SAP S4 CPI connector package, by the names of its streams.
+Read through the SAP S4 CPI connector package, by the names of its streams; its sales posted through
+the package's operations.
 """
 
-from datetime import timedelta
+import json
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import fcon_sdk as fc
-from fcon_sdk.testing import MemoryDestination
+from fcon_sdk.testing import MemoryDestination, MemorySource
 
 from fcon_connector_sap_s4_cpi import package as sap
 '''
@@ -128,6 +191,72 @@ _BY_STORE = ('\nprices = fc.Dataset("%(dataset)s", source=fc.Slices("%(field)s",
              'change=fc.Cursor("%(cursor)s", overlap=timedelta(minutes=10)))\n')  # fmt: skip
 _STORE_ROW = '    fc.Slice("%(store)s", source=%(source)s),\n'
 _FLOW = '%(variable)s_in = fc.Flow("%(flow)s", %(variable)s, to=[MemoryDestination("%(copies)s")]%(schedule)s)\n'
+# The sales, read from the scenario's file, and their flow to the two operations, each route mapping a sale to
+# SAP's document in SAP's names (design decision 1): the customer's set-up, so the flow's, not the connector's.
+_SALES = '''
+
+SALES_FILE = Path(%(file)r)
+SALES_AREA = {"SalesOrderType": "OR", "SalesOrganization": "1010", "DistributionChannel": "10",
+              "OrganizationDivision": "00", "SoldToParty": "10100001"}
+
+
+class SalesFile(MemorySource):
+    """The sales the scenario wrote to its file, read afresh at each read."""
+
+    def read(self, ctx, pos, partition=None):
+        """Every sale of the file, as the memory source reads its own."""
+        lines = SALES_FILE.read_text(encoding="utf-8").splitlines() if SALES_FILE.exists() else []
+        self.put(*(json.loads(line) for line in lines if line.strip()))
+        yield from super().read(ctx, pos, partition)
+
+
+def _sap_day(day):
+    """A day as SAP's OData V2 takes it: "/Date(<ms>)/" at midnight UTC."""
+    return "/Date(%%d)/" %% (datetime.fromisoformat(day).replace(tzinfo=UTC).timestamp() * 1000)
+
+
+def sales_order(sale):
+    """The sale as a sales order: its items at the prices charged, each as the condition the till named."""
+    items = [{"Material": line["%(product)s"], "RequestedQuantity": str(line["%(quantity)s"]),
+              "RequestedQuantityUnit": line["%(unit)s"],
+              "to_PricingElement": [{"ConditionType": line["%(condition)s"], "ConditionRateValue": line["%(price)s"],
+                                     "ConditionCurrency": "INR"}]}
+             for line in sale["%(lines)s"]]
+    return {**SALES_AREA, "SalesOrderDate": _sap_day(sale["%(day)s"]), "to_Item": items}
+
+
+def goods_movement(sale):
+    """The sale as a goods issue: its products leaving the storage location they were sold from."""
+    items = [{"Material": line["%(product)s"], "Plant": sale["%(plant)s"], "StorageLocation": sale["%(location)s"],
+              "GoodsMovementType": "251", "QuantityInEntryUnit": str(line["%(quantity)s"]),
+              "EntryUnit": line["%(unit)s"]}
+             for line in sale["%(lines)s"]]
+    return {"GoodsMovementCode": "03", "PostingDate": _sap_day(sale["%(day)s"]), "to_MaterialDocumentItem": items}
+
+
+sales = fc.Dataset("%(dataset)s", source=SalesFile(key="%(key)s"), key="%(key)s", change=fc.Full())
+sales_out = fc.Flow("%(flow)s", sales, to=[
+    fc.Route(sap.operation("%(orders_operation)s", connection="%(connection)s"), name="%(orders_route)s"),
+    fc.Route(sap.operation("%(movements_operation)s", connection="%(connection)s"), name="%(movements_route)s"),
+])
+
+
+@sales_out.route("%(orders_route)s").transform
+def to_sales_order(change, ctx):
+    """Each sale is posted as a sales order."""
+    return change if change.op == "delete" else replace(change, record=sales_order(change.record))
+
+
+@sales_out.route("%(movements_route)s").transform
+def to_goods_movement(change, ctx):
+    """Each sale's goods leave stock as a goods issue."""
+    return change if change.op == "delete" else replace(change, record=goods_movement(change.record))
+'''
+# "Time passes": the engine's wait before a posting's next try (its first is a minute), skipped.
+_TRY_DELIVERIES_NOW = """
+    UPDATE fcon.task SET not_before = statement_timestamp()
+    WHERE delivery_id = ANY(%(ids)s) AND state = 'queued' AND not_before > statement_timestamp()
+"""
 
 
 def sap_version():
@@ -168,6 +297,16 @@ def sales_area(record):
     return "%s/%s" % (record.get(SALES_ORG), record.get(CHANNEL))
 
 
+def sale(invoice, lines, price=DEFAULT_PRICE, place=DEFAULT_PLACE):
+    """A sale as the dataset of sales holds it, sold today: one line per (quantity, unit, product) of `lines`,
+    each charged `price` (amount, condition type), from `place` (plant, storage location)."""
+    amount, condition = price
+    plant, location = place
+    return {SALE_KEY: invoice, SALE_DAY: datetime.now(UTC).date().isoformat(), SALE_PLANT: plant, SALE_LOCATION: location,
+            SALE_LINES: [{LINE_PRODUCT: product, LINE_QUANTITY: quantity, LINE_UNIT: unit, LINE_PRICE: amount,
+                          LINE_CONDITION: condition} for quantity, unit, product in lines]}  # fmt: skip
+
+
 class SapProject(ConnectorProject):
     """The scenario's flow package reading ERP 1 through the SAP S4 CPI package: declared, recorded, run, tested."""
 
@@ -181,8 +320,12 @@ class SapProject(ConnectorProject):
                          + _flow(PRODUCTS),
                          PRICES: _POLLED % {"variable": PRICES, "dataset": PRICES, "source": _stream(PRICES)}
                          + _flow(PRICES)}  # fmt: skip
-        self.in_use = False  # whether the scenario's words set the read side of "shop-erp"
+        self.in_use = False  # whether the scenario's words set a side of "shop-erp"
+        self.sides = set()  # the sides of "shop-erp" the scenario's words set (the read side when they set none)
         self.condition_type = None  # the read side's condition type, when the scenario sets one
+        self.sales = {}  # {invoice: the sale}: what the scenario's file of sales holds
+        self.posting_started_at = None  # when the latest run of the flow that posts the sales was queued
+        self.posting_problem = None  # why the latest run that posts the sales or its deliveries did not end
         self.pushed = set()  # the datasets pushed or compared in full: they need the server and a worker
         self.engine_started = False
         self.sides_set = False
@@ -215,7 +358,34 @@ class SapProject(ConnectorProject):
     def use_read_side(self, condition_type=None):
         """The read side of "shop-erp" is to be set with ERP 1's client details (and that condition type)."""
         self.in_use = True
+        self.sides.add(READ)
         self.condition_type = condition_type
+
+    def use_write_side(self):
+        """The write side of "shop-erp" is to be set with ERP 1's client details."""
+        self.in_use = True
+        self.sides.add(WRITE)
+
+    @property
+    def posts_sales(self):
+        """Whether the scenario's flow package posts the sales (the flow "sales-out" is declared)."""
+        return SALES in self.declared
+
+    def hold_sales(self, *sales):
+        """The scenario's file of sales holds these sales (and those it held of other invoices); the flow that posts
+        them declared."""
+        if not self.posts_sales:
+            self.declared[SALES] = _SALES % {
+                "file": str(self.scenario_folder / SALES_FILE), "dataset": SALES, "key": SALE_KEY, "flow": SALES_OUT,
+                "day": SALE_DAY, "plant": SALE_PLANT, "location": SALE_LOCATION, "lines": SALE_LINES,
+                "product": LINE_PRODUCT, "quantity": LINE_QUANTITY, "unit": LINE_UNIT, "price": LINE_PRICE,
+                "condition": LINE_CONDITION, "connection": CONNECTION, "orders_operation": SALES_ORDERS_OPERATION,
+                "movements_operation": GOODS_MOVEMENTS_OPERATION, "orders_route": SALES_ORDER_ROUTE,
+                "movements_route": GOODS_MOVEMENT_ROUTE}  # fmt: skip
+        for one in sales:
+            self.sales[one[SALE_KEY]] = one
+        (self.scenario_folder / SALES_FILE).write_text(
+            "".join(json.dumps(one) + "\n" for one in self.sales.values()), encoding="utf-8")  # fmt: skip
 
     def prices_by_store(self, stores):
         """The prices read one slice per store: {store: its sales area}."""
@@ -246,7 +416,7 @@ class SapProject(ConnectorProject):
         if self.pushed and not self.engine_started:
             self._start_engine()
         if not self.sides_set:
-            self._set_read_side()
+            self._set_sides()
 
     def _start_engine(self):
         """The scenario's server, ERP 1 pushing the prices to its webhook, the read side, a worker, the flows on."""
@@ -256,7 +426,7 @@ class SapProject(ConnectorProject):
         if PRICES in self.pushed:  # ERP 1 pushes the prices to their webhook, signed with the secret set in the hub
             self.erp_api.start(self.world.base_url + sw.HOOKS_PATH % self.full_name(PRICES), alone=False)
             self.connections.has_set_secret(CONNECTION, WEBHOOK_SECRET, api.WEBHOOK_SECRET)
-        self._set_read_side()
+        self._set_sides()
         version = self.recorded[-1]
         self.workers.folders[(PACKAGE, version)] = self.folder
         self.workers.latest[PACKAGE] = version
@@ -269,15 +439,17 @@ class SapProject(ConnectorProject):
                 raise AssertionError("the flow %s was not switched on: %r" % (FLOW_OF[dataset], result))
         self.engine_started = True
 
-    def _set_read_side(self):
-        """As the operator: the read side of "shop-erp" set to ERP 1's addresses and client details."""
+    def _set_sides(self):
+        """As the operator: each side of "shop-erp" the scenario names (the read side when it names none) set to
+        ERP 1's addresses and client details."""
         address = self.simulator.start()
-        settings = {BASE_URL: address + erp.ADDRESS, TOKEN_URL: address + erp.TOKEN_PATH, CLIENT_ID: erp.CLIENT_ID}
-        if self.condition_type is not None:
-            settings[CONDITION_TYPE] = self.condition_type
-        for setting, value in settings.items():
-            self.connections.has_set_side_setting(CONNECTION, READ, setting, value)
-        self.connections.has_set_side_secret(CONNECTION, READ, CLIENT_SECRET, erp.CLIENT_SECRET)
+        for side in sorted(self.sides or {READ}):
+            settings = {BASE_URL: address + erp.ADDRESS, TOKEN_URL: address + erp.TOKEN_PATH, CLIENT_ID: erp.CLIENT_ID}
+            if side == READ and self.condition_type is not None:
+                settings[CONDITION_TYPE] = self.condition_type
+            for setting, value in settings.items():
+                self.connections.has_set_side_setting(CONNECTION, side, setting, value)
+            self.connections.has_set_side_secret(CONNECTION, side, CLIENT_SECRET, erp.CLIENT_SECRET)
         self.sides_set = True
 
     @staticmethod
@@ -318,6 +490,66 @@ class SapProject(ConnectorProject):
     def read_failed_saying(self, *texts):
         """Why the latest run did not fail, a task of it saying every one of `texts`, if it did not."""
         return self.workers.run_failed_saying(self.runs[-1][1], *texts)
+
+    # -- the postings ---------------------------------------------------------------------
+
+    def post_sales(self):
+        """A run of the flow that posts the sales, waited for until it and its deliveries to both routes have ended;
+        why it or they did not end is kept for the steps that read what the deliveries said."""
+        self.ensure_ready()  # recorded, so the scenario's database exists
+        before = {route: len(self._deliveries(route)) for route in POSTING_ROUTES}
+        self.posting_started_at = datetime.now(UTC)
+        self.posting_problem = self.workers.run_succeeded(self.queue(SALES)) or self._postings_ended(before)
+
+    def _deliveries(self, route):
+        return self.workers.deliveries_of(self.full_name(route))
+
+    def _postings_ended(self, before):
+        """Why the routes' deliveries made after the first `before` of each did not all end, if they did not; the
+        engine's waits before their next tries skipped meanwhile."""
+        deadline = time.monotonic() + POSTINGS_END_WITHIN_S
+        while True:
+            made = {route: self._deliveries(route)[before[route]:] for route in POSTING_ROUTES}
+            every = [each for deliveries in made.values() for each in deliveries]
+            if all(made.values()) and all(each["state"] in DELIVERY_ENDED for each in every):
+                return None
+            if time.monotonic() > deadline:
+                return "the deliveries of the run that posts the sales did not end within %d s: %r\n%s" % (
+                    POSTINGS_END_WITHIN_S, made, self.workers.output()[-3000:])  # fmt: skip
+            ids = [each["id"] for each in every]
+            with psycopg.connect(self.world.scenario_database, autocommit=True) as connection:
+                connection.execute(_TRY_DELIVERIES_NOW, {"ids": ids})
+            time.sleep(POLL_S)
+
+    def answered(self, invoice, route=SALES_ORDER_ROUTE):
+        """What the route's latest delivery of the sale answered for it: {"outcome", "dest_id", "reason"}."""
+        result = self._fcon([dc.DATA, FOLLOW, invoice, ROUTE_FLAG, self.full_name(route), JSON_FLAG])
+        if not result.ended_well():
+            raise AssertionError("`fcon data follow` did not end well: %r" % result)
+        answer = json.loads(result.output).get(FOLLOW_ANSWER)
+        if answer is None:
+            raise AssertionError("the route %s answered nothing for %s; %s" % (route, invoice, self.posting_problem))
+        return answer
+
+    def posted_as(self, invoice, number):
+        """Why the sales orders' delivery did not say the sale was posted as sales order `number`, if it did not."""
+        answer = self.answered(invoice)
+        if (answer.get(OUTCOME), answer.get(DEST_ID)) != (APPLIED, number):
+            return "expected %s posted as sales order %s, the delivery answered %r; %s" % (
+                invoice, number, answer, self.posting_problem)  # fmt: skip
+        return None
+
+    def refused_saying(self, invoice, texts, route=SALES_ORDER_ROUTE):
+        """Why the route's delivery did not refuse the sale saying every one of `texts`, if it did not."""
+        answer = self.answered(invoice, route)
+        reason = answer.get(REASON) or ""
+        if answer.get(OUTCOME) != REFUSED or not all(text in reason for text in texts):
+            return "expected %s refused, saying %r; the delivery answered %r" % (invoice, texts, answer)
+        return None
+
+    def posting_failed_saying(self, *texts, route=SALES_ORDER_ROUTE):
+        """Why no delivery of the route ended failed, saying every one of `texts`, if none did."""
+        return self.workers.route_delivery_failed_saying(self.full_name(route), *texts)
 
     # -- what the datasets hold -----------------------------------------------------------
 
@@ -408,6 +640,20 @@ class SapProject(ConnectorProject):
         return archive
 
     @staticmethod
+    def users(archive):
+        """{entry point's process name: the CPI credential its call to SAP names}, as the archive starts out."""
+        with zipfile.ZipFile(archive) as opened:
+            flows = [name for name in opened.namelist() if name.rsplit("/", 1)[-1] == IFLOW_FILE]
+            parameters = [name for name in opened.namelist() if name.rsplit("/", 1)[-1] == PARAMETERS_FILE]
+            if len(flows) != 1 or len(parameters) != 1:
+                raise AssertionError("expected one %s and one %s in the archive, it holds %r" % (
+                    IFLOW_FILE, PARAMETERS_FILE, opened.namelist()))  # fmt: skip
+            flow = ElementTree.fromstring(opened.read(flows[0]))  # noqa: S314 - the package's own archive, just built
+            values = _properties(opened.read(parameters[0]).decode("iso-8859-1"))
+        return {name: values.get(placeholder.strip("{} "), placeholder)
+                for name, placeholder in _credentials(flow).items()}  # fmt: skip
+
+    @staticmethod
     def allow_lists(archive):
         """{entry point's parameter: set of the calls it lets through}, from the archive's parameters file."""
         with zipfile.ZipFile(archive) as opened:
@@ -415,13 +661,34 @@ class SapProject(ConnectorProject):
             if len(names) != 1:
                 raise AssertionError("expected one %s in the archive, it holds %r" % (PARAMETERS_FILE, opened.namelist()))
             text = opened.read(names[0]).decode("utf-8")
-        values = {}
-        for line in text.splitlines():
-            if line.strip() and not line.lstrip().startswith(("#", "!")) and "=" in line:
-                name, _, value = line.partition("=")
-                values[name.strip()] = _unescaped(value.strip())
+        values = _properties(text)
         return {name: {call.strip() for call in values.get(name, "").split(ALLOW_LIST_SEPARATOR) if call.strip()}
                 for name in (READ_ALLOW_LIST, WRITE_ALLOW_LIST)}  # fmt: skip
+
+
+def _properties(text):
+    """{name: value} of a Java properties file's lines."""
+    values = {}
+    for line in text.splitlines():
+        if line.strip() and not line.lstrip().startswith(("#", "!")) and "=" in line:
+            name, _, value = line.partition("=")
+            values[name.strip()] = _unescaped(value.strip())
+    return values
+
+
+def _credentials(flow):
+    """{entry point's process name: the credential placeholder ("{{S4_CREDENTIAL}}") of the receiver its call to SAP
+    goes through}: each process's service task, the message flow leaving it, that flow's `credentialName`."""
+    processes = {each.get("id"): each.get("name") for each in flow.iter(BPMN + "process")}
+    tasks = {task.get("id"): processes[process.get("id")]
+             for process in flow.iter(BPMN + "process") for task in process.iter(BPMN + "serviceTask")}  # fmt: skip
+    found = {}
+    for message_flow in flow.iter(BPMN + "messageFlow"):
+        if message_flow.get("sourceRef") in tasks:
+            for prop in message_flow.iter():
+                if prop.tag.endswith("property") and (prop.findtext("key") or "") == CREDENTIAL_PROPERTY:
+                    found[tasks[message_flow.get("sourceRef")]] = prop.findtext("value") or ""
+    return found
 
 
 def _unescaped(value):

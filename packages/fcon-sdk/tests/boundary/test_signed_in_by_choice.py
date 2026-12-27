@@ -7,7 +7,6 @@ says what to check, and an answer has a size limit. The tests call two local web
 side's, and another one that must never be sent anything.
 """
 
-import http.client
 import threading
 from base64 import b64encode
 from collections.abc import Iterator
@@ -29,7 +28,7 @@ from fcon_sdk.boundary.signing_in import (
     sign_in_of_task,
 )
 from fcon_sdk.boundary.web import WebClient
-from fcon_sdk.changes import Fail
+from fcon_sdk.changes import Fail, Retry
 
 KEY, PASSWORD = "k3y-0f-the-shop", "p4ss:w0rd"
 BASIC = b64encode(f"José:{PASSWORD}".encode()).decode()
@@ -229,8 +228,8 @@ def test_an_answer_at_the_limit_is_given_whole(api: _Api, monkeypatch: pytest.Mo
     assert WebClient(by_key(api)).signed_in("GET", f"{api.address}{path}").body == b"answer"
 
 
-def test_an_answer_cut_short_is_an_error(api: _Api):
-    with pytest.raises(http.client.IncompleteRead):
+def test_an_answer_cut_short_is_tried_again(api: _Api):
+    with pytest.raises(Retry, match=r"^GET 127\.0\.0\.1 gave no whole answer: IncompleteRead$"):
         WebClient(by_key(api)).signed_in("GET", f"{api.address}/cut")
 
 
