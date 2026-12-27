@@ -1,10 +1,12 @@
-"""The `fcon connections` commands: `list`, `show`, `set`, `clear`, `set-secret` and `test` (connection-secrets decision 9).
+"""The `fcon connections` commands: `list`, `show`, `set`, `clear`, `set-secret`, `clear-secret` and `test` (connection-secrets decision 9).
 
 They act as `system:cli` in the request's tenant, through the connections service, with the key
 for secrets FCON_ENCRYPTION_KEY when it is set. A change takes `--reason`, which every change
 needs, and may take `--version`, the version `show` gave, so it applies only if nobody changed the
 value since. `set-secret` reads the value without echo on a terminal, else as the first line of
-standard input, never from an argument, and never prints it. `test` runs the connector's test of
+standard input, never from an argument, and never prints it. `clear-secret` clears the write
+side's own client secret where the package lets the write side take the read side's (issue 218),
+and is refused for any other secret. `test` runs the connector's test of
 a package folder's code (checked against the catalog, as a worker checks it), says ok or why it
 failed, and exits with 1 when it failed; `fcon connectors check` runs the same. A connector
 package's connection is tested by its self-check: `test` then prints its lines under the first
@@ -32,7 +34,7 @@ from fcon_cli.settings import DatabaseSettings
 from fcon_cli.table import print_table
 from fcon_cli.worker import checked_code
 from fcon_sdk.boundary.self_check import CheckLine
-from fcon_server.connections.changing import Target, clear_setting, set_secret, set_setting
+from fcon_server.connections.changing import Target, clear_secret, clear_setting, set_secret, set_setting
 from fcon_server.connections.refusals import ConnectionRefusedError
 from fcon_server.connections.sealing import EncryptionKey
 from fcon_server.connections.self_check import line_text
@@ -198,6 +200,14 @@ def set_secret_value(
     with _refusals():
         set_secret(store, cli_caller(change.reason), change.target(), value, key=key)
     print(f"set the secret {change.name} of {change.connection}.", file=out)
+
+
+def clear_secret_value(settings: DatabaseSettings, change: Change, out: TextIO) -> None:
+    """Clear the write side's own client secret, so it takes the read side's again; say so on `out`."""
+    store = open_store(settings)
+    with _refusals():
+        clear_secret(store, cli_caller(change.reason), change.target())
+    print(f"cleared the secret {change.name} of {change.connection}.", file=out)
 
 
 def test(  # noqa: PLR0913  # the database's settings, the connection, the folder, the key, the development setting, out
