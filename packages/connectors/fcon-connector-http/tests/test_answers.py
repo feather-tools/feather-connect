@@ -4,6 +4,7 @@ Spec: http-connector, "The flow says where the records are", "The API's answer d
 refusal and another try"; design.md, Threats (nothing of an answer but the API's own message, cut).
 """
 
+import json
 from decimal import Decimal
 
 import pytest
@@ -18,12 +19,20 @@ def test_a_number_with_a_point_is_read_as_the_decimal_it_spells():
     assert answer_in(answer_of('{"total": 12.10}'), "/orders").body == {"total": Decimal("12.10")}
 
 
-@pytest.mark.parametrize(
-    "body", ["<html>", "", '{"total": NaN}', "[" * 100_000], ids=["html", "empty", "not-a-number", "too-deep"]
-)
+@pytest.mark.parametrize("body", ["<html>", "", '{"total": NaN}'], ids=["html", "empty", "not-a-number"])
 def test_an_answer_that_is_not_json_fails_naming_its_path(body: str):
     with pytest.raises(Fail, match=r"^the answer of /orders is not JSON$"):
         answer_in(answer_of(body), "/orders")
+
+
+def test_an_answer_nested_too_deep_fails_naming_its_path(monkeypatch: pytest.MonkeyPatch):
+    def too_deep(*_: object, **__: object) -> object:
+        """Stands in for the parser: how deep it goes depends on the machine's stack."""
+        raise RecursionError
+
+    monkeypatch.setattr(json, "loads", too_deep)
+    with pytest.raises(Fail, match=r"^the answer of /orders is not JSON$"):
+        answer_in(answer_of("[]"), "/orders")
 
 
 @pytest.mark.parametrize(
