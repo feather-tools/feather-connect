@@ -384,3 +384,17 @@ def test_a_gone_for_a_record_never_held_of_another_dataset_keeps_nothing(store: 
     read.seal()
 
     assert kept(store, tenant, dataset) is None
+
+
+def test_a_first_load_moves_no_tickets_up(store: Store, tenant: Context, monkeypatch: pytest.MonkeyPatch):
+    """A slice that keeps no record has no ticket to move up: the statement that would is never run."""
+    dataset = orders()
+    monkeypatch.setattr("fcon_server.data.sealing._MOVE_UP", "SELECT 1 / 0")  # fails the seal, should it run
+    read = comparison(store, tenant, dataset)
+    read.add_block([an_order("paid", key) for key in (1001, 1002)])
+
+    read.seal()
+
+    found = kept(store, tenant, dataset)
+    assert found is not None
+    assert (found.is_present, found.asked) == (True, read.asked)

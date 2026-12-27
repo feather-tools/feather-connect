@@ -437,6 +437,18 @@ _MOVE_UP = """
         AND s.tenant_id = %(tenant_id)s AND s.dataset_id = %(dataset_id)s AND s.key = c.key
         AND (s.asked IS DISTINCT FROM greatest(s.asked, c.asked) OR s.answered IS DISTINCT FROM greatest(s.answered, c.answered))
 """
+_ANY_UNCHANGED = (
+    "SELECT true AS found FROM pg_temp.seal_candidate WHERE tenant_id = %(tenant_id)s AND outcome = 'unchanged' LIMIT 1"
+)
+
+
+@dataclass(frozen=True)
+class _Found:
+    """A row that says something was found."""
+
+    found: bool
+
+
 # The deletes the source said, each in the version of the slice its record was in.
 _SAID_DELETES = """
     UPDATE fcon.record_state s SET is_present = false, changed_version_id = c.version_id,
@@ -517,7 +529,8 @@ def _compare(tx: Transaction, sealing: _Sealing, blocks: Sequence[StoredBlock]) 
     stamped = {**params, **tx.stamp()}
     tx.execute(_WRITE_STATE, stamped)
     tx.execute(_NOT_THERE, stamped | {"not_there": NOT_THERE})
-    tx.execute(_MOVE_UP, stamped)
+    if tx.fetch_one(_Found, _ANY_UNCHANGED) is not None:  # a first load keeps nothing whose tickets could move up
+        tx.execute(_MOVE_UP, stamped)
     for deleted in tx.fetch_all(_Deleted, _SAID_DELETES, stamped):
         sealing.deleted.setdefault(deleted.version_id, []).append(deleted.key)
     tx.execute(_LEFT_OUT)
