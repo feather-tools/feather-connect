@@ -6,7 +6,7 @@ changed, a page and a page's size; it gets them oldest change first then by id, 
 `last_modified_time`, the kit's change time (`state.changed_at`, read under the state's lock):
 the same time the read since a time goes by, and after a reset the reset's time for the starting
 invoices. Like POS 1, the read serves no deletions: a deleted invoice is simply no longer served.
-A program also reads one invoice alone (decision 8), found among the invoices served; its line
+A program also reads one invoice alone (decision 8), with the data faults the list has; its line
 items are lines.py's.
 """
 
@@ -15,7 +15,7 @@ import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
-from fcon_simulator.kit import Entry, EntryKind, Field, Refusal, SystemState, parse_time
+from fcon_simulator.kit import Entry, EntryKind, Field, NotFound, Refusal, SystemState, parse_time
 from fcon_simulator.pos.answers import NO_SUCH_INVOICE, PosRefusal, invalid
 
 STARTING_INVOICES = 5  # in starting_set.json, ids 460000000000001 to 460000000000005
@@ -114,16 +114,15 @@ def invoices_page(state: SystemState, query: InvoicesQuery) -> dict[str, object]
 
 
 def one_invoice(state: SystemState, invoice_id: str) -> dict[str, object]:
-    """The invoice `invoice_id` as POS 1 serves it alone, the kit's data faults on as for the list.
+    """The invoice `invoice_id` as POS 1 serves it alone, the kit's data faults on as for the list (`served_one`).
 
-    Refused (404, code 1002) when it is not among the invoices served: unknown, deleted, or held
-    back while late rows are on.
+    Refused (404, code 1002) when it is not served: unknown, deleted, or held back while late rows are on.
     """
     with state.lock:
-        for invoice in state.served(INVOICES.name):
-            if str(invoice["invoice_id"]) == invoice_id:
-                return as_served(invoice, state.changed_at(INVOICES.name, invoice_id))
-    raise PosRefusal(404, NO_SUCH_INVOICE, "Invoice does not exist.")
+        try:
+            return as_served(state.served_one(INVOICES.name, invoice_id), state.changed_at(INVOICES.name, invoice_id))
+        except NotFound:
+            raise PosRefusal(404, NO_SUCH_INVOICE, "Invoice does not exist.") from None
 
 
 def as_served(invoice: Entry, changed_at: datetime) -> dict[str, object]:

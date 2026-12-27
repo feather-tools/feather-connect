@@ -37,6 +37,7 @@ SCENARIOS = {
     "failed calls": "failed-call",
     "duplicated entries": "duplicates",
     "refused calls": "refused-call",
+    "late rows (an entry changed in the last 30 seconds is held back from reads)": "late-rows",
 }
 # The share of the calls a scenario applies to, by the spec's words, in per cent.
 SHARES = {"every call": 100, "half of the calls": 50, "a quarter of the calls": 25}

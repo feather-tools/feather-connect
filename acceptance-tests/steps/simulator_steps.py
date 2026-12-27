@@ -20,7 +20,7 @@ from behave import given, register_type, then, when
 from pages.erp_program import AMOUNT, MATERIAL, OK, PRODUCT, RECORD, amount_of
 from pages.simulator_control_api import share_of
 
-TOO_MANY_CALLS, FAILED = 429, 500
+TOO_MANY_CALLS, FAILED, NOT_FOUND = 429, 500, 404
 SIGN_IN_PATH = "/oauth/token"
 PRICES_SET = "A_SlsPrcgCndnRecdValidity"
 
@@ -183,6 +183,7 @@ def step_test_puts_manual(context):
 
 
 @when('a test changes the price of "{product}" to {price:Price}')
+@given('the test has then changed the price of "{product}" to {price:Price}')
 def step_test_changes_price(context, product, price):
     context.simulator_api.change_price(product, price)
 
@@ -328,6 +329,29 @@ def step_program_does_not_get_product(context, product):
 def step_program_gets_product(context, product):
     read = context.erp_program.read_products_signing_in()
     assert product in _products(read), "expected %s, the program got %r" % (product, read)
+
+
+@when("a program reads the {name}'s price alone")
+def step_program_reads_price_alone(context, name):
+    record = context.simulator_api.price_record_of(context.erp_api.product_named(name))
+    context.erp_program.try_to_sign_in()
+    context.erp_program.read_price(record)
+
+
+@then("it is told the price is not there")
+def step_told_price_not_there(context):
+    read = context.erp_program.last
+    assert read.status == NOT_FOUND and read.error_message(), (
+        "expected to be told the price is not there (404, in ERP 1's error), the program got %r" % read
+    )
+
+
+@then('a program reading the prices does not get the price of "{product}"')
+def step_program_does_not_get_price(context, product):
+    read = context.erp_program.read_prices_signing_in()
+    assert read.status == OK, "the prices could not be read: %r" % read
+    count = _price_count(read, product)
+    assert count == 0, "expected no price of %s, the program got it %d times: %r" % (product, count, read)
 
 
 @then('a program reading the prices gets the price of "{product}" twice')

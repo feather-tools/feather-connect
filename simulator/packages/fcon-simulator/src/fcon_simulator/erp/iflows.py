@@ -39,12 +39,12 @@ from fcon_simulator.erp.odata import (
     compared_values,
     entity,
     entity_query,
-    held_at,
     items_by_document,
     items_of,
     key_in_path,
     list_query,
     served_as_held,
+    served_at,
     with_prices,
 )
 from fcon_simulator.erp.postings import post
@@ -231,6 +231,7 @@ def with_security_token(
 def read(state: SystemState, target: Target, request: Request, base: str) -> JSONResponse:
     """The ERP's answer to a read: the list, or one entity with its version in the `ETag` header.
 
+    Either way the data faults apply, as a list serves them (one entity is never served twice).
     While `erp-refuses-products` is on, a read of the products is refused 403, as the ERP refuses a
     user without the products' role.
     """
@@ -243,7 +244,7 @@ def read(state: SystemState, target: Target, request: Request, base: str) -> JSO
     key = key_in_path(entity_set, target.key_literal)
     query = entity_query(options, entity_set)
     with state.lock:
-        one = held_at(state, entity_set, key)
+        one = served_at(state, entity_set, key)
         items = _items(state, entity_set, query.expand)
         body = entity(entity_set, one, base, query, None if items is None else items_of(entity_set, one.entry, items))
     return JSONResponse({"d": body}, headers={"ETag": one.version})

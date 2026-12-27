@@ -108,6 +108,11 @@ SCREEN_FEATURES = (
     "Package Install",
     "Package Switch",
     "Host Isolation",
+    # The simulator's own: most of their scenarios drive its control API alone; a control-page
+    # scenario records its page beside this one.
+    "Simulator",
+    "ERP 1 simulator",
+    "POS 1 simulator",
 )
 
 

@@ -33,6 +33,14 @@ WAIT_S = 20.0
 LOCAL = "http://127.0.0.1"  # an address the app answers at
 
 
+def stop(process: subprocess.Popen[str]) -> None:
+    """Ask the command to stop as a host or a person at a terminal does (packages/fcon-cli/tests/test_server_command.py)."""
+    if sys.platform == "win32":
+        process.send_signal(signal.CTRL_BREAK_EVENT)
+    else:
+        process.send_signal(signal.SIGTERM)
+
+
 def free_port() -> int:
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -255,7 +263,16 @@ def test_the_command_run_by_a_person_answers_until_stopped(tmp_path: Path):
         "FCON_SIMULATOR_PORT": str(port),
         "FCON_SIMULATOR_SYSTEMS": "erp-1",
     }
-    process = subprocess.Popen([COMMAND], cwd=tmp_path, env=env, stderr=subprocess.PIPE, text=True)
+    process = subprocess.Popen(
+        [COMMAND],
+        cwd=tmp_path,
+        env=env,
+        stderr=subprocess.PIPE,
+        text=True,
+        # Its own process group, so the stop signal reaches it alone.
+        creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+        start_new_session=sys.platform != "win32",
+    )
     try:
         deadline = time.monotonic() + WAIT_S
         while True:
@@ -271,7 +288,7 @@ def test_the_command_run_by_a_person_answers_until_stopped(tmp_path: Path):
             auth=("fcon-test", "any-secret"),
         )
     finally:
-        process.send_signal(signal.SIGINT)  # as Ctrl+C does
+        stop(process)
         _out, err = process.communicate(timeout=WAIT_S)
 
     assert (ready.json(), signed_in.status_code, process.returncode) == ({"status": "ready"}, 200, 0)
