@@ -223,12 +223,29 @@ def test_a_reported_and_a_checked_delete_are_held_together_by_the_cap() -> None:
 
 
 def test_an_empty_list_is_refused_before_what_it_lacked_is_fetched() -> None:
-    """Review 2, level 2.5: the empty-list safeguard counts the list alone, as a worker does."""
-    source, engine = ListsSome(_order(1001), _order(1002)), MemoryEngine(ControlledClock())
+    """Review 2, level 2.5: the empty-list safeguard counts the list alone, as a worker does (review 4, test weakness 3)."""
+    source, engine = ListsADelete(_order(1001), _order(1002)), MemoryEngine(ControlledClock())
     flow = _flow(source, fc.Full(delete_cap=1))
     engine.run(flow)
     source.unlisted |= {"1001", "1002"}  # the list gives nothing; a fetch still finds both
-    assert engine.run(flow).read_failure is not None
+    assert (engine.run(flow).read_failure is not None, source.asked) == (True, [])
+
+
+def test_an_empty_list_of_a_slice_never_loaded_is_refused() -> None:
+    """Review 4, level 2.2: as a worker, which refuses a complete version that read nothing, held or not."""
+    source = ShopSlices()
+    source.by_shop[2] = []
+    result = MemoryEngine(ControlledClock()).run(_flow(source, fc.Full(delete_cap=1), partition=fc.ByValue("shop")))
+    assert (result.read_failure is not None, _sent(result)) == (True, [])
+
+
+def test_a_list_that_only_reports_a_delete_is_not_empty() -> None:
+    """Review 4, level 2.2: a worker counts a reported delete of a held record as a record read."""
+    source, engine = ListsADelete(_order(1001)), MemoryEngine(ControlledClock())
+    flow = _flow(source, fc.Full(delete_cap=1))
+    engine.run(flow)
+    source.says_deleted.add("1001")
+    assert _sent(engine.run(flow)) == [("delete", "1001")]
 
 
 def test_an_empty_list_of_one_slice_is_refused_while_another_slice_lists_records() -> None:
