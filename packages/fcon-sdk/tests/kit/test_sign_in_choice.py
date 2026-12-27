@@ -89,8 +89,17 @@ def test_a_package_offers_a_choice_of_sign_in():
         ({"kinds": {"client_details": by_token(base_url="shop_url")}}, "sign-in-base-address-differs"),
         ({"kinds": {"a_key": ApiKey(), "another_key": ApiKey(key="password")}}, "sign-in-kinds-alike"),
         ({"kinds": {"in_a_header": by_token(), "in_the_form": by_token(client_auth="body")}}, "sign-in-kinds-alike"),
+        ({"kinds": {"client_details": by_token(write_uses_read_client=True)}}, "write-read-client-in-choice"),
     ],
-    ids=["none", "not-a-mapping", "not-a-way", "another-base-address", "two-keys", "two-of-one-grant"],
+    ids=[
+        "none",
+        "not-a-mapping",
+        "not-a-way",
+        "another-base-address",
+        "two-keys",
+        "two-of-one-grant",
+        "write-side-on-the-read-client",
+    ],
 )
 def test_a_choice_the_hub_cannot_offer_is_refused(given: dict[str, Any], code: str):
     assert refusal(lambda: SignInChoice(**given)).code == code

@@ -100,6 +100,13 @@ class RefreshTokenInUseError(ConnectionRefusedError):
         super().__init__(f"that refresh token is already used by {used_by}: give each side a refresh token of its own")
 
 
+class SecretNotClearableError(ConnectionRefusedError):
+    """A secret that clearing would leave with no value at all: only the write side's client secret, whose package lets the write side take the read side's, is cleared (issue 218)."""
+
+    def __init__(self) -> None:
+        super().__init__("only the write side's client secret can be cleared: the write side then uses the read side's")
+
+
 class CannotSignInError(ConnectionRefusedError):
     """What was given a side whose operator chooses its sign-in is one it can't sign in with; `why` says what to give (ADR 0057)."""
 
