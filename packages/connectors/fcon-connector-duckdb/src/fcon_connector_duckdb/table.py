@@ -16,6 +16,7 @@ from fcon_connector_duckdb.connecting import Connection
 from fcon_connector_duckdb.statements import Sql, filled, listed, quoted, table_name, trusted
 from fcon_connector_duckdb.values import fitting, text_of
 from fcon_sdk.changes import Change, Fail
+from fcon_sdk.core.exact_json import exact_json
 
 _COLUMNS = (
     "SELECT column_name, data_type FROM information_schema.columns WHERE table_catalog = current_database()"
@@ -111,7 +112,15 @@ def _values_of(table: Table, change: Change) -> dict[str, str | None]:
         return {}
     if lacking := [name for name in change.record if name not in table.types]:
         raise Fail(f"the table {table.name} has no column {', '.join(lacking)}")
-    return {name: text_of(value) for name, value in change.record.items()} | {table.key: key_text(table.key, change)}
+    values = {name: _text_for(value, table.types[name]) for name, value in change.record.items()}
+    return values | {table.key: key_text(table.key, change)}
+
+
+def _text_for(value: object, column_type: str) -> str | None:
+    """A record's value as text for its column: for a JSON column, the value as JSON, so a text stays a JSON string."""
+    if column_type == "JSON" and value is not None:
+        return exact_json(value)
+    return text_of(value)
 
 
 def _by_columns(changes: Sequence[Prepared]) -> Iterator[tuple[tuple[str, ...], list[Prepared]]]:

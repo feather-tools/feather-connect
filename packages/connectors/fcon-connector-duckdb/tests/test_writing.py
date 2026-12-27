@@ -135,6 +135,8 @@ def test_two_spellings_of_one_key_are_one_row(shop: Shop, context: MakeContext):
         ("TIMESTAMPTZ", datetime(2026, 12, 26, 9, tzinfo=UTC), datetime(2026, 12, 26, 9, tzinfo=UTC)),
         ("TIMESTAMP", datetime(2026, 12, 26, 9, tzinfo=UTC), datetime(2026, 12, 26, 9)),
         ("JSON", {"price": Decimal("12.50")}, '{"price":12.50}'),
+        ("JSON", "hello", '"hello"'),
+        ("JSON", "123", '"123"'),
         ("VARCHAR[]", ["a, b", None], ["a, b", None]),
         ("DECIMAL(38, 4)", Decimal("1234567890123456789012345678901234.5678"),
          Decimal("1234567890123456789012345678901234.5678")),
@@ -295,6 +297,15 @@ def test_a_delete_marks_the_row_with_the_time_of_the_delivery_when_the_flow_chos
     _writer("soft", "gone_at").write(context(shop.settings()), block(delete("1002")))
 
     assert shop.rows("SELECT order_id, gone_at FROM order_copy") == [{"order_id": 1002, "gone_at": NOW}]
+
+
+def test_a_row_marked_deleted_that_comes_back_is_no_longer_marked(shop: Shop, context: MakeContext):
+    _ready(shop, "INSERT INTO order_copy VALUES (1002, 50, '2026-12-01 09:00:00+00')")
+
+    outcomes = _writer("soft").write(context(shop.settings()), block(upsert({"order_id": 1002, "total": 60})))
+
+    assert outcomes == Outcomes({"1002#0": APPLIED})
+    assert shop.rows("SELECT total, deleted_at FROM order_copy") == [{"total": Decimal(60), "deleted_at": None}]
 
 
 def test_a_delete_leaves_the_row_when_the_flow_chose_to_skip_deletes(shop: Shop, context: MakeContext):

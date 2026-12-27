@@ -178,10 +178,19 @@ class TableWriter(Destination):
         return there
 
     def _upsert(self, writing: Writing, table: Table, rows: Rows, changes: Sequence[Prepared]) -> dict[str, Outcome]:
-        """Adds or changes the rows by key, recording each as it was before."""
+        """Adds or changes the rows by key, recording each as it was before; a row marked deleted is marked no longer."""
         _rows_there(writing, table, rows)
         change_table.record_changes(writing, table, rows, "changed")
         change_table.merge(writing.connection, table, rows.columns, rows.sql, rows.params)
+        if self.deletes == "soft" and self.soft_column not in rows.columns:
+            unmark = filled(
+                "UPDATE {table} SET {column} = NULL WHERE {column} IS NOT NULL AND {key} IN (SELECT row_key FROM ({rows}))",
+                table=table.sql,
+                column=quoted(self.soft_column),
+                key=quoted(table.key),
+                rows=rows.sql,
+            )
+            writing.connection.execute(unmark, rows.params)
         return {each.change.change_id: APPLIED for each in changes}
 
 

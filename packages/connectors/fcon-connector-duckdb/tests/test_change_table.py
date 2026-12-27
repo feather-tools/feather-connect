@@ -139,6 +139,35 @@ def test_a_delivery_31_days_old_cannot_be_reversed(shop: Shop, context: MakeCont
     assert shop.rows("SELECT total FROM order_copy") == [{"total": Decimal(60)}]
 
 
+@pytest.mark.parametrize("written_since", [True, False])  # a later write removes the record; without one it is there
+def test_a_slice_emptied_31_days_ago_cannot_be_reversed(shop: Shop, context: MakeContext, written_since: bool):
+    _ready(shop, ORDER_1002)
+    sent = block(kind="complete", partition=NORTH)
+    REPLACER.write(context(shop.settings()), sent)
+    later = context(shop.settings(), ControlledClock(NOW + timedelta(days=31)))
+    if written_since:
+        WRITER.write(later, block(delivery="delivery-2"))
+
+    with pytest.raises(Fail, match="^the record of changes no longer holds delivery delivery-1$"):
+        REPLACER.reverse(later, sent)
+
+    assert _orders(shop) == []
+
+
+def test_a_row_put_back_after_its_return_is_marked_deleted_again(shop: Shop, context: MakeContext):
+    _ready(shop, "INSERT INTO order_copy (order_id, total, deleted_at) VALUES (1002, 50, '2026-12-01 09:00:00+00')")
+    ctx = context(shop.settings())
+    marking = TableWriter("upsert", table="order_copy", key="order_id", deletes="soft")
+    sent = block(upsert({"order_id": 1002, "total": 60}))
+    marking.write(ctx, sent)
+
+    marking.reverse(ctx, sent)
+
+    assert shop.rows("SELECT total, deleted_at FROM order_copy") == [
+        {"total": Decimal(50), "deleted_at": datetime(2026, 12, 1, 9, tzinfo=UTC)}
+    ]
+
+
 def test_a_reverse_the_table_no_longer_takes_fails_changing_nothing(shop: Shop, context: MakeContext):
     _ready(shop, ORDER_1002)
     ctx = context(shop.settings())
@@ -344,6 +373,19 @@ def test_an_append_to_a_table_that_lost_a_column_since_is_not_reversed(shop: Sho
         LOG.reverse(ctx, sent)
 
     assert shop.rows("FROM order_log") == [{"order_id": 1002}]
+
+
+def test_an_append_to_a_table_with_a_column_named_rowid_is_not_reversed(shop: Shop, context: MakeContext):
+    _ready(shop, "CREATE TABLE order_log (rowid INTEGER, order_id INTEGER, total DECIMAL(10, 2))")
+    shop.execute("INSERT INTO order_log VALUES (0, 1001, 10)")
+    ctx = context(shop.settings())
+    sent = block(upsert({"order_id": 1002, "total": 60, "rowid": 0}))
+    LOG.write(ctx, sent)
+
+    with pytest.raises(Fail, match="has a column named rowid"):
+        LOG.reverse(ctx, sent)
+
+    assert len(shop.rows("FROM order_log")) == 2
 
 
 def test_the_time_of_a_change_is_the_deliverys(shop: Shop, context: MakeContext):

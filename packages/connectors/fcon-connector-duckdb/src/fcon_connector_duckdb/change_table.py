@@ -188,11 +188,12 @@ def held(connection: Connection, settings: DuckDBSettings, change_refs: list[str
 def reverse(writing: Writing) -> None:
     """Undoes the block's recorded changes not yet reversed, and marks them reversed.
 
-    Raises `Fail`, changing nothing, when the block has changes and was written more than `KEPT_FOR`
-    ago, whether or not a later write has removed its record yet.
+    Raises `Fail`, changing nothing, when the block has changes, or is a slice's first and removed its
+    rows, and was written more than `KEPT_FOR` ago, whether or not a later write has removed its record yet.
     """
     block, connection = writing.block, writing.connection
-    if block.changes and not _kept(writing):
+    clears_slice = block.block_no == 0 and block.kind in {"complete", "starting"}
+    if (block.changes or clears_slice) and not _kept(writing):
         raise Fail(f"the record of changes no longer holds delivery {block.delivery_id}")
     statement = filled("SELECT DISTINCT target, key_column FROM {open}", open=_open(writing, "op <> 'written'"))
     for target, key in cast(list[tuple[str, str]], connection.execute(statement, writing.of_block).fetchall()):
@@ -270,8 +271,16 @@ def _put_back(writing: Writing, table: Table) -> None:
 
 
 def _remove_appended(writing: Writing, table: Table) -> None:
-    """Removes one row for each row the block appended: of rows with the same values, as many as it added."""
-    for names in _names(writing, "after"):
+    """Removes one row for each row the block appended: of rows with the same values, as many as it added.
+
+    Raises `Fail` for a table with a column named rowid, which hides the row's own identity DuckDB removes it by.
+    """
+    names_found = _names(writing, "after")
+    if names_found and "rowid" in {name.lower() for name in table.types}:
+        raise Fail(
+            f"the table {table.name} has a column named rowid, so the rows the delivery appended can't be told apart"
+        )
+    for names in names_found:
         columns = [name for name in names if name in table.types]
         if columns != list(names):
             raise Fail(f"the table {table.name} no longer has every column the delivery wrote, so it can't be reversed")
