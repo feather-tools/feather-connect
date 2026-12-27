@@ -146,6 +146,7 @@ class JsonShop:
         self.stuck = False  # every page answered with the same cursor
         self.orders_moved_to = None  # the address the orders' call is sent on to
         self.unreadable = set()  # the numbers of the orders whose own page answers with an error
+        self.unlisted = set()  # the numbers of the orders the list leaves out, which their own page still answers
         self.loses_next_answer = False  # the next write is done and its answer never arrives
         self.busy_calls = 0  # how many of the next price calls are answered "busy"
         self.refuses_price = None  # a function (price, headers) -> why it is refused, or None
@@ -204,7 +205,9 @@ class JsonShop:
         """The answer to a call for the orders: filtered, then whole or one page of them."""
         if self.orders_moved_to is not None:
             return Answer(302, headers={"Location": self.orders_moved_to + ORDERS_PATH})
-        found = sorted(self.orders.values(), key=lambda each: str(each[ID]))
+        unlisted = {str(number) for number in self.unlisted}
+        listed = [each for each in self.orders.values() if str(each[ID]) not in unlisted]
+        found = sorted(listed, key=lambda each: str(each[ID]))
         if STATUS_PARAM in params:
             found = [each for each in found if each[STATUS] == params[STATUS_PARAM]]
         if NUMBER_PARAM in params:
