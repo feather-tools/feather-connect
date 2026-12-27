@@ -305,7 +305,8 @@ def test_a_list_whose_passing_copy_a_later_blocks_skipped_copy_replaces_is_not_e
 
 def test_a_copy_a_later_block_replaces_still_fails_the_version_when_its_shape_fails() -> None:
     """Codex round 6, level 2: a worker checks each block's copy as it crosses, so the first copy's failure counts."""
-    invalid, valid = {"order_id": 1001, "updated_at": 1}, _order(1001, updated_at=2)
+    invalid: dict[str, object] = {"order_id": 1001, "updated_at": 1}  # no total, which the shape needs
+    valid = _order(1001, updated_at=2)
     source = TwoBlocks([invalid], [valid], [_order(1001, updated_at=3)])
     flow = _flow(source, fc.Full(), shape={"order_id": int, "total": Decimal}, on_invalid="fail_version")
 
