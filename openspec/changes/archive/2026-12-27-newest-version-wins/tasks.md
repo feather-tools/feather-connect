@@ -68,4 +68,4 @@
 - [x] 4.3 The security checklist and an adversarial review of the code (the owner, 26-Dec-2026): Codex if it is available, else a different Claude model; up to 5 rounds, another while the last found anything at level 1 or 2; each finding checked against the code and triaged (AGENTS.md § Review guidelines)
 - [x] 4.4 The new and changed scenarios pass, zero pending or undefined steps; the merge queue runs the full suite
 - [x] 4.5 The review videos recorded and copied to the demos folder for the owner
-- [ ] 4.6 Archive the change as the branch's last commit, after the owner has watched the videos
+- [x] 4.6 Archive the change as the branch's last commit, after the owner has watched the videos
