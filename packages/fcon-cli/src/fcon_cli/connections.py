@@ -14,7 +14,9 @@ line, a side's, a stream's and an operation's indented ("  read side: ok, signed
 warning not ("warning: ..."), and `show` prints the last test's lines under its own. A side's
 setting or secret is named `<side>.<name>` (`read.api-key`). For a connection that signs in with
 OAuth2, `show` prints one line per set side, "Sign-in (read side): signed in until <time>", in the
-words of the connection's page (issue 88, UI checklist); for one whose operator chooses how each
+words of the connection's page (issue 88, UI checklist); where the write side takes the read
+side's client, its client id's source reads "read side" and its client secret "Set (the read
+side's)" (issue 218); for one whose operator chooses how each
 side signs in, a line for each side: "ready", what isn't set, or "not chosen yet". Every refusal is a problem through the
 error helper.
 """
@@ -136,13 +138,22 @@ def _setting_row(setting: ShownSetting) -> tuple[str, str, str, str]:
     if setting.source is Source.OPERATOR:
         source = _changed(setting.changed_by, setting.changed_at)
     else:
-        source = "code" if setting.source is Source.CODE else NO_SOURCE
+        source = str(setting.source) if setting.source in (Source.CODE, Source.READ_SIDE) else NO_SOURCE
     return (setting.setting, setting.value or "not set", source, str(setting.version))
 
 
 def _secret_row(secret: ShownSecret) -> tuple[str, str, str, str]:
-    """A secret's row: its name, "Set" or "Not set" (never its value), who set it and when, its version."""
-    value = "Set" if secret.is_set else "Not set"
+    """A secret's row: its name, "Set" or "Not set" (never its value), who set it and when, its version.
+
+    The write side's client secret taken from the read side's reads "Set (the read side's)", and
+    one the read side's can't stand for "Not set (the read side's is for other addresses)" (issue 218).
+    """
+    if secret.from_read_side:
+        value = "Set (the read side's)"
+    elif secret.read_side_elsewhere:
+        value = "Not set (the read side's is for other addresses)"
+    else:
+        value = "Set" if secret.is_set else "Not set"
     return (secret.secret, value, _changed(secret.changed_by, secret.changed_at), str(secret.version))
 
 
