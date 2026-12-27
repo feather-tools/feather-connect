@@ -614,7 +614,8 @@ class ConnectionPage(DashboardScreen):
     def sign_in_failed_problem(self, side, clock_time, reason):
         """Why the side's Sign-in line does not say its sign-in failed at `clock_time`, for `reason`, if it does not."""
         line = self.sign_in_line(side)
-        found = SIGN_IN_FAILED_AT.search(line or "")
+        # one client on both sides adds SAME_CLIENT after the reason, which this step does not ask about
+        found = SIGN_IN_FAILED_AT.search((line or "").removesuffix(SAME_CLIENT))
         if found is None or found["at"][11:16] != clock_time or found["reason"] != reason:
             return "expected the %s side's sign-in failed at %s, %r; its Sign-in line reads %r at %s" % (
                 side, clock_time, reason, line, self.where())  # fmt: skip
