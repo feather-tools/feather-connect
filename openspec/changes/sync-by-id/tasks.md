@@ -7,11 +7,11 @@
 
 ## 2. The engine: each arrives with the inner test that needs it
 
-- [ ] 2.1 `slice_of`, the one sorting function, used by the inbox, reading and the host
-- [ ] 2.2 The migration: sync requests and their routes, each event's sync and answer, forced deliveries
-- [ ] 2.3 Storing a sync: checks at the edge, the request audited, manual events in their slices, taken once
-- [ ] 2.4 The seal task raised to manual and started now; manual events claimed first in their slice
-- [ ] 2.5 Each event's answer, written when it is marked done
+- [x] 2.1 `slice_of`, the one sorting function, used by the inbox, reading and the host
+- [x] 2.2 The migration: sync requests and their routes, each event's sync and answer, forced deliveries
+- [x] 2.3 Storing a sync: checks at the edge, the request audited, manual events in their slices, taken once
+- [x] 2.4 The seal task raised to manual and started now; manual events claimed first in their slice
+- [x] 2.5 Each event's answer, written when it is marked done
 - [ ] 2.6 Forced deliveries made in the seal; their records read when sent; the guard and the approval rules
 - [ ] 2.7 The answers of a sync: per id, its routes, what waits and why
 - [ ] 2.8 Fault tests: a sync against a comparison, a force push against a newer commit, a record the source fails on

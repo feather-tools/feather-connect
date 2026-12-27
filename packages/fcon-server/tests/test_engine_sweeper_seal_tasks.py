@@ -18,6 +18,8 @@ from fcon_server.engine.sweeper import add_missing_seal_tasks
 from fcon_server.events.inbox import Event, pushed_dataset, store_events
 from fcon_server.store.context import Context
 from fcon_server.store.transaction import Store
+from fcon_server.syncing import SyncAsked, sync_records
+from fcon_server.users.rights import Caller, Role
 
 pytestmark = [pytest.mark.database, pytest.mark.usefixtures("empty_queue")]
 
@@ -102,3 +104,21 @@ def test_a_slice_with_only_a_comparisons_seal_open_gets_its_event_seal(
     add_missing_seal_tasks(store, tenant)
 
     assert seal_tasks(store, tenant) == [Task("queued", False), Task("queued", True)]
+
+
+@dataclass(frozen=True)
+class Trigger:
+    trigger: str
+
+
+def test_a_syncs_slice_whose_flow_is_on_again_gets_manual_work(store: Store, tenant: Context, set_setting: SetSetting):
+    """Sync-by-id, decision 2: a sync stored while its flow was off still goes first once it is on."""
+    catalog = a_pushed_catalog(store, tenant, event_kind="trigger")
+    sync_records(store, Caller(tenant, Role.OPERATOR), SyncAsked(catalog.dataset, ["1001"]))
+    set_setting(tenant, catalog.flows["orders-copy"], "on", "on")
+
+    add_missing_seal_tasks(store, tenant)
+
+    with store.transaction(tenant) as tx:
+        found = tx.fetch_all(Trigger, "SELECT trigger FROM fcon.task WHERE tenant_id = %(tenant_id)s AND kind = 'seal'")
+    assert found == [Trigger("manual")]
