@@ -267,9 +267,10 @@ _OPEN_OF_READ = (
 )
 
 
-def open_versions(tx: Transaction, read_id: UUID) -> list[VersionRow]:
-    """The read's open versions, in partition id order."""
-    return tx.fetch_all(VersionRow, _OPEN_OF_READ, {"read_id": read_id})
+def open_versions(tx: Transaction, read_id: UUID, *, locked: bool = False) -> list[VersionRow]:
+    """The read's open versions, in partition id order; `locked` till the transaction ends, as a seal locks them."""
+    query = _OPEN_OF_READ + " FOR UPDATE" if locked else _OPEN_OF_READ
+    return tx.fetch_all(VersionRow, query, {"read_id": read_id})
 
 
 _PARTITIONS = """

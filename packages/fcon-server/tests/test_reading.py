@@ -3,12 +3,15 @@
 Stored-versions design decisions 1 and 5, ADR 0024.
 """
 
+import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from uuid import UUID
 
+import psycopg
 import pytest
 
 from fcon_sdk.core.fingerprints import record_fingerprint
@@ -18,6 +21,7 @@ from fcon_server.data.reading import (
     Read,
     ReadCounts,
     ReadSettings,
+    clean_up_in,
     clean_up_read,
     park_read,
     resume_parked,
@@ -616,6 +620,40 @@ def test_a_command_that_lost_its_slice_stops_at_its_seal(store: Store, tenant: C
 
     with pytest.raises(SliceTakenOverError):
         slow.seal()
+
+
+def test_a_command_whose_slice_is_taken_over_while_it_seals_stops(store: Store, tenant: Context, database_url: str):
+    dataset = orders()
+    slow = start_read(store, tenant, dataset, [SHOP_12_ON_18_OCT])
+    slow.add([an_order(1001)])
+    lease_runs_out(store, tenant, slow.read_id)
+    raised: list[BaseException] = []
+
+    def sealing() -> None:
+        try:
+            slow.seal()
+        except SliceTakenOverError as err:
+            raised.append(err)
+
+    with store.transaction(tenant) as tx:  # another read taking the slice over, not committed yet
+        clean_up_in(tx, slow.read_id)
+        seal = threading.Thread(target=sealing)
+        seal.start()
+        deadline = time.monotonic() + 20
+        while not waits_for_a_lock(database_url) and time.monotonic() < deadline:
+            time.sleep(0.01)
+    seal.join(20)
+
+    assert [type(each) for each in raised] == [SliceTakenOverError]
+
+
+def waits_for_a_lock(database_url: str) -> bool:
+    """Whether a transaction of the database waits for a lock."""
+    with psycopg.connect(database_url) as connection:
+        row = connection.execute(
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
+        ).fetchone()
+    return row is not None and row[0] > 0
 
 
 def test_a_read_sealed_in_parts_holds_its_slice_between_its_parts(store: Store, tenant: Context):

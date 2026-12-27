@@ -679,7 +679,6 @@ def waits_for_a_lock(database_url: str) -> bool:
     """Whether a transaction of the database waits for a lock."""
     with psycopg.connect(database_url) as connection:
         row = connection.execute(
-            "SELECT count(*) FROM pg_locks WHERE NOT granted"
-            " AND database = (SELECT oid FROM pg_database WHERE datname = current_database())"
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
         ).fetchone()
     return row is not None and row[0] > 0

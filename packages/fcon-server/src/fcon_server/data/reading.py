@@ -394,9 +394,12 @@ class Read:
             write_blocks(tx, [block for part in slices for block in part.blocks])
             self._renew(tx, slices, None, None, None)
 
-    def _still_held(self, tx: Transaction) -> list[VersionRow]:
-        """The read's open versions; raises `SliceTakenOverError` when one it opened was cleaned up by another read."""
-        versions = open_versions(tx, self.read_id)
+    def _still_held(self, tx: Transaction, *, locked: bool = False) -> list[VersionRow]:
+        """The read's open versions, `locked` for a seal; raises `SliceTakenOverError` when one it opened was cleaned up by another read.
+
+        Locked, a take-over committing meanwhile is waited for and seen: the seal never goes on without them.
+        """
+        versions = open_versions(tx, self.read_id, locked=locked)
         lost = self._held.keys() - {version.id for version in versions}
         if lost:
             partition = self._held[min(lost)]
@@ -470,7 +473,7 @@ class Read:
         with self._transaction() as tx:
             if fence is not None:
                 fence(tx)
-            self._still_held(tx)
+            self._still_held(tx, locked=True)
             results = sealing.seal_in(
                 tx,
                 self._dataset,
