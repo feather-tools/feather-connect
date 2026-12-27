@@ -290,6 +290,13 @@ class Approvals:
             return None
         return "expected only record %s waiting on %s because %r: %r" % (key, route, reason, changes)
 
+    def changes_wait(self, route, expected):
+        """Why not exactly these changes, each a record's key and why it waits, wait on the route, if they do not."""
+        changes = self.changes_waiting(route)
+        if sorted((change.key, change.why) for change in changes) == sorted(expected):
+            return None
+        return "expected %r waiting on %s: %r" % (expected, route, changes)
+
     def records_waiting(self, route, keys):
         """Why not exactly one change of each of those records waits on the route, if so."""
         changes = self.changes_waiting(route)

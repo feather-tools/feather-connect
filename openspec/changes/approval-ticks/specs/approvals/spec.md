@@ -15,8 +15,7 @@ When the operator ticks every delete on the page of "tills"
 And the operator makes a rule there for a price that changes by more than 50%
 And item 1001 of store 12 changes to 200.00, item 1002 changes to 101.00, and the prices are delivered
 And item 1003 of store 12 is deleted at the source and the prices are delivered
-Then item 1001 waits for approval on "tills", because its "price moves from 100.00 to 200.00, more than 50%"
-And item 1003 waits for approval on "tills", because it "would be deleted"
+Then two changes wait for approval on "tills": item 1001, because its "price moves from 100.00 to 200.00, more than 50%", and item 1003, because it "would be deleted"
 And the tills have item 1002 at 101.00
 ```
 
