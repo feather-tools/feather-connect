@@ -1015,6 +1015,27 @@ changed or deleted, and its run fails.
 - **When to escalate:** the source's own list is complete, yet the read keeps failing this way:
   send the read's log to the package's developer.
 
+### A read fails: "the package was built with an earlier fcon-sdk"
+
+A package built with an earlier fcon-sdk sends each answer about a record apart, so when the source
+answers one record twice (deleted, then given again, say) the hub can't tell which came last, and
+the older answer could win. For a dataset whose source can fetch a record by its key, the hub
+refuses every block from such a package before writing any of it, and the read fails for good:
+"the package was built with an earlier fcon-sdk, which can't say which answer of a record came
+last, and its dataset's source fetches: install the package again with a newer fcon-sdk". Nothing
+of the read is kept. Datasets whose source can't fetch keep working with the old package.
+
+- **First checks:** the run's page shows the failure and names the dataset; `fcon packages --env
+  <name>` shows the version on.
+- **What to do:** the developer updates the project's fcon-sdk, raises the package's version and
+  builds it again (`fcon build`, which writes `dist/<package>-<version>.fcon`), then hands the file
+  to the administrator, who publishes and installs it (`fcon publish <file> --env <name>`, then
+  `fcon install <package> <version> --env <name>`) and switches to it if it is not on yet
+  (`fcon switch <package> <version> --env <name> --reason "<why>"`). The next run reads the
+  dataset again.
+- **When to escalate:** the refusal for a version built with the newer fcon-sdk: send the version
+  and the dataset's name to the developers.
+
 ### Webhooks are refused
 
 A source's system sends its events to `/hooks/<dataset>`, signed with the webhook's secret. Every

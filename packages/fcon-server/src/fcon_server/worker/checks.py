@@ -266,7 +266,7 @@ class _Checking:
                     checks.engine,
                     self.read,
                     request,
-                    DatasetChecks(),
+                    DatasetChecks(fetches=True),  # only a source that fetches is asked
                     PinnedLookups(checks.store, checks.context, partition.package, lookups.of_read(checks.claimed.id)),
                     TaskLogLines(checks.store, checks.context, checks.claimed),
                     checks.calls,

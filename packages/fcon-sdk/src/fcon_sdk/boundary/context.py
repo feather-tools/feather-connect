@@ -61,13 +61,16 @@ class Wire:
     def send_block(self, body: bytes, /, **fields: object) -> None:
         """Sends a `block` frame reporting the calls counted since the last report (`calls`).
 
+        It says its host keeps each key's last answer (`last_answers`): a dataset whose source
+        fetches refuses a block of an earlier fcon-sdk's host, which says nothing of it.
+
         A block that cannot be sent (a field no frame can spell, say) puts them back, for the
         task's end to report: else the supervisor gives back calls already made (adversarial
         rounds 7 and 8).
         """
         calls = self.meter.take()
         try:
-            self.send("block", body, calls=calls, **fields)
+            self.send("block", body, calls=calls, last_answers=True, **fields)
         except BaseException:
             self.meter.add(calls)
             raise

@@ -142,7 +142,15 @@ class TestARead:
         frames = without_logs(host(read_task(package(PACKAGE)), ACK, ACK))
 
         first, second, end = frames
-        assert first.header == {"type": "block", "cursor": 2, "deletes": 0, "last": False, "read": 2, "calls": 0}
+        assert first.header == {
+            "type": "block",
+            "cursor": 2,
+            "deletes": 0,
+            "last": False,
+            "read": 2,
+            "calls": 0,
+            "last_answers": True,
+        }
         assert decode_block(first.body) == [
             CrossingRecord("1", {"order_id": 1, "amount": 10, "note": "token ****", "region": "in"}),
             CrossingRecord(
@@ -226,6 +234,12 @@ class TestARead:
             CrossingRecord("2", {"order_id": 2, "amount": None}),  # a field a record lacks is null in its row
             CrossingRecord("", {"order_id": None, "amount": 5}, "the record has no order_id, the dataset's key"),
         ]
+
+    def test_a_block_says_its_host_keeps_each_keys_last_answer(self, package: WritePackage) -> None:
+        """The owner, 27-Dec-2026: a fetching dataset refuses a block of a host that does not say so."""
+        frames = host(read_task(package(PACKAGE)), ACK, ACK)
+
+        assert [frame.header["last_answers"] for frame in frames if frame.type == "block"] == [True, True]
 
     def test_a_block_names_the_keys_its_transforms_skipped_so_a_complete_read_counts_them_read(
         self, package: WritePackage

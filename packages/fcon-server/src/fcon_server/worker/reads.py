@@ -611,7 +611,7 @@ def _listed(  # noqa: PLR0913  # where it runs, the task, what reads it, its rea
             task.settings,
             read,
             _request(code, partition, _handed_start(read), values),
-            DatasetChecks(),
+            DatasetChecks(fetches=can_fetch(partition)),
             PinnedLookups(store, context, partition.package, lookups.of_read(task.claimed.id)),
             TaskLogLines(store, context, task.claimed),
             calls,

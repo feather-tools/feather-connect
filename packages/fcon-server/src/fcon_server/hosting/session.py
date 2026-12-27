@@ -178,10 +178,11 @@ class ReadRequest:
 
 @dataclass(frozen=True)
 class DatasetChecks:
-    """What the supervisor checks each record against, from the catalog: the declared shape, and whether a misfit fails the read."""
+    """What the supervisor checks each block against, from the catalog: the declared shape, whether a misfit fails the read, whether the source fetches."""
 
     shape: Shape | None = None
     fail_version: bool = False
+    fetches: bool = False  # its source fetches a record by its key, by the definition in force (`can_fetch`)
 
 
 @dataclass(frozen=True)
@@ -465,7 +466,6 @@ class _Session:
         # Whether a wait keeps the blocks written: a plain read's, yes; an event seal's or a listing's start over.
         self.resumes = request.events is None and request.fetch is None and not request.list_all
         self.keeps_answers = request.keeps_answers
-        self.fetches = request.fetch is not None
         self.position = request.position  # where a try after a wait would start: moved on by each block's cursor
         if calls is not None:
             self.outcomes |= _BUDGETED_ENDS
@@ -503,11 +503,7 @@ class _Session:
         block saying its source closed through a time has it kept on the read (`closed_through`). Raises `LeaseLostError` (nothing written), `_Lasting`, and `ProtocolError` for a
         block that does not decode or names, or holds a record of, a key its read did not ask about.
         """
-        if frame.header.get("deletes") and not frame.header.get("deleted_keys"):  # an fcon-sdk before they crossed
-            raise _Lasting(
-                "the source reported deletes without saying of which records: "
-                "install the package again with a newer fcon-sdk"
-            )
+        _check_library(checks, frame)
         records = [
             masked_record(self.redactor, each) for each in decode_block(frame.body, DECODED_PER_BODY * self.block_cap)
         ]
@@ -528,7 +524,7 @@ class _Session:
         asked_about = deleted if self.asked is not None else []
         _check_asked(self.asked, asked_about + answered + sorted(failed.keys if failed else ()))
         crossed = [each.source_key for each in records if each.source_key]  # those set aside included
-        self._check_one_answer_each(frame, len(records), crossed, deleted)
+        _check_one_answer_each(crossed, _keys(frame, "skipped"))
         if self.asked is None:
             read_keys = [
                 key for key in crossed + _keys(frame, "skipped") if "\x00" not in key
@@ -572,19 +568,6 @@ class _Session:
         )
         self.send("ack", cancel=cancel[0])
 
-    def _check_one_answer_each(self, frame: Frame, given: int, crossed: Sequence[str], deleted: Sequence[str]) -> None:
-        """Raises `_Lasting` for a block of an earlier host that gives a key it also skips, or a fetch's it also deletes.
-
-        A fetch's block also may not read a record it neither gives nor skips: a copy it left out.
-        A plain read's or a listing's block may give a record and delete it no more than a fetch's:
-        the host refuses it (`_deleted_keys`); an event's own record and delete each cross as sent.
-        """
-        _check_one_answer_each(crossed, _keys(frame, "skipped"), "skips")
-        if self.fetches:
-            _check_one_answer_each(crossed, deleted, "deletes")
-            skipped = set(_keys(frame, "answered")) - set(crossed) - set(deleted)
-            _check_every_read_answered(_count(frame.header.get("read")), given, skipped)
-
     def answer_lookup(self, lookups: Lookups, frame: Frame) -> None:
         """Answers a lookup (`lookup_answer`); raises `ProtocolError` for a malformed one, `_Lasting` for one over the cap."""
         kind, body, fields = lookup_answer(lookups, frame, self.block_cap)
@@ -625,31 +608,37 @@ class _Session:
         )
 
 
-def _check_one_answer_each(given: Sequence[str], other: Sequence[str], verb: str) -> None:
-    """Raises `_Lasting` for a block that gives a record of a key it also `verb` (skips, deletes), before any of it is written.
+def _check_library(checks: DatasetChecks, frame: Frame) -> None:
+    """Raises `_Lasting` for a block of a host built with an earlier fcon-sdk that can't be written right.
 
-    A host since fcon-sdk kept each key's last answer sends one answer per key; an earlier one sent
-    them all apart, so which came last is lost and either could win (review 5, level 1.2). Counts
-    only: a key can hold personal data.
+    A fetching dataset's every block, from a host that does not say it keeps each key's last
+    answer (`last_answers`): an earlier one sent each answer apart, so which came last is lost and
+    an earlier one could win (the owner, 27-Dec-2026). And a block of deletes without their keys,
+    of an fcon-sdk before they crossed.
     """
-    if both := set(given) & set(other):
+    if checks.fetches and frame.header.get("last_answers") is not True:
         raise _Lasting(
-            f"a block both gives and {verb} {len(both)} of its records, "
-            "so which came last is lost: install the package again with a newer fcon-sdk"
+            "the package was built with an earlier fcon-sdk, which can't say which answer of a record came last, "
+            "and its dataset's source fetches: install the package again with a newer fcon-sdk"
+        )
+    if frame.header.get("deletes") and not frame.header.get("deleted_keys"):
+        raise _Lasting(
+            "the source reported deletes without saying of which records: "
+            "install the package again with a newer fcon-sdk"
         )
 
 
-def _check_every_read_answered(read: int, given: int, skipped: set[str]) -> None:
-    """Raises `_Lasting` for a fetch's block that read more records than it gives and skips, before any of it is written.
+def _check_one_answer_each(given: Sequence[str], skipped: Sequence[str]) -> None:
+    """Raises `_Lasting` for a block that gives a record of a key it also skips, before any of it is written.
 
-    A host since fcon-sdk kept each key's last answer gives or skips each key it read once. An earlier
-    one leaves a skipped copy out of its body and gives a delete of its key as well, so the delete
-    could win over the later copy (check of round 5, level 1.1); only its read count shows the copy.
-    Each answered key with no record nor delete accounts for one skipped copy. Counts only.
+    A host since fcon-sdk kept each key's last answer sends one answer per key; an earlier one sent
+    them all apart, so which came last is lost and either could win (review 5, level 1.2). A
+    fetching dataset refuses such a host's every block; this is for one that does not fetch.
+    Counts only: a key can hold personal data.
     """
-    if read > given + len(skipped):
+    if both := set(given) & set(skipped):
         raise _Lasting(
-            f"a block read {read - given - len(skipped)} more of its records than it gives or skips, "
+            f"a block both gives and skips {len(both)} of its records, "
             "so which came last is lost: install the package again with a newer fcon-sdk"
         )
 

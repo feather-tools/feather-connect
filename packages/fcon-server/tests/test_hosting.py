@@ -59,6 +59,11 @@ pytestmark = [pytest.mark.database, pytest.mark.usefixtures("empty_queue")]
 TOKEN = "tok-3f9a-secret"
 ENGINE = default_settings()
 CHECKS = DatasetChecks(read_shape({"order_id": int, "amount": int}))
+FETCHING = DatasetChecks(read_shape({"order_id": int, "amount": int}), fetches=True)
+EARLIER_SDK = (
+    "the package was built with an earlier fcon-sdk, which can't say which answer of a record came last, "
+    "and its dataset's source fetches: install the package again with a newer fcon-sdk"
+)
 BY_STORE = Scheme((Field("store", "value", "store"),))
 
 SHOP = """
@@ -628,45 +633,52 @@ class TestAHostThatBreaksTheRules:
             0,
         )
 
-    def test_an_earlier_hosts_fetch_block_giving_and_deleting_one_key_fails_the_read_writing_none_of_it(
-        self, store: Store, tenant: Context, claimed: ClaimedTask, read: Read, package: Package
+    @pytest.mark.parametrize(
+        ("frame", "asked"),
+        [
+            (block(CrossingRecord("1", {"order_id": 1, "amount": 10}), answered=["1"]), {"fetch": ("1",)}),
+            (block(read=1, answered=["1"], deletes=1, deleted_keys=["1"]), {"fetch": ("1",)}),
+            (block(CrossingRecord("1", {"order_id": 1, "amount": 10})), {}),
+        ],
+        ids=["a fetch's record", "a fetch's delete beside a skipped copy", "a plain read's record"],
+    )
+    def test_an_earlier_hosts_block_for_a_fetching_dataset_fails_the_read_writing_none_of_it(
+        self,
+        store: Store,
+        tenant: Context,
+        claimed: ClaimedTask,
+        read: Read,
+        package: Package,
+        frame: tuple[dict[str, object], bytes],
+        asked: dict[str, object],
     ) -> None:
-        """Review 5, level 1.2: a host before fcon-sdk kept each key's last answer loses which answer came last."""
-        host = ScriptedHost(
-            block(CrossingRecord("1", {"order_id": 1, "amount": 10}), answered=["1"], deletes=1, deleted_keys=["1"])
-        )
+        """The owner, 27-Dec-2026: an earlier fcon-sdk can't say which answer of a key came last, so a fetching dataset refuses it.
 
-        ending = run_read(host, claimed, ENGINE, read, package.request(fetch=("1",)), CHECKS, NoCustomers())
-
-        assert (ending.outcome, ending.reason, written(store, tenant, read)) == (
-            "lasting",
-            (
-                "a block both gives and deletes 1 of its records, so which came last is lost: "
-                "install the package again with a newer fcon-sdk"
-            ),
-            0,
-        )
-
-    def test_an_earlier_hosts_fetch_block_reading_a_record_it_neither_gives_nor_skips_fails_the_read_writing_none_of_it(
-        self, store: Store, tenant: Context, claimed: ClaimedTask, read: Read, package: Package
-    ) -> None:
-        """Check of round 5, level 1.1: the source deleted 1, then gave it again, a copy a transform skipped.
-
-        An earlier host sends the delete and leaves the skipped copy out of its body, so only the
-        block's read count shows it; its delete must not win.
+        It replaces the case-by-case refusals of review 5, level 1.2, and of its check, level 1.1.
         """
-        host = ScriptedHost(block(read=1, answered=["1"], deletes=1, deleted_keys=["1"]))
+        host = ScriptedHost(frame)
 
-        ending = run_read(host, claimed, ENGINE, read, package.request(fetch=("1",)), CHECKS, NoCustomers())
+        ending = run_read(host, claimed, ENGINE, read, package.request(**asked), FETCHING, NoCustomers())
 
-        assert (ending.outcome, ending.reason, written(store, tenant, read)) == (
-            "lasting",
-            (
-                "a block read 1 more of its records than it gives or skips, so which came last is lost: "
-                "install the package again with a newer fcon-sdk"
-            ),
-            0,
-        )
+        assert (ending.outcome, ending.reason, written(store, tenant, read)) == ("lasting", EARLIER_SDK, 0)
+
+    def test_an_earlier_hosts_block_for_a_dataset_that_does_not_fetch_is_written(
+        self, store: Store, tenant: Context, claimed: ClaimedTask, read: Read, package: Package
+    ) -> None:
+        host = ScriptedHost(block(CrossingRecord("1", {"order_id": 1, "amount": 10})), END)
+
+        ending = run_read(host, claimed, ENGINE, read, package.request(), CHECKS, Customers())
+
+        assert (ending.outcome, written(store, tenant, read)) == ("done", 1)
+
+    def test_a_block_of_a_host_that_keeps_each_keys_last_answer_is_written_for_a_fetching_dataset(
+        self, store: Store, tenant: Context, claimed: ClaimedTask, read: Read, package: Package
+    ) -> None:
+        host = ScriptedHost(block(CrossingRecord("1", {"order_id": 1, "amount": 10}), last_answers=True), END)
+
+        ending = run_read(host, claimed, ENGINE, read, package.request(), FETCHING, Customers())
+
+        assert (ending.outcome, written(store, tenant, read)) == ("done", 1)
 
     def test_deletes_of_a_dataset_split_in_slices_fail_the_read(
         self, store: Store, tenant: Context, claimed: ClaimedTask, package: Package

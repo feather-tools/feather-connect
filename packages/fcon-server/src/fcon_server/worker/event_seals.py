@@ -86,6 +86,7 @@ from fcon_server.hosting import session
 from fcon_server.hosting.session import DatasetChecks, LogLine, ReadEnding, ReadRequest
 from fcon_server.store.context import Context
 from fcon_server.store.transaction import Store, Transaction
+from fcon_server.worker.checks import can_fetch
 from fcon_server.worker.dataset_settings import FetchSettings, fetch_settings
 from fcon_server.worker.definitions import PartitionDefinition, dataset_of
 from fcon_server.worker.handing import connection_values
@@ -254,7 +255,7 @@ def run_event_seal(  # noqa: PLR0913  # a hosted task's own arguments, and the s
                 task.settings,
                 read,
                 _request(code, partition, claim, values),
-                DatasetChecks(),
+                DatasetChecks(fetches=can_fetch(partition)),
                 PinnedLookups(store, context, partition.package, lookups.of_read(claimed.id)),
                 TaskLogLines(store, context, claimed),
                 calls_of(store, context, claimed),
