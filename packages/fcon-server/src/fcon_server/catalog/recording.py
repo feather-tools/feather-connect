@@ -156,6 +156,16 @@ class _Flagged:
 
 
 _LOCK = "SELECT pg_advisory_xact_lock(hashtextextended(%(tenant_id)s || '/' || %(package)s, 0))"
+_SHARED_LOCK = "SELECT pg_advisory_xact_lock_shared(hashtextextended(%(tenant_id)s || '/' || %(package)s, 0))"
+
+
+def hold_catalog(tx: Transaction, package: str) -> None:
+    """Holds the package's lock shared till `tx` ends: no recording or switch moves its catalog meanwhile.
+
+    Others holding it shared go on side by side; a recording or a switch, which takes it whole, waits.
+    """
+    tx.execute(_SHARED_LOCK, {"package": package})
+
 
 WEBHOOK_LOCK_CLASS = 58  # the advisory lock class of a tenant's webhook secrets (issue 58); the leader's is 44
 # Taken, after the package's lock, by a recording that declares a webhook secret: two packages

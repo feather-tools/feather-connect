@@ -50,6 +50,30 @@ def test_17_an_event_stored_with_its_record_before_fetch_came_in_is_fetched(
         assert (hub.kept(ORDER) or {}).get("status") == "as-fetched"
 
 
+def test_17_a_seal_begun_before_fetch_came_in_seals_no_event_record_after(
+    store: Store, store_source: ConnectionSource, tenant: Context, database_url: str, tmp_path: Path
+):
+    with open_hub(store, store_source, tenant, database_url, tmp_path, code=WITHOUT_FETCH) as hub:
+        with store.transaction(tenant) as tx:  # kept with its record: the version in force can't fetch
+            dataset = pushed_dataset(tx, f"{hub.package}.orders")
+            store_events(tx, dataset, [Event("evt-sent", record=order(ORDER, "as-sent"))])
+        old = hub.worker()
+        old.pause_after(3)  # its slice, its clean-up, and the version in force looked up: it can't fetch
+        sealing = hub.background(lambda: hub.run_next(old, "event-seal"))
+        old.wait_paused()
+        hub.record("2.0", CODE)  # the version in force fetches now, and the shop has moved on
+        hub.shop.has({str(ORDER): order(ORDER, "as-fetched")})
+        hub.start_comparison(version="2.0")
+        for kind in ("plan", "read", "seal"):
+            hub.run_next(hub.worker(), kind)
+
+        old.go_on()
+        sealing.join()
+        hub.run_until_quiet(hub.worker())
+
+        assert [(each or {}).get("status") for each in hub.history(ORDER)] == ["as-fetched"]
+
+
 def test_17_a_schedule_cleared_while_its_comparison_is_open_still_lets_no_older_copy_win(hub: Hub):
     hub.seal_order(ORDER, "new", amount=10)
     hub.shop.has({str(ORDER): order(ORDER, "new", amount=12)})

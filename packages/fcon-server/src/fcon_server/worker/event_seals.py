@@ -52,6 +52,7 @@ from uuid import UUID
 from fcon_sdk.core.partitions import Values
 from fcon_server import budgets
 from fcon_server.budgets.windows import hold
+from fcon_server.catalog.recording import hold_catalog
 from fcon_server.connections.for_tasks import TaskValues
 from fcon_server.connections.named import of_slice
 from fcon_server.connections.tokens import HandedToken, Rejection, SignInFailed, WaitForSignIn
@@ -549,6 +550,10 @@ def _seal(
     failed = [(key, each) for each in ending.failed_fetches for key in each.keys]  # keys of fetch batches that raised
     with store.transaction(context) as tx:
         limit_time(tx, time_limit_s)
+        hold_catalog(tx, partition.package)  # the definition in force stays as read till the seal commits
+        if claim.chosen.events is not None and pushed_dataset(tx, partition.dataset_name).event_kind == "trigger":
+            _give_back(tx, task, partition)  # fetch came in since the seal began: no event's record is sealed now
+            return
         lock_run(tx, _run_of(claimed.run_id))
         if not still_held(tx, partition_id, claimed.claim_token, len(claim.events)):
             raise LeaseLostError
@@ -585,6 +590,26 @@ def _seal(
         marked.older,
         marked.waiting,
         marked.set_aside,
+    )
+
+
+def _give_back(tx: Transaction, task: RunningTask, partition: PartitionDefinition) -> None:
+    """Ends done, sealing nothing, a seal that would seal events' records where the definition in force now fetches.
+
+    Its read is cleaned up and its events given back untried, for the slice's next seal, of the
+    version in force, to fetch (newest-version-wins, decision 6). Fenced by the task's token.
+    """
+    claimed = task.claimed
+    partition_id = _partition_id(claimed.partition_id)
+    clean_up_in(tx, claimed.id)
+    release_events(tx, partition_id, claimed.claim_token)
+    finish(tx, claimed)
+    _next_task(tx, partition.dataset_name, partition_id)
+    log.info(
+        "event seal task %s of tenant %s, dataset %s: the dataset fetches by key now; its events are given back",
+        claimed.id,
+        claimed.tenant_id,
+        partition.dataset_id,
     )
 
 

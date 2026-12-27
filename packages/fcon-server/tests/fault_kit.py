@@ -401,11 +401,17 @@ class BackwardsClock:
 
 
 class _Killable:
-    """A worker's connections, which die after its `kill_after`-th transaction: from then on it writes nothing."""
+    """A worker's connections, which die after its `kill_after`-th transaction: from then on it writes nothing.
+
+    Or which wait after its `pause_after`-th, before its next begins, until the test lets it go on.
+    """
 
     def __init__(self, source: ConnectionSource) -> None:
         self._source = source
         self.kill_after: int | None = None
+        self.pause_after: int | None = None
+        self.paused = threading.Event()  # set while the worker waits, paused
+        self.go_on = threading.Event()
         self.done = 0  # transactions ended so far
 
     @contextmanager
@@ -413,6 +419,11 @@ class _Killable:
         """A connection of the source; none once killed, and the kill raised once the fatal transaction ended."""
         if self.kill_after is not None and self.done >= self.kill_after:
             raise WorkerKilled
+        if self.pause_after is not None and self.done == self.pause_after:
+            self.pause_after = None
+            self.paused.set()
+            if not self.go_on.wait(WAIT_S):
+                raise TimeoutError("the paused worker was never let go on")
         with self._source.connection() as connection:
             yield connection
         self.done += 1
@@ -500,6 +511,18 @@ class Worker:
     def kill_after(self, transactions: int) -> None:
         """Kills the worker once it has ended this many transactions in all; 0 kills it before its next one."""
         self._connections.kill_after = transactions
+
+    def pause_after(self, transactions: int) -> None:
+        """Pauses the worker once it has ended this many transactions in all, before its next one begins."""
+        self._connections.pause_after = transactions
+
+    def wait_paused(self) -> None:
+        """Waits until the worker is paused."""
+        wait_for(self._connections.paused.is_set, "the worker to pause")
+
+    def go_on(self) -> None:
+        """Lets the paused worker go on."""
+        self._connections.go_on.set()
 
     def host(self, version: str) -> Host:
         """The worker's host of the package version, started again once spent, the spent one closed."""
@@ -628,13 +651,13 @@ class Hub:
             store_events(tx, pushed_dataset(tx, f"{self.package}.{dataset}"), events)
         self.pushed.update(keys)
 
-    def start_comparison(self, flow: str = "orders-copy") -> None:
-        """Starts a run of a pushed dataset's flow on its schedule: its plan, which plans the comparison's read and seal."""
+    def start_comparison(self, flow: str = "orders-copy", version: str = "1.0") -> None:
+        """Starts a run of a pushed dataset's flow on its schedule, at the package `version`: its plan, which plans the comparison's read and seal."""
         flow_id = self.entry(flow)
         with self.store.transaction(self.tenant) as tx:
             run_id = add_run(tx, NewRun(flow_id, "schedule", scheduled_at=datetime.now(UTC)))
             assert run_id is not None
-            add_task(tx, NewTask("plan", flow_id, "1.0", run_id=run_id, trigger="comparison"))
+            add_task(tx, NewTask("plan", flow_id, version, run_id=run_id, trigger="comparison"))
 
     def start_poll(self) -> None:
         """Starts a run of the pages flow, as its poll would: its plan, which plans its read and seal."""
@@ -915,6 +938,8 @@ def open_hub(  # the store's parts, the tenant, where the code goes, and the cod
             yield hub
     finally:
         hub.shop.let_all_go()
+        for worker in hub.workers:
+            worker.go_on()
         for step in hub.steps:
             step.wait()
         for worker in hub.workers:
