@@ -744,6 +744,109 @@ when the event was stored).
 - **When to escalate:** events waiting while a hosting worker is alive and its log shows no seal,
   or seals that fail with an error naming the product.
 
+### A record is set aside: "it kept changing while it was read"
+
+Two reads of one record can overlap: a comparison and an event's fetch, say. When they disagree
+and the hub can't tell which answer is newer, it keeps the copy it has and asks the source for the
+record once more. The next answer is almost always newer, and wins. If the record changed again
+during that fetch too, the hub waits and asks again: after 30 s, 2 min, 10 min, then every hour.
+Once the dataset's `retry-for` has passed (7 days by default), it stops and sets the record aside,
+as "fetch failed", with the reason "it kept changing while it was read: send its event again".
+Until then, and after, the routes keep the copy they had: no copy the hub wasn't sure of is sent.
+
+- **First checks:** `fcon data set-aside <route>`, or the route's Set aside tab, lists the record
+  with that reason. The seal's log line counts the copies it was "not sure" of, and the server's
+  log says "N records asked for again" for the dataset. A record that changes at every fetch (a
+  counter, a "last seen" time) will keep doing this.
+- **What to do:** once the record has stopped changing, have its system send its event again, or
+  push an event naming its key with `fcon data push`: the hub fetches it, and the newest copy wins.
+  Then dismiss the set-aside record with a reason. If the record is never quiet, ask the developer
+  to leave the changing field out in the dataset's transform.
+- **When to escalate:** many records set aside this way at once, or a record set aside that hasn't
+  changed at the source: send the log lines (never a record's content) to the developers.
+
+### A switch is refused because it takes `fetch` away
+
+A pushed dataset's events only name their record once its source can fetch a record by its key,
+so a version whose source can't would leave those events with nothing to read. `fcon switch`,
+`fcon catalog record` and the Packages page refuse such a version, against the dataset's last
+definition: "the source of `<dataset>` can't fetch a record by its key, as its last version could",
+with "Keep `fetch` in the source, or put that data in a new dataset." Going back to an older version
+without `fetch` is refused the same way, with "To go back, switch the flow off and publish a fix
+that keeps `fetch`." A switch that was accepted but meets it when a worker takes it live fails at
+once: "the switch could not be taken live: the source of ...".
+
+- **First checks:** the refusal names the dataset. `fcon packages` shows the version still on.
+- **What to do:** nothing is broken: the version on keeps running. Send the refusal to the
+  developer, who keeps `fetch` in the source, or moves that data into a new dataset, and publishes
+  a new version. To go back from a version that misbehaves, switch the flow off, and have the
+  developer publish a fix that keeps `fetch`.
+- **When to escalate:** a refusal for a source that does have `fetch` in the code: send the
+  version and the dataset's name to the developers.
+
+### A read says records "could not be checked"
+
+A full read, or a pushed dataset's comparison, no longer deletes a record just because its list
+left it out. It asks the source for each such record by its key, in the same read task: one found
+is kept as read, one "not there" is deleted, and only then is the read sealed. Its task's log says
+how it went:
+
+- "1 record was missing from the list and could not be checked yet" (or "N records were"): the
+  source failed for now, or ran past `fetch-time-limit`, for some keys. The task is tried again for
+  those; a try is spent only when it stored no new answer.
+- "N records were missing from the list and could not be checked: kept": after the last try, those
+  records are kept as they were, and the read's other changes and deletes are sealed. The next full
+  read asks for them again.
+- "N records were missing from the list and not deleted, as the source can't fetch a record by its
+  key: kept": the source has no `fetch`, so a full read can delete nothing. `fcon check` warns of
+  it (`full-read-without-fetch`).
+- A record the source failed on for good, or said nothing about, is set aside as "fetch failed":
+  "the record could not be fetched, it failed for good: ..." or "the source said nothing about the
+  record when asked for it by its key". The record itself is kept.
+
+- **First checks:** the run's page and its read task's log; the source's own health.
+- **What to do:** a source that fails for now: fix it, or raise `fetch-time-limit` with
+  `fcon settings` if it is slow but healthy; the next full read checks what was kept. A source
+  without `fetch`: ask the developer to add `fetch(ctx, keys)` to the source if deletes matter.
+  A large mass delete is
+  checked over several budget windows: the read waits for its budget, keeps what it stored, and
+  seals every delete in one version, which then waits for approval as any mass delete does.
+- **When to escalate:** the same records "could not be checked" run after run while the source
+  answers them elsewhere: send the read's log to the package's developer.
+
+### A comparison is refused: `comparison-without-fetch`
+
+Without `fetch`, nothing can settle which of a comparison's copy and an event's is newer, so pushed
+data is never compared on a schedule by a source that can only list. `fcon check` refuses such a
+flow: "the flow `<flow>` compares the pushed dataset `<dataset>` on a schedule, and its source can't
+fetch a record by its key", with "Add fetch(ctx, keys) to the source, or take the flow's schedule
+away." A package published before this check, or a flow an operator gave a schedule, fails each
+scheduled run's plan for good in the same words. Its events go on being sealed and delivered.
+
+- **First checks:** `fcon runs --flow <flow>` shows the failed runs; the flow's `schedule` in
+  `fcon settings` says whether it is the code's or an operator's.
+- **What to do:** an operator's schedule: `fcon settings clear <flow> schedule --reason "..."`.
+  The code's: the developer adds `fetch(ctx, keys)` to the source, or takes the schedule away, and
+  publishes a new version. Nothing is lost meanwhile: the events carry the changes.
+- **When to escalate:** the refusal for a source that has `fetch`: send the flow's name and version
+  to the developers.
+
+### A read fails: "the source's list is incomplete"
+
+When a full read's list leaves records out, the hub asks the source for them. If more than 50 of
+the first 100 it asks for are still there, the list can't be trusted, and the read fails for good:
+"the source's list is incomplete: 73 of the first 100 records it left out are still there. Nothing
+was changed. Check the source, then run it again." Nothing of the read is kept: no record is
+changed or deleted, and its run fails.
+
+- **First checks:** the run's page shows the failure. Look at the source: a list cut short by a
+  page limit or a time-out, a filter, missing rights on part of the data, a replica still loading.
+- **What to do:** fix the source or the connection, then let the flow's next run read it again:
+  a failed run is final. Fewer than 100 records left out are never judged this way: each
+  is believed only for its own record.
+- **When to escalate:** the source's own list is complete, yet the read keeps failing this way:
+  send the read's log to the package's developer.
+
 ### Webhooks are refused
 
 A source's system sends its events to `/hooks/<dataset>`, signed with the webhook's secret. Every

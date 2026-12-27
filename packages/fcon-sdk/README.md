@@ -38,7 +38,8 @@ flow = fc.Flow("orders-sync", orders, to=[Warehouse("dw"), Crm("crm")], schedule
 - **Declarations** (`Dataset`, `Flow`, `Route`) are plain data, checked when they are made: a
   mistake raises `fc.FlowCodeError` with `code`, `where`, `message` and `fix`.
 - **Connectors** subclass `fc.Source` (`read`, optionally `partitions`, `fetch`, `list_all`) or
-  `fc.Destination` (`write` or `write_each`, `find` when it searches first).
+  `fc.Destination` (`write` or `write_each`, `find` when it searches first). What `fetch` must do
+  is below, in "A source's `fetch`".
 - **Settings** resolve from the environment, else the project, else the code:
   `CrmSettings.resolve(project=..., environment=..., secrets=...)` gives the values and the layer
   that set each.
@@ -47,6 +48,36 @@ flow = fc.Flow("orders-sync", orders, to=[Warehouse("dw"), Crm("crm")], schedule
 - **The shared core**, `fcon_sdk.core`: fingerprints, the shape check, a record's partition, keys
   and idempotency keys, order, split pieces, `maybe_sent` and the order of `find()` calls. The
   server and the in-memory engine both run it (ADR 0025).
+
+## A source's `fetch`
+
+`fetch(ctx, keys)` gives the records of those keys as the source has them now, in blocks, and a
+`Deleted` for each key it has no record of. The hub uses it to settle what a list or an event can't:
+
+- **Events** that name a record: the hub asks for the record by its key, so it always has the
+  current one.
+- **Two reads that disagree.** A comparison listed order 1001 as "paid"; meanwhile the order's
+  event fetched it as "shipped". The hub can't tell which is newer, so it asks once more, and that
+  answer wins.
+- **Deletes.** A full read, or a comparison, deletes a record only when `fetch` says it is gone.
+  A record the list left out is asked for: found, it stays; `Deleted`, it is deleted; an error, it
+  is kept.
+
+So `fetch` must read current data: the source's own system, never a cache, a nightly export or a
+replica that lags. A lagging copy can answer a new question with an old record, and no order of
+questions shows it: the older version would win. Raise an error for a key it could not read; never
+give a `Deleted` for it, as that deletes the record.
+
+**A source without `fetch`** can't delete through a full read: a record its list no longer has is
+kept, counted in the read's log, and `fcon check` warns (`full-read-without-fetch`). Nor can its
+pushed data be compared on a schedule: `fcon check` refuses that flow (`comparison-without-fetch`).
+Its events may still say a record was deleted: that is the source's own word, and is trusted.
+Once a pushed dataset's source has `fetch`, a later version can't take it away: the switch is
+refused. Keep `fetch`, or put that data in a new dataset.
+
+`check_fetch`, in the connector kit below, checks a source's `fetch`. In a flow's tests,
+`FetchingMemorySource` is a `MemorySource` that also fetches, so a full read deletes a record taken
+out with `remove`.
 
 ## Starting a project
 
@@ -113,11 +144,12 @@ def test_clearance_items_wait(fcon_engine):
 - **Deciding**: `approve` and `reject` take the records' keys, or none for all that waits. What
   was rejected is in the next run's `result.set_aside(route)`, with the reason.
 - **A mass delete waits unless the flow says otherwise**: a test in which a route has 20 records
-  and 10 are deleted sees the 10 wait. Fewer than 10 never do.
+  and 10 are deleted sees the 10 wait. Fewer than 10 never do. A `Full()` read deletes only what
+  its source, asked by key, says is gone, so such a test uses `FetchingMemorySource`.
 - **The result** (`RunResult`): `counts`, `read_failure`, and per route `received`, `set_aside`,
   `holds`, `ledger` and `deliveries`.
-- **Memory connectors:** `MemorySource` (`put`, `remove`, `delete`), `MemoryDestination` (by
-  key), `RecordingDestination` (every block it was sent), `SearchFirstDestination` (`find()`).
+- **Memory connectors:** `MemorySource` (`put`, `remove`, `delete`), `FetchingMemorySource` (the
+  same, with `fetch`), `MemoryDestination` (by key), `RecordingDestination` (every block it was sent), `SearchFirstDestination` (`find()`).
 - **Faults** (`Faults`): refuse a record, ask to try again (after a wait), crash mid-write, fail
   for good, leave a change without an outcome. Waits pass on the engine's clock, never for real.
 - **The connector kit**, for a connector's own tests: `check_resend_after_crash`,

@@ -226,6 +226,37 @@ Running only `up -d --build` also upgrades first, but Compose stops the old serv
 upgrade runs: if the upgrade then fails (`service "migrate" didn't complete successfully`), the
 new server does not start, and the site answers with an error until the upgrade succeeds.
 
+### The upgrade that stops the workers first
+
+One upgrade needs the workers stopped while it runs: `20261226T1800Z_newest_version_wins` (the
+newest version of a record wins, #206). `fcon db status` lists it among the upgrades waiting. If it
+is there, stop the workers before the upgrade, and start them again only with the new version:
+
+```sh
+git pull
+docker compose -f deploy/compose.yaml build
+docker compose -f deploy/compose.yaml stop worker
+docker compose -f deploy/compose.yaml run --rm migrate
+docker compose -f deploy/compose.yaml up -d
+```
+
+Why: from this version on, a seal compares every copy with the kept record by its tickets, so an
+older copy never overwrites a newer one, and a full read deletes only what its source, asked by
+key, says is gone. A worker of the previous version does neither: it seals by the old rules, and
+still deletes every record a list left out. Beside the new version it could write an older copy over
+a newer one. So no old worker may run once the upgrade is in.
+
+The server goes on during those minutes, and so do webhooks: events are stored in the inbox, and
+runs and tasks wait in the database. The new workers take them all up when they start. A read an
+old worker left finished but not sealed has no tickets, so the new seal treats it as "not sure"
+against anything read since, and asks the source again. Nothing has to be read again.
+
+To go back to the previous version: stop the workers, cancel the runs that still have an open read,
+and put the previous version back. It ignores the new columns, and deletes by its own rules again.
+
+On a cloud host, scale the worker service to none before the deploy whose pre-deploy step runs
+this upgrade, and back up once the new version is live.
+
 ### A Postgres on the same machine
 
 The containers reach the machine itself as `host.docker.internal`:

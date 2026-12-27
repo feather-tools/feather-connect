@@ -64,7 +64,7 @@
 ## 4. Completion
 
 - [x] 4.1 The end-of-change checks (outside-in-tdd § Reconcile): ruff, pyright strict, vulture, deptry per package, the tests of the files touched
-- [ ] 4.2 Docs: `docs/architecture.md`, `docs/runbook.md` (a record that kept changing, a switch refused for taking `fetch` away, records a read could not check, a comparison refused, an incomplete list), `docs/deploy.md` (stop the workers for this upgrade), the connector guide on `fetch`, `docs/requirements.md` § 7 (R3.2, R3.34, Q-19), and issue 202's item 2 marked done there
+- [x] 4.2 Docs: `docs/architecture.md`, `docs/runbook.md` (a record that kept changing, a switch refused for taking `fetch` away, records a read could not check, a comparison refused, an incomplete list), `docs/deploy.md` (stop the workers for this upgrade), the connector guide on `fetch`, `docs/requirements.md` § 7 (R3.2, R3.34, Q-19), and issue 202's item 2 marked done there
 - [ ] 4.3 The security checklist and an adversarial review of the code (the owner, 26-Dec-2026): Codex if it is available, else a different Claude model; up to 5 rounds, another while the last found anything at level 1 or 2; each finding checked against the code and triaged (AGENTS.md § Review guidelines)
 - [ ] 4.4 The new and changed scenarios pass, zero pending or undefined steps; the merge queue runs the full suite
 - [ ] 4.5 The review videos recorded and copied to the demos folder for the owner
