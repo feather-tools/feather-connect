@@ -38,4 +38,4 @@
 - [x] 4.1 The new scenarios pass by name, none pending; the touched files' tests, ruff, format, pyright, vulture, deptry clean
 - [x] 4.2 The independent verifier's table against the checklist on #210, at 1280 px
 - [x] 4.3 The code review, at most three rounds, triaged; the PR body lists what is not handled
-- [ ] 4.4 Videos of the new scenarios, watched by the owner; then the specs synced and the change archived as the last commit
+- [x] 4.4 Videos of the new scenarios, watched by the owner (27-Dec-2026); then the specs synced and the change archived as the last commit
