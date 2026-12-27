@@ -159,7 +159,7 @@ from pathlib import Path
 
 import %(module)s as http
 import fcon_sdk as fc
-from fcon_sdk.testing import MemoryDestination, MemorySource
+from fcon_sdk.testing import FetchingMemorySource, MemoryDestination
 
 FOLDER = Path(%(folder)r)
 
@@ -211,20 +211,29 @@ def following(request, answer):
     return request.with_params(%(after)s=answer.body["data"]["orders"][-1]["id"])
 
 
-class FileSource(MemorySource):
-    """The records the scenario wrote to a file of its folder, read afresh each time, whole."""
+class FileSource(FetchingMemorySource):
+    """The records the scenario wrote to a file of its folder, read afresh each time, whole; a record the file
+    no longer has is deleted when the hub asks for it by its key."""
 
     def __init__(self, name, key):
         super().__init__(key=key)
         self.name = name
 
-    def read(self, ctx, pos, partition=None):
-        """Every record of the file, as the memory source reads its own: none kept of an earlier read, since the
-        process that runs this code may be used again."""
+    def _load(self):
+        """The file's records, none kept of an earlier read, since the process that runs this code may be used again."""
         self.records.clear()
         text = (FOLDER / self.name).read_text(encoding="utf-8")
         self.put(*(json.loads(line, parse_float=Decimal) for line in text.splitlines()))
+
+    def read(self, ctx, pos, partition=None):
+        """Every record of the file, as the memory source reads its own."""
+        self._load()
         yield from super().read(ctx, pos, partition)
+
+    def fetch(self, ctx, keys):
+        """The file's records of these keys, and a delete of each it no longer has."""
+        self._load()
+        yield from super().fetch(ctx, keys)
 '''
 _ORDERS = '''
 

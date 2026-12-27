@@ -15,7 +15,8 @@ The orders come one of seven ways, as the scenario says:
   "shop_webhook" of the connection "shop-orders" (`fc.Events(secret=...,
   signature="hmac-sha256")`), which the operator sets;
 - pushed as full events by a shop whose system can list every order
-  (`list_all()`), its flow on a schedule, so the hub compares them in full;
+  (`list_all()`) and fetch one, its flow on a schedule, so the hub compares
+  them in full;
 - pushed as trigger events, fetched from a shop whose system says the day is
   closed (`fc.Block(closed_through=...)` on each block its `fetch` gives),
   through the time in `closed-through.txt`. The reports that wait for these
@@ -189,8 +190,9 @@ class WebhookShop(fc.Source):
     connection = "%(webhook_connection)s"
 
 
-class ListingShop(fc.Source):
-    """The shop, pushing its orders as events; its system can also list every order it holds."""
+class ListingShop(ShopSystem):
+    """The shop, pushing its orders as events; its system can also list every order it holds, and fetches as
+    ShopSystem does: a comparison of pushed data needs fetch (newest-version-wins, decision 6)."""
 
     def list_all(self, ctx):
         """Every order the shop's system holds now, in one last block."""

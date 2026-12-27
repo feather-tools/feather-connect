@@ -153,7 +153,7 @@ import time
 from datetime import timedelta
 from decimal import Decimal
 
-from fcon_sdk.testing import Faults, MemoryDestination, MemorySource
+from fcon_sdk.testing import Faults, FetchingMemorySource, MemoryDestination
 
 from shop_flows.flows import flow
 
@@ -163,7 +163,7 @@ def order(order_id, total="12.00", updated_at=1, **more):
 
 
 def test_orders_sync(fcon_engine, fcon_clock):
-    source = MemorySource([%(orders)s], key="order_id"%(cursor)s)
+    source = FetchingMemorySource([%(orders)s], key="order_id"%(cursor)s)  # a whole read asks it for what it lacks
     destinations = {%(destinations)s}
     runs = []
     run_with = {%(run_with)s}  # what else the test gives each run, such as other datasets' records

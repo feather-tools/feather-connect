@@ -253,7 +253,7 @@ class ProjectCommands:
         self._edit(FLOW_MODULE, _FULL, "change=fc.Cursor(%r)" % field)
 
     def destination_refuses(self, record, reason):
-        self._edit(FLOW_MODULE, "import MemoryDestination,", "import Faults, MemoryDestination,")
+        self._edit(FLOW_MODULE, "import FetchingMemorySource,", "import Faults, FetchingMemorySource,")
         self._edit(FLOW_MODULE, _DESTINATION,
                    'MemoryDestination("orders-sync-destination", Faults(refuse={%r: %r}))' % (str(record), reason))  # fmt: skip
 
