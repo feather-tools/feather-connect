@@ -438,6 +438,16 @@ def _way(store: Store, context: Context, partition: PartitionDefinition) -> Way:
     return "read"
 
 
+def checks_of_read(partition: PartitionDefinition, way: Way) -> DatasetChecks:
+    """What the supervisor checks a read's blocks against: as a fetching dataset's where its source fetches, or where it compares.
+
+    A comparison runs beside the slice's event fetches because the definition in force fetches
+    (`_way`), even when the task's pinned version does not; so a package built with an earlier
+    fcon-sdk is refused for it too (Codex's round 6, level 1).
+    """
+    return DatasetChecks(fetches=way == "comparison" or can_fetch(partition))
+
+
 def start_task_read(  # noqa: PLR0913  # where it runs, what it reads, the task, its slice, and how
     store: Store, context: Context, dataset: Dataset, task: ClaimedTask, values: Values, *, complete: bool, way: Way
 ) -> Read:
@@ -611,7 +621,7 @@ def _listed(  # noqa: PLR0913  # where it runs, the task, what reads it, its rea
             task.settings,
             read,
             _request(code, partition, _handed_start(read), values),
-            DatasetChecks(fetches=can_fetch(partition)),
+            checks_of_read(partition, cast(Way, read.way)),
             PinnedLookups(store, context, partition.package, lookups.of_read(task.claimed.id)),
             TaskLogLines(store, context, task.claimed),
             calls,
