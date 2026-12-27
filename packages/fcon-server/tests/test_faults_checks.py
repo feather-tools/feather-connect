@@ -159,6 +159,20 @@ def test_13_a_mass_delete_checked_across_budget_windows_is_sealed_in_one_version
     assert hub.deleted_by_version("stock") == [len(STOCK) - 5]
 
 
+def test_13_checks_that_fail_for_now_in_every_window_end_keeping_their_records(hub: Hub):
+    stock = [1, 2, 3]
+    hub.shop.has({str(key): order(key, "new") for key in stock})
+    hub.push(*stock, dataset="stock")
+    hub.run_until_quiet(hub.worker())
+    hub.shop.has({"1": order(1, "new"), "2": "busy", "3": "busy"})  # 2 and 3 lacked, and the shop is busy for them
+    hub.set("stock", "fetch-batch-size", "1")
+    hub.limit(calls_a_day=3)  # a window pays for the list and one batch: the second batch always waits
+
+    checked_window_by_window(hub)
+
+    assert hub.held(stock, dataset="stock") == len(stock)
+
+
 def test_13_an_incomplete_list_judged_after_a_crash_cut_its_sample_still_fails(hub: Hub):
     an_incomplete_list(hub)
     hub.start_comparison()

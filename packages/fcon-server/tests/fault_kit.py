@@ -650,7 +650,11 @@ class Hub:
         set_limits(self.store, caller, Environment("test"), "shop-api", NewLimits(per_day=calls_a_day))
 
     def next_window(self) -> None:
-        """Today's calls of "shop-api" become yesterday's, and its waiters are woken, as the leader's tick at midnight."""
+        """Today's calls of "shop-api" become yesterday's, and its waiters are woken, as the leader's tick at midnight.
+
+        The end a task last waited for becomes yesterday's too: a wait in the next window is a new
+        one, never the same wait woken early.
+        """
         with self.store.transaction(self.tenant) as tx:
             tx.execute(
                 "UPDATE fcon.budget_window SET window_start = window_start - interval '1 day'"
@@ -658,6 +662,10 @@ class Hub:
                 {},
             )
             budgets.wake(tx, "shop-api")
+        self.execute(
+            "UPDATE fcon.task SET budget_waited_until = budget_waited_until - interval '1 day'"
+            " WHERE tenant_id = %(tenant_id)s AND budget_waited_until IS NOT NULL"
+        )
 
     def claimed(self, kinds: Sequence[str] = KINDS, *, hosting: bool = True) -> ClaimedTask | None:
         """The tenant's next task of these kinds, claimed; None when there is none.

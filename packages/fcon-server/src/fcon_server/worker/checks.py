@@ -10,7 +10,10 @@ nothing about, or failed on for good, is set aside as "fetch failed" and noted w
 A batch that failed for now, or ran past the dataset's `fetch-time-limit`, is asked again by the
 task's next try; after its last, what has no answer is kept, counted and logged, and the read
 ends without it. A try is spent only when no more answers are stored at the attempt's end than
-at its start.
+at its start. A budget's full window parks the task, a wait that counts as one without progress
+under the same rule; the wait that would be its `MOST_WAITS_WITHOUT_PROGRESS`-th ends the checks
+instead, what has no answer kept, counted and logged (convention 19): batches that only ever fail
+for now never hold the version for ever.
 
 Once 100 answers are stored, the first 100 in hash order judge the list: more than 50 still there
 fails the read for good, as incomplete. A source that cannot fetch by key checks nothing: the
@@ -19,10 +22,11 @@ missing records are counted, logged and kept. Log lines give counts, never a key
 
 import logging
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import cast
 
 from fcon_sdk.values import Partition
+from fcon_server.budgets import MustWait
 from fcon_server.connections.for_tasks import TaskValues
 from fcon_server.connections.named import of_slice
 from fcon_server.connections.tokens import HandedToken, SignInFailed, SignInKit, WaitForSignIn
@@ -35,7 +39,7 @@ from fcon_server.engine.leases import renew
 from fcon_server.engine.settings import Settings
 from fcon_server.events.claims import FETCH_FAILED, set_aside
 from fcon_server.hosting import session
-from fcon_server.hosting.calls import Calls
+from fcon_server.hosting.calls import MOST_WAITS_WITHOUT_PROGRESS, Calls
 from fcon_server.hosting.session import DatasetChecks, LogLine, ReadEnding, ReadRequest
 from fcon_server.store.context import Context
 from fcon_server.store.transaction import Store, Transaction
@@ -150,6 +154,7 @@ class _Checking:
     at_start: int
     unchecked: list[str] = field(default_factory=list[str])
     handed: HandedToken | None = None
+    waited: ReadEnding | None = None  # the request that ended waiting for the budget's full window
 
     @property
     def got_on(self) -> bool:
@@ -166,10 +171,10 @@ class _Checking:
             ended = self._ask(asked)
             if ended is not None:
                 return ended
-            if self.checks.host.is_spent:  # past its time limit: what is left waits for the next try
+            if self.checks.host.is_spent or self.waited is not None:  # what is left waits for the next try
                 self.unchecked += pending
                 break
-        return self._incomplete() or self._ended()
+        return self._incomplete() or self._waiting() or self._ended()
 
     def _incomplete(self) -> Checked | None:
         """The read failed for good, once 100 answers are stored and more than 50 of the first found their record still there."""
@@ -178,11 +183,27 @@ class _Checking:
             return None
         return Checked(ReadEnding("lasting", reason=INCOMPLETE_LIST.format(count=still)), self.got_on, self.handed)
 
+    def _waiting(self) -> Checked | None:
+        """The task parked for its budget, a wait without progress unless answers were stored; None when it did not wait.
+
+        None too for what would be its `MOST_WAITS_WITHOUT_PROGRESS`-th wait without progress in a
+        row: the checks end, what has no answer kept (`_ended`), so the three waits' failure never comes.
+        """
+        if self.waited is None:
+            return None
+        calls = cast(Calls, self.checks.calls)  # only a budgeted task's host waits
+        if not self.got_on and calls.waits_without_progress + 1 >= MOST_WAITS_WITHOUT_PROGRESS:
+            return None
+        waited = replace(cast(MustWait, self.waited.waited), progressed=self.got_on)
+        return Checked(replace(self.waited, waited=waited), self.got_on, self.handed)
+
     def _ended(self) -> Checked:
         """Done, or tried again for what has no answer; after the last try, that is kept, counted and logged."""
         if self.unchecked:
             claimed = self.checks.claimed
-            is_last = not self.got_on and claimed.tries_spent + 1 >= self.checks.engine.tries
+            is_last = self.waited is not None or (
+                not self.got_on and claimed.tries_spent + 1 >= self.checks.engine.tries
+            )
             if not is_last:
                 reason = f"{_records(len(self.unchecked))} missing from the list and could not be checked yet"
                 ending = ReadEnding("passing", reason=reason, spends_try=not self.got_on)
@@ -204,7 +225,9 @@ class _Checking:
         ending = self._fetched(keys, values)
         with checks.store.transaction(checks.context) as tx:
             self.answers.add(answers_since(tx, self.read.dataset, self.read.read_id, cast(int, self.read.asked)))
-        if ending.crash is not None and ending.crash.kind == "time_limit":
+        if ending.waited is not None:  # the budget's window is full: what is left waits for it
+            self.waited = ending
+        if (ending.crash is not None and ending.crash.kind == "time_limit") or ending.waited is not None:
             self.unchecked += [key for key in keys if key not in ending.answered]
             return None
         if ending.outcome != "done":
