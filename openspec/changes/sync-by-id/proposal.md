@@ -19,7 +19,7 @@ from the dashboard, the command line or the API, and an older copy still never w
 - **The slice of a record fetched by id** comes from one function, by the key's hash or a field's value,
   which issue 207 reuses for its single read.
 - **For now, datasets that take events and fetch by key.** A polled dataset gets it with issue 207, which
-  lets one dataset have several triggers (scope sent to the owner).
+  lets one dataset have several triggers (the owner, 27-Dec-2026).
 - ADR 0060: a sync goes through the inbox; a force push is a delivery of its own.
 
 ## Capabilities

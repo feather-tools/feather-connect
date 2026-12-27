@@ -41,8 +41,8 @@ whose source fetches gets it from #207.
 *Rejected:* every dataset whose source fetches. A poll and a fetch of one record would then overlap, and
 today such a dataset neither notes the tickets of an unchanged answer nor asks again when unsure (206,
 decisions 3 and 4: "read in one way only until #207"). A price going 10, 12, 10 could end at 12. Opening
-that is #207's work. The scope went to the owner through the manager; until they answer, the PR lists it
-under "For the owner".
+that is #207's work. The owner agreed this scope on 27-Dec-2026, and #207 takes over sync by id for
+polled datasets.
 
 ### 2. A sync goes through the inbox, as manual events (ADR 0060)
 
