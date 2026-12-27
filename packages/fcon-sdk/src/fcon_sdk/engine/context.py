@@ -5,7 +5,7 @@ for the dataset or route, the run's clock, `cancelled` (always false: the engine
 flag, #49 round 3), `lookup(name)`, which reads the other datasets' records the test gave the
 run, as they were when it started (design decision 5), and the shared web client `http`, which
 makes signed-in calls when the connector is given a sign-in. A connector bound from a package
-that signs in with OAuth2 is never given the sign-in's fields but its base address, whatever the
+that signs in is never given the sign-in's fields but its base address, whatever the
 run's values and secrets hold: the command line signs in for it (oauth2-tokens, design decisions
 6 and 10). `Killed` stands for a host crash inside one process (design decision 5): a
 `BaseException`, so a connector's own `except Exception` cannot swallow it.
@@ -16,7 +16,8 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Self, cast
 
-from fcon_sdk.boundary.web import SignIn, WebClient
+from fcon_sdk.boundary.signing_in import TaskSignIn
+from fcon_sdk.boundary.web import WebClient
 from fcon_sdk.changes import Record
 from fcon_sdk.connectors import Destination, Lookup, Source
 from fcon_sdk.engine.clock import ControlledClock
@@ -52,7 +53,7 @@ class RunContext:
     """
 
     def __init__(
-        self, settings: Settings | None, log: logging.Logger, clock: ControlledClock, sign_in: SignIn | None = None
+        self, settings: Settings | None, log: logging.Logger, clock: ControlledClock, sign_in: TaskSignIn | None = None
     ) -> None:
         self.settings = settings
         self.log = log
@@ -122,7 +123,7 @@ def context_for(  # noqa: PLR0913  # the connector and its name, the clock, the 
     clock: ControlledClock,
     values: Mapping[str, Mapping[str, object]],
     secrets: Mapping[str, str],
-    sign_in: SignIn | None = None,
+    sign_in: TaskSignIn | None = None,
 ) -> RunContext:
     """The context of a dataset's source or a route's destination, by its name, with its sign-in if it has one.
 

@@ -125,7 +125,11 @@ scenario, `TRACE=1` keeps traces of failed scenarios (always on in CI).
 | `support/hub_receiver.py` | A receiver standing in for the hub, on a free port of the scenario's own: keeps each push it gets and answers 202 Accepted |
 | `support/simulator.py` | Starts `fcon-simulator` for a scenario on a free port with only the settings it names (stopped at its end), or runs it to its end and keeps its exit code and what it printed |
 | `pages/accessibility.py` | axe-core (WCAG 2.1 A and AA), put into the page by Playwright, never by loosening the app's content policy |
+| `pages/http_project.py` | The HTTP connector's scenarios' flow package "shop-flows": the dataset "orders" and the routes "prices-to-shop" and "orders-to-shop" through "shop-api", bound to the workspace's `fcon-connector-http` as the scenario's words say; each side's kind of sign-in set by command; what a read was given, stored, and what was set aside |
+| `pages/sign_in_card.py` | The section "Sign-in" of a connection's page: each side's card, and the form that chooses its kind |
+| `pages/flow_runs.py` | Running a connector's flow package, for the Postgres and HTTP scenarios: its runs, events pushed, deliveries, what its reads stored |
 | `support/stack.py` | Starts and stops the servers and the run's database; every server, worker and command it starts may sign in over http (`FCON_SIGN_IN_ALLOW_HTTP=true`), the simulators' addresses being plain http |
 | `support/world.py` | The scenario's state: its pages, its HTTP client, a server started for it alone |
+| `support/json_shop.py` | The shop's JSON web API: its orders and prices, five ways its pages follow, each kind of sign-in, writes safe to repeat, and the faults a scenario sets |
 | `environment.py` | behave's hooks: boot once, one World and the page objects per scenario |
 | `run_acceptance.py` | The single entry point: extraction, composition, behave |

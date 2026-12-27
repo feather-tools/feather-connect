@@ -26,7 +26,7 @@ from fcon_sdk.boundary.context import HostContext, Wire, masked_record
 from fcon_sdk.boundary.crossing import crossing
 from fcon_sdk.boundary.endings import ended
 from fcon_sdk.boundary.frames import ProtocolError
-from fcon_sdk.boundary.web import TokenRejected
+from fcon_sdk.boundary.signing_in import SignInFail, TokenRejected
 from fcon_sdk.changes import Fail, Record, Retry
 from fcon_sdk.declarations import Dataset
 from fcon_sdk.values import JsonValue
@@ -123,7 +123,7 @@ def _fetched(dataset: Dataset, keys: Sequence[str], batch_size: int, ctx: HostCo
                 answer.records += block.records
                 answer.deleted_keys += [each.key for each in block.deletes]
                 answer.closed_through = latest(answer.closed_through, block.closed_through)
-        except MemoryError, ProtocolError, TokenRejected:  # a token turned down ends the whole task (B4)
+        except MemoryError, ProtocolError, TokenRejected, SignInFail:  # a sign-in turned down ends the whole task (B4)
             raise
         except Exception as err:  # noqa: BLE001  # a failing batch is the source's: classed, as `ended` says
             yield _failed(list(batch), err, ctx)

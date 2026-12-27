@@ -13,7 +13,7 @@ Bound through the package's `upsert`, `replace_slice` and `append` operations.
 
 from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
-from typing import ClassVar, cast
+from typing import cast
 
 import psycopg
 from psycopg import sql
@@ -37,7 +37,7 @@ class TableWriter(Destination):
     The key needs a unique index on the table; without one the block fails, saying so.
     """
 
-    repeat_safe: ClassVar[RepeatSafe | None] = "update_by_key"
+    repeat_safe: RepeatSafe | None = "update_by_key"
 
     def __init__(
         self, name: str, *, table: str, key: str, deletes: Deletes = "apply", soft_column: str = "deleted_at"
@@ -267,7 +267,7 @@ class Appender(TableWriter):
     sent again appends nothing twice; a delete is skipped, writing nothing (already current).
     """
 
-    repeat_safe: ClassVar[RepeatSafe | None] = "same_transaction"
+    repeat_safe: RepeatSafe | None = "same_transaction"
     deletes: Deletes = "skip"  # the class's, so the catalog lists it too
     # Not read: a key may have many rows and nothing says which is the newest, so a change is
     # compared with the last value sent, which is the last row this route added.

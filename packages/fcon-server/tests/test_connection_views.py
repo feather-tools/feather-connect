@@ -14,8 +14,9 @@ from fcon_server.connection_views import (
     connection_view,
     list_view,
 )
+from fcon_server.connections.shown_values import ShownSecret, ShownSetting, Source
 from fcon_server.connections.sign_in_shown import ShownSignIn
-from fcon_server.connections.viewing import LastTest, ShownConnection, ShownSecret, ShownSetting, Source
+from fcon_server.connections.viewing import LastTest, ShownConnection
 from fcon_server.run_views import Who
 
 WHO = Who("staging", "olive", "operator")

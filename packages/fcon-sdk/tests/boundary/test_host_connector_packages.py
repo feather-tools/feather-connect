@@ -73,6 +73,16 @@ class Invoices(fc.Source):
             raise KeyError("invoice_id")
         return self._pages()
 
+    def check_read(self, ctx):
+        _signed_in(ctx, "check invoices")
+        if ctx.settings.region == "no-invoices":
+            return "no invoice to check by: test again once there is one"
+        if ctx.settings.region == "wrong-path":
+            raise fc.Fail("fetching invoice 1 by its path answered not found")
+        if ctx.settings.region == "unrun":
+            return self._pages()
+        return None
+
     def _pages(self):
         yield fc.Block([{"invoice_id": "1"}], cursor="a")
         CALLS.append("read on")
@@ -111,6 +121,12 @@ import fcon_sdk as fc
 from %(till)s import package as till
 
 invoices = fc.Dataset("invoices", source=till.stream("invoices", connection="shop-till"))
+by_till = fc.Dataset(
+    "by-till",
+    source=fc.Slices("till", [fc.Slice("till-01", source=till.stream("invoices", connection="shop-till"))]),
+    key="invoice_id",
+    change=fc.Cursor("updated_at"),
+)
 flow = fc.Flow("invoices-to-till", invoices, to=[till.operation("prices", connection="shop-till")])
 """
 
@@ -452,6 +468,84 @@ class TestTheSelfCheck:
         end = ending(host(check_task(side(ACCEPTED), None, contract=99)))
 
         assert str(end["reason"]).startswith("contract-not-supported")
+
+
+def dataset_check(read: dict[str, object] | None, flows: str, *datasets: str) -> dict[str, object]:
+    """A check task that names the flow package's modules and the datasets that use the connection."""
+    return check_task(read, None, modules=[flows], datasets=list(datasets or ["invoices"]))
+
+
+class TestADatasetsLine:
+    """A dataset whose source can check its own reads gets a line (spec: http-connector, "Testing the connection")."""
+
+    def test_a_dataset_whose_reads_work_is_ok(self, install: Install) -> None:
+        installed = install()
+
+        frames = host(dataset_check(side(ACCEPTED), installed.flows))
+
+        assert line(frames, "dataset", "invoices") == CheckLine("dataset", "invoices", "ok")
+        assert installed.calls()[-1] == "check invoices"
+
+    def test_a_dataset_whose_reads_fail_fails_the_check_with_why(self, install: Install) -> None:
+        installed = install()
+
+        frames = host(dataset_check(side(ACCEPTED, region="wrong-path"), installed.flows))
+
+        assert line(frames, "dataset", "invoices") == CheckLine(
+            "dataset", "invoices", "failed", "fetching invoice 1 by its path answered not found"
+        )
+        assert ending(frames)["reason"] == "dataset invoices: fetching invoice 1 by its path answered not found"
+
+    def test_a_dataset_that_has_nothing_to_check_by_is_a_warning_and_the_check_passes(self, install: Install) -> None:
+        installed = install()
+
+        frames = host(dataset_check(side(ACCEPTED, region="no-invoices"), installed.flows))
+
+        assert line(frames, "dataset", "invoices") == CheckLine(
+            "dataset", "invoices", "warning", "no invoice to check by: test again once there is one"
+        )
+        assert ending(frames)["outcome"] == "ok"
+
+    def test_a_dataset_check_that_gives_work_still_to_run_fails(self, install: Install) -> None:
+        installed = install()
+
+        frames = host(dataset_check(side(ACCEPTED, region="unrun"), installed.flows))
+
+        assert line(frames, "dataset", "invoices").reason == "it gave work still to run: a check runs when it is called"
+
+    def test_a_dataset_whose_read_side_is_not_set_is_not_configured(self, install: Install) -> None:
+        installed = install()
+
+        frames = host(dataset_check(None, installed.flows))
+
+        assert line(frames, "dataset", "invoices") == CheckLine(
+            "dataset", "invoices", "not_configured", "the read side is not set"
+        )
+        assert installed.calls() == []
+
+    def test_a_dataset_the_package_does_not_declare_fails(self, install: Install) -> None:
+        installed = install()
+
+        frames = host(dataset_check(side(ACCEPTED), installed.flows, "refunds"))
+
+        assert line(frames, "dataset", "refunds") == CheckLine(
+            "dataset", "refunds", "failed", "the package declares no dataset refunds"
+        )
+
+    def test_a_dataset_read_from_a_table_gets_no_line(self, install: Install) -> None:
+        """Its rows may each use another connection: only the first row's source would be tried."""
+        installed = install()
+
+        frames = host(dataset_check(side(ACCEPTED), installed.flows, "by-till"))
+
+        assert [each for each in lines(frames) if each.part == "dataset"] == []
+
+    def test_the_datasets_come_after_the_operations(self, install: Install) -> None:
+        installed = install()
+
+        frames = host(dataset_check(side(ACCEPTED), installed.flows))
+
+        assert [each.part for each in lines(frames)] == ["side", "side", "stream", "operation", "operation", "dataset"]
 
 
 class TestFindingAPackage:

@@ -102,6 +102,19 @@ def test_a_general_stream_or_operation_prints_its_key_as_given_by_the_flow(store
     ]
 
 
+def test_an_operation_that_leaves_its_repeats_to_the_flow_says_so(store: Store, fcon: Fcon) -> None:
+    records = {"name": "records", "key": None, "repeat_safe": None, "general": True, "needs": ["key", "repeat"]}
+    till = {"name": "fcon-connector-till", "version": "1.2", "operations": [records]}
+    record(store, recorder(), shop(till=till))
+
+    _, output = fcon("connectors", "list")
+
+    assert output.splitlines()[5:] == [
+        "  writes: the flow says how a repeat does no harm; deletes not said",
+        "  operation records: key given by the flow, the flow says how a repeat does no harm",
+    ]
+
+
 def test_with_none_in_use_it_says_so(store: Store, fcon: Fcon) -> None:
     record(store, recorder(), shop(till=None))
 

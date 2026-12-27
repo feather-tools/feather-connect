@@ -1,0 +1,55 @@
+{#- How each side of a connection signs in, when its operator chooses it: a card for each, and the open form in its
+    side's place (sign-in-choice; ADR 0057). No script: every kind's fields are in the form, and the stylesheet shows the
+    chosen kind's. -#}
+{% macro field(each) %}<div class="field">
+<label for="{{ each.id }}">{{ each.label }}</label>
+{% if each.options %}<select id="{{ each.id }}" name="{{ each.name }}">
+{% for value, text in each.options %}<option value="{{ value }}"{% if value == each.value %} selected{% endif %}>{{ text }}</option>
+{% endfor %}</select>
+{% else %}<input id="{{ each.id }}" name="{{ each.name }}" type="{{ 'password' if each.is_secret else 'text' }}"{% if each.is_secret %} autocomplete="new-password"{% else %} value="{{ each.value }}" autocomplete="off"{% endif %}{% if each.name == 'reason' %} maxlength="500"{% endif %}{% if each.hint %} aria-describedby="{{ each.id }}-hint"{% endif %}>
+{% endif %}
+{% if each.hint %}<span class="detail" id="{{ each.id }}-hint">{{ each.hint }}</span>{% endif %}
+</div>{% endmacro %}
+<h2 id="sign-in">Sign-in</h2>
+<div class="sides">
+{% if part.form %}{% set form = part.form %}
+<section class="side-form" aria-labelledby="sign-in-form-title">
+<h3 id="sign-in-form-title">How the {{ form.side }} side signs in</h3>
+{% if form.alert %}<p class="alert" role="alert">{{ form.alert }}</p>{% endif %}
+<form class="sign-in-form" method="post" action="{{ form.action }}">
+{{ csrf_field() }}
+{% for name, version in form.versions %}<input type="hidden" name="{{ name }}" value="{{ version }}">
+{% endfor %}
+<fieldset class="kinds">
+<legend>Signs in with</legend>
+{% for kind in form.kinds %}<label><input type="radio" name="kind" value="{{ kind.option }}" data-way="{{ kind.slug }}"{% if kind.is_chosen %} checked{% endif %}{% if kind.is_focused %} autofocus{% endif %}><span>{{ kind.label }}</span><span class="detail">{{ kind.detail }}</span></label>
+{% endfor %}
+</fieldset>
+<fieldset class="needs">
+<legend>What it needs</legend>
+<p class="first">Choose a kind to see its fields.</p>
+{% for kind in form.kinds %}{% if kind.removes %}<p class="removes of of-{{ kind.slug }}">{{ kind.removes }}</p>
+{% endif %}{% endfor %}
+{{ field(form.address) }}
+{% for kind in form.kinds %}{% if kind.rows %}<div class="of of-{{ kind.slug }}">
+{% for row in kind.rows %}{% if row | length > 1 %}<div class="pair-of">{% for each in row %}{{ field(each) }}{% endfor %}</div>
+{% else %}{{ field(row[0]) }}
+{% endif %}{% endfor %}
+</div>
+{% endif %}{% endfor %}
+{{ field(form.reason) }}
+<p class="form-actions"><button type="submit">Save</button> <a href="{{ form.cancel_href }}">Cancel</a></p>
+</fieldset>
+</form>
+</section>
+{% endif %}
+{% for card in part.cards %}
+<section class="side" data-side="{{ card.side }}" aria-labelledby="{{ card.side }}-side">
+<header><h3 id="{{ card.side }}-side">{{ card.title }}</h3><span class="badge {{ card.style }}">{{ card.badge }}</span><a href="{{ card.href }}">{{ card.action }}<span class="visually-hidden"> how the {{ card.side }} side signs in</span></a></header>
+{% if card.waiting %}<p>{{ card.waiting }}</p>{% endif %}
+{% if card.rows %}<dl>
+{% for row in card.rows %}<div><dt>{{ row.label }}</dt><dd{% if row.is_problem %} class="problem"{% endif %}>{% if row.badge %}<span class="badge {{ 'secret-set' if row.is_set else 'secret-not-set' }}">{{ row.badge }}</span>{% if row.detail %} <span class="detail">{{ row.detail }}</span>{% endif %}{% else %}{{ row.value }}{% endif %}</dd></div>
+{% endfor %}</dl>{% endif %}
+</section>
+{% endfor %}
+</div>

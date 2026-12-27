@@ -7,8 +7,8 @@ write mode and parent; what a flow waits for (`ready`). A dataset read from a ta
 (`slices`), and its flow lists the rows' slices with their schedules, which the scheduler reads. A source's or destination's own settings are described by its
 `settings_schema` (JSON Schema, a secret by its name only), so the server checks an operator's
 values without importing the code. The code's values of operator settings go under `settings`:
-a flow's `schedule`, a cursor's overlap as the dataset's `look-back`, and a route's approval, a
-line per rule. What of that approval is required is the route's `approval_required`; neither is
+a flow's `schedule`, a cursor's overlap as the dataset's `look-back`, the `batch-size` a route's
+destination asks for, and a route's approval, a line per rule. What of that approval is required is the route's `approval_required`; neither is
 written for a route that says nothing of it. A connector's
 `connection` is written only when it names one, so the definitions (and their checksum) of code
 that names none are unchanged (connection-secrets decision 1); a route's `budget` likewise, only
@@ -33,7 +33,7 @@ from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import cast
 
-from fcon_sdk.change_detection import Cursor, Events, length_setting
+from fcon_sdk.change_detection import Cursor, Events, Full, length_setting
 from fcon_sdk.connectors import Destination, Source, implements
 from fcon_sdk.core.gate_policy import Required
 from fcon_sdk.core.shape import shape_json
@@ -41,6 +41,7 @@ from fcon_sdk.declarations import Dataset, Flow, Ready, Route, Slices
 from fcon_sdk.errors import FlowCodeError
 from fcon_sdk.kit import Binding
 from fcon_sdk.reading import Declarations
+from fcon_sdk.values import Partition
 
 type Item = dict[str, object]
 
@@ -151,6 +152,25 @@ def _webhook_connection(dataset: Dataset) -> None:
         )
 
 
+def _refuse_unasked_deletes(dataset: Dataset) -> None:
+    """Refuse a `Full()` read of a source whose `deletes_note` says missing is not deleted: it deletes unasked.
+
+    A delete is checked at the source first (AGENTS.md, convention 21). Raises `FlowCodeError`
+    (`full-deletes-unasked`).
+    """
+    table = dataset.table
+    slices = [None] if table is None else [Partition({table.field: row.name}) for row in table.rows]
+    if not isinstance(dataset.change, Full) or all(dataset.source_of(each).deletes_note is None for each in slices):
+        return
+    raise FlowCodeError(
+        "full-deletes-unasked",
+        f"dataset {dataset.name}",
+        f"the dataset {dataset.name} is read with Full(), which deletes a record the read leaves out without "
+        "asking the source, and its source says that a missing record is not a deleted one",
+        "Leave change= out, so that the connector's own way is used, or give Cursor(...): a missing record is then kept.",
+    )
+
+
 def _refuse_shared_webhooks(datasets: Sequence[Dataset]) -> None:
     """Refuse two datasets whose webhooks share a connection's secret: a request signed for one would be taken by the other.
 
@@ -183,6 +203,7 @@ def _table(table: Slices) -> Item:
 def _dataset(full: Callable[[str], str], dataset: Dataset) -> Item:
     """A dataset's catalog item; one read from a table has no source of its own, and lists its rows instead."""
     _webhook_connection(dataset)
+    _refuse_unasked_deletes(dataset)
     change = dataset.change
     source = dataset.source
     settings = {"look-back": length_setting(change.overlap)} if isinstance(change, Cursor) and change.overlap else {}
@@ -223,7 +244,8 @@ def _route(full: Callable[[str], str], flow: Flow, route: Route) -> Item:
     item: Item = {"name": full(route.local_name)}
     if route.renamed_from:
         item["renamed_from"] = full(route.renamed_from)
-    if settings := route.approval_settings:
+    per_block = route.connector.records_per_block
+    if settings := ({} if per_block is None else {"batch-size": str(per_block)}) | route.approval_settings:
         item["settings"] = settings
     if (required := route.approval_required) != Required():
         item["approval_required"] = required.as_json()
@@ -317,7 +339,8 @@ def catalog_definitions(declarations: Declarations, *, package: str, version: st
     """The package version's definitions, as the catalog's file holds them.
 
     Raises `FlowCodeError` for a package or connection name the catalog cannot take, and for code
-    the catalog refuses, such as two datasets sharing a webhook secret.
+    the catalog refuses, such as two datasets sharing a webhook secret, or a `Full()` read that
+    would delete what its source only leaves out.
     """
     if not _PACKAGE.fullmatch(package):
         raise FlowCodeError(
