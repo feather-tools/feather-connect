@@ -201,12 +201,18 @@ def fitting(claimed: Sequence[ClaimedEvent]) -> int:
     return len(claimed)
 
 
+REPLY_FIELDS = 4_096  # bytes of a fetch's answer header besides its keys: its type, counts, failure, closure
+# Bytes of the keys a fetch may name: within a `read` frame's share, and twice within its answer's
+# header, which names a key gone both as deleted and as answered.
+KEYS_SHARE = min(HEADER_SHARE, (HEADER_CAP - REPLY_FIELDS) // 2)
+
+
 def keys_fitting(keys: Sequence[str]) -> int:
-    """How many of the keys, in order, one `read` frame's header can name to fetch: within its share, as `fitting`; at least one."""
+    """How many of the keys, in order, one fetch can name: within `KEYS_SHARE`, as `fitting`; at least one."""
     header = 0
     for count, key in enumerate(keys):
         header += len(json.dumps(key)) + 2
-        if count and header > HEADER_SHARE:
+        if count and header > KEYS_SHARE:
             return count
     return len(keys)
 

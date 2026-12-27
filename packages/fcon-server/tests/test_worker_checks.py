@@ -252,6 +252,20 @@ def test_long_keys_a_list_lacked_are_asked_for_in_requests_whose_header_fits(
     assert (state(store, tenant, claimed), len(deleted(store, tenant, claimed))) == ("done", len(gone))
 
 
+def test_long_keys_all_gone_are_asked_for_in_requests_whose_answer_fits_too(
+    store: Store, tenant: Context, recorded: HostedCode, host: Host
+):
+    """Review 2, level 2.4: 32 keys of 170 characters outside ASCII fit a request, but an answer names each twice."""
+    gone = tuple("\u4e00" * 169 + chr(0x4E00 + number) for number in range(1, 33))
+    held_before(store, tenant, recorded, "fetched", (1, *gone))
+    holds(recorded, {"1": {"id": 1}})
+    claimed = claimed_read(store, tenant, recorded, "fetched")
+
+    run_read(store, tenant, RunningTask(claimed, default_settings()), host, recorded)
+
+    assert (state(store, tenant, claimed), len(deleted(store, tenant, claimed))) == ("done", len(gone))
+
+
 def asked(code: HostedCode) -> list[str]:
     """The keys the source was asked to fetch, in order."""
     path = Path(code.source) / code.module / "asked.json"

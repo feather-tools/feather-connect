@@ -3,7 +3,7 @@
 Sealing infers no delete. When a complete read's list ends, its versions keep the list's asked
 ticket (`Read.end_list`), and the records it lacked (`data.missing`) are fetched by key into the
 same read, one request after another, `FIRST_ASK` keys and then `LATER_ASK` at a time, fewer when
-their names would pass the frame header's share (`keys_fitting`, as an event seal's claim), which the
+their names would pass a frame header's share (`keys_fitting`, as an event seal's claim), which the
 host splits into batches of the dataset's `fetch-batch-size`, exactly as an event seal's: the same
 frame, budget and checks. Each request draws its own asked ticket and takes the connection's
 sign-in anew. A record found is stored as read; "not there" as a delete; a key the source said
@@ -167,7 +167,7 @@ class _Checking:
         while pending:
             if (incomplete := self._incomplete()) is not None:
                 return incomplete
-            size = min(FIRST_ASK if not self.answers.count() else LATER_ASK, keys_fitting(pending))
+            size = keys_fitting(pending[: FIRST_ASK if not self.answers.count() else LATER_ASK])
             asked, pending = pending[:size], pending[size:]
             ended = self._ask(asked)
             if ended is not None:
