@@ -155,8 +155,12 @@ not build the feature. A change that adds an alert adds its entry here (`change-
   connectors check`, or Test connection on its page) found every secret of the read side equal
   to the write side's, or, where an operator chose how each side signs in, one API key or one user
   on both: "warning: writes are not separated from reads: both sides use the same
-  credentials". The test still passes. It is a choice the operator may make when the other system
-  offers only one key, but then a read could change data with the credentials it holds.
+  credentials"; for sides that sign in with OAuth2, one client id on both: "both sides sign in
+  with the same client id". The test still passes. It is a choice the operator may make when the
+  other system offers only one key, but then a read could change data with the credentials it
+  holds. A package whose write side signs in with the read side's client by default (SAP S4 CPI,
+  where CPI's roles and each entry point's allow-list keep the sides apart) is not warned about
+  one client id: its write side's Sign-in line says "same client as the read side" instead.
 - **First checks:** `fcon connections show <name>`, or the connection's page, shows the last
   test's lines; ask who looks after the other system whether it can give a user that can only
   read.
@@ -172,7 +176,12 @@ not build the feature. A change that adds an alert adds its entry here (`change-
   OAuth2 reasons come from the system's token address; "the client secret and refresh token aren't
   set" and "the sign-in's secrets were not saved for its token and base addresses" mean the
   secrets are missing or were set for an address the side no longer uses; "the token address
-  must use https" means the address is plain http on a server not set up for development. Every
+  must use https" means the address is plain http on a server not set up for development. On a
+  write side that uses the read side's client (SAP S4 CPI, its own client id and secret left
+  empty), "the client secret isn't set" can mean the write side's token or base address differs
+  from the read side's: the read side's secret goes only to the addresses it was entered for, and
+  the page shows the write side's client secret as "Not set", "the read side's is for other
+  addresses". Make the addresses the read side's, or set the write side's own secret. Every
   task of that side fails the same way, without calling the system, and the worker asks the
   token address again at most every 5 minutes (ADR 0044).
 - **First checks:** the connection's page, or `fcon connections show <name>`, gives a Sign-in

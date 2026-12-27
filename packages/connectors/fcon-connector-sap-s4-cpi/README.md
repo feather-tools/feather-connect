@@ -277,7 +277,7 @@ answers 502, or 504 when SAP did not answer in time, marked as its own answer.
    deployed as the user credential `S4_WRITE_CREDENTIAL` names; every posting reaches SAP as this
    user. SAP must keep a session on one application server for the token to be accepted (sticky
    sessions behind a load balancer).
-4. **One CPI technical user with the role `fcon.read`**: first create the custom roles `fcon.read`
+4. **One CPI technical user for both sides**: first create the custom roles `fcon.read`
    and `fcon.write` (Monitor, Integrations and APIs, User Roles), which a new tenant does not have.
    Create a service instance of Process Integration Runtime (plan `integration-flow`) with the
    grant type client credentials, and a service key of it. Its `clientid`, `clientsecret` and
