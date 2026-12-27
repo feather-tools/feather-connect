@@ -128,8 +128,8 @@ def stored_names(side: SideSignIn) -> dict[str, tuple[str, bool]]:
     return named
 
 
-def _default(side: SideSignIn, part: str) -> str | None:
-    """A plain part's default in the pinned definition, as text; None when it has none."""
+def code_default(side: SideSignIn, part: str) -> str | None:
+    """A plain part's default in the pinned definition, as text; None when it has none, or none but an empty text."""
     properties = cast(Mapping[str, Schema], side.schema.get("properties", {}))
     default = properties.get(side.declaration.fields()[part], {}).get("default")
     return default if isinstance(default, str) and default else None
@@ -167,7 +167,7 @@ def _read_client_names(side: SideSignIn) -> dict[str, tuple[str, bool]]:
 
 def _setting_value(side: SideSignIn, part: str, own: _Held | None, read: _Held | None) -> str | None:
     """A plain part's value: the side's own, else the read side's where the side takes it, else the code's default."""
-    default = _default(side, part)
+    default = code_default(side, part)
     if read is not None and takes_read_setting(own_is_set=own is not None, has_default=default is not None):
         return read.value
     return default if own is None else own.value
@@ -279,7 +279,7 @@ def addresses_now(tx: Transaction, side: SideSignIn) -> str:
             _Address, _ADDRESSES, {"connection": side.connection, "settings": list(stored.values())}
         )
     }
-    token_url, base_url = (held.get(stored[part], _default(side, part)) or "" for part in ("token_url", "base_url"))
+    token_url, base_url = (held.get(stored[part], code_default(side, part)) or "" for part in ("token_url", "base_url"))
     return addresses_fingerprint(token_url, base_url)
 
 

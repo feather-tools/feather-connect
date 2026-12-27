@@ -5,7 +5,9 @@ database's clock: paused until a time after a second turned-down token, and why;
 sign-in failed at a time, and why, in the hub's own words (`oauth2.failure_words`, never the
 system's text); signed in until its token expires; or not signed in yet (no row, no token, a
 token run out or turned down). `sign_in_words` says it as the connection's page and `fcon
-connections show` both do, each with its own time format. Reads only; never a token or a secret.
+connections show` both do, each with its own time format, the write side's followed by "same
+client as the read side" when both sides' client ids in force are one (issue 218). Reads only;
+never a token or a secret.
 """
 
 from collections.abc import Callable, Iterable
@@ -23,12 +25,16 @@ type SignInState = Literal["signed_in", "failed", "paused", "not_yet"]
 
 @dataclass(frozen=True)
 class ShownSignIn:
-    """A side's sign-in as shown: its state, the time it names (until, failed at), and why, in the hub's words."""
+    """A side's sign-in as shown: its state, the time it names (until, failed at), and why, in the hub's words.
+
+    `same_client` says the write side signs in with the read side's client id (issue 218).
+    """
 
     side: str
     state: SignInState
     at: datetime | None = None
     reason: str | None = None
+    same_client: bool = False
 
 
 @dataclass(frozen=True)
@@ -73,7 +79,16 @@ def side_sign_ins(tx: Transaction, connection: str, sides: Iterable[str]) -> tup
 
 
 def sign_in_words(shown: ShownSignIn, at: Callable[[datetime], str]) -> str:
-    """The side's sign-in in words, its time spelled by `at`: "signed in until <time>", "not signed in yet", ..."""
+    """The side's sign-in in words, its time spelled by `at`: "signed in until <time>", "not signed in yet", ...
+
+    Followed by ", same client as the read side" when the write side signs in with it.
+    """
+    same = ", same client as the read side" if shown.same_client else ""
+    return _state_words(shown, at) + same
+
+
+def _state_words(shown: ShownSignIn, at: Callable[[datetime], str]) -> str:
+    """Where the side's sign-in stands in words, its time spelled by `at`."""
     if shown.at is None:  # not signed in yet: the one state that names no time
         return "not signed in yet"
     when = at(shown.at)
