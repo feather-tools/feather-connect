@@ -50,6 +50,14 @@
   - So the extra writing costs about 98 s a million records a comparison, not the few seconds the design expected.
     Measuring it found a seal that timed out on a new dataset's first load of 20,000 records (the ticket update
     joined each record to every candidate); fixed by looking the candidates up by key.
+  - Made cheaper the same day, no rule changed: a seal with no record found unchanged (a first load) moves no
+    ticket up; marking the candidates and moving the tickets up are one statement, joined to record state by its
+    own key; the candidates' temporary table is half-full, so marking stays a HOT update (record state already was:
+    `fillfactor = 50`, `asked` and `answered` unindexed, every update HOT). Measured again on the same laptop:
+    not pushed 2.6 s; pushed 111.3 s, of which the one statement 53.0 s (was 17.7 + 43.6 = 61.3 s), building the
+    candidates in Python 19.0 s and copying them in 28.2 s (not timed before), their index 2.4 s. The laptop's
+    timings vary by about 10% from run to run, so the total did not measurably improve: the copy of a million
+    candidates is now the larger cost, and the next step if the owner wants it.
 - [x] 3.15 `comparison-without-fetch` and `full-read-without-fetch` in the flow library, and the plan's lasting failure in the same words; `fcon data read` refused for a dataset a flow reads, at its start and at its seal
 - [ ] 3.16 Every fault test of 3.1 passes, none still marked expected to fail
 
