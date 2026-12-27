@@ -303,6 +303,24 @@ def test_a_list_whose_passing_copy_a_later_blocks_skipped_copy_replaces_is_not_e
     assert (result.read_failure, _sent(result)) == (None, [])
 
 
+def test_a_copy_a_later_block_replaces_still_fails_the_version_when_its_shape_fails() -> None:
+    """Codex round 6, level 2: a worker checks each block's copy as it crosses, so the first copy's failure counts."""
+    invalid, valid = {"order_id": 1001, "updated_at": 1}, _order(1001, updated_at=2)
+    source = TwoBlocks([invalid], [valid], [_order(1001, updated_at=3)])
+    flow = _flow(source, fc.Full(), shape={"order_id": int, "total": Decimal}, on_invalid="fail_version")
+
+    @flow.dataset.transform
+    def skip_the_third(change: fc.SourceChange, ctx: fc.Context) -> object:
+        return fc.Skip if change.record["updated_at"] == 3 else change
+
+    result = MemoryEngine(ControlledClock()).run(flow)
+
+    assert (result.read_failure, _sent(result)) == (
+        "the shape check failed the read: record 1001: total is missing",
+        [],
+    )
+
+
 class FetchFails(ListsSome):
     """A memory source whose list leaves out the keys it names, and whose fetch raises."""
 
