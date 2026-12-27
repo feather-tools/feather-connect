@@ -10,8 +10,10 @@ from uuid import UUID
 import pytest
 
 from fcon_sdk.values import JsonValue
+from fcon_server.data.versions import Way
 from fcon_server.worker.checks import can_fetch
 from fcon_server.worker.definitions import PartitionDefinition
+from fcon_server.worker.reads import checks_of_read
 
 FETCHES: dict[str, object] = {"implements": ["fetch"]}
 LISTS: dict[str, object] = {"implements": []}
@@ -48,3 +50,12 @@ def test_a_slice_of_a_table_fetches_when_its_rows_source_does(store: str, fetche
 
 def test_a_slice_of_a_table_of_a_package_built_earlier_fetches_none():
     assert can_fetch(a_slice(a_table(fetches_by_row=None), {"store": "store-02"})) is False
+
+
+@pytest.mark.parametrize(("source", "way", "fetches"), [(LISTS, "comparison", True), (LISTS, "read", False), (FETCHES, "read", True)])
+def test_a_reads_blocks_are_checked_as_a_fetching_datasets_when_it_compares_beside_event_fetches(
+    source: object, way: Way, fetches: bool
+):
+    """Codex's round 6, level 1: a comparison pinned to a version without `fetch` runs beside event fetches,
+    because the definition in force fetches, so an earlier fcon-sdk's blocks are refused all the same."""
+    assert checks_of_read(a_slice({"source": source}), way).fetches is fetches
