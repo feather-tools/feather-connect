@@ -61,6 +61,7 @@ from fcon_server.catalog.definitions import read_definitions
 from fcon_server.catalog.recording import record
 from fcon_server.connections.changing import Target, set_secret, set_setting
 from fcon_server.connections.sealing import EncryptionKey
+from fcon_server.data.missing import missing_keys
 from fcon_server.data.partitions import parse_scheme
 from fcon_server.data.snapshot import last_commit, records_as_of
 from fcon_server.data.versions import Dataset
@@ -409,6 +410,7 @@ class _Killable:
     def __init__(self, source: ConnectionSource) -> None:
         self._source = source
         self.kill_after: int | None = None
+        self.kill_when: Callable[[], bool] | None = None
         self.pause_after: int | None = None
         self.paused = threading.Event()  # set while the worker waits, paused
         self.go_on = threading.Event()
@@ -427,7 +429,8 @@ class _Killable:
         with self._source.connection() as connection:
             yield connection
         self.done += 1
-        if self.done == self.kill_after:
+        if self.done == self.kill_after or (self.kill_when is not None and self.kill_when()):
+            self.kill_after = self.done
             raise WorkerKilled
 
 
@@ -444,6 +447,12 @@ class _Count:
 @dataclass(frozen=True)
 class _Seconds:
     seconds: float
+
+
+@dataclass(frozen=True)
+class _Read:
+    read_id: UUID
+    list_asked: int
 
 
 @dataclass(frozen=True)
@@ -511,6 +520,10 @@ class Worker:
     def kill_after(self, transactions: int) -> None:
         """Kills the worker once it has ended this many transactions in all; 0 kills it before its next one."""
         self._connections.kill_after = transactions
+
+    def kill_when(self, condition: Callable[[], bool]) -> None:
+        """Kills the worker once a transaction of it ends with `condition` holding."""
+        self._connections.kill_when = condition
 
     def pause_after(self, transactions: int) -> None:
         """Pauses the worker once it has ended this many transactions in all, before its next one begins."""
@@ -809,6 +822,18 @@ class Hub:
                 {"kind": kind},
             )
         return [row.state for row in rows]
+
+    def noted_unanswered(self, key: int, dataset: str = "orders") -> bool:
+        """Whether an open complete read whose list ended has order `key` no more to check: answered, or noted as never to be."""
+        data = self._dataset(dataset)
+        with self.store.transaction(self.tenant) as tx:
+            reads = tx.fetch_all(
+                _Read,
+                "SELECT read_id, list_asked FROM fcon.version WHERE tenant_id = %(tenant_id)s"
+                " AND dataset_id = %(dataset_id)s AND state = 'open' AND kind = 'complete' AND list_asked IS NOT NULL",
+                {"dataset_id": data.id},
+            )
+            return any(str(key) not in missing_keys(tx, data, read.read_id, read.list_asked) for read in reads)
 
     def held(self, keys: Sequence[int], dataset: str = "orders") -> int:
         """How many of these orders the hub holds now."""

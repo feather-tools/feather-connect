@@ -277,17 +277,23 @@ class _Checking:
         return ending
 
     def _set_aside(self, keys: Sequence[str], reasons: dict[str, str]) -> None:
-        """Sets aside, as "fetch failed", the keys the source gave no answer for, for good, and notes them as asked."""
+        """Sets aside, as "fetch failed", the keys the source gave no answer for, for good, and notes them as asked.
+
+        In one transaction, fenced by the task's lease: a key noted, so never asked again, is set aside.
+        """
         if not keys:
             return
-        self.read.note_unanswered(keys, self.checks.fence)
-        with self.checks.store.transaction(self.checks.context) as tx:
+
+        def fenced_set_aside(tx: Transaction) -> None:
+            self.checks.fence(tx)
             for key in keys:
                 reason = reasons.get(key)
                 why = (
                     SAID_NOTHING if reason is None else f"the record could not be fetched, it failed for good: {reason}"
                 )
                 set_aside(tx, self.checks.partition.dataset_id, key, (FETCH_FAILED, why))
+
+        self.read.note_unanswered(keys, fenced_set_aside)
         self.answers.unanswered.update(keys)
         log.warning(
             "read task %s of tenant %s: %d records it lacked got no answer for good; set aside",

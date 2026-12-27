@@ -88,6 +88,20 @@ def test_12_an_order_the_shop_always_fails_on_is_kept_while_the_reads_other_chan
     assert kept == ["paid", "new", None]
 
 
+def test_12_an_order_the_shop_refuses_is_set_aside_though_the_worker_dies_once_it_is_noted(hub: Hub):
+    hub.shop.has({str(LISTED): order(LISTED, "new"), str(LACKED): "refused", str(GONE): order(GONE, "new")})
+    hub.start_comparison()
+    hub.run_next(hub.worker(), "plan")
+    dying = hub.worker()
+    dying.kill_when(lambda: hub.noted_unanswered(LACKED))  # its no-answer noted, so it is not asked again
+
+    hub.run_next(dying, "read")
+    hub.take_over()
+    hub.run_until_quiet(hub.worker())
+
+    assert len(hub.set_aside(LACKED)) == 1
+
+
 # 13. A mass delete checked across six budget windows.
 
 STOCK = list(range(1, 66))  # 65 orders: 5 the shop keeps, 60 it deleted
