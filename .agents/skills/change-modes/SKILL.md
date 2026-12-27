@@ -106,9 +106,7 @@ A change is done when every line holds. The PR template repeats this list as che
   the person who reads the notes.
 - **The release checklist**, before the owner publishes: every change in it meets the
   Definition of Done; CI is green on `main`; the upgrade is tried on a copy of the last release's
-  data; the notes say what a user must do, if anything; the runbook covers every new alert; the
-  restore drill has run since the last release, its timings recorded (`docs/runbook.md`, The
-  restore drill).
+  data; the notes say what a user must do, if anything; the runbook covers every new alert.
 - **Every risky change can be undone.** Its `design.md` says how: a feature flag that turns it
   off, or a data change that only adds (new tables, optional columns), so the previous version
   still runs on the new data. Removing or renaming waits for a later release.

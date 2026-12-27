@@ -1086,7 +1086,7 @@ each route before the workers start, with the destination's owner when in doubt:
 ### The restore drill
 
 - **When:** once before production starts, before each release (the release checklist, in the
-  `change-modes` skill), and after a change to how backups are made.
+  `AGENTS.md` § Project), and after a change to how backups are made.
 - **What it does:** it rehearses the own-backups way above on this machine, with Docker: a
   Postgres 18 archiving its WAL (`archive_timeout` 10 s, to wait less), the product's database made
   with the one-time SQL and `fcon db upgrade`, users added with `fcon users add`, a base backup,
