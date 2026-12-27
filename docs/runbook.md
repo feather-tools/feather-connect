@@ -1033,6 +1033,13 @@ of the read is kept. Datasets whose source can't fetch keep working with the old
   `fcon install <package> <version> --env <name>`) and switches to it if it is not on yet
   (`fcon switch <package> <version> --env <name> --reason "<why>"`). The next run reads the
   dataset again.
+- **Pushed events refused this way are not tried again.** A seal of pushed events refused this
+  way fails for good with no one record to blame, so every event it had taken is set aside as
+  "invalid", with this reason; installing the newer package doesn't bring them back.
+  `fcon data set-aside <route>`, or the route's Set aside tab, lists their records. Once the
+  newer package is on, push an event naming each one's key again (`fcon data push <dataset>
+  <file>`), or have the source's system send them again: the hub fetches each record, and the
+  newest copy wins. Then dismiss the set-aside records with a reason.
 - **When to escalate:** the refusal for a version built with the newer fcon-sdk: send the version
   and the dataset's name to the developers.
 
