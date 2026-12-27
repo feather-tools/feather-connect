@@ -178,6 +178,15 @@ def test_a_delete_a_complete_read_reports_is_the_sources_own_word_and_never_aske
     assert (_sent(result), source.asked, result.counts.held) == ([("delete", "1001"), ("delete", "1002")], ["1002"], 0)
 
 
+def test_an_empty_list_is_refused_before_what_it_lacked_is_fetched() -> None:
+    """Review 2, level 2.5: the empty-list safeguard counts the list alone, as a worker does."""
+    source, engine = ListsSome(_order(1001), _order(1002)), MemoryEngine(ControlledClock())
+    flow = _flow(source, fc.Full(delete_cap=1))
+    engine.run(flow)
+    source.unlisted |= {"1001", "1002"}  # the list gives nothing; a fetch still finds both
+    assert engine.run(flow).read_failure is not None
+
+
 def test_a_slice_a_split_read_no_longer_reads_is_not_checked() -> None:
     source, engine = ShopSlices(), MemoryEngine(ControlledClock())
     flow = _flow(source, fc.Full(delete_cap=1), partition=fc.ByValue("shop"))

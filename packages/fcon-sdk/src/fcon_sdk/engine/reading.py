@@ -126,9 +126,13 @@ def _check_missing(store: Store, dataset: Dataset, readers: Readers, open_read: 
 
     The records it found are added to the read's records, each set to its row for a table's slice.
     A key of a slice this read did not read, or whose source can't fetch, is left as it is; one a
-    block said is deleted is not missing: that is the source's own word, as on a worker.
+    block said is deleted is not missing: that is the source's own word, as on a worker. An empty
+    list asks nothing, unless the dataset allows one: sealing then refuses it as a worker does,
+    before any fetch could make it look less empty.
     """
     if not (isinstance(dataset.change, Full) and open_read.finished and all(open_read.finished.values())):
+        return []
+    if not open_read.records and not dataset.allow_empty:
         return []
     read = {str(record.get(dataset.key_field)) for record in open_read.records} | {
         each.key for each in open_read.deletes
