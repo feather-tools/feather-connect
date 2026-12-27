@@ -114,6 +114,11 @@ class Approvals:
         shown = (columns[SETTING_VALUE], columns[SETTING_BY], columns[SETTING_NOTE])
         return None if shown == (operators, OPERATORS, THE_CODES % flows) else "it shows %r" % (shown,)
 
+    def shows_rule_as(self, route, name, line):
+        """Why `fcon settings show` does not give the rule's value in force as that line, if so."""
+        shown = self._rule_shown(route, name)[SETTING_VALUE]
+        return None if shown == line else "it shows %s as %r, not %r" % (rules.RULE_SETTING % name, shown, line)
+
     def shows_lapsed(self, route, name, operators):
         """Why `fcon settings show` does not give the rule as off, saying the operator's no longer applies, if so."""
         columns = self._rule_shown(route, name)
