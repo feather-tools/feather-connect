@@ -626,6 +626,15 @@ def kept_versions(database_url: str) -> list[str]:
     return [row[0] for row in rows]
 
 
+def kept_keys(database_url: str) -> list[str]:
+    """The keys record state of the tenant default holds, of any dataset."""
+    with psycopg.connect(database_url) as connection:
+        rows = connection.execute(
+            "SELECT key FROM fcon.record_state WHERE tenant_id = 'default' ORDER BY key"
+        ).fetchall()
+    return [row[0] for row in rows]
+
+
 def test_a_read_into_a_dataset_a_flow_reads_is_refused_naming_the_flow(
     database: str, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ):
@@ -677,7 +686,7 @@ def test_18_a_changes_only_read_sealing_part_way_after_a_flow_came_to_read_the_d
 
     code, _, err = fcon(capsys, "data", "read", DATASET, a_file(tmp_path, an_order(1), an_order(2)), *BY_SHOP_AND_DAY)
 
-    assert (code, "run the flow instead" in err, kept_versions(database)) == (2, True, [])
+    assert (code, "run the flow instead" in err, kept_versions(database), kept_keys(database)) == (2, True, [], [])
 
 
 def test_18_a_read_sealing_while_a_switch_records_a_flow_over_the_dataset_is_refused(
