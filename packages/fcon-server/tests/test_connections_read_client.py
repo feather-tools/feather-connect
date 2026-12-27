@@ -8,7 +8,8 @@ secret only while it was saved for the write side's addresses, and a token got w
 side's old secret is not used.
 """
 
-from dataclasses import replace
+from collections.abc import Callable
+from dataclasses import dataclass, replace
 from typing import Any
 
 import pytest
@@ -121,6 +122,20 @@ def values(store: Store, context: Context, side: SideSignIn | None = None) -> Si
         return read_side_values(tx, context, side or write_side(declared()), KEY)
 
 
+@dataclass(frozen=True)
+class _Generation:
+    generation: int
+
+
+def write_generation(store: Store, context: Context) -> int:
+    """The write side's token row's generation, which every edit of its sign-in moves on."""
+    query = "SELECT generation FROM fcon.connection_token WHERE tenant_id = %(tenant_id)s AND connection = %(c)s AND side = 'write'"
+    with store.transaction(context) as tx:
+        found = tx.fetch_one(_Generation, query, {"c": ERP})
+    assert found is not None
+    return found.generation
+
+
 def test_a_write_side_without_its_own_client_id_takes_the_read_sides(store: Store, tenant: Context):
     given_erp(store, tenant)
 
@@ -192,3 +207,40 @@ def test_the_read_side_takes_nothing_from_the_write_side(store: Store, tenant: C
     set_value(store, tenant, "write.client_id", WRITE_CLIENT)
 
     assert values(store, tenant, replace(write_side(declared()), side="read")).parts["client_id"] is None
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        lambda store, context: set_value(store, context, "read.client_id", "n3w-erp-client"),
+        lambda store, context: set_secret_value(store, context, "read.client-secret", "n3w-r34d-s3cr3t"),
+    ],
+    ids=["client-id", "client-secret"],
+)
+def test_a_new_read_side_client_starts_the_write_side_afresh(
+    store: Store, tenant: Context, edit: Callable[[Store, Context], None]
+):
+    given_erp(store, tenant)
+    before = write_generation(store, tenant)
+
+    edit(store, tenant)
+
+    assert write_generation(store, tenant) == before + 1
+
+
+def test_a_new_read_side_address_leaves_the_write_side_as_it_was(store: Store, tenant: Context):
+    given_erp(store, tenant)
+    before = write_generation(store, tenant)
+
+    set_value(store, tenant, "read.base_url", "https://erp.example.test/api/v2")
+
+    assert write_generation(store, tenant) == before
+
+
+def test_a_new_read_side_client_leaves_alone_a_write_side_that_keeps_its_own(store: Store, tenant: Context):
+    given_erp(store, tenant, declared(write_uses_read_client=False))
+    before = write_generation(store, tenant)
+
+    set_secret_value(store, tenant, "read.client-secret", "n3w-r34d-s3cr3t")
+
+    assert write_generation(store, tenant) == before
