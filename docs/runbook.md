@@ -946,6 +946,180 @@ when every dataset it names is read through the period, or delivered through it 
 - **When to escalate:** a period whose datasets were read after its end and still waits: send
   `fcon readiness <flow> --json` to the developers.
 
+## Backups and a restore to a point in time
+
+Everything Feather Connect keeps is in its Postgres database: what flows read, the deliveries,
+users, settings, secrets (encrypted) and the audit log. The containers hold nothing
+([deploy.md](deploy.md)), so a backup of that database is a backup of the product. The targets
+(`docs/requirements.md` Q-05): at most 5 minutes of data lost, and at most 1 hour to restore. A
+restore nobody has tried does not count: [the drill](#the-restore-drill) runs before production
+starts and before each release.
+
+### Backing up
+
+Choose one of two ways.
+
+**The host's own point-in-time backups**, on a managed Postgres:
+
+- Switch on its point-in-time restore (often called PITR or continuous backup), not only daily
+  snapshots: a snapshot alone can lose up to a day.
+- Keep at least 7 days, longer if a mistake can go unnoticed for longer: a point older than what is
+  kept can't be restored.
+- Check how much the host says it may lose (how often it uploads its WAL): 5 minutes or less.
+- A restore makes a new database server, with its own address; the old one stays as it was. Choose
+  Postgres 18 for it too.
+
+**Your own: `pg_basebackup` and WAL archiving**, on a Postgres you run:
+
+- In `postgresql.conf`, then restart Postgres:
+
+  ```ini
+  wal_level = replica
+  archive_mode = on
+  archive_command = 'test ! -f /archive/%f && cp %p /archive/%f.part && mv /archive/%f.part /archive/%f'
+  archive_timeout = 300
+  ```
+
+  - `archive_command` must succeed only once the file is stored, and never replace a file already
+    there: the example copies under a temporary name, then renames. `/archive` is storage apart
+    from the database server: another disk on another machine, or a bucket through a backup tool
+    for Postgres (pgBackRest or WAL-G, for instance), which also writes each file safely to disk.
+  - `archive_timeout = 300` sends the current WAL file to the archive at least every 5 minutes
+    while anything changes: a server lost outright loses at most that (Q-05), as long as archiving
+    keeps up. Never more than 300.
+- Check the archiving: `SELECT last_archived_wal, last_archived_time, failed_count, last_failed_time
+  FROM pg_stat_archiver;`. While archiving fails, Postgres keeps the WAL, and its disk fills up.
+- A base backup every day, as a user with the `REPLICATION` right (`pg_hba.conf` needs a
+  `replication` line for it), into a folder of its own on the backup storage:
+  `pg_basebackup -h pg.example.internal -U backup -D /backups/base-2026-12-27 -X stream --checkpoint=fast`.
+  A restore replays every WAL file since its base backup, so a daily one keeps the replay short.
+- Keep the base backups and the archive for the same number of days (at least 7). A base backup is
+  useful only with every WAL file from its start on: delete an old base backup together with the
+  WAL files before the oldest one kept (`pg_archivecleanup`).
+- Keep the backups and the archive apart from the database server, on another machine and ideally
+  in another place: a backup on the server's own disk is lost with it.
+
+**Keep the encryption key apart from the backups.** `FCON_ENCRYPTION_KEY` is not in the database,
+and a restored database's connection secrets open only with the key that sealed them. Keep a copy
+of the key where the backups are not ([deploy.md](deploy.md#the-settings)): a backup with its key
+gives away every secret, and a backup without any copy of its key means setting every secret again.
+After the key was changed, a backup from before needs the old key too
+([Changing the key](#changing-the-key-secrets-are-encrypted-with), step 6).
+
+### Restoring to a point in time
+
+When a mistake changed or deleted data (a wrong `DELETE` by hand, a bad bulk change), restore to
+just before it; when the database server is lost, restore to the latest time. Always into a new
+server: the old one stays untouched until the restored one is checked, so you can go back.
+
+1. **Find the time just before the mistake, in UTC.** The audit log (Administration, Audit log)
+   dates every change the product made; a change made by hand in SQL is only in Postgres's own log,
+   if it logs statements. When unsure, choose earlier. Every change after the point is lost.
+2. **Stop the product writing to the damaged database**, so nothing more is read or sent from it:
+   `docker compose -f deploy/compose.yaml stop worker server` (on a cloud host, stop its service).
+   The site answers with an error until step 6.
+3. **Restore into a new server.**
+   - With the host's backups: restore to that time, as a new Postgres 18 server. Note its address.
+   - With your own: on a new machine or an empty data folder, with Postgres 18:
+     1. Copy into the empty data folder the newest base backup taken *before* the point. The
+        folder belongs to the user `postgres`, mode `0700`.
+     2. Add to its `postgresql.conf`:
+
+        ```ini
+        restore_command = 'cp /archive/%f %p'
+        recovery_target_time = '2026-12-27 14:29:00+00'
+        recovery_target_action = 'promote'
+        archive_mode = off
+        ```
+
+     3. Create the empty file `recovery.signal` in the data folder.
+     4. Start Postgres. It replays the archive up to the point, then takes writes: its log ends
+        with `archive recovery complete` and `database system is ready to accept connections`, and
+        `SELECT pg_is_in_recovery();` answers `f`. If it stops with `recovery ended before
+        configured recovery target was reached`, the archive lacks WAL up to the point: check
+        `pg_stat_archiver` on the old server, copy what is left in its `pg_wal` folder into the
+        archive, and start again from the copy of the base backup.
+4. **Point the product's commands at it and check.** With `FCON_DATABASE_URL` and
+   `FCON_MIGRATION_DATABASE_URL` set to the new server's addresses and the same
+   `FCON_ENCRYPTION_KEY` as before (and `FCON_ENCRYPTION_KEY_PREVIOUS`, if a backup needs it):
+   - `fcon db status`: nothing waiting. A point from before an upgrade ran shows it waiting:
+     `fcon db upgrade`.
+   - Start one server on it that only you reach, such as `docker run --rm --env-file restored.env
+     -p 127.0.0.1:8081:8080 fcon:local` on the machine, and check that
+     `http://127.0.0.1:8081/readyz` answers `ready`. Stop it afterwards.
+   - Check what came back and what is gone: what the mistake changed is back (`fcon users list`,
+     `fcon data deliveries <route>`, as fits the mistake); every change after the point is gone.
+     The old database's audit log lists the changes the product made after the point
+     (`SELECT created_at, created_by, table_name, action, reason FROM fcon.audit WHERE created_at >
+     '<the point>' ORDER BY created_at;` on the old server): make again by hand those that must
+     stay.
+5. **Deal with what was sent after the point** (next section) before the workers start.
+6. **Switch the site over.** Set `FCON_DATABASE_URL` and `FCON_MIGRATION_DATABASE_URL` in
+   `deploy/.env` (or the host's settings) to the new server, then
+   `docker compose -f deploy/compose.yaml up -d`. `https://connect.example.com/readyz` answers
+   `ready`. Keep the old server, stopped, until you are sure; then remove it.
+7. **Back up the new server.** Switch archiving on for it as before and take a base backup at
+   once; with a host, check that backups are on for the new server, which may start without them.
+
+### Deliveries sent after the restore point
+
+The restored database does not know what happened after the point; the destinations do. Look at
+each route before the workers start, with the destination's owner when in doubt:
+
+- **Deliveries applied after the point** are at the destination, but the restored ledger shows
+  them still waiting, or not at all. A waiting one is sent again when the workers start. Each
+  block carries an idempotency key, the delivery's id with the block's number: a destination that
+  uses it takes a block sent again as already done; one that does not may get it twice.
+- **What was read after the point** is gone from the hub, so a destination may hold newer data
+  than the hub. The next read of each source brings the hub up to date, and its deliveries carry
+  the source's current data.
+- **The tools:** `fcon data deliveries <route>` lists a route's deliveries; `fcon data skip
+  <delivery> --reason "..."` stops one that must not go again; `fcon data replay <delivery>
+  --reason "..."` sends a kept version again to a destination that lost it (refused while a newer
+  version of the slice is waiting, applying or applied there); `fcon data reverse <delivery>
+  --reason "..."` undoes an applied delivery, on a route whose destination can undo it. No command
+  decides this for you.
+- **Lost versions** (R6.9): a version whose stored data a restore took away should be marked
+  lost, with its deliveries, rather than skipped. The command that finds them comes with #222;
+  until then the drill leaves them out, and it checks them once #222 lands.
+
+### The restore drill
+
+- **When:** once before production starts, before each release (the release checklist, in the
+  `AGENTS.md` § Project), and after a change to how backups are made.
+- **What it does:** it rehearses the own-backups way above on this machine, with Docker: a
+  Postgres 18 archiving its WAL (`archive_timeout` 10 s, to wait less), the product's database made
+  with the one-time SQL and `fcon db upgrade`, users added with `fcon users add`, a base backup,
+  more users, the restore point noted, then the mistake (users deleted by hand) and one more user.
+  It restores a scratch Postgres from the base backup and the archive to the point, runs
+  `fcon db status` and `fcon server` on it, and checks: no upgrade waiting, `/readyz` ready, the
+  users from before the point there (those the mistake deleted included), the one added after it
+  absent. Lost versions are left out until #222 (above).
+- **How:** in a checkout, on Linux, with Docker running and the image `postgres:18` already there
+  (`docker pull postgres:18` once): `uv run scripts/restore_drill.py`, or with `--json` for the same
+  report as JSON. It takes about half a minute. Its containers and volume carry the label
+  `fcon-restore-drill` and are removed at the end, after a failure or Ctrl+C too; it touches no
+  other container or database.
+- **Reading it:** each step with its seconds; the steps marked `(restore)` add up to the restore
+  time, from starting the restore to the server ready, beside Q-05's hour. The data-loss window is
+  the time between the last change before the mistake and the restore point; a server lost outright
+  also loses the WAL not yet archived, at most `archive_timeout` while archiving keeps up (the
+  drill waits for it; production's `pg_stat_archiver` shows it). Then each check, `pass` or
+  `FAIL`, and the result. Exit code 0 when every check passes, 1 when one fails, 2 when the drill
+  could not finish.
+- **Recording it:** post the whole output with the date and the commit: the first run as a comment
+  on issue #128, later ones on the release's pull request. A restore time much longer than the last
+  run's is worth a look before the release.
+- **Production's own figures:** the drill's database is small and on one machine, so its times show
+  that the steps work, not how long production's restore takes. Before production starts, also
+  restore production's own backup once into a scratch server (steps 3 and 4 above, without
+  switching the site) and post that time too: it is the one Q-05's hour is about.
+- **If it fails:** exit code 2 names the step and why: Docker not running, or `No such image:
+  postgres:18` (pull it). Exit code 1: a check failed; the guide or the product has a gap. Don't
+  release: open an issue with the output. A drill killed outright (not with Ctrl+C) can leave its
+  containers: `docker rm -f -v $(docker ps -aq --filter label=fcon-restore-drill)` and
+  `docker volume rm $(docker volume ls -q --filter label=fcon-restore-drill)`.
+
 ## Alerts
 
 None yet. Each alert a change adds gets an entry here: what it means, who is affected, first

@@ -322,6 +322,8 @@ signed in: sessions are kept in the database, not signed with the key.
 the new key; and remove the old one once it says so. The steps are in the runbook,
 [Changing the key secrets are encrypted with](runbook.md#changing-the-key-secrets-are-encrypted-with).
 
-## Not yet
+## Backups
 
-- Backups are the database administrator's: the setup holds no data.
+Backups are the database administrator's: the setup holds no data. How to make them, how to
+restore to a point in time, and the drill that rehearses it, are in the runbook:
+[Backups and a restore to a point in time](runbook.md#backups-and-a-restore-to-a-point-in-time).
