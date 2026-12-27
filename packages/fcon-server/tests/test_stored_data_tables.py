@@ -144,3 +144,54 @@ def test_a_block_made_today_goes_in_todays_partition(store: Store, tenant: Conte
         )
 
     assert where == Day(f"fcon.record_block_{datetime.now(UTC):%Y%m%d}")
+
+
+# -- one open read per slice and way (newest-version-wins, design decision 5) -------------------------------
+
+
+def test_a_partition_holds_an_open_version_of_each_way(store: Store, tenant: Context):
+    partition_id = a_partition(store, tenant)
+    with store.transaction(tenant) as tx:
+        tx.insert(VERSION, a_version(partition_id, way="comparison"))
+        tx.insert(VERSION, a_version(partition_id, way="fetch"))
+
+        tx.insert(VERSION, a_version(partition_id, way="read"))
+
+
+def test_a_version_the_previous_release_writes_is_of_the_way_read(store: Store, tenant: Context):
+    partition_id = a_partition(store, tenant)
+    with store.transaction(tenant) as tx:
+        tx.insert(VERSION, a_version(partition_id))  # naming no way, as the previous release writes it
+
+    with pytest.raises(AlreadyExistsError), store.transaction(tenant) as tx:
+        tx.insert(VERSION, a_version(partition_id, way="read"))
+
+
+def test_a_version_of_an_unknown_way_is_refused(store: Store, tenant: Context):
+    partition_id = a_partition(store, tenant)
+
+    with pytest.raises(StoreError) as refused, store.transaction(tenant) as tx:
+        tx.insert(VERSION, a_version(partition_id, way="poll"))
+
+    assert broken_rule(refused.value) == "version_way"
+
+
+def test_a_block_keeps_the_tickets_of_its_question_and_its_answer(store: Store, tenant: Context, database_url: str):
+    partition_id = a_partition(store, tenant)
+    with store.transaction(tenant) as tx:
+        version = tx.insert(VERSION, a_version(partition_id))
+        tx.insert(
+            RECORD_BLOCK,
+            {
+                "version_id": version["id"],
+                "number": 1,
+                "kind": "records",
+                "row_count": 0,
+                "data": b"",
+                "asked": 10,
+                "answered": 12,
+            },
+        )
+
+    rows = query(database_url, b"SELECT asked, answered FROM fcon.record_block WHERE version_id = %s", [version["id"]])
+    assert rows == [(10, 12)]

@@ -313,9 +313,10 @@ _READINESS_FLOWS = """
     ORDER BY flow.tenant_id, flow.id
 """
 
-# The sweeper's scan for pushed slices with events ready to seal and no seal task open
-# (events-and-readiness, task 3.5): a flow switched on again, or a seal task lost. Each slice once,
-# with its dataset's full name. Params: none.
+# The sweeper's scan for pushed slices with events ready to seal and no event seal open
+# (events-and-readiness, task 3.5): a flow switched on again, or a seal task lost. A comparison's seal
+# never takes events (newest-version-wins, decision 5). Each slice once, with its dataset's full
+# name. Params: none.
 _MISSING_SEAL_TASKS = """
     SELECT DISTINCT event.tenant_id, dataset.name AS dataset_name, event.partition_id
     FROM fcon.inbox_event AS event
@@ -326,7 +327,7 @@ _MISSING_SEAL_TASKS = """
         AND NOT EXISTS (
             SELECT FROM fcon.task AS task
             WHERE task.tenant_id = event.tenant_id AND task.kind = 'seal' AND task.partition_id = event.partition_id
-                AND task.state IN ('queued', 'waiting', 'claimed')
+                AND task.is_hosted AND task.state IN ('queued', 'waiting', 'claimed')
         )
 """
 

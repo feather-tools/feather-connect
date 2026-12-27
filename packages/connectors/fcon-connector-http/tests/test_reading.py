@@ -4,6 +4,8 @@ Spec: http-connector, from "The flow says where the records are" to "A record mi
 is kept"; design decisions 4, 5 and 7.
 """
 
+import io
+import json
 import logging
 from datetime import timedelta
 from decimal import Decimal
@@ -16,9 +18,10 @@ from fcon_connector_http.calls import Request
 from fcon_connector_http.changed import ChangedSince, Marked
 from fcon_connector_http.pages import CursorIn, NextLink, Offset, PageNumber
 from fcon_connector_http.reading import RecordSource
+from fcon_sdk.boundary.frames import DELETED_KEYS_CAP, write_frame
 from fcon_sdk.boundary.signing_in import SignInFail
 from fcon_sdk.boundary.web import PassingAnswer, WebAnswer
-from fcon_sdk.changes import Fail, Retry
+from fcon_sdk.changes import Block, Fail, Retry
 from fcon_sdk.connectors import implements
 from fcon_sdk.values import Deleted, JsonValue
 
@@ -495,17 +498,18 @@ def test_a_list_not_asked_by_change_is_read_whole_with_no_position(context: Make
 def test_a_record_with_the_mark_is_deleted(context: MakeContext):
     ctx = context(lambda _: answer_of([{"id": 1001, "status": "paid"}, {"id": 1002, "status": "archived"}]))
 
-    [block] = blocks_of(orders(deleted=Marked("status", "archived")), ctx)
+    blocks = blocks_of(orders(deleted=Marked("status", "archived")), ctx)
 
-    assert (ids_of([block]), block.deletes) == ([1001], (Deleted("1002"),))
+    assert (ids_of(blocks), [d for block in blocks for d in block.deletes]) == ([1001], [Deleted("1002")])
 
 
-def test_deletes_come_with_the_last_block(context: MakeContext):
+def test_deletes_come_in_blocks_of_their_own_before_the_last_block(context: MakeContext):
+    """Review 4, level 2.3: the last block's records may all be skipped, their keys in its header beside no deletes."""
     way, answer = pages([{"id": 1, "gone": True}, {"id": 2}], [{"id": 3}])
 
     blocks = blocks_of(orders(deleted=Marked("gone", True), pages=way), context(answer))
 
-    assert [block.deletes for block in blocks] == [(), (Deleted("1"),)]
+    assert [(ids_of([block]), block.deletes) for block in blocks] == [([2], ()), ([], (Deleted("1"),)), ([3], ())]
 
 
 def test_a_record_back_after_its_mark_is_not_deleted(context: MakeContext):
@@ -523,19 +527,19 @@ def test_a_record_marked_after_it_was_given_is_only_deleted_in_its_block(context
 
     blocks = blocks_of(orders(changed=SINCE, deleted=Marked("gone", True), pages=way), context(answer))
 
-    assert [(ids_of([block]), block.deletes) for block in blocks] == [([1, 2], ()), ([3], (Deleted("1"),))]
+    assert [(ids_of([block]), block.deletes) for block in blocks] == [([1, 2], ()), ([], (Deleted("1"),)), ([3], ())]
 
 
 def test_a_record_marked_on_the_page_that_gave_it_is_not_given(context: MakeContext):
     ctx = context(lambda _: answer_of([changed(1, "10:00"), changed(2, "10:00"), changed(1, "11:00", gone=True)]))
 
-    [block] = blocks_of(orders(changed=SINCE, deleted=Marked("gone", True)), ctx)
+    blocks = blocks_of(orders(changed=SINCE, deleted=Marked("gone", True)), ctx)
 
-    assert (ids_of([block]), block.deletes) == ([2], (Deleted("1"),))
+    assert (ids_of(blocks), [d for block in blocks for d in block.deletes]) == ([2], [Deleted("1")])
 
 
-def test_a_record_marked_after_it_was_given_is_read_again_by_the_next_read(context: MakeContext):
-    """The hub may not hold the record yet, so it has nothing to delete: the next read must still find the mark."""
+def test_a_record_marked_after_it_was_given_moves_the_position_as_any_change(context: MakeContext):
+    """Review 4, rule 1: the hub deletes a record the read gave before its mark (review 3, level 1.1); none waits."""
     way, answer = pages(
         [changed(1, "08:00"), changed(2, "08:00")],
         [changed(1, "10:00", gone=True), changed(2, "09:00", gone=True), changed(3, "11:00")],
@@ -543,15 +547,57 @@ def test_a_record_marked_after_it_was_given_is_read_again_by_the_next_read(conte
 
     blocks = blocks_of(orders(changed=SINCE, deleted=Marked("gone", True), pages=way), context(answer))
 
-    assert blocks[-1].cursor == {"at": "2026-12-26T09:00:00+00:00", "of": "/orders"}
+    assert blocks[-1].cursor == {"at": "2026-12-26T11:00:00+00:00", "of": "/orders"}
 
 
-def test_many_deletes_come_in_several_blocks(context: MakeContext):
-    ctx = context(lambda _: answer_of([{"id": 1000 + n, "gone": True} for n in range(250)]))
+def test_deletes_come_in_blocks_whose_keys_the_hub_takes_at_once(context: MakeContext):
+    """Review 3, level 2.3: a hundred long keys of letters JSON escapes are more than one block's header takes."""
+    keys = [f"{n:03}" + "é" * 100 for n in range(100)]
+    ctx = context(lambda _: answer_of([{"id": key, "gone": True} for key in keys]))
 
     blocks = blocks_of(orders(deleted=Marked("gone", True)), ctx)
 
-    assert [(len(block.deletes), block.last) for block in blocks] == [(100, False), (100, False), (50, True)]
+    sizes = [len(json.dumps([each.key for each in block.deletes])) for block in blocks]
+    assert (len(blocks) > 1, max(sizes) <= DELETED_KEYS_CAP, [d.key for b in blocks for d in b.deletes]) == (
+        True,
+        True,
+        keys,
+    )
+
+
+def block_frame(block: Block) -> bytes:
+    """The block's frame as the host spells it at most: its deletes' keys, and each record's key as if a transform skipped it."""
+    header = {
+        "type": "block",
+        "cursor": block.cursor,
+        "deletes": len(block.deletes),
+        "last": block.last,
+        "read": len(block.records),
+        "deleted_keys": [each.key for each in block.deletes],
+        "skipped": [str(record["id"]) for record in block.records],
+    }
+    frame = io.BytesIO()
+    write_frame(frame, header)
+    return frame.getvalue()
+
+
+def test_deletes_and_skipped_records_each_fit_a_blocks_frame(context: MakeContext):
+    """Review 4, level 2.3 and test weakness 5: 250 long deleted keys beside 500 skipped ones are more than one header takes."""
+    gone = [{"id": f"{n:03}" + "d" * 117, "gone": True} for n in range(250)]
+    kept = [{"id": f"{n:03}" + "k" * 67} for n in range(500)]
+    ctx = context(lambda _: answer_of(gone + kept))
+
+    blocks = blocks_of(orders(deleted=Marked("gone", True)), ctx)
+
+    assert all(block_frame(block) for block in blocks)  # write_frame raises for a header over its cap
+
+
+def test_only_the_last_of_several_delete_blocks_is_last(context: MakeContext):
+    ctx = context(lambda _: answer_of([{"id": f"{n:04}" + "é" * 100, "gone": True} for n in range(200)]))
+
+    blocks = blocks_of(orders(deleted=Marked("gone", True)), ctx)
+
+    assert [block.last for block in blocks] == [False] * (len(blocks) - 1) + [True]
 
 
 def test_a_marked_record_without_its_key_is_given_to_be_set_aside(context: MakeContext):

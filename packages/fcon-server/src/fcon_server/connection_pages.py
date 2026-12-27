@@ -84,6 +84,25 @@ def _change(
     return RedirectResponse(changed, status_code=303)
 
 
+def _secret_change(request: Request, target: Target, change: str, value: str, reason: str) -> Response:
+    """Sets the secret to `value`, or clears it when `change` says so, as `_change` runs a change."""
+    if change == views.CLEAR_CHANGE:
+        return _change(
+            request,
+            target,
+            reason,
+            views.Asked(),
+            lambda caller: changing.clear_secret(store_of(request), caller, target),
+        )
+    return _change(
+        request,
+        target,
+        reason,
+        views.Asked(secret=target.name, version=target.seen_version),
+        lambda caller: changing.set_secret(store_of(request), caller, target, value, key=_encryption_key(request)),
+    )
+
+
 async def _typed_fields(request: Request) -> dict[str, str]:
     """Every field of a posted form by its name, for one whose fields its package names; 400 for a file or a NUL, which no field sends."""
     form = await request.form()
@@ -225,22 +244,20 @@ def router() -> APIRouter:
         return _test(request, name)
 
     @routes.post(CONNECTION_PATH + "/secrets/{secret:path}")
-    def secret_form(  # noqa: PLR0913  # the address's two names and the form's three fields
+    def secret_form(  # noqa: PLR0913  # the address's two names and the form's four fields
         request: Request,
         name: str,
         secret: str,
         version: Annotated[int, Form()],
+        change: Annotated[str, Form()] = views.SET_CHANGE,
         value: Annotated[str, Form()] = "",
         reason: Annotated[str, Form()] = "",
     ) -> Response:
-        """Sets or replaces the secret, sealed under the server's key, at the version the page read."""
-        target = Target(name, secret, version)
-        return _change(
-            request,
-            target,
-            reason,
-            views.Asked(secret=secret, version=version),
-            lambda caller: changing.set_secret(store_of(request), caller, target, value, key=_encryption_key(request)),
-        )
+        """Sets or replaces the secret, sealed under the server's key, or clears it, at the version the page read.
+
+        Only the write side's client secret of a package whose write side takes the read side's
+        client is cleared (`changing.clear_secret`).
+        """
+        return _secret_change(request, Target(name, secret, version), change, value, reason)
 
     return routes

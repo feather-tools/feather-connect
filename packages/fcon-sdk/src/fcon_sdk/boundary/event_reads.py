@@ -9,7 +9,9 @@ keys are left unanswered; its block names them under `failed`, with how the erro
 task's `end` frame would (`endings.ended`): for good (`fc.Fail`, a programming error), its keys
 set aside at once, or for now, its keys tried again on the schedule, or after the source's wait
 when longer (the owner, 18-Dec-2026). A key the source neither returned nor said was deleted is
-left unanswered too, and a record of a key not asked for is left out. Either way the records go
+left unanswered too, and a record of a key not asked for is left out. A key the fetch answers
+more than once takes its last answer (`last_answers`); a block that both gives and deletes one
+key fails its batch for good, since nothing says which came last. Either way the records go
 through the dataset's transforms and shape check (`crossing`), and each block's header names
 the keys it answers (`answered`) and those deleted (`deleted_keys`), and the latest time its
 fetch said it closed through (`closed_through`), when one did. The host waits for the
@@ -28,8 +30,9 @@ from fcon_sdk.boundary.endings import ended
 from fcon_sdk.boundary.frames import ProtocolError
 from fcon_sdk.boundary.signing_in import SignInFail, TokenRejected
 from fcon_sdk.changes import Fail, Record, Retry
+from fcon_sdk.core.order import last_answers
 from fcon_sdk.declarations import Dataset
-from fcon_sdk.values import JsonValue
+from fcon_sdk.values import JsonValue, Partition
 
 EVENTS_PER_BLOCK = 100  # events crossing in one block: a block's body stays under its cap for records of a few KiB
 
@@ -113,26 +116,40 @@ def _given(events: Sequence[EventRecord]) -> Iterator[_Answer]:
         yield answer
 
 
-def _fetched(dataset: Dataset, keys: Sequence[str], batch_size: int, ctx: HostContext) -> Iterator[_Answer]:
-    """A block per batch of keys, as the source fetched them; a batch that raises answers none, naming them as failed."""
-    source = dataset.source_of(None)
+def _fetched(
+    dataset: Dataset, keys: Sequence[str], batch_size: int, ctx: HostContext, partition: Partition | None
+) -> Iterator[_Answer]:
+    """A block per batch of keys, as the source fetched them; a batch that raises answers none, naming them as failed.
+
+    A slice of a dataset read from a table fetches through its row's source, each record set to its row.
+    """
+    source = dataset.source_of(partition)
     for batch in batched(keys, batch_size, strict=False):
         answer = _Answer()
         try:
-            for block in source.fetch(ctx, list(batch)):
-                answer.records += block.records
-                answer.deleted_keys += [each.key for each in block.deletes]
-                answer.closed_through = latest(answer.closed_through, block.closed_through)
+            fetched = list(source.fetch(ctx, list(batch)))  # a batch's few keys' answers
+            answers = last_answers(fetched, dataset.key_field)
         except MemoryError, ProtocolError, TokenRejected, SignInFail:  # a sign-in turned down ends the whole task (B4)
             raise
         except Exception as err:  # noqa: BLE001  # a failing batch is the source's: classed, as `ended` says
             yield _failed(list(batch), err, ctx)
             continue
-        answer.records = _asked_for(dataset, batch, answer.records, ctx)
+        for block in fetched:
+            answer.closed_through = latest(answer.closed_through, block.closed_through)
+        records = [record for record in answers.values() if record is not None]
+        answer.records = _asked_for(dataset, batch, _owned(dataset, partition, records), ctx)
         # A delete of a key another batch asked about is not this batch's answer.
-        answer.deleted_keys = [key for key in answer.deleted_keys if key in batch]
+        answer.deleted_keys = [key for key, record in answers.items() if record is None and key in batch]
         answer.answered = _answered(dataset, batch, answer)
         yield answer
+
+
+def _owned(dataset: Dataset, partition: Partition | None, records: Sequence[Record]) -> list[Record]:
+    """The records, each set to the slice's row when the dataset is read from a table: what a row reads is its own."""
+    table = dataset.table
+    if table is None or partition is None:
+        return list(records)
+    return [{**record, table.field: partition.values[table.field]} for record in records]
 
 
 def _failed(batch: list[str], err: Exception, ctx: HostContext) -> _Answer:
@@ -177,7 +194,11 @@ def _answered(dataset: Dataset, batch: Sequence[str], answer: _Answer) -> list[s
 
 
 def _body(dataset: Dataset, records: Sequence[Mapping[str, object]], ctx: HostContext, wire: Wire) -> bytes:
-    """The block's records as they cross: transformed, checked, masked of the task's secrets."""
+    """The block's records as they cross: transformed, checked, masked of the task's secrets.
+
+    A record a transform skipped does not cross; its key is answered all the same, so the hub
+    notes its tickets (newest-version-wins, design decision 3).
+    """
     crossed = [each for record in records if (each := crossing(dataset, record, ctx)) is not None]
     return encode_block([masked_record(wire.redactor, each) for each in crossed])
 
@@ -225,9 +246,12 @@ def read_events(
     return _sent(dataset, _given(events), _blocks(len(events), EVENTS_PER_BLOCK), ctx, wire)
 
 
-def read_fetched(
-    dataset: Dataset, keys: Sequence[str], batch_size: int, ctx: HostContext, wire: Wire
+def read_fetched(  # noqa: PLR0913  # the dataset and its keys, how many a batch, the context, the wire, the slice
+    dataset: Dataset, keys: Sequence[str], batch_size: int, ctx: HostContext, wire: Wire, partition: Partition | None
 ) -> dict[str, object] | None:
-    """Fetches the keys in batches and sends what came, transformed; the `end` frame's fields, or None when stopped."""
+    """Fetches the keys in batches and sends what came, transformed; the `end` frame's fields, or None when stopped.
+
+    `partition` is the slice whose source fetches: a complete read's own, checking what it lacked.
+    """
     blocks = _blocks(len(keys), batch_size)
-    return _sent(dataset, _fetched(dataset, keys, batch_size, ctx), blocks, ctx, wire)
+    return _sent(dataset, _fetched(dataset, keys, batch_size, ctx, partition), blocks, ctx, wire)

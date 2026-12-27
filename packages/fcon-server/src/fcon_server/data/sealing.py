@@ -1,12 +1,18 @@
 """Sealing a read: all its open versions in one transaction, the commit number given last.
 
-Stored-versions design decisions 1, 3, 6, 7 and 8, ADRs 0022 and 0024. `seal_in` takes the sealing
-lock of each slice in partition id order (`lock_partitions`), copies the read's candidates into a
-temporary table, keeps each key's last copy, compares it again with record state under the lock,
-and writes the new and changed records to record state set-based. A complete read's deletes are
-the present records of its slices whose keys are in none of its key lists, written as delete
-records in a block of their version; a delete the source said (an event seal's, events-and-readiness
-decision 4) is a delete record the read wrote, deleting the record when it is present. Rows that are not changes are listed on their blocks as left
+Stored-versions design decisions 1, 3, 6, 7 and 8, ADRs 0022 and 0024; newest-version-wins, design
+decisions 2 and 3 (ADR 0053). `seal_in` takes the sealing lock of each slice in partition id order
+(`lock_partitions`), copies the read's candidates into a temporary table, keeps each key's last
+copy, and compares it under the lock with record state by the rule of `tickets`: the same content
+is unchanged, and moves the kept tickets up to the later of each; a copy asked after the kept
+answer wins, written set-based to record state, or deleted when it is a "gone" the source said (a
+delete record the read wrote); one answered before the kept one was asked is older, left out; any
+other is one the seal is not sure of, left out, and given back in its slice's result for its caller
+to ask for again. A pushed dataset's read also keeps the key and fingerprint of every record it
+found unchanged, or set aside (no fingerprint, never taken as different): unless older, one whose
+kept record changed since has no copy to write, so the seal is not sure of it; and a "gone" or an
+unusable record the hub never held is noted as "not there", a row of record state shown on no page.
+A complete read deletes nothing it did not get a "gone" for. Rows that are not changes are listed on their blocks as left
 out, and new records as added. Each version with changes gets its number from its slice's counter; one with none is not
 stored. Every slice the read had a version of, stored or not, and the dataset's progress row keep when the read started
 (`last_read_at`, events-and-readiness decision 6): the earliest the read itself says, its read task's done attempt
@@ -30,14 +36,13 @@ from psycopg.types.json import Jsonb
 
 from fcon_sdk.core.partitions import business_name
 from fcon_server.data import lookups
-from fcon_server.data.blocks import BlockRecord, decode_fingerprints, decode_keys, encode_records
+from fcon_server.data.blocks import decode_fingerprints, decode_keys
 from fcon_server.data.partitions import Partition
 from fcon_server.data.versions import (
     VERSION_COLUMNS,
     Counts,
     Dataset,
     EmptySliceError,
-    NewBlock,
     StoredBlock,
     VersionKind,
     VersionRow,
@@ -45,7 +50,6 @@ from fcon_server.data.versions import (
     partitions,
     remove_blocks,
     stored_blocks,
-    write_blocks,
 )
 from fcon_server.delivery.making import Sealed, add_deliveries
 from fcon_server.store.ids import new_id
@@ -64,6 +68,8 @@ class SliceResult:
     """What a seal did to one slice: its name, the version's kind, its counts, and its number and commit.
 
     `number`, `commit_number` and `version_id` are None when nothing changed: no version is stored.
+    `older` counts the copies left out as older than the kept record; `unsure` are the keys the seal
+    was not sure of, left out, for its caller to ask for again (newest-version-wins, decision 4).
     """
 
     name: str
@@ -73,6 +79,8 @@ class SliceResult:
     number: int | None
     commit_number: int | None
     version_id: UUID | None
+    older: int = 0
+    unsure: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -83,7 +91,9 @@ class _Tally:
     added: int
     changed: int
     unchanged: int
+    older: int
     moved_from: list[UUID] | None
+    unsure: list[str] | None
 
 
 @dataclass(frozen=True)
@@ -123,7 +133,6 @@ class _Sealing:
     slices_read: tuple[UUID, ...] = ()
     tallies: dict[UUID, _Tally] = field(default_factory=dict[UUID, _Tally])
     deleted: dict[UUID, list[str]] = field(default_factory=dict[UUID, list[str]])
-    blocks_added: dict[UUID, int] = field(default_factory=dict[UUID, int])
     numbers: dict[UUID, int] = field(default_factory=dict[UUID, int])
 
     def name(self, version: VersionRow) -> str:
@@ -133,7 +142,7 @@ class _Sealing:
 
     def counts(self, version: VersionRow) -> Counts:
         """The version's counts: records read and unchanged at read time, the rest from the seal."""
-        tally = self.tallies.get(version.id, _Tally(version.id, 0, 0, 0, None))
+        tally = self.tallies.get(version.id, _Tally(version.id, 0, 0, 0, 0, None, None))
         deleted = len(self.deleted.get(version.id, []))
         return Counts(version.records_read, tally.added, tally.changed, deleted, version.unchanged + tally.unchanged)
 
@@ -212,7 +221,7 @@ def _log(dataset: Dataset, result: SliceResult, seconds: float) -> None:
     logger.log(
         level,
         "sealed dataset %s partition %s: version %s (number %s, commit %s), %d read, %d added, %d changed,"
-        " %d deleted, %d unchanged, %.1f s",
+        " %d deleted, %d unchanged, %d older, %d not sure, %.1f s",
         dataset.id,
         result.partition_id,
         result.version_id,
@@ -223,6 +232,8 @@ def _log(dataset: Dataset, result: SliceResult, seconds: float) -> None:
         counts.changed,
         counts.deleted,
         counts.unchanged,
+        result.older,
+        len(result.unsure),
         seconds,
     )
 
@@ -303,7 +314,6 @@ def _seal(tx: Transaction, dataset: Dataset, read_id: UUID, position: object, en
     lock_partitions(tx, [version.partition_id for version in versions])
     blocks = stored_blocks(tx, [version.id for version in versions])
     _compare(tx, sealing, blocks)
-    _delete(tx, sealing, blocks)
     _number(tx, sealing)
     _close(tx, dataset.id, versions, ending.closed_through)
     commit_number = _commit(tx, sealing)
@@ -340,8 +350,9 @@ _CANDIDATES = """
     CREATE TEMPORARY TABLE seal_candidate (
         tenant_id text NOT NULL, version_id uuid NOT NULL, partition_id uuid NOT NULL, block_id uuid NOT NULL,
         block_created_at timestamptz NOT NULL, row_index integer NOT NULL, key text COLLATE pg_c_utf8 NOT NULL,
-        fingerprint bytea, new_id uuid NOT NULL, outcome text, old_partition_id uuid
-    ) ON COMMIT DROP
+        fingerprint bytea, asked bigint, answered bigint, has_copy boolean NOT NULL, new_id uuid NOT NULL,
+        outcome text, old_partition_id uuid
+    ) WITH (fillfactor = 50) ON COMMIT DROP
 """
 _CANDIDATE_COLUMNS = (
     "version_id",
@@ -351,21 +362,41 @@ _CANDIDATE_COLUMNS = (
     "row_index",
     "key",
     "fingerprint",
+    "asked",
+    "answered",
+    "has_copy",
     "new_id",
     "outcome",
 )
-# Under the sealing lock: record state as it is now decides, not as the read saw it (decision 1).
-# A candidate with no fingerprint is a delete the source said (an event seal's): it deletes a
-# present record, and is nothing for one already gone.
+SET_ASIDE = bytes(32)  # the fingerprint of a key read but set aside, or skipped: never taken as different
+NOT_THERE = UUID(int=0)  # the version of a record never held that a source said was gone or unusable: none
+# Under the sealing lock: record state as it is now decides, not as the read saw it (decision 1), and
+# the tickets order the copy against it (`tickets.compare`, newest-version-wins decision 2). A
+# candidate with no fingerprint is a "gone" the source said; one with no copy, a key the read found
+# unchanged, which can only be unchanged still, older, or not sure. An answer of the same content settles
+# its record all the same: in the same statement, the kept tickets move up to the later of each, in place
+# (newest-version-wins, decision 3), so an older copy never gets past it; a first load keeps nothing to move.
 _COMPARE = """
-    UPDATE pg_temp.seal_candidate c SET old_partition_id = s.partition_id, outcome = CASE
-        WHEN c.fingerprint IS NULL THEN CASE WHEN s.is_present THEN 'deleted' ELSE 'unchanged' END
-        WHEN NOT s.is_present THEN 'added'
-        WHEN s.fingerprint = c.fingerprint AND s.partition_id = c.partition_id THEN 'unchanged'
-        ELSE 'changed' END
-    FROM fcon.record_state s
-    WHERE c.tenant_id = %(tenant_id)s AND c.outcome IS NULL
-        AND s.tenant_id = %(tenant_id)s AND s.dataset_id = %(dataset_id)s AND s.key = c.key
+    WITH marked AS (
+        UPDATE pg_temp.seal_candidate c SET old_partition_id = s.partition_id, outcome = CASE
+            WHEN CASE WHEN c.fingerprint IS NULL THEN NOT s.is_present
+                    WHEN c.fingerprint = %(set_aside)s THEN true
+                    ELSE s.is_present AND s.fingerprint = c.fingerprint AND s.partition_id = c.partition_id END
+                THEN 'unchanged'
+            WHEN c.answered < s.asked THEN 'older'
+            WHEN c.has_copy AND (s.answered IS NULL OR c.asked > s.answered OR c.asked = s.asked) THEN CASE
+                WHEN c.fingerprint IS NULL THEN 'deleted' WHEN NOT s.is_present THEN 'added' ELSE 'changed' END
+            ELSE 'not_sure' END
+        FROM fcon.record_state s
+        WHERE c.tenant_id = %(tenant_id)s AND c.outcome IS NULL
+            AND s.tenant_id = %(tenant_id)s AND s.dataset_id = %(dataset_id)s AND s.key = c.key
+        RETURNING s.id AS state_id, c.outcome, c.asked, c.answered
+    )
+    UPDATE fcon.record_state s SET asked = greatest(s.asked, m.asked), answered = greatest(s.answered, m.answered),
+        updated_at = %(stamped_at)s, updated_by = %(stamped_by)s, row_version = s.row_version + 1
+    FROM marked m
+    WHERE m.outcome = 'unchanged' AND s.tenant_id = %(tenant_id)s AND s.id = m.state_id
+        AND (s.asked IS DISTINCT FROM greatest(s.asked, m.asked) OR s.answered IS DISTINCT FROM greatest(s.answered, m.answered))
 """
 # A dataset read from a table: a key another row's slice holds stays that row's while that row is
 # still in the table, and this copy is left out (slice-table, design decision 2; the read refuses it too, when it sees the state first).
@@ -380,23 +411,38 @@ _HELD_ELSEWHERE = """
                 AND p."values" ->> %(row_field)s = ANY(%(row_names)s::text[])
         )
 """
+# A key the dataset never held: a record is added; a "gone" or an unusable record is noted as not there
+# in a pushed dataset, whose reads overlap, and left out in another, which keeps no row for it (decision 3).
 _NEW = """
-    UPDATE pg_temp.seal_candidate SET outcome = CASE WHEN fingerprint IS NULL THEN 'unchanged' ELSE 'added' END
+    UPDATE pg_temp.seal_candidate SET outcome = CASE
+        WHEN fingerprint IS NOT NULL AND fingerprint <> %(set_aside)s THEN 'added'
+        WHEN %(is_pushed)s THEN 'noted' ELSE 'superseded' END
     WHERE outcome IS NULL
 """
 _WRITE_STATE = """
     INSERT INTO fcon.record_state AS s (tenant_id, id, dataset_id, key, partition_id, fingerprint, changed_version_id,
-        is_present, created_at, created_by, updated_at, updated_by, row_version)
+        is_present, asked, answered, created_at, created_by, updated_at, updated_by, row_version)
     SELECT c.tenant_id, c.new_id, %(dataset_id)s, c.key, c.partition_id, c.fingerprint, c.version_id, true,
-        %(stamped_at)s, %(stamped_by)s, %(stamped_at)s, %(stamped_by)s, 1
+        c.asked, c.answered, %(stamped_at)s, %(stamped_by)s, %(stamped_at)s, %(stamped_by)s, 1
     FROM pg_temp.seal_candidate c WHERE c.tenant_id = %(tenant_id)s AND c.outcome IN ('added', 'changed')
     ON CONFLICT (tenant_id, dataset_id, key) DO UPDATE SET partition_id = EXCLUDED.partition_id,
         fingerprint = EXCLUDED.fingerprint, changed_version_id = EXCLUDED.changed_version_id, is_present = true,
+        asked = EXCLUDED.asked, answered = EXCLUDED.answered,
         updated_at = EXCLUDED.updated_at, updated_by = EXCLUDED.updated_by, row_version = s.row_version + 1
+"""
+# A record never held that the source said was gone or unusable (newest-version-wins, decision 3):
+# a row not there, of no version, so no page shows it, keeping the answer's tickets.
+_NOT_THERE = """
+    INSERT INTO fcon.record_state (tenant_id, id, dataset_id, key, partition_id, fingerprint, changed_version_id,
+        is_present, asked, answered, created_at, created_by, updated_at, updated_by, row_version)
+    SELECT c.tenant_id, c.new_id, %(dataset_id)s, c.key, c.partition_id, %(set_aside)s, %(not_there)s, false,
+        c.asked, c.answered, %(stamped_at)s, %(stamped_by)s, %(stamped_at)s, %(stamped_by)s, 1
+    FROM pg_temp.seal_candidate c WHERE c.tenant_id = %(tenant_id)s AND c.outcome = 'noted'
 """
 # The deletes the source said, each in the version of the slice its record was in.
 _SAID_DELETES = """
     UPDATE fcon.record_state s SET is_present = false, changed_version_id = c.version_id,
+        asked = c.asked, answered = c.answered,
         updated_at = %(stamped_at)s, updated_by = %(stamped_by)s, row_version = s.row_version + 1
     FROM pg_temp.seal_candidate c
     WHERE c.tenant_id = %(tenant_id)s AND c.outcome = 'deleted'
@@ -409,99 +455,77 @@ _LEFT_OUT = """
     UPDATE fcon.record_block b SET
         left_out_rows = coalesce(l.left_out, '{}'), added_rows = coalesce(l.added, '{}')
     FROM (SELECT block_id, block_created_at,
-            array_agg(row_index ORDER BY row_index) FILTER (WHERE outcome IN ('unchanged', 'superseded')) AS left_out,
+            array_agg(row_index ORDER BY row_index) FILTER (WHERE outcome NOT IN ('added', 'changed', 'deleted'))
+                AS left_out,
             array_agg(row_index ORDER BY row_index) FILTER (WHERE outcome = 'added') AS added
-        FROM pg_temp.seal_candidate WHERE tenant_id = %(tenant_id)s GROUP BY block_id, block_created_at) l
+        FROM pg_temp.seal_candidate WHERE tenant_id = %(tenant_id)s AND has_copy GROUP BY block_id, block_created_at) l
     WHERE b.tenant_id = %(tenant_id)s AND b.id = l.block_id AND b.created_at = l.block_created_at
 """
+# A key a read found unchanged was counted so when read; the rest are counted here.
 _TALLY = """
     SELECT version_id, count(*) FILTER (WHERE outcome = 'added') AS added,
         count(*) FILTER (WHERE outcome = 'changed') AS changed,
-        count(*) FILTER (WHERE outcome = 'unchanged') AS unchanged,
+        count(*) FILTER (WHERE outcome IN ('unchanged', 'noted') AND has_copy) AS unchanged,
+        count(*) FILTER (WHERE outcome = 'older') AS older,
         array_agg(DISTINCT old_partition_id) FILTER (WHERE outcome = 'changed' AND old_partition_id <> partition_id)
-            AS moved_from
+            AS moved_from,
+        array_agg(key ORDER BY key) FILTER (WHERE outcome = 'not_sure') AS unsure
     FROM pg_temp.seal_candidate WHERE tenant_id = %(tenant_id)s GROUP BY version_id
 """
 
 
 def _candidate_rows(sealing: _Sealing, blocks: Sequence[StoredBlock]) -> list[tuple[object, ...]]:
-    """A row for each record of the read's records blocks; every copy of a key but the last is `superseded`.
+    """A row for each record of the read's records blocks, and the key list entries that are a key's last answer.
 
-    Each record's key and the fingerprint reading computed are read from the block's two columns
-    alone, the other fields left undecoded.
+    Within one read, a key's last answer wins, whatever form it takes (newest-version-wins,
+    decision 2): blocks come in the order the read wrote them, a block's key list before its
+    records, so a record and its listing in one block are one answer, its record. Every records
+    copy that is not its key's last answer is `superseded`. A key list entry is kept when it is
+    its key's last answer: a key read but set aside, or skipped, after an earlier copy or delete;
+    or any key of a pushed dataset's read, found unchanged or set aside, with no copy. Each
+    record's key and fingerprint are read from the block's two columns alone.
     """
     partition_of = {version.id: version.partition_id for version in sealing.versions}
     rows: list[list[object]] = []
-    last: dict[str, int] = {}
+    last: dict[str, int | list[object]] = {}  # a key's last answer: its records row's index, or its key list entry
     for block in blocks:
-        if block.kind != "records":
+        tickets = [block.asked, block.answered]
+        head = [block.version_id, partition_of[block.version_id], block.id, block.created_at]
+        if block.kind == "records":
+            for index, (value, fingerprint) in enumerate(decode_fingerprints(block.data, sealing.dataset.key_field)):
+                last[str(value)] = len(rows)
+                rows.append([*head, index, str(value), fingerprint, *tickets, True])
             continue
-        for index, (value, fingerprint) in enumerate(decode_fingerprints(block.data, sealing.dataset.key_field)):
-            key = str(value)
-            last[key] = len(rows)
-            rows.append(
-                [block.version_id, partition_of[block.version_id], block.id, block.created_at, index, key, fingerprint]
-            )
-    return [
+        for index, (key, fingerprint) in enumerate(decode_keys(block.data)):
+            if sealing.dataset.is_pushed or key in last:
+                last[key] = [*head, index, key, fingerprint, *tickets, False]
+    found = [
         (*row, new_id(), None if last[cast(str, row[5])] == index else "superseded") for index, row in enumerate(rows)
     ]
+    return found + [(*entry, new_id(), None) for entry in last.values() if isinstance(entry, list)]
 
 
 def _compare(tx: Transaction, sealing: _Sealing, blocks: Sequence[StoredBlock]) -> None:
-    """Compares the candidates with record state, writes the changes and the deletes said to it, and marks the rest left out."""
+    """Compares the candidates with record state by their tickets, writes what wins, notes the rest, and marks it left out."""
     tx.execute(_CANDIDATES)
     tx.copy_rows("seal_candidate", _CANDIDATE_COLUMNS, _candidate_rows(sealing, blocks))
+    # Looked up by key, so a join that runs over record state first stays cheap: record state's statistics don't
+    # count the rows this transaction writes, and a new dataset's first load would join each to every candidate.
+    tx.execute("CREATE INDEX ON pg_temp.seal_candidate (key)")
     tx.execute("ANALYZE pg_temp.seal_candidate")
-    params = {"dataset_id": sealing.dataset.id}
-    tx.execute(_COMPARE, params)
+    params = {"dataset_id": sealing.dataset.id, "set_aside": SET_ASIDE}
+    stamped = {**params, **tx.stamp()}
+    tx.execute(_COMPARE, stamped)
     if sealing.dataset.row_field is not None:
         rows = {"row_field": sealing.dataset.row_field, "row_names": list(sealing.dataset.row_names)}
         tx.execute(_HELD_ELSEWHERE, params | rows)
-    tx.execute(_NEW)
-    tx.execute(_WRITE_STATE, {**params, **tx.stamp()})
-    for deleted in tx.fetch_all(_Deleted, _SAID_DELETES, {**params, **tx.stamp()}):
+    tx.execute(_NEW, params | {"is_pushed": sealing.dataset.is_pushed})
+    tx.execute(_WRITE_STATE, stamped)
+    tx.execute(_NOT_THERE, stamped | {"not_there": NOT_THERE})
+    for deleted in tx.fetch_all(_Deleted, _SAID_DELETES, stamped):
         sealing.deleted.setdefault(deleted.version_id, []).append(deleted.key)
     tx.execute(_LEFT_OUT)
     sealing.tallies = {tally.version_id: tally for tally in tx.fetch_all(_Tally, _TALLY)}
-
-
-_KEYS = "CREATE TEMPORARY TABLE seal_key (tenant_id text NOT NULL, key text COLLATE pg_c_utf8 NOT NULL) ON COMMIT DROP"
-# After record state is written: a record that moved to another slice of the read is no longer in
-# the slice it left, so it is never deleted (decision 7).
-_DELETE = """
-    UPDATE fcon.record_state s SET is_present = false, changed_version_id = m.version_id,
-        updated_at = %(stamped_at)s, updated_by = %(stamped_by)s, row_version = s.row_version + 1
-    FROM unnest(%(partition_ids)s::uuid[], %(version_ids)s::uuid[]) AS m (partition_id, version_id)
-    WHERE s.tenant_id = %(tenant_id)s AND s.dataset_id = %(dataset_id)s AND s.partition_id = m.partition_id
-        AND s.is_present AND NOT EXISTS (SELECT FROM pg_temp.seal_key k WHERE k.key = s.key)
-    RETURNING s.key, m.version_id
-"""
-
-
-def _delete(tx: Transaction, sealing: _Sealing, blocks: Sequence[StoredBlock]) -> None:
-    """Deletes the present records of a complete read's slices that none of its key lists holds.
-
-    Each version's deletes go in a block of their own, as delete records holding the key alone.
-    """
-    complete = [version for version in sealing.versions if version.kind == "complete"]
-    if not complete:
-        return
-    tx.execute(_KEYS)
-    keys = ((key,) for block in blocks if block.kind == "keys" for key, _ in decode_keys(block.data))
-    tx.copy_rows("seal_key", ["key"], keys)
-    params: dict[str, object] = {"dataset_id": sealing.dataset.id, **tx.stamp()}
-    params |= {"partition_ids": [v.partition_id for v in complete], "version_ids": [v.id for v in complete]}
-    found: dict[UUID, list[str]] = {}
-    for deleted in tx.fetch_all(_Deleted, _DELETE, params):
-        found.setdefault(deleted.version_id, []).append(deleted.key)
-        sealing.deleted.setdefault(deleted.version_id, []).append(deleted.key)
-    number = max((block.number for block in blocks), default=0) + 1
-    new_blocks: list[NewBlock] = []
-    for version_id, keys_deleted in found.items():
-        records = [BlockRecord({sealing.dataset.key_field: key}, is_deleted=True) for key in sorted(keys_deleted)]
-        new_blocks.append(NewBlock(version_id, number, "records", len(records), encode_records(records)))
-        sealing.blocks_added[version_id] = 1
-    write_blocks(tx, new_blocks)
 
 
 def _has_changes(counts: Counts) -> bool:
@@ -654,6 +678,7 @@ def _finish(tx: Transaction, sealing: _Sealing, commit_number: int | None) -> li
         counts = sealing.counts(version)
         number = sealing.numbers.get(version.id)
         stored = number is not None
+        tally = sealing.tallies.get(version.id)
         if stored:
             _sealed(tx, sealing, version, (number, commit_number))
         results.append(
@@ -665,6 +690,8 @@ def _finish(tx: Transaction, sealing: _Sealing, commit_number: int | None) -> li
                 number,
                 commit_number if stored else None,
                 version.id if stored else None,
+                0 if tally is None else tally.older,
+                () if tally is None else tuple(tally.unsure or ()),
             )
         )
     return results
@@ -681,7 +708,7 @@ def _sealed(tx: Transaction, sealing: _Sealing, version: VersionRow, numbers: tu
         "changed": counts.changed,
         "deleted": counts.deleted,
         "unchanged": counts.unchanged,
-        "block_count": version.block_count + sealing.blocks_added.get(version.id, 0),
+        "block_count": version.block_count,
         "moved_from_partition_ids": sorted(tally.moved_from or []) if tally else [],
         "sealed_at": cast(datetime, tx.stamp()["stamped_at"]),
         "lease_expires_at": None,

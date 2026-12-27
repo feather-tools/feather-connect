@@ -7,7 +7,7 @@ version the operator read. Every test starts with no other tenant's task queued.
 """
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from uuid import UUID
 
@@ -285,6 +285,28 @@ def test_a_failed_seal_task_whose_slice_has_its_next_seal_queued_is_refused(
 
     with pytest.raises(StateMoveError, match="the slice has its next seal task queued already"):
         retry_by_hand(store, tenant, task_id)
+
+
+def test_a_failed_event_seal_whose_slice_has_a_comparisons_seal_queued_is_requeued(
+    store: Store,
+    tenant: Context,
+    flow_id: UUID,
+    force_task: ForceTask,
+    force_run: ForceTask,
+    new_partition: Callable[[Context], UUID],
+):
+    """A slice has one open seal task of each kind (newest-version-wins, design decision 5)."""
+    run_id = a_run(store, tenant, flow_id, "day")
+    force_run(tenant, run_id, state="running")
+    partition_id = new_partition(tenant)
+    event_seal = NewTask("seal", flow_id, "1.0.0", run_id=run_id, partition_id=partition_id, is_hosted=True)
+    task_id = failed_task(store, tenant, force_task, event_seal)
+    with store.transaction(tenant) as tx:  # a comparison's seal of the slice
+        add_task(tx, replace(event_seal, is_hosted=False))
+
+    retry_by_hand(store, tenant, task_id)
+
+    assert read(store, tenant, task_id).state == "queued"
 
 
 def test_a_retry_by_hand_starts_the_tasks_tries_again(

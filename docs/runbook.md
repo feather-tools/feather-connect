@@ -155,8 +155,12 @@ not build the feature. A change that adds an alert adds its entry here (`change-
   connectors check`, or Test connection on its page) found every secret of the read side equal
   to the write side's, or, where an operator chose how each side signs in, one API key or one user
   on both: "warning: writes are not separated from reads: both sides use the same
-  credentials". The test still passes. It is a choice the operator may make when the other system
-  offers only one key, but then a read could change data with the credentials it holds.
+  credentials"; for sides that sign in with OAuth2, one client id on both: "both sides sign in
+  with the same client id". The test still passes. It is a choice the operator may make when the
+  other system offers only one key, but then a read could change data with the credentials it
+  holds. A package whose write side signs in with the read side's client by default (SAP S4 CPI,
+  where CPI's roles and each entry point's allow-list keep the sides apart) is not warned about
+  one client id: its write side's Sign-in line says "same client as the read side" instead.
 - **First checks:** `fcon connections show <name>`, or the connection's page, shows the last
   test's lines; ask who looks after the other system whether it can give a user that can only
   read.
@@ -172,7 +176,12 @@ not build the feature. A change that adds an alert adds its entry here (`change-
   OAuth2 reasons come from the system's token address; "the client secret and refresh token aren't
   set" and "the sign-in's secrets were not saved for its token and base addresses" mean the
   secrets are missing or were set for an address the side no longer uses; "the token address
-  must use https" means the address is plain http on a server not set up for development. Every
+  must use https" means the address is plain http on a server not set up for development. On a
+  write side that uses the read side's client (SAP S4 CPI, its own client id and secret left
+  empty), "the client secret isn't set" can mean the write side's token or base address differs
+  from the read side's: the read side's secret goes only to the addresses it was entered for, and
+  the page shows the write side's client secret as "Not set", "the read side's is for other
+  addresses". Make the addresses the read side's, or set the write side's own secret. Every
   task of that side fails the same way, without calling the system, and the worker asks the
   token address again at most every 5 minutes (ADR 0044).
 - **First checks:** the connection's page, or `fcon connections show <name>`, gives a Sign-in
@@ -685,8 +694,10 @@ A flow runs an event's work before its scheduled reads, and those before its ful
   GROUP BY 1, 2, 3, 4, 5 ORDER BY 1, 2;
   ```
 
-- **A comparison is reading the same slice:** the slice's seal is the comparison's, and the event waits
-  for that read to end (issue 206 lets the two run side by side).
+- **A comparison is sealing the same slice:** a comparison and an event's fetch read side by side, but
+  the slice's events wait while the comparison seals, once per comparison: about 110 s per million
+  unchanged records of a pushed dataset (about 11 s per 100,000), so a pause of that length during the
+  nightly comparison is expected. They go on once its seal ends.
 - **Every place of the workers is taken:** a worker keeps its last place for urgent work only when
   `FCON_WORKER_TASKS` is 2 or more. Raise it, or start another worker.
 - **It waits for a budget:** see "Work waits for a budget".
@@ -913,6 +924,138 @@ when the event was stored).
 - **When to escalate:** events waiting while a hosting worker is alive and its log shows no seal,
   or seals that fail with an error naming the product.
 
+### A record is set aside: "it kept changing while it was read"
+
+Two reads of one record can overlap: a comparison and an event's fetch, say. When they disagree
+and the hub can't tell which answer is newer, it keeps the copy it has and asks the source for the
+record once more. The next answer is almost always newer, and wins. If the record changed again
+during that fetch too, the hub waits and asks again: after 30 s, 2 min, 10 min, then every hour.
+Once the dataset's `retry-for` has passed (7 days by default), it stops and sets the record aside,
+as "fetch failed", with the reason "it kept changing while it was read: send its event again".
+Until then, and after, the routes keep the copy they had: no copy the hub wasn't sure of is sent.
+
+- **First checks:** `fcon data set-aside <route>`, or the route's Set aside tab, lists the record
+  with that reason. The seal's log line counts the copies it was "not sure" of, and the server's
+  log says "N records asked for again" for the dataset. A record that changes at every fetch (a
+  counter, a "last seen" time) will keep doing this.
+- **What to do:** once the record has stopped changing, have its system send its event again, or
+  push an event naming its key with `fcon data push`: the hub fetches it, and the newest copy wins.
+  Then dismiss the set-aside record with a reason. If the record is never quiet, ask the developer
+  to leave the changing field out in the dataset's transform.
+- **When to escalate:** many records set aside this way at once, or a record set aside that hasn't
+  changed at the source: send the log lines (never a record's content) to the developers.
+
+### A switch is refused because it takes `fetch` away
+
+A pushed dataset's events only name their record once its source can fetch a record by its key,
+so a version whose source can't would leave those events with nothing to read. `fcon switch`,
+`fcon catalog record` and the Packages page refuse such a version, against the dataset's last
+definition: "the source of `<dataset>` can't fetch a record by its key, as its last version could",
+with "Keep `fetch` in the source, or put that data in a new dataset." Going back to an older version
+without `fetch` is refused the same way, with "To go back, switch the flow off and publish a fix
+that keeps `fetch`." A switch that was accepted but meets it when a worker takes it live fails at
+once: "the switch could not be taken live: the source of ...".
+
+- **First checks:** the refusal names the dataset. `fcon packages` shows the version still on.
+- **What to do:** nothing is broken: the version on keeps running. Send the refusal to the
+  developer, who keeps `fetch` in the source, or moves that data into a new dataset, and publishes
+  a new version. To go back from a version that misbehaves, switch the flow off, and have the
+  developer publish a fix that keeps `fetch`.
+- **When to escalate:** a refusal for a source that does have `fetch` in the code: send the
+  version and the dataset's name to the developers.
+
+### A read says records "could not be checked"
+
+A full read, or a pushed dataset's comparison, no longer deletes a record just because its list
+left it out. It asks the source for each such record by its key, in the same read task: one found
+is kept as read, one "not there" is deleted, and only then is the read sealed. Its task's log says
+how it went:
+
+- "1 record was missing from the list and could not be checked yet" (or "N records were"): the
+  source failed for now, or ran past `fetch-time-limit`, for some keys. The task is tried again for
+  those; a try is spent only when it stored no new answer.
+- "N records were missing from the list and could not be checked: kept": after the last try, those
+  records are kept as they were, and the read's other changes and deletes are sealed. The next full
+  read asks for them again. The same happens when the checks waited for their budget three times in
+  a row and stored no new answer in between: they end there rather than hold the read for ever.
+- "N records were missing from the list and not deleted, as the source can't fetch a record by its
+  key: kept": the source has no `fetch`, so a full read can delete nothing. `fcon check` warns of
+  it (`full-read-without-fetch`).
+- A record the source failed on for good, or said nothing about, is set aside as "fetch failed":
+  "the record could not be fetched, it failed for good: ..." or "the source said nothing about the
+  record when asked for it by its key". The record itself is kept.
+
+- **First checks:** the run's page and its read task's log; the source's own health.
+- **What to do:** a source that fails for now: fix it, or raise `fetch-time-limit` with
+  `fcon settings` if it is slow but healthy; the next full read checks what was kept. A source
+  without `fetch`: ask the developer to add `fetch(ctx, keys)` to the source if deletes matter.
+  A large mass delete is
+  checked over several budget windows: the read waits for its budget, keeps what it stored, and
+  seals every delete in one version, which then waits for approval as any mass delete does.
+- **When to escalate:** the same records "could not be checked" run after run while the source
+  answers them elsewhere: send the read's log to the package's developer.
+
+### A comparison is refused: `comparison-without-fetch`
+
+Without `fetch`, nothing can settle which of a comparison's copy and an event's is newer, so pushed
+data is never compared on a schedule by a source that can only list. `fcon check` refuses such a
+flow: "the flow `<flow>` compares the pushed dataset `<dataset>` on a schedule, and its source can't
+fetch a record by its key", with "Add fetch(ctx, keys) to the source, or take the flow's schedule
+away." A package published before this check, or a flow an operator gave a schedule, fails each
+scheduled run's plan for good in the same words. Its events go on being sealed and delivered.
+
+- **First checks:** `fcon runs --flow <flow>` shows the failed runs; the flow's `schedule` in
+  `fcon settings` says whether it is the code's or an operator's.
+- **What to do:** an operator's schedule: `fcon settings clear <flow> schedule --reason "..."`.
+  The code's: the developer adds `fetch(ctx, keys)` to the source, or takes the schedule away, and
+  publishes a new version. Nothing is lost meanwhile: the events carry the changes.
+- **When to escalate:** the refusal for a source that has `fetch`: send the flow's name and version
+  to the developers.
+
+### A read fails: "the source's list is incomplete"
+
+When a full read's list leaves records out, the hub asks the source for them. If more than 50 of
+the first 100 it asks for are still there, the list can't be trusted, and the read fails for good:
+"the source's list is incomplete: 73 of the first 100 records it left out are still there. Nothing
+was changed. Check the source, then run it again." Nothing of the read is kept: no record is
+changed or deleted, and its run fails.
+
+- **First checks:** the run's page shows the failure. Look at the source: a list cut short by a
+  page limit or a time-out, a filter, missing rights on part of the data, a replica still loading.
+- **What to do:** fix the source or the connection, then let the flow's next run read it again:
+  a failed run is final. Fewer than 100 records left out are never judged this way: each
+  is believed only for its own record.
+- **When to escalate:** the source's own list is complete, yet the read keeps failing this way:
+  send the read's log to the package's developer.
+
+### A read fails: "the package was built with an earlier fcon-sdk"
+
+A package built with an earlier fcon-sdk sends each answer about a record apart, so when the source
+answers one record twice (deleted, then given again, say) the hub can't tell which came last, and
+the older answer could win. For a dataset whose source can fetch a record by its key, the hub
+refuses every block from such a package before writing any of it, and the read fails for good:
+"the package was built with an earlier fcon-sdk, which can't say which answer of a record came
+last, and its dataset's source fetches: install the package again with a newer fcon-sdk". Nothing
+of the read is kept. Datasets whose source can't fetch keep working with the old package.
+
+- **First checks:** the run's page shows the failure and names the dataset; `fcon packages --env
+  <name>` shows the version on.
+- **What to do:** the developer updates the project's fcon-sdk, raises the package's version and
+  builds it again (`fcon build`, which writes `dist/<package>-<version>.fcon`), then hands the file
+  to the administrator, who publishes and installs it (`fcon publish <file> --env <name>`, then
+  `fcon install <package> <version> --env <name>`) and switches to it if it is not on yet
+  (`fcon switch <package> <version> --env <name> --reason "<why>"`). The next run reads the
+  dataset again.
+- **Pushed events refused this way are not tried again.** A seal of pushed events refused this
+  way fails for good with no one record to blame, so every event it had taken is set aside as
+  "invalid", with this reason; installing the newer package doesn't bring them back.
+  `fcon data set-aside <route>`, or the route's Set aside tab, lists their records. Once the
+  newer package is on, push an event naming each one's key again (`fcon data push <dataset>
+  <file>`), or have the source's system send them again: the hub fetches each record, and the
+  newest copy wins. Then dismiss the set-aside records with a reason.
+- **When to escalate:** the refusal for a version built with the newer fcon-sdk: send the version
+  and the dataset's name to the developers.
+
 ### Webhooks are refused
 
 A source's system sends its events to `/hooks/<dataset>`, signed with the webhook's secret. Every
@@ -949,6 +1092,180 @@ when every dataset it names is read through the period, or delivered through it 
   `fcon readiness close <flow> <period start> [--split <value>] --reason "..."`, audited.
 - **When to escalate:** a period whose datasets were read after its end and still waits: send
   `fcon readiness <flow> --json` to the developers.
+
+## Backups and a restore to a point in time
+
+Everything Feather Connect keeps is in its Postgres database: what flows read, the deliveries,
+users, settings, secrets (encrypted) and the audit log. The containers hold nothing
+([deploy.md](deploy.md)), so a backup of that database is a backup of the product. The targets
+(`docs/requirements.md` Q-05): at most 5 minutes of data lost, and at most 1 hour to restore. A
+restore nobody has tried does not count: [the drill](#the-restore-drill) runs before production
+starts and before each release.
+
+### Backing up
+
+Choose one of two ways.
+
+**The host's own point-in-time backups**, on a managed Postgres:
+
+- Switch on its point-in-time restore (often called PITR or continuous backup), not only daily
+  snapshots: a snapshot alone can lose up to a day.
+- Keep at least 7 days, longer if a mistake can go unnoticed for longer: a point older than what is
+  kept can't be restored.
+- Check how much the host says it may lose (how often it uploads its WAL): 5 minutes or less.
+- A restore makes a new database server, with its own address; the old one stays as it was. Choose
+  Postgres 18 for it too.
+
+**Your own: `pg_basebackup` and WAL archiving**, on a Postgres you run:
+
+- In `postgresql.conf`, then restart Postgres:
+
+  ```ini
+  wal_level = replica
+  archive_mode = on
+  archive_command = 'test ! -f /archive/%f && cp %p /archive/%f.part && mv /archive/%f.part /archive/%f'
+  archive_timeout = 300
+  ```
+
+  - `archive_command` must succeed only once the file is stored, and never replace a file already
+    there: the example copies under a temporary name, then renames. `/archive` is storage apart
+    from the database server: another disk on another machine, or a bucket through a backup tool
+    for Postgres (pgBackRest or WAL-G, for instance), which also writes each file safely to disk.
+  - `archive_timeout = 300` sends the current WAL file to the archive at least every 5 minutes
+    while anything changes: a server lost outright loses at most that (Q-05), as long as archiving
+    keeps up. Never more than 300.
+- Check the archiving: `SELECT last_archived_wal, last_archived_time, failed_count, last_failed_time
+  FROM pg_stat_archiver;`. While archiving fails, Postgres keeps the WAL, and its disk fills up.
+- A base backup every day, as a user with the `REPLICATION` right (`pg_hba.conf` needs a
+  `replication` line for it), into a folder of its own on the backup storage:
+  `pg_basebackup -h pg.example.internal -U backup -D /backups/base-2026-12-27 -X stream --checkpoint=fast`.
+  A restore replays every WAL file since its base backup, so a daily one keeps the replay short.
+- Keep the base backups and the archive for the same number of days (at least 7). A base backup is
+  useful only with every WAL file from its start on: delete an old base backup together with the
+  WAL files before the oldest one kept (`pg_archivecleanup`).
+- Keep the backups and the archive apart from the database server, on another machine and ideally
+  in another place: a backup on the server's own disk is lost with it.
+
+**Keep the encryption key apart from the backups.** `FCON_ENCRYPTION_KEY` is not in the database,
+and a restored database's connection secrets open only with the key that sealed them. Keep a copy
+of the key where the backups are not ([deploy.md](deploy.md#the-settings)): a backup with its key
+gives away every secret, and a backup without any copy of its key means setting every secret again.
+After the key was changed, a backup from before needs the old key too
+([Changing the key](#changing-the-key-secrets-are-encrypted-with), step 6).
+
+### Restoring to a point in time
+
+When a mistake changed or deleted data (a wrong `DELETE` by hand, a bad bulk change), restore to
+just before it; when the database server is lost, restore to the latest time. Always into a new
+server: the old one stays untouched until the restored one is checked, so you can go back.
+
+1. **Find the time just before the mistake, in UTC.** The audit log (Administration, Audit log)
+   dates every change the product made; a change made by hand in SQL is only in Postgres's own log,
+   if it logs statements. When unsure, choose earlier. Every change after the point is lost.
+2. **Stop the product writing to the damaged database**, so nothing more is read or sent from it:
+   `docker compose -f deploy/compose.yaml stop worker server` (on a cloud host, stop its service).
+   The site answers with an error until step 6.
+3. **Restore into a new server.**
+   - With the host's backups: restore to that time, as a new Postgres 18 server. Note its address.
+   - With your own: on a new machine or an empty data folder, with Postgres 18:
+     1. Copy into the empty data folder the newest base backup taken *before* the point. The
+        folder belongs to the user `postgres`, mode `0700`.
+     2. Add to its `postgresql.conf`:
+
+        ```ini
+        restore_command = 'cp /archive/%f %p'
+        recovery_target_time = '2026-12-27 14:29:00+00'
+        recovery_target_action = 'promote'
+        archive_mode = off
+        ```
+
+     3. Create the empty file `recovery.signal` in the data folder.
+     4. Start Postgres. It replays the archive up to the point, then takes writes: its log ends
+        with `archive recovery complete` and `database system is ready to accept connections`, and
+        `SELECT pg_is_in_recovery();` answers `f`. If it stops with `recovery ended before
+        configured recovery target was reached`, the archive lacks WAL up to the point: check
+        `pg_stat_archiver` on the old server, copy what is left in its `pg_wal` folder into the
+        archive, and start again from the copy of the base backup.
+4. **Point the product's commands at it and check.** With `FCON_DATABASE_URL` and
+   `FCON_MIGRATION_DATABASE_URL` set to the new server's addresses and the same
+   `FCON_ENCRYPTION_KEY` as before (and `FCON_ENCRYPTION_KEY_PREVIOUS`, if a backup needs it):
+   - `fcon db status`: nothing waiting. A point from before an upgrade ran shows it waiting:
+     `fcon db upgrade`.
+   - Start one server on it that only you reach, such as `docker run --rm --env-file restored.env
+     -p 127.0.0.1:8081:8080 fcon:local` on the machine, and check that
+     `http://127.0.0.1:8081/readyz` answers `ready`. Stop it afterwards.
+   - Check what came back and what is gone: what the mistake changed is back (`fcon users list`,
+     `fcon data deliveries <route>`, as fits the mistake); every change after the point is gone.
+     The old database's audit log lists the changes the product made after the point
+     (`SELECT created_at, created_by, table_name, action, reason FROM fcon.audit WHERE created_at >
+     '<the point>' ORDER BY created_at;` on the old server): make again by hand those that must
+     stay.
+5. **Deal with what was sent after the point** (next section) before the workers start.
+6. **Switch the site over.** Set `FCON_DATABASE_URL` and `FCON_MIGRATION_DATABASE_URL` in
+   `deploy/.env` (or the host's settings) to the new server, then
+   `docker compose -f deploy/compose.yaml up -d`. `https://connect.example.com/readyz` answers
+   `ready`. Keep the old server, stopped, until you are sure; then remove it.
+7. **Back up the new server.** Switch archiving on for it as before and take a base backup at
+   once; with a host, check that backups are on for the new server, which may start without them.
+
+### Deliveries sent after the restore point
+
+The restored database does not know what happened after the point; the destinations do. Look at
+each route before the workers start, with the destination's owner when in doubt:
+
+- **Deliveries applied after the point** are at the destination, but the restored ledger shows
+  them still waiting, or not at all. A waiting one is sent again when the workers start. Each
+  block carries an idempotency key, the delivery's id with the block's number: a destination that
+  uses it takes a block sent again as already done; one that does not may get it twice.
+- **What was read after the point** is gone from the hub, so a destination may hold newer data
+  than the hub. The next read of each source brings the hub up to date, and its deliveries carry
+  the source's current data.
+- **The tools:** `fcon data deliveries <route>` lists a route's deliveries; `fcon data skip
+  <delivery> --reason "..."` stops one that must not go again; `fcon data replay <delivery>
+  --reason "..."` sends a kept version again to a destination that lost it (refused while a newer
+  version of the slice is waiting, applying or applied there); `fcon data reverse <delivery>
+  --reason "..."` undoes an applied delivery, on a route whose destination can undo it. No command
+  decides this for you.
+- **Lost versions** (R6.9): a version whose stored data a restore took away should be marked
+  lost, with its deliveries, rather than skipped. The command that finds them comes with #222;
+  until then the drill leaves them out, and it checks them once #222 lands.
+
+### The restore drill
+
+- **When:** once before production starts, before each release (the release checklist, in the
+  `AGENTS.md` § Project), and after a change to how backups are made.
+- **What it does:** it rehearses the own-backups way above on this machine, with Docker: a
+  Postgres 18 archiving its WAL (`archive_timeout` 10 s, to wait less), the product's database made
+  with the one-time SQL and `fcon db upgrade`, users added with `fcon users add`, a base backup,
+  more users, the restore point noted, then the mistake (users deleted by hand) and one more user.
+  It restores a scratch Postgres from the base backup and the archive to the point, runs
+  `fcon db status` and `fcon server` on it, and checks: no upgrade waiting, `/readyz` ready, the
+  users from before the point there (those the mistake deleted included), the one added after it
+  absent. Lost versions are left out until #222 (above).
+- **How:** in a checkout, on Linux, with Docker running and the image `postgres:18` already there
+  (`docker pull postgres:18` once): `uv run scripts/restore_drill.py`, or with `--json` for the same
+  report as JSON. It takes about half a minute. Its containers and volume carry the label
+  `fcon-restore-drill` and are removed at the end, after a failure or Ctrl+C too; it touches no
+  other container or database.
+- **Reading it:** each step with its seconds; the steps marked `(restore)` add up to the restore
+  time, from starting the restore to the server ready, beside Q-05's hour. The data-loss window is
+  the time between the last change before the mistake and the restore point; a server lost outright
+  also loses the WAL not yet archived, at most `archive_timeout` while archiving keeps up (the
+  drill waits for it; production's `pg_stat_archiver` shows it). Then each check, `pass` or
+  `FAIL`, and the result. Exit code 0 when every check passes, 1 when one fails, 2 when the drill
+  could not finish.
+- **Recording it:** post the whole output with the date and the commit: the first run as a comment
+  on issue #128, later ones on the release's pull request. A restore time much longer than the last
+  run's is worth a look before the release.
+- **Production's own figures:** the drill's database is small and on one machine, so its times show
+  that the steps work, not how long production's restore takes. Before production starts, also
+  restore production's own backup once into a scratch server (steps 3 and 4 above, without
+  switching the site) and post that time too: it is the one Q-05's hour is about.
+- **If it fails:** exit code 2 names the step and why: Docker not running, or `No such image:
+  postgres:18` (pull it). Exit code 1: a check failed; the guide or the product has a gap. Don't
+  release: open an issue with the output. A drill killed outright (not with Ctrl+C) can leave its
+  containers: `docker rm -f -v $(docker ps -aq --filter label=fcon-restore-drill)` and
+  `docker volume rm $(docker volume ls -q --filter label=fcon-restore-drill)`.
 
 ## Alerts
 

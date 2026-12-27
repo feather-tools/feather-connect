@@ -34,6 +34,13 @@ side, "Sign-in (<side> side): <words>", the words the connection's page uses (pa
 "signed in until <when>", "sign-in failed at <when>: <reason>", "paused until <when>: <why>" or "not
 signed in yet".
 
+A write side that signs in with the read side's client unless it has its own
+(openspec/changes/write-side-read-client) shows in `show` the read side's client id
+for its `write.client_id`, the source "read side", and its `write.client-secret` as
+"Set (the read side's)", or "Not set (the read side's is for other addresses)" when
+the read side's secret was saved for other addresses; its Sign-in line ends ", same
+client as the read side" (the page's words, pages/connection_pages.py).
+
 The commands, their flags, the headings and every text the steps rely on live
 here; the steps only ask questions.
 """
@@ -46,6 +53,7 @@ import psycopg
 from psycopg import sql
 
 from pages import connection_project as cp
+from pages import connection_pages as pages
 from pages.connection_pages import PAUSED_UNTIL, SIGN_IN_FAILED_AT
 from pages.database_commands import Result
 from support import stack
@@ -106,6 +114,10 @@ CANT_CHECK_WITHOUT_WRITING = "it can't be checked without writing"
 SIGN_IN_LINE = re.compile(r"^Sign-in \((?P<side>read|write) side\): (?P<words>.+)$")  # a side's, in `show`
 FLOW_NAMES_WHAT_IT_READS = "a flow names what it reads"  # a general stream's line
 NOT_SEPARATED = "writes are not separated from reads"
+# A write side's values taken from the read side, as `show` prints them: the page's words.
+WITH_NOTE = "%s (%s)"
+SECRET_OF_READ_SIDE = WITH_NOTE % (pages.SECRET_SET, pages.READ_SIDES_SECRET)
+SECRET_FOR_OTHER_ADDRESSES = WITH_NOTE % (pages.SECRET_NOT_SET, pages.READ_SIDES_SECRET_ELSEWHERE)
 
 # What a refusal's "error:" line names, lower case, by what it refuses.
 NOT_A_WHOLE_NUMBER = ("batch_size", "a whole number")
@@ -450,6 +462,28 @@ class ConnectionCommands:
                  if (found := SIGN_IN_LINE.match(line.strip())) and found["side"] == side]  # fmt: skip
         return (words[0] if len(words) == 1 else None), repr(result)
 
+    def shows_side_setting_from_read_side(self, name, side, setting, value):
+        """Why `show` does not print the side's setting (`client_id`) with that value, from the read side, if not."""
+        row, shown = self.row(name, self.side_name(side, setting))
+        if row is None or (row.value, row.source) != (value, pages.READ_SIDE_SOURCE):
+            return "expected the %s side's %s %r from the %s, got %r\n%s" % (
+                side, setting, value, pages.READ_SIDE_SOURCE, row, shown)  # fmt: skip
+        return None
+
+    def shows_side_secret_as(self, name, side, secret, state):
+        """Why `show` does not print the side's secret in that state (SECRET_OF_READ_SIDE...), if it does not."""
+        row, shown = self.row(name, self.side_name(side, secret))
+        if row is None or row.value != state:
+            return "expected the %s side's secret %s shown as %r, got %r\n%s" % (side, secret, state, row, shown)
+        return None
+
+    def not_signed_in_yet(self, name, side):
+        """Why `show` does not print the side's Sign-in line as not signed in yet, if it does not."""
+        words, shown = self.sign_in_line(name, side)
+        if words is None or not words.startswith(pages.NOT_SIGNED_IN_YET):
+            return "expected the %s side %r; its Sign-in line reads %r\n%s" % (side, pages.NOT_SIGNED_IN_YET, words, shown)
+        return None
+
     def sign_in_not_failed(self, name, side):
         """Why `show` prints no Sign-in line for the side, or one saying its sign-in failed or is paused, if it does."""
         words, shown = self.sign_in_line(name, side)
@@ -571,6 +605,12 @@ class ConnectionCommands:
         if outcome != FAILED or text not in (detail or ""):
             return "expected the line %r to say it failed, saying %r; %r" % (part, text, self.test_result)
         return None
+
+    def test_not_warned(self, text):
+        """Why the latest test printed a warning holding `text`, if it did."""
+        _lines, warnings = self.check_lines()
+        found = [warning for warning in warnings if text in warning]
+        return "expected no warning saying %r; %r" % (text, self.test_result) if found else None
 
     def test_warned(self, text):
         """Why the latest test did not say OK with a warning holding `text`, if it did not."""

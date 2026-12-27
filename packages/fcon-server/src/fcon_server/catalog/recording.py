@@ -16,7 +16,8 @@ or one of its connections signs in another way elsewhere in the code (`fcon_serv
    Each connector package the code binds is stored with the package version, whole
    (connector-packages, design decision 6).
 2. `move_entries`: every entry of the package moves to a kept version, taking its name there,
-   or is marked no longer in the code. The operator's values of such entries stay, flagged:
+   or is marked no longer in the code. A version whose source for a pushed dataset can't fetch by
+   key, when the dataset's last definition could, is refused (`fcon_server.catalog.fetch_kept`). The operator's values of such entries stay, flagged:
    logged as a warning, and given back to say. A route new to its dataset (a new entry, one whose
    definition names another dataset, or one back in the code) starts from the dataset's current
    state (`fcon_server.delivery.starting`, ADR 0034).
@@ -34,6 +35,7 @@ from uuid import UUID
 from psycopg.types.json import Jsonb
 
 from fcon_server.catalog.definitions import Definition, PackageDefinitions
+from fcon_server.catalog.fetch_kept import refuse_taking_fetch_away
 from fcon_server.catalog.known_settings import Kind
 from fcon_server.catalog.sign_ins import refuse_bad_sign_ins
 from fcon_server.delivery.starting import start_route
@@ -154,6 +156,16 @@ class _Flagged:
 
 
 _LOCK = "SELECT pg_advisory_xact_lock(hashtextextended(%(tenant_id)s || '/' || %(package)s, 0))"
+_SHARED_LOCK = "SELECT pg_advisory_xact_lock_shared(hashtextextended(%(tenant_id)s || '/' || %(package)s, 0))"
+
+
+def hold_catalog(tx: Transaction, package: str) -> None:
+    """Holds the package's lock shared till `tx` ends: no recording or switch moves its catalog meanwhile.
+
+    Others holding it shared go on side by side; a recording or a switch, which takes it whole, waits.
+    """
+    tx.execute(_SHARED_LOCK, {"package": package})
+
 
 WEBHOOK_LOCK_CLASS = 58  # the advisory lock class of a tenant's webhook secrets (issue 58); the leader's is 44
 # Taken, after the package's lock, by a recording that declares a webhook secret: two packages
@@ -415,11 +427,13 @@ def move_entries(tx: Transaction, package: str, version_id: UUID) -> Moved:
     other entry of the package leaves the code, its operator's values flagged. A route new to its
     dataset starts from the dataset's current state (ADR 0034). For a switch taking effect
     (package-switch, design decision 4), and `record`. Raises `SharedWebhookSecretError` when a
-    dataset of the version names a webhook secret another package's dataset in the code names,
-    after which the caller's transaction must not commit.
+    dataset of the version names a webhook secret another package's dataset in the code names, and
+    `FetchTakenAwayError` when the version takes `fetch` away from a pushed dataset, after which
+    the caller's transaction must not commit.
     """
     tx.execute(_LOCK, {"package": package})
     _refuse_kept_webhooks(tx, package, version_id)
+    refuse_taking_fetch_away(tx, version_id)
     entries = {entry.id: entry for entry in tx.fetch_all(_Entry, _ENTRIES, {"package": package})}
     renamed: list[Renamed] = []
     new_routes: list[UUID] = []
@@ -451,8 +465,8 @@ def record_definitions(tx: Transaction, definitions: PackageDefinitions) -> Reco
 
     Recorded already with the same definitions, nothing is written. Raises
     `ChangedDefinitionsError`, `KindChangedError`, `RenameAcrossKindsError`,
-    `SharedWebhookSecretError`, `SignInDeclarationError` or `SignInConflictError`, after which the
-    caller's transaction must not commit.
+    `SharedWebhookSecretError`, `FetchTakenAwayError`, `SignInDeclarationError` or
+    `SignInConflictError`, after which the caller's transaction must not commit.
     """
     package, version = definitions.package, definitions.version
     counts = dict(Counter(each.kind for each in definitions.definitions))
@@ -468,8 +482,8 @@ def record(store: Store, caller: Caller, definitions: PackageDefinitions) -> Rec
 
     Logs one line per recording and a warning per flagged operator value. Raises
     `ChangedDefinitionsError`, `KindChangedError`, `RenameAcrossKindsError`,
-    `SharedWebhookSecretError`, `SignInDeclarationError` or `SignInConflictError`, and then
-    writes nothing.
+    `SharedWebhookSecretError`, `FetchTakenAwayError`, `SignInDeclarationError` or
+    `SignInConflictError`, and then writes nothing.
     """
     require(store, caller, Action.RECORD_CATALOG)
     with store.transaction(caller.context) as tx:

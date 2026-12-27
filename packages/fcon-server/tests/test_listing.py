@@ -104,7 +104,10 @@ def test_a_version_shows_its_records_added(store: Store, tenant: Context):
 def test_a_version_shows_its_records_changed_and_deleted(store: Store, tenant: Context):
     dataset = orders()
     read_once(store, tenant, dataset, [an_order(1001), an_order(1002), an_order(1003)])
-    result = read_once(store, tenant, dataset, [an_order(1001), an_order(1002, "12.00")], [SHOP_12_ON_18_OCT])
+    read = start_read(store, tenant, dataset)
+    read.add([an_order(1002, "12.00")])
+    read.add_deletes(["1003"])
+    [result] = read.seal()
 
     assert version_records(store, tenant, dataset, stored(result)) == [
         VersionRecord("1002", "changed"),
@@ -143,7 +146,9 @@ def test_a_moved_record_shows_its_new_slice(store: Store, tenant: Context):
 def test_a_removed_record_says_so(store: Store, tenant: Context):
     dataset = orders()
     read_once(store, tenant, dataset, [an_order(1001), an_order(1003)])
-    read_once(store, tenant, dataset, [an_order(1001)], [SHOP_12_ON_18_OCT])
+    gone = start_read(store, tenant, dataset)
+    gone.add_deletes(["1003"])
+    gone.seal()
 
     shown = record_now(store, tenant, dataset, "1003")
 

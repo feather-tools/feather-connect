@@ -132,8 +132,7 @@ class Source(_Connector):
     dataset with the read side, as `check_write` tries an operation (http-connector).
     `deletes_note`, which a class or an instance may set, is what `fcon check` prints of a read by
     change stamp instead of its own warning that such a read misses deletes (http-connector,
-    design decision 4). It says that a record missing from a read is not a deleted one, so the
-    check refuses a `Full()` read of the source.
+    design decision 4). It says that a record missing from a read is not a deleted one.
     """
 
     deletes_note: CheckNote | None = None

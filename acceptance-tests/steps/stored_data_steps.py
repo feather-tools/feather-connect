@@ -216,3 +216,35 @@ def step_it_shows_amount(context, amount):
 def step_last_changed_by(context, number):
     changed, why = context.data_commands.last_changed_by(number)
     assert changed, why
+
+
+# -- newest-version-wins: a read refused for data a flow reads ---------------------------------------------
+
+
+def _ok(problem):
+    """Fails the step with the page object's reason, when it gave one."""
+    assert problem is None, problem
+
+
+REFUSED_READ = (1001, 1002)  # the orders of the file the user reads into a dataset a flow reads
+REFUSED_SHOP, REFUSED_DAY = 12, "18 Oct 2026"
+
+
+@given('a dataset of orders, read by the flow "{flow}"')
+def step_dataset_read_by_flow(context, flow):
+    context.data_commands.give_dataset(read_by=flow)
+
+
+@when("the user reads a file of orders into it")
+def step_reads_into_flow_dataset(context):
+    context.data_commands.read_orders(list(REFUSED_READ), REFUSED_SHOP, day_of(REFUSED_DAY))
+
+
+@then('the read is refused, and the user is told the flow "{flow}" reads the orders and to run it instead')
+def step_refused_for_flow(context, flow):
+    _ok(context.data_commands.refused_for_flow(flow))
+
+
+@then("nothing of it is kept")
+def step_nothing_of_it_kept(context):
+    _ok(context.data_commands.nothing_kept())

@@ -153,3 +153,46 @@ def test_a_viewer_may_not_ask(store: Store, tenant: Context):
 
     with pytest.raises(NotAllowedError):
         preview_switch(store, Caller(tenant, Role.VIEWER), "shop-flows", "1.3")
+
+
+def pushed_orders(*, fetches: bool) -> dict[str, object]:
+    """The orders the shop pushes as events, their source able to fetch one by its key or not."""
+    implements = ["read", "fetch"] if fetches else ["read"]
+    return {"name": "shop-flows.orders", "change": {"kind": "events"}, "source": {"implements": implements}}
+
+
+def test_a_version_taking_fetch_away_from_pushed_orders_says_to_keep_it_or_use_a_new_dataset(
+    store: Store, tenant: Context
+):
+    installed(store, tenant, "1.2", definitions_of("1.2", datasets=[pushed_orders(fetches=True)]))
+    switched_on(store, tenant, "1.2")
+    installed(store, tenant, "1.3", definitions_of("1.3", datasets=[pushed_orders(fetches=False)]))
+
+    assert preview(store, tenant).problems == (
+        Problem(
+            "the source of shop-flows.orders can't fetch a record by its key, as its last version could",
+            "Keep `fetch` in the source, or put that data in a new dataset.",
+        ),
+    )
+
+
+def test_going_back_to_a_version_without_fetch_says_to_switch_the_flow_off(store: Store, tenant: Context):
+    installed(store, tenant, "1.2", definitions_of("1.2", datasets=[pushed_orders(fetches=False)]))
+    switched_on(store, tenant, "1.2")
+    installed(store, tenant, "1.3", definitions_of("1.3", datasets=[pushed_orders(fetches=True)]))
+    switched_on(store, tenant, "1.3")
+
+    assert preview(store, tenant, "1.2").problems == (
+        Problem(
+            "the source of shop-flows.orders can't fetch a record by its key, as its last version could",
+            "To go back, switch the flow off and publish a fix that keeps `fetch`.",
+        ),
+    )
+
+
+def test_a_version_keeping_fetch_for_pushed_orders_has_no_problem(store: Store, tenant: Context):
+    installed(store, tenant, "1.2", definitions_of("1.2", datasets=[pushed_orders(fetches=True)]))
+    switched_on(store, tenant, "1.2")
+    installed(store, tenant, "1.3", definitions_of("1.3", datasets=[pushed_orders(fetches=True)]))
+
+    assert preview(store, tenant).problems == ()

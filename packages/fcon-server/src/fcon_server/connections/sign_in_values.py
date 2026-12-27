@@ -17,7 +17,7 @@ import hashlib
 import json
 import logging
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, cast
 from urllib.parse import urlsplit
 
@@ -25,6 +25,7 @@ from fcon_sdk.kit.sign_in import PARTS, OAuth2
 from fcon_server.connections import oauth2
 from fcon_server.connections.named import side_name, side_of
 from fcon_server.connections.oauth2 import Failure, SignInValues
+from fcon_server.connections.read_client import CLIENT_PARTS, takes_read_client, takes_read_secret, takes_read_setting
 from fcon_server.connections.sealing import CannotOpenError, EncryptionKey, Place
 from fcon_server.store.context import Context
 from fcon_server.store.transaction import Transaction
@@ -127,8 +128,8 @@ def stored_names(side: SideSignIn) -> dict[str, tuple[str, bool]]:
     return named
 
 
-def _default(side: SideSignIn, part: str) -> str | None:
-    """A plain part's default in the pinned definition, as text; None when it has none."""
+def code_default(side: SideSignIn, part: str) -> str | None:
+    """A plain part's default in the pinned definition, as text; None when it has none, or none but an empty text."""
     properties = cast(Mapping[str, Schema], side.schema.get("properties", {}))
     default = properties.get(side.declaration.fields()[part], {}).get("default")
     return default if isinstance(default, str) and default else None
@@ -156,29 +157,69 @@ def _opened(context: Context, side: SideSignIn, held: _Held, key: EncryptionKey 
     return opened(place, cast(bytes, held.sealed), cast(str, held.key_id), key)
 
 
+def _read_client_names(side: SideSignIn) -> dict[str, tuple[str, bool]]:
+    """The read side's stored names of the client parts this side may take (`read_client`); none for a side that takes none."""
+    if not takes_read_client(side.side, side.declaration):
+        return {}
+    named = stored_names(replace(side, side="read"))
+    return {part: named[part] for part in CLIENT_PARTS if part in named}
+
+
+def _setting_value(side: SideSignIn, part: str, own: _Held | None, read: _Held | None) -> str | None:
+    """A plain part's value: the side's own, else the read side's where the side takes it, else the code's default."""
+    default = code_default(side, part)
+    if read is not None and takes_read_setting(own_is_set=own is not None, has_default=default is not None):
+        return read.value
+    return default if own is None else own.value
+
+
+def _secret_row(own: _Held | None, read: _Held | None, addresses: str) -> _Held | None:
+    """The row a secret part is opened from: the side's own, else the read side's where the side takes it (C1)."""
+    read_saved_for = None if read is None else read.addresses_fingerprint
+    takes_read = takes_read_secret(own_is_set=own is not None, read_saved_for=read_saved_for, write_addresses=addresses)
+    return read if takes_read else own
+
+
 def read_side_values(tx: Transaction, context: Context, side: SideSignIn, key: EncryptionKey | None) -> SideValues:
-    """The side's sign-in values from one snapshot of its settings and secrets, its defaults filling unset settings."""
+    """The side's sign-in values from one snapshot of its settings and secrets, its defaults filling unset settings.
+
+    A write side whose package declares it takes the read side's client where it has none, read
+    in the same snapshot (`read_client`); the fingerprint then names the read side's secret's
+    version, and only the secrets used count as saved for other addresses.
+    """
     named = stored_names(side)
-    settings = [stored for stored, is_secret in named.values() if not is_secret]
-    secrets = [stored for stored, is_secret in named.values() if is_secret]
-    query = {"connection": side.connection, "settings": settings, "secrets": secrets}
+    from_read = _read_client_names(side)
+    every = [*named.values(), *from_read.values()]
+    query = {
+        "connection": side.connection,
+        "settings": [stored for stored, is_secret in every if not is_secret],
+        "secrets": [stored for stored, is_secret in every if is_secret],
+    }
     held = {row.name: row for row in tx.fetch_all(_Held, _SNAPSHOT, query)}
-    parts: dict[str, str | None] = {}
-    versions: dict[str, int] = {}
-    for part, (stored, is_secret) in named.items():
-        row = held.get(stored)
-        if is_secret:
-            parts[part] = None if row is None else _opened(context, side, row, key)
-            versions[stored] = 0 if row is None else row.row_version
-        else:
-            parts[part] = _default(side, part) if row is None else row.value
+
+    def read_row(part: str) -> _Held | None:
+        """The read side's row of a client part this side may take; None when it takes none or it is not set."""
+        return held.get(from_read[part][0]) if part in from_read else None
+
     secret_parts = frozenset(part for part, (_, is_secret) in named.items() if is_secret)
-    plain = {part: value for part, value in parts.items() if part not in secret_parts}
+    plain = {
+        part: _setting_value(side, part, held.get(stored), read_row(part))
+        for part, (stored, _) in named.items()
+        if part not in secret_parts
+    }
+    addresses = addresses_fingerprint(plain.get("token_url") or "", plain.get("base_url") or "")
+    used = {part: _secret_row(held.get(named[part][0]), read_row(part), addresses) for part in secret_parts}
+    opened_parts = {part: None if row is None else _opened(context, side, row, key) for part, row in used.items()}
+    versions = {named[part][0]: 0 for part in secret_parts} | {
+        row.name: row.row_version for row in used.values() if row is not None
+    }
     spelled = {"sign_in": side.declaration.as_json(), "settings": plain, "secrets": versions}
-    addresses = addresses_fingerprint(parts.get("token_url") or "", parts.get("base_url") or "")
-    saved = {row.addresses_fingerprint for row in held.values() if row.sealed is not None} - {addresses}
+    saved = {row.addresses_fingerprint for row in used.values() if row is not None} - {addresses}
     return SideValues(
-        parts, secret_parts, hashlib.sha256(json.dumps(spelled, sort_keys=True).encode()).hexdigest(), bool(saved)
+        {part: (plain | opened_parts)[part] for part in named},
+        secret_parts,
+        hashlib.sha256(json.dumps(spelled, sort_keys=True).encode()).hexdigest(),
+        bool(saved),
     )
 
 
@@ -238,7 +279,7 @@ def addresses_now(tx: Transaction, side: SideSignIn) -> str:
             _Address, _ADDRESSES, {"connection": side.connection, "settings": list(stored.values())}
         )
     }
-    token_url, base_url = (held.get(stored[part], _default(side, part)) or "" for part in ("token_url", "base_url"))
+    token_url, base_url = (held.get(stored[part], code_default(side, part)) or "" for part in ("token_url", "base_url"))
     return addresses_fingerprint(token_url, base_url)
 
 

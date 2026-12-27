@@ -3,7 +3,8 @@
 `package` is the one `ConnectorPackage` the `fcon.connectors` entry point names, shown as
 "Connector for SAP S/4HANA through SAP Integration Suite (CPI)". Its connection is
 `SapS4CpiSettings`, signed in by the hub with a CPI technical user's client credentials (ADR
-0044). Every call goes through the customer's one iFlow, `fcon`: a read to its read entry point,
+0044); the write side signs in with the read side's client id and client secret unless the
+operator gives it its own (#218). Every call goes through the customer's one iFlow, `fcon`: a read to its read entry point,
 checked first against the package's allow-list (design decisions 1 and 4). The streams
 "products" is read by SAP's change time, less ten minutes; "prices" by SAP's day count on the
 condition record (design decision 3b). Both are listed in full and fetched by key; "prices" may
@@ -49,6 +50,8 @@ package = ConnectorPackage(
         client_id="client_id",
         client_secret="client_secret",  # noqa: S106  # likewise
         base_url="base_url",
+        # One CPI client may serve both sides: CPI's roles and each side's allow-list keep them apart (#218).
+        write_uses_read_client=True,
     ),
 )
 

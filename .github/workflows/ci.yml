@@ -400,9 +400,10 @@ jobs:
           enable-cache: true
           cache-dependency-glob: "**/uv.lock"
       - run: uv sync --locked
-      # The tests marked as needing a database, or root to switch users, run on
-      # Linux; without them the coverage is not complete, so no threshold here.
-      - run: uv run pytest -m "not database and not isolation" --cov-fail-under=0
+      # The tests marked as needing a database, root to switch users, or Docker
+      # (the restore drill) run on Linux; without them the coverage is not
+      # complete, so no threshold here.
+      - run: uv run pytest -m "not database and not isolation and not docker" --cov-fail-under=0
 
   specs:
     name: Specs

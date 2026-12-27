@@ -15,16 +15,38 @@ The orders come one of seven ways, as the scenario says:
   "shop_webhook" of the connection "shop-orders" (`fc.Events(secret=...,
   signature="hmac-sha256")`), which the operator sets;
 - pushed as full events by a shop whose system can list every order
-  (`list_all()`), its flow on a schedule, so the hub compares them in full;
+  (`list_all()`) and fetch one, its flow on a schedule, so the hub compares
+  them in full;
 - pushed as trigger events, fetched from a shop whose system says the day is
   closed (`fc.Block(closed_through=...)` on each block its `fetch` gives),
   through the time in `closed-through.txt`. The reports that wait for these
   orders get a quiet time of an hour, so the events alone never count a day as
   read through in a scenario: only the shop's word does.
 
+The newest-version-wins change adds five more ways:
+
+- pushed as trigger events by a shop whose system can also list every order
+  (`list_all()` beside `fetch`), its flow on a schedule: the comparison the
+  hub makes safe beside the events. Its list can be held part way: with the
+  marker `list-held` it gives every order it has in a first block, puts down
+  `list-given` once the hub has stored that block, and gives its last block
+  only once the scenario takes the marker away;
+- pushed as full events by a shop that can list but not fetch, its flow on no
+  schedule (the operator gives it one);
+- read in full (`fc.Full()`) from the shop's system, which can also fetch an
+  order by its key: its list leaves out the orders `list-leaves-out.json`
+  names, which it still has, and its fetch fails for now on an order with the
+  marker `shop-fails-<order>`;
+- the same, read through the budget "shop-api": each fetch is one call to the
+  scenario's stub shop (support/shop_api.py), however many orders it asks for;
+- read in full from a source that can only list.
+
 The shop system is a JSON file in the scenario's folder (the warehouse's
 folder), `shop-system.json`, by order number; the marker `shop-down` makes it
 unreachable, and `asks.json` counts how many times each order was asked for.
+A fetch can be held too: with the marker `fetch-held-<order>` a fetch asking
+for that order puts down `fetch-waiting-<order>` and answers only once the
+marker is taken away, with the order as the shop's system holds it then.
 
 On demand the project also declares the order lines (split by shop and by day,
 read whole, going to the route "warehouse-lines"), the products (read by a
@@ -42,11 +64,28 @@ from collections import Counter
 from dataclasses import dataclass, field
 
 from pages import delivery_project as dp
+from support.shop_api import ShopApi
 
 # The ways the orders come.
 FROM_FILE, FULL_EVENTS, TRIGGER_EVENTS, BY_CHANGE_TIME = "file", "full events", "trigger events", "change time"
 WEBHOOK, LISTED, CLOSING = "the shop's webhook", "events the shop can list in full", "a shop that closes the day"
-SENT_WHOLE = (FULL_EVENTS, WEBHOOK, LISTED)  # the kinds whose events carry the whole record
+LISTED_FETCHING = "trigger events the shop can list in full and fetch"
+LISTED_UNSCHEDULED = "events the shop can list in full, on no schedule"
+READ_FETCHING = "a full read of a shop that can fetch"
+READ_BUDGETED = "a full read of a shop that can fetch, through a budget"
+READ_LISTING = "a full read of a source that can only list"
+SENT_WHOLE = (FULL_EVENTS, WEBHOOK, LISTED, LISTED_UNSCHEDULED)  # the kinds whose events carry the whole record
+SCHEDULED = (LISTED, LISTED_FETCHING)  # the kinds whose flow the code puts on a schedule
+READ_IN_FULL = (READ_FETCHING, READ_BUDGETED, READ_LISTING)  # the kinds a run reads in full
+BUDGET = "shop-api"  # the budget a budgeted read's fetches go through
+# What a comparison of pushed data refused for want of `fetch` says (design decision 6, the check's own words).
+COMPARISON_NEEDS_FETCH = ("fetch", "key")
+# What a read in full says when its list was incomplete (design decision 7): "the source's list is incomplete: 73 of the
+# first 100 records it left out are still there. Nothing was changed. Check the source, then run it again."
+LIST_INCOMPLETE = ("list is incomplete", "Check the source")
+# What a read in full logs of the records it lacked and could not settle (design decision 7): how many, and why.
+MISSING_UNCHECKED = ("1 record", "missing", "could not be checked")
+MISSING_NOT_DELETED = ("1 record", "missing", "not deleted", "fetch")
 
 # The shop's webhook (webhooks design decisions 2 and 3): its connection, its secret and its scheme.
 WEBHOOK_CONNECTION = "shop-orders"
@@ -79,6 +118,13 @@ SHOP_UNREACHABLE = "the shop's system could not be reached"
 SHOP_REFUSES = "shop-refuses-"  # with an order's number: the shop's system refuses that order for good
 SHOP_REFUSAL = "the order is archived"
 PRODUCTS_DONE = "products-done"
+LIST_HELD = "list-held"  # the listing shop's list, once read, waits while this marker is down
+LIST_GIVEN = "list-given"  # put down by the listing shop once it has read its orders for the list
+FETCH_HELD = "fetch-held-"  # with an order's number: a fetch asking for it waits while this marker is down
+FETCH_WAITING = "fetch-waiting-"  # with an order's number: put down while a held fetch waits
+SHOP_FAILS = "shop-fails-"  # with an order's number: the shop's system fails for now when asked for it
+SHOP_FAILURE = "the shop's system failed on the order"
+LEFT_OUT = "list-leaves-out.json"  # the orders the shop's list leaves out, which it still has
 CLOSED_THROUGH = "closed-through.txt"  # the time, ISO 8601, through which the closing shop says it is closed
 SLOW_PRODUCT_BLOCKS = 300  # a block a second: five minutes, unless the scenario lets it end
 POLL_S = 1.0
@@ -109,14 +155,28 @@ class Shop(fc.Source):
     """The shop, pushing its orders as events: nothing is read from it."""
 
 
+def _wait_while_held(keys):
+    """A fetch asking for an order whose marker %(fetch_held)s<order> is down waits until it is taken away."""
+    for key in keys:
+        if _marker("%(fetch_held)s" + key).exists():
+            _marker("%(fetch_waiting)s" + key).write_text("", encoding="utf-8")
+            while _marker("%(fetch_held)s" + key).exists():
+                time.sleep(0.2)
+            _marker("%(fetch_waiting)s" + key).unlink(missing_ok=True)
+
+
 class ShopSystem(fc.Source):
     """The shop's system: fetches an order as it is now; an order it no longer has is deleted."""
 
     def fetch(self, ctx, keys):
-        """The current order of each key, or Deleted(key); fails while the shop's system is down, for good if it refuses one."""
+        """The current order of each key, or Deleted(key); fails while the shop's system is down, for now on an
+        order it fails on, for good if it refuses one; waits first while one of the orders is held."""
         _count_asks(keys)
+        _wait_while_held(keys)
         if _marker("%(shop_down)s").exists():
             raise ConnectionError("%(shop_unreachable)s")
+        if any(_marker("%(shop_fails)s" + key).exists() for key in keys):
+            raise ConnectionError("%(shop_failure)s")
         if any(_marker("%(shop_refuses)s" + key).exists() for key in keys):
             raise fc.Fail("%(shop_refusal)s")
         held = _shop_records()
@@ -136,6 +196,62 @@ class ListingShop(fc.Source):
     def list_all(self, ctx):
         """Every order the shop's system holds now, in one last block."""
         ctx.log.info("listing every order of the shop's system")
+        yield fc.Block(list(_shop_records().values()), last=True)
+
+
+class FetchingListingShop(ListingShop, ShopSystem):
+    """The listing shop, which also fetches orders as ShopSystem does: a comparison of pushed data needs fetch
+    (newest-version-wins, decision 6)."""
+
+
+class ListingShopSystem(ShopSystem):
+    """The shop's system, fetching orders as ShopSystem does; it can also list every order it holds, and its
+    answer can be held by the marker %(list_held)s, read but not yet handed to the hub."""
+
+    def list_all(self, ctx):
+        """Every order the shop's system holds when asked; held, once read, until let go: the hub stores it after."""
+        ctx.log.info("listing every order of the shop's system")
+        records = list(_shop_records().values())
+        if _marker("%(list_held)s").exists():
+            _marker("%(list_given)s").write_text("", encoding="utf-8")  # the shop has read its orders: it answered
+            while _marker("%(list_held)s").exists():
+                time.sleep(0.2)
+        yield fc.Block(records, last=True)
+
+
+def _left_out():
+    """The orders the shop's list leaves out, by their number as text."""
+    path = FOLDER / "%(left_out)s"
+    return set(json.loads(path.read_text(encoding="utf-8"))) if path.exists() else set()
+
+
+class FullShop(ShopSystem):
+    """The shop's system read in full: its list leaves out the orders %(left_out)s names; it fetches as ShopSystem."""
+
+    def read(self, ctx, pos, partition=None):
+        """Every order the shop's system holds but those its list leaves out, in one last block."""
+        ctx.log.info("reading every order of the shop's system")
+        left_out = _left_out()
+        yield fc.Block([record for key, record in _shop_records().items() if key not in left_out], last=True)
+
+
+class BudgetedShop(FullShop):
+    """The shop's system read in full through the budget %(budget)s: each fetch is one call to the stub shop."""
+
+    def fetch(self, ctx, keys):
+        """The orders, as FullShop fetches them, after one call to the stub shop for all of them."""
+        answer = ctx.http.request("GET", %(shop_api)r + "/orders?count=%%d" %% len(keys))
+        if answer.status != 200:
+            raise fc.Fail("the shop answered %%d" %% answer.status)
+        yield from super().fetch(ctx, keys)
+
+
+class ListingSource(fc.Source):
+    """The shop's system read in full by a source that can only list: it cannot fetch an order by its key."""
+
+    def read(self, ctx, pos, partition=None):
+        """Every order the shop's system holds, in one last block."""
+        ctx.log.info("reading every order of the shop's system")
         yield fc.Block(list(_shop_records().values()), last=True)
 
 
@@ -179,11 +295,33 @@ _ORDERS_BY_KIND = {
         ' change=fc.Events(secret=fc.Secret("%(webhook_secret)s"), signature="%(webhook_signature)s"))'
     ),
     # allow_empty: the one order of its slice the shop no longer lists empties that slice.
-    LISTED: 'orders = fc.Dataset("%(orders)s", source=ListingShop(), key="order_id", change=fc.Events(), allow_empty=True)',
+    LISTED: 'orders = fc.Dataset("%(orders)s", source=FetchingListingShop(), key="order_id", change=fc.Events(),'
+    " allow_empty=True)",
     CLOSING: 'orders = fc.Dataset("%(orders)s", source=ClosingShop(), key="order_id", change=fc.Events())',
+    # One bucket: one read lists the orders, so a list held part way holds one of the worker's task slots, not all.
+    LISTED_FETCHING: (
+        'orders = fc.Dataset("%(orders)s", source=ListingShopSystem(), key="order_id", change=fc.Events(),'
+        " partition=fc.ByKeyHash(1), allow_empty=True)"
+    ),
+    LISTED_UNSCHEDULED: (
+        'orders = fc.Dataset("%(orders)s", source=ListingShop(), key="order_id", change=fc.Events(), allow_empty=True)'
+    ),
+    READ_FETCHING: 'orders = fc.Dataset("%(orders)s", source=FullShop(), key="order_id", change=fc.Full(), allow_empty=True)',
+    READ_BUDGETED: (
+        'orders = fc.Dataset("%(orders)s", source=BudgetedShop(), key="order_id", change=fc.Full(), allow_empty=True,'
+        ' budget="%(budget)s")'
+    ),
+    READ_LISTING: 'orders = fc.Dataset("%(orders)s", source=ListingSource(), key="order_id", change=fc.Full(), allow_empty=True)',
 }
 
 _ORDERS_FLOW = '\norders_flow = fc.Flow("%(orders_flow)s", orders, to=[%(routes)s]%(schedule)s)\n'
+
+# The budgeted read's warehouse, whose mass-delete limit is above its 250 deletes of 1,000: that scenario is about the
+# budget, so its deletes go without waiting for approval.
+_ROUTE_ABOVE_ITS_DELETES = (
+    'fc.Route(Warehouse("%(name)s"), name="%(name)s",'
+    ' approval=fc.Approval(mass_delete=fc.MassDelete(number=500, share="50%%")))'
+)
 
 _LINES_CODE = '''
 order_lines = fc.Dataset("%(order_lines)s", source=MemorySource(key="%(line_key)s"), key="%(line_key)s",
@@ -258,6 +396,7 @@ class EventsProject(dp.DeliveryProject):
         self.readiness_lines = False  # the order lines split by shop and by day
         self.products = False
         self.reports = {}  # name -> Report
+        self._shop_api = None  # the stub shop a budgeted read calls (support/shop_api.py), started when first needed
 
     # -- the code -----------------------------------------------------------------
 
@@ -271,7 +410,10 @@ class EventsProject(dp.DeliveryProject):
             "products_flow": PRODUCTS_FLOW, "products_route": PRODUCTS_ROUTE, "products_done": PRODUCTS_DONE,
             "slow_blocks": SLOW_PRODUCT_BLOCKS, "webhook_connection": WEBHOOK_CONNECTION,
             "webhook_secret": WEBHOOK_SECRET, "webhook_signature": WEBHOOK_SIGNATURE, "closed_through": CLOSED_THROUGH,
-            "schedule": ', schedule="%s"' % LISTED_SCHEDULE if self.orders_kind == LISTED else "",
+            "schedule": ', schedule="%s"' % LISTED_SCHEDULE if self.orders_kind in SCHEDULED else "",
+            "list_held": LIST_HELD, "list_given": LIST_GIVEN, "fetch_held": FETCH_HELD, "fetch_waiting": FETCH_WAITING,
+            "shop_fails": SHOP_FAILS, "shop_failure": SHOP_FAILURE, "left_out": LEFT_OUT, "budget": BUDGET,
+            "shop_api": self.shop_api.address() if self.orders_kind == READ_BUDGETED else "",
         }  # fmt: skip
 
     def _adds_nothing(self):
@@ -285,6 +427,8 @@ class EventsProject(dp.DeliveryProject):
         if self.orders_kind == FROM_FILE:
             module += dp._ORDERS % names  # noqa: SLF001 - the deliveries project's own orders
         else:
+            if self.orders_kind == READ_BUDGETED:
+                names = {**names, "routes": _ROUTE_ABOVE_ITS_DELETES % {"name": dp.WAREHOUSE}}
             module += "\n\n" + _ORDERS_BY_KIND[self.orders_kind] % names + "\n" + _ORDERS_FLOW % names
         if self.readiness_lines:
             module += _LINES_CODE % names
@@ -395,6 +539,112 @@ class EventsProject(dp.DeliveryProject):
         path = self.warehouse / ASKS
         asks = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
         return asks.get(str(order_id), 0)
+
+    # -- newest-version-wins: the list and the fetches held, the list's gaps, the stub shop -------
+
+    @property
+    def shop_api(self):
+        """The stub shop a budgeted read's fetches call, started when first needed."""
+        if self._shop_api is None:
+            self._shop_api = ShopApi()
+        return self._shop_api
+
+    def close(self):
+        if self._shop_api is not None:
+            self._shop_api.close()
+        super().close()
+
+    def hold_list(self):
+        """From now on the listing shop's list waits after its first block, until let go."""
+        self._take(LIST_GIVEN)
+        self._put(LIST_HELD)
+        self.world.screen.note("the shop's list will be held once read")
+
+    def list_given_within(self, within_s):
+        """Why the shop had not read its orders for the held list within_s, if it had not."""
+        return self._marker_within(LIST_GIVEN, within_s, "the shop's system was not asked for its list")
+
+    def let_list_go(self):
+        self._take(LIST_HELD)
+        self.world.screen.note("the shop's list is let go")
+
+    def hold_fetch(self, order_id):
+        """From now on a fetch asking for the order waits, until let go."""
+        self._put(FETCH_HELD + str(order_id))
+        self.world.screen.note("a fetch of order %s will be held" % order_id)
+
+    def fetch_waiting_within(self, order_id, within_s):
+        """Why no fetch of the order came to wait within_s, if none did."""
+        return self._marker_within(FETCH_WAITING + str(order_id), within_s,
+                                   "the shop's system was not asked for order %s" % order_id)  # fmt: skip
+
+    def let_fetch_go(self, order_id):
+        self._take(FETCH_HELD + str(order_id))
+        self.world.screen.note("the fetch of order %s is let go" % order_id)
+
+    def _marker_within(self, name, within_s, what):
+        deadline = time.monotonic() + within_s
+        while not self._marker(name).exists():
+            if time.monotonic() > deadline:
+                return "%s within %d s" % (what, within_s)
+            time.sleep(POLL_S)
+        return None
+
+    def shop_holds_orders(self, order_ids, status="paid"):
+        """The shop's system holds those orders, each with that status, written at once."""
+        records = self._shop_records()
+        records.update({str(order_id): {"order_id": order_id, STATUS_FIELD: status} for order_id in order_ids})
+        self._shop_path().write_text(json.dumps(records), encoding="utf-8")
+        self.world.screen.note("the shop's system holds %d more orders" % len(order_ids))
+
+    def shop_forgets_orders(self, order_ids):
+        """The shop's system no longer has those orders."""
+        records = self._shop_records()
+        for order_id in order_ids:
+            records.pop(str(order_id), None)
+        self._shop_path().write_text(json.dumps(records), encoding="utf-8")
+        self.world.screen.note("the shop's system no longer has %d orders" % len(order_ids))
+
+    def list_leaves_out(self, order_ids):
+        """The shop's list leaves out those orders from now on, which its system still has."""
+        (self.warehouse / LEFT_OUT).write_text(json.dumps([str(each) for each in order_ids]), encoding="utf-8")
+        self.world.screen.note("the shop's list leaves out %d orders it still has" % len(order_ids))
+
+    def shop_fails_on(self, order_id):
+        """The shop's system fails for now whenever it is asked for the order."""
+        self._put(SHOP_FAILS + str(order_id))
+        self.world.screen.note("the shop's system fails whenever it is asked for order %s" % order_id)
+
+    def all_asks(self):
+        """How many times the shop's system was asked for each order, by its number as text."""
+        path = self.warehouse / ASKS
+        return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+    def asks_come_to(self, order_id, count, within_s):
+        """Why the shop's system was not asked for the order exactly `count` times within_s, if it was not."""
+        deadline = time.monotonic() + within_s
+        while self.asks_for(order_id) < count and time.monotonic() < deadline:
+            time.sleep(POLL_S)
+        asked = self.asks_for(order_id)
+        return None if asked == count else "the shop's system was asked for order %s %d times, not %d" % (
+            order_id, asked, count)  # fmt: skip
+
+    def statuses_sent(self, order_id, route=dp.WAREHOUSE):
+        """The status of each change of the order the warehouse wrote, in order (None for a delete)."""
+        path = self.warehouse / dp.WRITES
+        lines = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()] \
+            if path.exists() else []  # fmt: skip
+        return [each.get("status") for each in lines if each["route"] == route and each["key"] == str(order_id)]
+
+    def holds_count_within(self, count, within_s, route=dp.WAREHOUSE):
+        """Why the warehouse does not come to hold exactly `count` orders within_s, if it does not."""
+        return self._until(lambda: len(set(self.keys_held(route))) == count, within_s, "%d orders" % count, route)
+
+    def holds_only_within(self, keys, within_s, route=dp.WAREHOUSE):
+        """Why the warehouse does not come to hold those orders and no other within_s, if it does not."""
+        wanted = {str(key) for key in keys}
+        return self._until(lambda: set(self.keys_held(route)) == wanted, within_s,
+                           "orders %s only" % ", ".join(sorted(wanted)), route)  # fmt: skip
 
     # -- what the warehouse holds -------------------------------------------------------------
 

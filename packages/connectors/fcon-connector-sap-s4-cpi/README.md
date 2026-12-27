@@ -213,10 +213,16 @@ Each side is set apart, the read side for the streams and the write side for the
   iFlow's entry point (`/http/fcon/read`, `/http/fcon/write`) itself, so a side can't be pointed at
   the other's.
 - `token_url`, `client_id` and `client_secret` are the client details of the CPI service key of
-  the side's technical user below (the read side's with the role `fcon.read`, the write side's with
-  `fcon.write`); `token_url` is the key's `tokenurl` (ending `/oauth/token`). The hub
-  signs in with client credentials and sends the access token only to `base_url` (ADR 0044); the
-  package's code never sees the secret.
+  the side's technical user below; `token_url` is the key's `tokenurl` (ending `/oauth/token`). The
+  hub signs in with client credentials and sends the access token only to `base_url` (ADR 0044);
+  the package's code never sees the secret.
+- The write side's `client_id` and `client_secret` may be left empty: the write side then signs in
+  with the read side's client, its own token still its own. The connection's page shows them as
+  the read side's, and its write side's Sign-in line says "same client as the read side". The read
+  side's client secret is used only while the write side's `token_url` and `base_url` are the read
+  side's: at other addresses the write side's client secret shows as not set. Set the write side's
+  own to give it a client of its own; Clear on the page (or `fcon connections clear-secret`) goes
+  back to the read side's.
 - `language` is the language a product's name is read in, as SAP spells it (`EN`, `DE`).
 - `condition_type` is the selling prices' condition type.
 
@@ -271,14 +277,15 @@ answers 502, or 504 when SAP did not answer in time, marked as its own answer.
    deployed as the user credential `S4_WRITE_CREDENTIAL` names; every posting reaches SAP as this
    user. SAP must keep a session on one application server for the token to be accepted (sticky
    sessions behind a load balancer).
-4. **One CPI technical user with the role `fcon.read`**: first create the custom roles `fcon.read`
+4. **One CPI technical user for both sides**: first create the custom roles `fcon.read`
    and `fcon.write` (Monitor, Integrations and APIs, User Roles), which a new tenant does not have.
-   Give the client below `fcon.read` alone. Create a service instance of Process
-   Integration Runtime (plan `integration-flow`) with the role `fcon.read` and the grant type
-   client credentials, and a service key of it. Its `clientid`, `clientsecret` and `tokenurl` are
-   the read side's `client_id`, `client_secret` and `token_url`.
-   **And one with the role `fcon.write`** for the write side, made the same way with `fcon.write`
-   alone: its key's details are the write side's.
+   Create a service instance of Process Integration Runtime (plan `integration-flow`) with the
+   grant type client credentials, and a service key of it. Its `clientid`, `clientsecret` and
+   `tokenurl` are the read side's `client_id`, `client_secret` and `token_url`. One client serves
+   both sides by default: give it the roles `fcon.read` and `fcon.write`, and leave the write
+   side's `client_id` and `client_secret` empty; each entry point's role and allow-list keep a
+   read from posting. **For a client of the write side's own**, give the first `fcon.read` alone,
+   and make a second the same way with `fcon.write` alone: its key's details are the write side's.
 5. **Test the connection** in Feather Connect.
 
 A new version of this package that changes its calls comes with a new iFlow version: build and
@@ -287,8 +294,7 @@ import its archive again, and the connection's test says so until you do.
 ## Limits
 
 - Posts only: a posted document is never changed or reversed by the hub (#216); no PATCH,
-  `If-Match` or `$batch` (#217); the write side does not fall back to the read side's client
-  (#218).
+  `If-Match` or `$batch` (#217).
 - One document per sale per operation, posted one call each; a block's token is fetched once.
 - Prices are found changed by the day, not the minute: each read reads again every price changed
   or made on the days since the last read began, and one day more.

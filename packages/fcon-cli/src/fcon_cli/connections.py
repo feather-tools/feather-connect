@@ -1,10 +1,12 @@
-"""The `fcon connections` commands: `list`, `show`, `set`, `clear`, `set-secret` and `test` (connection-secrets decision 9).
+"""The `fcon connections` commands: `list`, `show`, `set`, `clear`, `set-secret`, `clear-secret` and `test` (connection-secrets decision 9).
 
 They act as `system:cli` in the request's tenant, through the connections service, with the key
 for secrets FCON_ENCRYPTION_KEY when it is set. A change takes `--reason`, which every change
 needs, and may take `--version`, the version `show` gave, so it applies only if nobody changed the
 value since. `set-secret` reads the value without echo on a terminal, else as the first line of
-standard input, never from an argument, and never prints it. `test` runs the connector's test of
+standard input, never from an argument, and never prints it. `clear-secret` clears the write
+side's own client secret where the package lets the write side take the read side's (issue 218),
+and is refused for any other secret. `test` runs the connector's test of
 a package folder's code (checked against the catalog, as a worker checks it), says ok or why it
 failed, and exits with 1 when it failed; `fcon connectors check` runs the same. A connector
 package's connection is tested by its self-check: `test` then prints its lines under the first
@@ -12,7 +14,9 @@ line, a side's, a stream's and an operation's indented ("  read side: ok, signed
 warning not ("warning: ..."), and `show` prints the last test's lines under its own. A side's
 setting or secret is named `<side>.<name>` (`read.api-key`). For a connection that signs in with
 OAuth2, `show` prints one line per set side, "Sign-in (read side): signed in until <time>", in the
-words of the connection's page (issue 88, UI checklist); for one whose operator chooses how each
+words of the connection's page (issue 88, UI checklist); where the write side takes the read
+side's client, its client id's source reads "read side" and its client secret "Set (the read
+side's)" (issue 218); for one whose operator chooses how each
 side signs in, a line for each side: "ready", what isn't set, or "not chosen yet". Every refusal is a problem through the
 error helper.
 """
@@ -32,7 +36,7 @@ from fcon_cli.settings import DatabaseSettings
 from fcon_cli.table import print_table
 from fcon_cli.worker import checked_code
 from fcon_sdk.boundary.self_check import CheckLine
-from fcon_server.connections.changing import Target, clear_setting, set_secret, set_setting
+from fcon_server.connections.changing import Target, clear_secret, clear_setting, set_secret, set_setting
 from fcon_server.connections.refusals import ConnectionRefusedError
 from fcon_server.connections.sealing import EncryptionKey
 from fcon_server.connections.self_check import line_text
@@ -134,13 +138,22 @@ def _setting_row(setting: ShownSetting) -> tuple[str, str, str, str]:
     if setting.source is Source.OPERATOR:
         source = _changed(setting.changed_by, setting.changed_at)
     else:
-        source = "code" if setting.source is Source.CODE else NO_SOURCE
+        source = str(setting.source) if setting.source in (Source.CODE, Source.READ_SIDE) else NO_SOURCE
     return (setting.setting, setting.value or "not set", source, str(setting.version))
 
 
 def _secret_row(secret: ShownSecret) -> tuple[str, str, str, str]:
-    """A secret's row: its name, "Set" or "Not set" (never its value), who set it and when, its version."""
-    value = "Set" if secret.is_set else "Not set"
+    """A secret's row: its name, "Set" or "Not set" (never its value), who set it and when, its version.
+
+    The write side's client secret taken from the read side's reads "Set (the read side's)", and
+    one the read side's can't stand for "Not set (the read side's is for other addresses)" (issue 218).
+    """
+    if secret.from_read_side:
+        value = "Set (the read side's)"
+    elif secret.read_side_elsewhere:
+        value = "Not set (the read side's is for other addresses)"
+    else:
+        value = "Set" if secret.is_set else "Not set"
     return (secret.secret, value, _changed(secret.changed_by, secret.changed_at), str(secret.version))
 
 
@@ -198,6 +211,14 @@ def set_secret_value(
     with _refusals():
         set_secret(store, cli_caller(change.reason), change.target(), value, key=key)
     print(f"set the secret {change.name} of {change.connection}.", file=out)
+
+
+def clear_secret_value(settings: DatabaseSettings, change: Change, out: TextIO) -> None:
+    """Clear the write side's own client secret, so it takes the read side's again; say so on `out`."""
+    store = open_store(settings)
+    with _refusals():
+        clear_secret(store, cli_caller(change.reason), change.target())
+    print(f"cleared the secret {change.name} of {change.connection}.", file=out)
 
 
 def test(  # noqa: PLR0913  # the database's settings, the connection, the folder, the key, the development setting, out

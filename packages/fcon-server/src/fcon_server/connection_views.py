@@ -11,7 +11,10 @@ under it, a connector package's self-check's lines in words, as `fcon connection
 (connector-packages, design decision 5). For a connection that signs in with OAuth2, one Sign-in
 line per set side, in the words `fcon connections show` uses, as text a screen reader reads
 (issue 88, UI checklist). One whose operator chooses how each side signs in has a card and a form
-for each side (`side_views`), whose fields the tables of settings and secrets leave out.
+for each side (`side_views`), whose fields the tables of settings and secrets leave out. Where
+the write side takes the read side's client (issue 218), its client id's source reads `read side`,
+its client secret reads Set, "the read side's", or Not set, "the read side's is for other
+addresses", and its own client secret has a Clear.
 """
 
 from dataclasses import dataclass, field
@@ -26,7 +29,7 @@ from fcon_server.side_views import SideAsked, SidesPart, saved_notice, sides_par
 
 # Query fields of a connection's page: the setting or secret whose form is open, and the value just changed.
 EDIT_FIELD, SECRET_FIELD, CHANGED_FIELD = "edit", "secret", "changed"
-# What a setting's form posts in its field `change`, beside the reason and the version: set the value typed, or clear it.
+# What a setting's or secret's form posts in its field `change`, beside the reason and the version: set it, or clear it.
 SET_CHANGE, CLEAR_CHANGE = "set", "clear"
 COUNT = "{} of {} set"
 NO_TEST_YET = "No test yet"
@@ -166,7 +169,11 @@ class SecretForm:
 
 @dataclass(frozen=True)
 class SecretLine:
-    """A secret as its connection's page shows it: Set or Not set (and its badge's style), who changed it and when, its link and form."""
+    """A secret as its connection's page shows it: Set or Not set (and its badge's style), who changed it and when, its link and form.
+
+    `detail` says whose it is when it is not the secret's own ("the read side's"); `clear` is its
+    Clear, only for the write side's own client secret where the write side takes the read side's.
+    """
 
     secret: str
     state: str
@@ -174,6 +181,8 @@ class SecretLine:
     changed: str
     open: Link
     editing: SecretForm | None
+    detail: str = ""
+    clear: ClearForm | None = None
 
 
 @dataclass(frozen=True)
@@ -246,22 +255,44 @@ def _setting_line(name: str, setting: ShownSetting, asked: Asked) -> SettingLine
     )
 
 
+def _secret_state(secret: ShownSecret) -> tuple[str, str]:
+    """A secret's state and the detail after it: Set, Not set, or the read side's in its place."""
+    if secret.from_read_side:
+        return "Set", "the read side's"
+    if secret.read_side_elsewhere:
+        return "Not set", "the read side's is for other addresses"
+    return ("Set" if secret.is_set else "Not set"), ""
+
+
+def _secret_link(name: str, secret: ShownSecret) -> Link:
+    """A secret's Set, Replace, or Set its own in place of the read side's."""
+    if secret.from_read_side:
+        words = "Set its own"
+    else:
+        words = "Replace" if secret.is_set else "Set"
+    return Link(words, address(connection_path(name), ((SECRET_FIELD, secret.secret),)))
+
+
 def _secret_line(name: str, secret: ShownSecret, asked: Asked) -> SecretLine:
-    """A secret's row; its form is open when asked for."""
+    """A secret's row; its form is open when asked for, its Clear while the write side's own client secret may be cleared."""
     editing = None
     if asked.secret == secret.secret:
         version = secret.version if asked.version is None else asked.version
         editing = SecretForm(secret_path(name, secret.secret), version, connection_path(name))
     changed = f"{secret.changed_by}, {when(secret.changed_at)}" if secret.changed_at is not None else ""
+    state, detail = _secret_state(secret)
+    clear = None
+    if secret.can_clear:
+        clear = ClearForm(secret_path(name, secret.secret), secret.version, f"clear-reason-{secret.secret}")
     return SecretLine(
         secret=secret.secret,
-        state="Set" if secret.is_set else "Not set",
-        badge="secret-set" if secret.is_set else "secret-not-set",
+        state=state,
+        badge="secret-set" if state == "Set" else "secret-not-set",
         changed=changed,
-        open=Link(
-            "Replace" if secret.is_set else "Set", address(connection_path(name), ((SECRET_FIELD, secret.secret),))
-        ),
+        open=_secret_link(name, secret),
         editing=editing,
+        detail=detail,
+        clear=clear,
     )
 
 

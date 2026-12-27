@@ -1,15 +1,18 @@
 """The stream "records": what the hub asks of a list, and of one record by its key (design decisions 4 and 7).
 
 `RecordSource.read` gives the records of a list the flow describes: `listing` reads its pages,
-`seen` says what to give of them. Only the last block gives the read's position, since the pages
-come in the API's order and a read the hub keeps part way must start again where it began. A
-record the list no longer gives is never deleted: `list_all` waits for the hub to ask before it
-deletes (#206). `FetchingSource` also fetches by key, for a flow that gives `one=`: only the API's
-"not found" for the record's own path says it is gone, and only once that path has found another
-record. No key, parameter or record is logged.
+`seen` says what to give of them. The deletes follow the records in blocks of their own; only the
+last block gives the read's position, since the pages come in the API's order and a read the hub
+keeps part way must start again where it began. A
+record the list no longer gives is never deleted by the list alone. `FetchingSource` also fetches
+by key, for a flow that gives `one=`: the hub asks it for a record an event names, and, for a list
+read whole, for one the list left out (#206). Only the API's "not found" for the record's own path
+says it is gone, and only once that path has found another record. No key, parameter or record is
+logged.
 """
 
-from collections.abc import Iterator, Mapping, Sequence
+import json
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from datetime import timedelta
 from itertools import batched
 from typing import Any, Self, cast
@@ -21,6 +24,7 @@ from fcon_connector_http.listing import FindRecords, RecordList, checked_records
 from fcon_connector_http.pages import NextRequest, Pages, checked_pages
 from fcon_connector_http.refusals import SetAside, is_not_there, is_success, refused_call
 from fcon_connector_http.seen import Seen, is_marked
+from fcon_sdk.boundary.frames import DELETED_KEYS_CAP
 from fcon_sdk.boundary.signing_in import SignInFail
 from fcon_sdk.changes import Block, Fail, Record
 from fcon_sdk.connectors import CheckNote, Context, Source
@@ -28,7 +32,6 @@ from fcon_sdk.errors import FlowCodeError
 from fcon_sdk.values import Deleted, Partition, Position
 
 BLOCK_RECORDS = 500  # records a block holds at most, however many an answer gives
-BLOCK_DELETES = 100  # deletes a block holds at most: the hub takes 32 KiB of their keys at once
 
 
 class RecordSource(Source):
@@ -59,7 +62,7 @@ class RecordSource(Source):
         self.changed = _checked("changed", changed, ChangedSince, 'ChangedSince("updated_since", field="updated_at")')
         self.one = None if one is None else checked_key_path("one", one)
         self.deleted = _checked("deleted", deleted, Marked, 'Marked("status", "archived")')
-        self.deletes_note = _missing_kept(self.path, self.one)
+        self.deletes_note = _missing_kept(self.path, self.one, changed)
         self.overlap = overlap  # the dataset's look-back, which the hub takes off the position
         if overlap is not None and changed is None:
             raise FlowCodeError(
@@ -70,7 +73,10 @@ class RecordSource(Source):
             )
 
     def read(self, ctx: Context, pos: Position | None, partition: Partition | None = None) -> Iterator[Block]:
-        """The blocks of what the API says changed since `pos`, or of the whole list; the last with the deletes and position.
+        """The blocks of what the API says changed since `pos`, or of the whole list; then the deletes, then the position.
+
+        The deletes come in blocks of their own, so a block's header never holds both its deleted
+        keys and the keys of records a transform skips (review 4, level 2.3).
 
         Raises `Fail` for an answer that can't be read or a page that came before, and `Retry` for
         a page that may pass. `partition` is not used: a stream reads no slices of its own.
@@ -87,15 +93,33 @@ class RecordSource(Source):
                 held = records
         seen.refuse_wrong_change_field(self.path)
         ctx.log.info("read %d records of %s in %d pages", seen.records, self.path, pages)
-        *earlier, last = [*batched(map(Deleted, seen.deleted), BLOCK_DELETES, strict=False)] or [()]
-        yield from (Block(deletes=deletes) for deletes in earlier)
-        yield Block(seen.not_deleted(held), seen.position(since, began, of), last, last=True)
+        yield from (Block(deletes=deletes) for deletes in _in_blocks(seen.deleted))
+        yield Block(seen.not_deleted(held), seen.position(since, began, of), last=True)
 
     def _asked(self, since: Moment | None) -> Mapping[str, object]:
         """The list's parameters, with the one that asks for what changed since a time."""
         if since is None or self.changed is None:
             return self.params
         return {**self.params, self.changed.param: spelled(since)}
+
+
+def _in_blocks(keys: Iterable[str]) -> list[list[Deleted]]:
+    """The deletes of `keys`, in order, in blocks whose keys the hub takes in one block's header (`DELETED_KEYS_CAP`).
+
+    Measured as the hub measures them, the length of their list as `json.dumps` spells it: two
+    brackets, each key in quotes and escaped, and ", " between two.
+    """
+    blocks: list[list[Deleted]] = []
+    size = 0
+    for key in keys:
+        more = len(json.dumps(key))
+        if blocks and size + 2 + more <= DELETED_KEYS_CAP:
+            blocks[-1].append(Deleted(key))
+            size += 2 + more
+        else:
+            blocks.append([Deleted(key)])
+            size = 2 + more
+    return blocks
 
 
 class FetchingSource(RecordSource):
@@ -181,8 +205,13 @@ class FetchingSource(RecordSource):
             raise Fail(f"{finds_none}, not even one that {self.path} gives: check one=")
 
 
-def _missing_kept(path: str, one: str | None) -> CheckNote:
-    """What `fcon check` warns of: a record the list no longer gives is kept, and what the flow can do about it."""
+def _missing_kept(path: str, one: str | None, changed: ChangedSince | None) -> CheckNote | None:
+    """What `fcon check` warns of: a record the list no longer gives is kept, and what the flow can do about it.
+
+    None for a whole list with `one=`: a full read asks the API for a record its list left out (#206).
+    """
+    if one is not None and changed is None:
+        return None
     if one is None:
         return CheckNote(
             "missing-records-kept",

@@ -109,7 +109,7 @@ def test_a_failed_delivery_is_an_error(project: Path, fcon: Fcon) -> None:
 
 def test_a_failed_read_is_an_error(project: Path, fcon: Fcon) -> None:
     text = (project / FLOW_MODULE).read_text(encoding="utf-8")
-    text = text.replace('MemorySource(SAMPLE, key="id")', "Broken()")
+    text = text.replace('FetchingMemorySource(SAMPLE, key="id")', "Broken()")
     text = text.replace(
         "\nSAMPLE",
         '\n\nclass Broken(fc.Source):\n    def read(self, ctx, pos, partition=None):\n        raise OSError("the shop is down")\n\n\nSAMPLE',

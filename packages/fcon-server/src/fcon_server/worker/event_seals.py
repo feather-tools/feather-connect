@@ -1,26 +1,34 @@
 """A hosted seal task's effect, run by a worker hosting its package (events-and-readiness, design decisions 3 and 4).
 
-The seal task of a pushed slice seals its waiting events, in order:
+The seal task of a pushed slice seals its waiting events, in order (a task pinned to a version that
+can't fetch, once the version in force can, takes none: it ends done, and the slice's next seal, of
+the version in force, takes them):
 
 1. what an earlier attempt of the task left open is cleaned up (a worker that died mid-fetch);
 2. a changes-only read is started under the task's id and its version of the slice opened at
-   once: the slice's read lock, so a second seal of the slice waits (tried again, no failure)
-   until this one ends, and a key's events are never sealed out of order;
+   once: the slice's read lock of the way `fetch` where the dataset's definition in force fetches
+   by key, else `read` (newest-version-wins, decision 5), so a second seal of the slice waits (tried
+   again, no failure) until this one ends, and a key's events are never sealed out of order; a
+   read of that way no seal will take (a failed seal's, an ended run's) is cleaned up first;
 3. the slice's events an earlier attempt left claimed are taken back; while a flow reading the
    dataset is on, its events are claimed row by row (`fcon_server.events.claims`), with the task's claim
    token and an expiry of the seal's time limit (at least the dataset's `fetch-time-limit`) plus
    a minute; none claimed, the read
-   is cleaned up and the task ends done; the host is handed the full events' records (each
-   key's newest, unless older than the one kept) or the keys to fetch; its blocks are written
-   fenced by the task's token, as any read's (`hosting.session.run_read`);
+   is cleaned up and the task ends done; the host is handed the keys to fetch, every key where
+   the dataset's definition in force fetches by key, however its events were stored, else the full
+   events' records (each key's newest, unless older than the one kept) (newest-version-wins,
+   decision 6); its blocks are written fenced by the task's token, as any read's
+   (`hosting.session.run_read`);
 4. one transaction, held to the seal's time limit: the run locked, the claim checked (a lost claim
-   rolls it all back), the read sealed (`seal_in`, which makes the deliveries), the events marked,
+   rolls it all back), the read sealed (`seal_in`, which makes the deliveries), the events marked
+   (those of a record the seal was not sure of tried again, as a failed fetch's, and set aside once
+   the dataset's `retry-for` has passed: newest-version-wins, decision 4),
    each sealed key's mark moved, the task ended done, and the slice's next seal task added while
    events of it wait.
 
 A read that does not end done is cleaned up and its events given back, in the transaction that
 ends the attempt as a read task's would (`reads.end_attempt`), so a seal that fails for good never
-holds its slice; and each seal first cleans up a read another seal task of its slice left open.
+holds its slice.
 A pushed dataset whose connection signs in with OAuth2 gets its side's token once its events are
 claimed, before its host starts: with none, the read is cleaned up and the events given back
 untried, then the task failed, lasting, or put off, spending no try (oauth2-tokens, design
@@ -31,7 +39,7 @@ dataset's `fetch-time-limit` for each batch of keys: the seal then ends done, ea
 tried once more, as a key left unanswered.
 A pushed dataset that names a budget asks for its fetch's calls through the session: a fetch that
 reaches a limit gives its events back untried, its read cleaned up, and parks the task waiting for
-the budget, as the slice's one open seal (call-budgets, design decision 6).
+the budget, as the slice's one open event seal (call-budgets, design decision 6).
 Log lines name counts, the task, its tenant and the dataset, never a key or a record.
 """
 
@@ -44,15 +52,15 @@ from uuid import UUID
 from fcon_sdk.core.partitions import Values
 from fcon_server import budgets
 from fcon_server.budgets.windows import hold
-from fcon_server.catalog.known_settings import length_of
+from fcon_server.catalog.recording import hold_catalog
 from fcon_server.connections.for_tasks import TaskValues
 from fcon_server.connections.named import of_slice
 from fcon_server.connections.tokens import HandedToken, Rejection, SignInFailed, WaitForSignIn
 from fcon_server.data import lookups
 from fcon_server.data.lookups import PinnedLookups
-from fcon_server.data.reading import Read, clean_up_in, start_read
+from fcon_server.data.reading import Read, clean_up_in
 from fcon_server.data.sealing import seal_in
-from fcon_server.data.versions import ReadInProgressError
+from fcon_server.data.versions import ReadInProgressError, Way
 from fcon_server.engine.attempts import PassingError, finish, finish_cancelled, retry, sign_in_rerun_used
 from fcon_server.engine.claims import ClaimedTask
 from fcon_server.engine.errors import LeaseLostError
@@ -78,7 +86,8 @@ from fcon_server.hosting import session
 from fcon_server.hosting.session import DatasetChecks, LogLine, ReadEnding, ReadRequest
 from fcon_server.store.context import Context
 from fcon_server.store.transaction import Store, Transaction
-from fcon_server.worker.dataset_settings import dataset_settings
+from fcon_server.worker.checks import can_fetch
+from fcon_server.worker.dataset_settings import FetchSettings, fetch_settings
 from fcon_server.worker.definitions import PartitionDefinition, dataset_of
 from fcon_server.worker.handing import connection_values
 from fcon_server.worker.hosts import Host, HostedCode, stopped_past
@@ -87,46 +96,22 @@ from fcon_server.worker.reads import (
     TOKEN_REJECTED,
     RunningTask,
     calls_of,
-    clean_up_ended_reads,
     end_attempt,
     end_rejected,
     end_without_sign_in,
     fenced_clean_up,
+    fetches_in_force,
     is_given_up,
     partition_of_task,
     rejection_of,
+    start_task_read,
 )
-from fcon_server.worker.seal_orphans import clean_up_seal_orphans
 from fcon_server.worker.supervised import limit_time
 
 log = logging.getLogger("fcon.worker")
 
 CLAIM_MARGIN = timedelta(minutes=1)  # an event's claim outlives the seal's time limit by this much (decision 4)
 SIGNED_OUT_WAIT = timedelta(minutes=1)  # the next seal after a failed sign-in starts no sooner (Codex review)
-
-
-@dataclass(frozen=True)
-class FetchSettings:
-    """The dataset's fetch settings in force: keys per batch, tries of crashes, the time limit, how long to retry.
-
-    `retry_for` stays as the setting spells it, such as `7d`, for the reason of a record set aside.
-    """
-
-    batch_size: int
-    tries: int
-    time_limit: timedelta
-    retry_for: str
-
-
-def fetch_settings(tx: Transaction, dataset_id: UUID) -> FetchSettings:
-    """The dataset's fetch settings in force: the operator's, else the code's, else the product's defaults."""
-    value = dataset_settings(tx, dataset_id)
-    return FetchSettings(
-        int(value("fetch-batch-size")),
-        int(value("fetch-tries")),
-        length_of(value("fetch-time-limit")),
-        value("retry-for"),
-    )
 
 
 @dataclass(frozen=True)
@@ -138,11 +123,12 @@ class _Claim:
     settings: FetchSettings
 
 
-def _claimed(
-    store: Store, context: Context, task: RunningTask, partition: PartitionDefinition, seal: timedelta
+def _claimed(  # noqa: PLR0913  # where it runs, the task, its slice, the seal's limit, whether to fetch
+    store: Store, context: Context, task: RunningTask, partition: PartitionDefinition, seal: timedelta, *, fetches: bool
 ) -> _Claim:
     """Claims the slice's events, fenced by the task's lease, and decides what goes to the host.
 
+    Every event is fetched by its key where the dataset's definition in force `fetches` (`chosen`).
     Events an earlier attempt left claimed are taken back first: the seal holds the slice's read lock.
     None is claimed when no flow reading the dataset is switched on any more: its events wait.
     The claim lasts as long as the seal may run, `seal` being its time limit, and at least the
@@ -158,13 +144,15 @@ def _claimed(
             return _Claim([], Chosen(), settings)
         limit = budgets.batch_limit(tx, claimed.id)
         most = SEAL_AT if limit is None else limit.calls * settings.batch_size
-        events = claim_events(tx, _partition_id(claimed.partition_id), claimed.claim_token, expiry, most)
+        events = claim_events(
+            tx, _partition_id(claimed.partition_id), claimed.claim_token, expiry, most, fetches=fetches
+        )
         full = [each.key for each in events if each.kind == "full"]
         kept = kept_marks(tx, partition.dataset_id, full)
         is_cut = len(events) == most and has_events_left(tx, _partition_id(claimed.partition_id))
     if limit is not None and most < SEAL_AT and is_cut:  # a claim at its cap with nothing left was not cut
         _note_split(store, context, claimed, f"{limit.reason}; {most} events in this seal")
-    return _Claim(events, chosen(events, kept), settings)
+    return _Claim(events, chosen(events, kept, fetches=fetches), settings)
 
 
 def _note_split(store: Store, context: Context, claimed: ClaimedTask, reason: str) -> None:
@@ -213,10 +201,11 @@ def _next_task(tx: Transaction, dataset_name: str, partition_id: UUID, at_least:
 
     It starts `at_least` from now, at the soonest.
     """
-    wait = next_wait(tx, partition_id)
+    dataset = pushed_dataset(tx, dataset_name)
+    wait = next_wait(tx, partition_id, fetches=dataset.event_kind == "trigger")
     if wait is None:
         return
-    ensure_seal_tasks(tx, pushed_dataset(tx, dataset_name), [partition_id], max(wait, at_least))
+    ensure_seal_tasks(tx, dataset, [partition_id], max(wait, at_least))
 
 
 def run_event_seal(  # noqa: PLR0913  # a hosted task's own arguments, and the seal's time limit
@@ -234,17 +223,22 @@ def run_event_seal(  # noqa: PLR0913  # a hosted task's own arguments, and the s
             "task %s of tenant %s: given up, its lease is lost; nothing more written", claimed.id, claimed.tenant_id
         )
         return
-    clean_up_seal_orphans(store, context, _partition_id(claimed.partition_id))
-    clean_up_ended_reads(store, context, partition_id=claimed.partition_id)  # a cancelled comparison's, say
     dataset = dataset_of(partition.dataset_id, partition.definition, partition.package_version_id)
-    read = start_read(store, context, dataset, read_id=claimed.id)
-    try:
-        read.open_changes(cast(Values, partition.values))  # the slice's read lock, before its events are claimed
+    fetches = fetches_in_force(store, context, partition)
+    if fetches and partition.definition.get("event_kind") != "trigger":  # pinned to a version that can't fetch
+        _end_without_events(
+            store, context, task, partition
+        )  # the slice's next seal, of the version in force, takes them
+        return
+    way: Way = "fetch" if fetches else "read"
+    values = cast(Values, partition.values)
+    try:  # the slice's read lock of its way, before its events are claimed
+        read = start_task_read(store, context, dataset, claimed, values, complete=False, way=way)
     except ReadInProgressError as err:  # another seal of the slice runs: this one waits for it, which is no failure
         with store.transaction(context) as tx:
             retry(tx, claimed, task.settings, PassingError(str(err), spends_try=False))
         return
-    claim = _claimed(store, context, task, partition, timedelta(seconds=seal_time_limit_s))
+    claim = _claimed(store, context, task, partition, timedelta(seconds=seal_time_limit_s), fetches=fetches)
     if not claim.events:
         _end_without_events(store, context, task, partition)
         return
@@ -261,7 +255,7 @@ def run_event_seal(  # noqa: PLR0913  # a hosted task's own arguments, and the s
                 task.settings,
                 read,
                 _request(code, partition, claim, values),
-                DatasetChecks(),
+                DatasetChecks(fetches=can_fetch(partition)),
                 PinnedLookups(store, context, partition.package, lookups.of_read(claimed.id)),
                 TaskLogLines(store, context, claimed),
                 calls_of(store, context, claimed),
@@ -506,16 +500,18 @@ def _would_queue_again(ending: ReadEnding, rejection: Rejection | None) -> bool:
 
 @dataclass(frozen=True)
 class _NextSeal:
-    """The slice's next seal task, queued or waiting."""
+    """The slice's next event seal, queued or waiting."""
 
     id: UUID
 
 
-# Locked, waiting for a worker claiming it meanwhile, whose claim skips it while locked here: the
-# seal that runs in this one's stead, and gets its rerun, is still queued or waiting when it is given.
+# The slice's next event seal, never a comparison's, which takes no events (newest-version-wins,
+# decision 5). Locked, waiting for a worker claiming it meanwhile, whose claim skips it while locked
+# here: the seal that runs in this one's stead, and gets its rerun, is still queued or waiting when
+# it is given.
 _NEXT_SEAL = """
     SELECT id FROM fcon.task
-    WHERE tenant_id = %(tenant_id)s AND kind = 'seal' AND partition_id = %(partition_id)s
+    WHERE tenant_id = %(tenant_id)s AND kind = 'seal' AND partition_id = %(partition_id)s AND is_hosted
         AND state IN ('queued', 'waiting')
     FOR UPDATE
 """
@@ -525,19 +521,19 @@ _NEXT_SEAL = """
 # (oauth2-tokens, design decision 8; B6). An engine move: no audit record.
 _NEXT_SEAL_RERUN_USED = """
     UPDATE fcon.task SET sign_in_rerun_used = true
-    WHERE tenant_id = %(tenant_id)s AND kind = 'seal' AND partition_id = %(partition_id)s
+    WHERE tenant_id = %(tenant_id)s AND kind = 'seal' AND partition_id = %(partition_id)s AND is_hosted
         AND state IN ('queued', 'waiting')
 """
 
 
 def _next_seal(tx: Transaction, partition_id: UUID) -> UUID | None:
-    """The slice's next seal task, queued or waiting, locked till the transaction ends: the one open seal a slice may have."""
+    """The slice's next event seal, queued or waiting, locked till the transaction ends: the one open event seal a slice may have."""
     found = tx.fetch_one(_NextSeal, _NEXT_SEAL, {"partition_id": partition_id})
     return None if found is None else found.id
 
 
 def _has_next_seal(tx: Transaction, partition_id: UUID) -> bool:
-    """Whether the slice has its next seal task queued or waiting (`_next_seal`)."""
+    """Whether the slice has its next event seal queued or waiting (`_next_seal`)."""
     return _next_seal(tx, partition_id) is not None
 
 
@@ -558,26 +554,32 @@ def _seal(
     failed = [(key, each) for each in ending.failed_fetches for key in each.keys]  # keys of fetch batches that raised
     with store.transaction(context) as tx:
         limit_time(tx, time_limit_s)
+        hold_catalog(tx, partition.package)  # the definition in force stays as read till the seal commits
+        if claim.chosen.events is not None and pushed_dataset(tx, partition.dataset_name).event_kind == "trigger":
+            _give_back(tx, task, partition)  # fetch came in since the seal began: no event's record is sealed now
+            return
         lock_run(tx, _run_of(claimed.run_id))
         if not still_held(tx, partition_id, claimed.claim_token, len(claim.events)):
             raise LeaseLostError
         results = seal_in(tx, read.dataset, read.read_id)
         version_id = next((each.version_id for each in results if each.version_id is not None), None)
+        changing = frozenset(key for each in results for key in each.unsure)  # its own event's try, no new question
         sealed = Sealed(
             partition.dataset_id,
             partition_id,
             claimed.claim_token,
             version_id,
-            unanswered,
+            unanswered | changing,
             claim.chosen.older,
             invalid,
             claim.chosen.superseded,
             failed_for_good={key: each.reason or "" for key, each in failed if each.is_permanent},
             failed_for_now={key: each.reason or "" for key, each in failed if not each.is_permanent},
             fetch_waits={key: each.retry_after for key, each in failed if each.retry_after is not None},
+            changing=changing,
         )
         marked = mark_sealed(tx, sealed, claim.settings.tries, claim.settings.retry_for)
-        kept = [each for each in claim.chosen.sent if each.key not in unanswered and each.key not in invalid]
+        kept = [each for each in claim.chosen.sent if each.key not in sealed.unanswered and each.key not in invalid]
         keep_newest(tx, partition.dataset_id, kept)
         finish(tx, claimed)
         _next_task(tx, partition.dataset_name, partition_id)
@@ -592,6 +594,26 @@ def _seal(
         marked.older,
         marked.waiting,
         marked.set_aside,
+    )
+
+
+def _give_back(tx: Transaction, task: RunningTask, partition: PartitionDefinition) -> None:
+    """Ends done, sealing nothing, a seal that would seal events' records where the definition in force now fetches.
+
+    Its read is cleaned up and its events given back untried, for the slice's next seal, of the
+    version in force, to fetch (newest-version-wins, decision 6). Fenced by the task's token.
+    """
+    claimed = task.claimed
+    partition_id = _partition_id(claimed.partition_id)
+    clean_up_in(tx, claimed.id)
+    release_events(tx, partition_id, claimed.claim_token)
+    finish(tx, claimed)
+    _next_task(tx, partition.dataset_name, partition_id)
+    log.info(
+        "event seal task %s of tenant %s, dataset %s: the dataset fetches by key now; its events are given back",
+        claimed.id,
+        claimed.tenant_id,
+        partition.dataset_id,
     )
 
 

@@ -56,6 +56,12 @@ NO_ARM_BUILD = "the library %s %s has no ready-made build for Linux on ARM proce
 CHECKSUM_SHOWN = "checksum %s"
 BUNDLE_FLAG = "--bundle"
 
+# newest-version-wins: the check's findings for a source that lists but can't fetch one record by its key (design
+# decision 6 and 7): a pushed dataset compared on a schedule fails the check, a polled one read in full is warned of.
+COMPARISON_WITHOUT_FETCH = "comparison-without-fetch"
+FULL_READ_WITHOUT_FETCH = "full-read-without-fetch"
+FETCH = "fetch"
+
 # The package file's members (design decision 1).
 PACKAGE_FILE = "%s-%s.fcon"
 MANIFEST, LOCK, LIBRARIES = "manifest.json", "pylock.toml", "libraries/"
@@ -141,6 +147,36 @@ class Answer:
         return "fcon %s: exit %s%s\n%s" % (self.command, self.exit_code, " (timed out)" if self.timed_out else "", self.output)
 
 
+# The flow's module as these scenarios write it: the orders of a shop that lists them but can't fetch one by its key,
+# pushed as events and compared on a schedule, or polled in full.
+_LISTING_FLOW = '''"""The flow orders-sync: the orders of a shop that lists them all but can't fetch one by its key."""
+
+import fcon_sdk as fc
+from fcon_sdk.testing import MemoryDestination
+
+SAMPLE = [{"id": 1, "status": "paid"}, {"id": 2, "status": "paid"}]
+
+
+class ListingShop(fc.Source):
+    """The shop: it lists every order it has, and has no fetch."""
+
+    def read(self, ctx, pos, partition=None):
+        """Every order, in one last block."""
+        yield fc.Block(list(SAMPLE), last=True)
+
+    def list_all(self, ctx):
+        """Every order, in one last block."""
+        yield fc.Block(list(SAMPLE), last=True)
+
+
+records = fc.Dataset("orders", source=ListingShop(), key="id", change=%(change)s)
+flow = fc.Flow("orders-sync", records, to=[MemoryDestination("orders-sync-destination")]%(schedule)s)
+'''
+_PUSHED = "fc.Events()"
+_POLLED = "fc.Full()"
+_NIGHTLY = ', schedule="0 3 * * *"'
+
+
 class ProjectCommands:
     def __init__(self, world):
         self.world = world
@@ -217,7 +253,7 @@ class ProjectCommands:
         self._edit(FLOW_MODULE, _FULL, "change=fc.Cursor(%r)" % field)
 
     def destination_refuses(self, record, reason):
-        self._edit(FLOW_MODULE, "import MemoryDestination,", "import Faults, MemoryDestination,")
+        self._edit(FLOW_MODULE, "import FetchingMemorySource,", "import Faults, FetchingMemorySource,")
         self._edit(FLOW_MODULE, _DESTINATION,
                    'MemoryDestination("orders-sync-destination", Faults(refuse={%r: %r}))' % (str(record), reason))  # fmt: skip
 
@@ -229,6 +265,12 @@ class ProjectCommands:
         """The flow's destination needs `setting`, with no default in the code and no value in fcon.toml."""
         self._edit(FLOW_MODULE, "\nSAMPLE", _NEEDS_SETTING % setting + "\n\nSAMPLE")
         self._edit(FLOW_MODULE, _DESTINATION, 'Regional("orders-sync-destination")')
+
+    def orders_listed_without_fetch(self, pushed):
+        """The flow's orders come from a shop that lists them but can't fetch one by its key: pushed as events and
+        compared on a schedule when `pushed`, else polled in full."""
+        change, schedule = (_PUSHED, _NIGHTLY) if pushed else (_POLLED, "")
+        (self.folder / FLOW_MODULE).write_text(_LISTING_FLOW % {"change": change, "schedule": schedule}, encoding="utf-8")
 
     def built_with_transform(self):
         """The dataset gets a transform, and the package is built once: the catalog the check compares with."""

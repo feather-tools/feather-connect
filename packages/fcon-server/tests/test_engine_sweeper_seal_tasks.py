@@ -86,3 +86,19 @@ def test_a_slice_with_its_seal_task_open_gets_no_second(store: Store, tenant: Co
     add_missing_seal_tasks(store, tenant)
 
     assert seal_tasks(store, tenant) == [Task("queued", True)]
+
+
+def test_a_slice_with_only_a_comparisons_seal_open_gets_its_event_seal(
+    store: Store, tenant: Context, set_setting: SetSetting, database_url: str
+):
+    """A slice has one open seal task of each kind: a comparison's never takes its events (newest-version-wins, decision 5)."""
+    catalog = a_pushed_catalog(store, tenant)
+    set_setting(tenant, catalog.flows["orders-copy"], "on", "on")
+    with store.transaction(tenant) as tx:
+        store_events(tx, pushed_dataset(tx, catalog.dataset), [Event("evt-1", record={"order_id": 1001})])
+    with psycopg.connect(database_url) as connection:  # the open seal is a comparison's
+        connection.execute("UPDATE fcon.task SET is_hosted = false WHERE tenant_id = %s", [tenant.tenant_id])
+
+    add_missing_seal_tasks(store, tenant)
+
+    assert seal_tasks(store, tenant) == [Task("queued", False), Task("queued", True)]
