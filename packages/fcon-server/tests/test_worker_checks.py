@@ -39,6 +39,7 @@ pytestmark = [pytest.mark.database, pytest.mark.usefixtures("empty_queue")]
 
 DATASETS = """
 import json
+import os
 import pathlib
 
 import fcon_sdk as fc
@@ -60,12 +61,14 @@ class Listing(fc.Source):
 
 class Fetching(Listing):
     # And fetches a record by its key: gone when the file holds none; nothing said of one marked silent;
-    # one marked busy fails for now. Each key asked is noted in asked.json.
+    # one marked busy fails for now; one marked dies ends the host's process. Each key asked is noted in asked.json.
 
     def fetch(self, ctx, keys):
         asked = HELD.with_name("asked.json")
         asked.write_text(json.dumps([*(json.loads(asked.read_text()) if asked.exists() else []), *keys]))
         held = _held()
+        if any(held.get(key, {}).get("dies") for key in keys):
+            os._exit(1)
         if any(held.get(key, {}).get("busy") for key in keys):
             raise fc.Retry(reason="the shop is busy")
         found = [{"id": held[key]["id"]} for key in keys if key in held and not held[key].get("silent")]
@@ -312,6 +315,19 @@ def test_a_check_whose_connection_gives_no_token_keeps_its_read_for_the_next_try
     with store.transaction(tenant) as tx:
         kept = tx.fetch_one(Text, _LIST_ENDED, {"id": claimed.id})
     assert (state(store, tenant, claimed), kept) == ("queued", Text("1"))
+
+
+def test_a_check_whose_host_crashes_keeps_its_read_for_the_next_try(
+    store: Store, tenant: Context, recorded: HostedCode, host: Host
+):
+    """The host's process ends while it fetches what the list lacked: neither done, nor a time limit, nor a wait."""
+    holds(recorded, {"1": {"id": 1}, "2": {"id": 2, "unlisted": True, "dies": True}})
+
+    claimed = read_once(store, tenant, recorded, host, "fetched")
+
+    with store.transaction(tenant) as tx:
+        kept = tx.fetch_one(Text, _LIST_ENDED, {"id": claimed.id})
+    assert (state(store, tenant, claimed), kept, deleted(store, tenant, claimed)) == ("queued", Text("1"), [])
 
 
 def test_a_check_whose_write_raises_stops_its_host(
