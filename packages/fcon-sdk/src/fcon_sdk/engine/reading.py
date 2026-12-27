@@ -217,6 +217,18 @@ def _empty_slice(
     return None
 
 
+def _replaced_failure(store: Store, dataset: Dataset, open_read: OpenRead, ctx: Context) -> str | None:
+    """Why a copy a later block gave again fails the version, as a worker fails it in its own block; None when none does.
+
+    A worker checks each block's copy as it crosses, so a copy failing the shape check fails the
+    version though a later copy of its key would pass (Codex round 6, level 2).
+    """
+    if dataset.on_invalid != "fail_version":
+        return None
+    failures = (_checked(store, dataset, [record], ctx).failure for _, record in open_read.replaced)
+    return next((failure for failure in failures if failure is not None), None)
+
+
 def _check_missing(
     store: Store, dataset: Dataset, readers: Readers, open_read: OpenRead
 ) -> tuple[list[str], list[Record]]:
@@ -397,7 +409,8 @@ def read_dataset(store: Store, dataset: Dataset, readers: Readers, ctx: Context)
         return ReadOutcome(failure=_failure(err))
     refused = _ended_early(dataset, open_read)
     listed = _Checked([], []) if refused else _checked(store, dataset, open_read.records, ctx)
-    refused = refused or listed.failure or _empty_slice(store, dataset, open_read, listed.passing, ctx)
+    refused = refused or _replaced_failure(store, dataset, open_read, ctx) or listed.failure
+    refused = refused or _empty_slice(store, dataset, open_read, listed.passing, ctx)
     if refused:
         del store.open_reads[dataset.name]
         return ReadOutcome(failure=refused)
