@@ -49,17 +49,14 @@ class ReadRecord:
 class ReadOutcome:
     """What a read gave: the records that go on, the keys the source said are gone, and what was set aside.
 
-    `read_keys` are every key read, kept or not, so a `Full()` read deletes none of them.
-    `complete` is true when every slice's read ended with its last block, so a `Full()` read
-    checked what it lacked: `checked_deletes` are the stored keys its source said are gone then. `positions` are where each slice's read got to, moved at sealing. `failure`
-    says why the read failed; then nothing is sealed.
+    `checked_deletes` are the stored keys a `Full()` read lacked that its source said are gone
+    when asked. `positions` are where each slice's read got to, moved at sealing. `failure` says
+    why the read failed; then nothing is sealed.
     """
 
     records: tuple[ReadRecord, ...] = ()
     deleted_keys: tuple[str, ...] = ()
-    read_keys: frozenset[str] = frozenset()
     set_aside: tuple[SetAside, ...] = ()
-    complete: bool = False
     read_count: int = 0
     positions: tuple[tuple[str, Position], ...] = ()
     failure: str | None = None
@@ -352,9 +349,7 @@ def read_dataset(store: Store, dataset: Dataset, readers: Readers, ctx: Context)
     return ReadOutcome(
         records=tuple(routed),
         deleted_keys=tuple(each.key for each in open_read.deletes),
-        read_keys=frozenset(record_key(record, dataset.key_field) for record in keyed),
         set_aside=tuple(set_aside + routing_set_aside),
-        complete=all(open_read.finished.values()),
         read_count=len(open_read.records),
         positions=tuple(open_read.cursors.items()),
         checked_deletes=tuple(checked_deletes),
