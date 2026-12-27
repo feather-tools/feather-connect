@@ -230,14 +230,13 @@ class _Checking:
             self.answers.add(answers_since(tx, self.read.dataset, self.read.read_id, cast(int, self.read.asked)))
         if ending.waited is not None:  # the budget's window is full: what is left waits for it
             self.waited = ending
-        if (ending.crash is not None and ending.crash.kind == "time_limit") or ending.waited is not None:
-            self.unchecked += [key for key in keys if key not in ending.answered]
-            return None
-        if ending.outcome != "done":
+        stopped = (ending.crash is not None and ending.crash.kind == "time_limit") or ending.waited is not None
+        if not stopped and ending.outcome != "done":
             return Checked(ending, self.got_on, self.handed)
         failed = {key: each for each in ending.failed_fetches for key in each.keys}
-        self.unchecked += [key for key, each in failed.items() if not each.is_permanent]
-        for_good = [key for key in keys if key not in ending.answered and not _for_now(failed, key)]
+        # a request stopped part way is asked again for what has no answer, but for a failure for good it reported
+        for_good = [key for key in keys if key not in ending.answered and _for_good(failed, key, stopped=stopped)]
+        self.unchecked += [key for key in keys if key not in ending.answered and key not in for_good]
         self._set_aside(for_good, {key: each.reason or "" for key, each in failed.items()})
         return None
 
@@ -306,6 +305,11 @@ class _Checking:
         )
 
 
-def _for_now(failed: dict[str, session.FailedFetch], key: str) -> bool:
-    """Whether the key's batch failed for now: it is asked again by the next try."""
-    return key in failed and not failed[key].is_permanent
+def _for_good(failed: dict[str, session.FailedFetch], key: str, *, stopped: bool) -> bool:
+    """Whether a key without an answer has none for good: its batch failed for good, or a request run to its end said nothing.
+
+    A key whose batch failed for now, or that a request stopped part way never reached, is asked again.
+    """
+    if key in failed:
+        return failed[key].is_permanent
+    return not stopped

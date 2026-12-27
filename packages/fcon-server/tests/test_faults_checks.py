@@ -89,6 +89,18 @@ def test_12_an_order_the_shop_always_fails_on_is_kept_while_the_reads_other_chan
     assert kept == ["paid", "new", None]
 
 
+def test_12_an_order_the_shop_refuses_is_set_aside_though_a_later_batch_of_its_request_runs_out_of_time(hub: Hub):
+    """Review 2, level 2.3: a failure for good the host reported is kept, whatever stopped its request after."""
+    hub.set("orders", "fetch-batch-size", "1")
+    hub.set("orders", "fetch-time-limit", "1s")
+    # 1002 is asked first, in hash order: refused for good; then 1003, past the request's time
+    hub.shop.has({str(LISTED): order(LISTED, "new"), str(LACKED): "refused", str(GONE): "slow"})
+
+    compared(hub)
+
+    assert (len(hub.set_aside(LACKED)), (hub.kept(GONE) or {}).get("status")) == (1, "new")
+
+
 def test_12_an_order_the_shop_refuses_is_set_aside_though_the_worker_dies_once_it_is_noted(hub: Hub):
     hub.shop.has({str(LISTED): order(LISTED, "new"), str(LACKED): "refused", str(GONE): order(GONE, "new")})
     hub.start_comparison()
