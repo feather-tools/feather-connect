@@ -144,14 +144,15 @@ def test_the_read_side_takes_nothing_from_the_write_side(store: Store, tenant: C
     assert values(store, tenant, replace(write_side(declared()), side="read")).parts["client_id"] is None
 
 
-@pytest.mark.parametrize(
-    "edit",
-    [
-        lambda store, context: set_value(store, context, "read.client_id", "n3w-erp-client"),
-        lambda store, context: set_secret_value(store, context, "read.client-secret", "n3w-r34d-s3cr3t"),
-    ],
-    ids=["client-id", "client-secret"],
-)
+def new_read_client_id(store: Store, context: Context) -> None:
+    set_value(store, context, "read.client_id", "n3w-erp-client")
+
+
+def new_read_client_secret(store: Store, context: Context) -> None:
+    set_secret_value(store, context, "read.client-secret", "n3w-r34d-s3cr3t")
+
+
+@pytest.mark.parametrize("edit", [new_read_client_id, new_read_client_secret], ids=["client-id", "client-secret"])
 def test_a_new_read_side_client_starts_the_write_side_afresh(
     store: Store, tenant: Context, edit: Callable[[Store, Context], None]
 ):
