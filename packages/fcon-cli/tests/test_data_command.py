@@ -6,6 +6,8 @@ Each test has an upgraded database of its own, named by FCON_DATABASE_URL, with 
 
 import io
 import json
+import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from uuid import UUID
@@ -16,8 +18,8 @@ from psycopg.types.json import Jsonb
 
 from fcon_cli.data import printable
 from fcon_cli.main import main
-from fcon_server.catalog.definitions import read_definitions
-from fcon_server.catalog.recording import record
+from fcon_server.catalog.definitions import PackageDefinitions, read_definitions
+from fcon_server.catalog.recording import record, record_definitions
 from fcon_server.data.partitions import parse_scheme
 from fcon_server.data.reading import BLOCK_SIZE, start_read
 from fcon_server.data.versions import Dataset
@@ -33,6 +35,7 @@ pytestmark = pytest.mark.database
 
 DATASET = "shop-flows.orders"
 BY_SHOP_AND_DAY = ("--key", "order_id", "--by", "shop,day:ordered_at")
+RECORDING = Context(tenant_id="default", actor="system:test", request_id="test")
 SHOP_12_ON_18_OCT = "Shop 12 · 18 Oct 2026"
 SHOP_12_SLICE = "shop=12,day=2026-10-18"
 
@@ -593,9 +596,9 @@ def test_a_stream_that_is_not_a_console_prints_a_slice_name_as_it_is():
     assert stream.getvalue() == SHOP_12_ON_18_OCT
 
 
-def a_flow_reads_the_orders(database_url: str, version: str = "2.0") -> None:
-    """shop-flows `version` recorded, whose flow orders-sync reads the orders."""
-    definitions = read_definitions(
+def a_flow_over_the_orders(version: str = "2.0") -> PackageDefinitions:
+    """shop-flows `version`, whose flow orders-sync reads the orders."""
+    return read_definitions(
         {
             "package": "shop-flows",
             "version": version,
@@ -603,10 +606,12 @@ def a_flow_reads_the_orders(database_url: str, version: str = "2.0") -> None:
             "datasets": [{"name": DATASET, "key": ["order_id"]}],
         }
     )
+
+
+def a_flow_reads_the_orders(database_url: str, version: str = "2.0") -> None:
+    """shop-flows `version` recorded, whose flow orders-sync reads the orders."""
     store = Store(OneConnectionEach(database_url, "test"), SystemClock(), new_id)
-    record(
-        store, Caller(Context(tenant_id="default", actor="system:test", request_id="test"), Role.OPERATOR), definitions
-    )
+    record(store, Caller(RECORDING, Role.OPERATOR), a_flow_over_the_orders(version))
 
 
 def kept_versions(database_url: str) -> list[str]:
@@ -649,3 +654,32 @@ def test_18_a_read_into_a_dataset_a_flow_came_to_read_meanwhile_is_refused_at_it
     code, _, err = fcon(capsys, "data", "read", DATASET, a_file(tmp_path, an_order(1)), *BY_SHOP_AND_DAY)
 
     assert (code, "run the flow instead" in err, kept_versions(database)) == (2, True, [])
+
+
+def test_18_a_read_sealing_while_a_switch_records_a_flow_over_the_dataset_is_refused(
+    database: str, capsys: pytest.CaptureFixture[str], tmp_path: Path
+):
+    """Fault test 18 (newest-version-wins): the command's last check and its seal are one transaction, under the package's lock."""
+    file = a_file(tmp_path, an_order(1))
+    ended: list[int] = []
+    store = Store(OneConnectionEach(database, "test"), SystemClock(), new_id)
+    with store.transaction(RECORDING) as tx:  # a switch recording the flow, under the package's lock, not yet committed
+        record_definitions(tx, a_flow_over_the_orders())
+        command = threading.Thread(target=lambda: ended.append(main(["data", "read", DATASET, file, *BY_SHOP_AND_DAY])))
+        command.start()
+        deadline = time.monotonic() + 20
+        while command.is_alive() and not waits_for_a_lock(database) and time.monotonic() < deadline:
+            time.sleep(0.01)
+    command.join(20)
+
+    assert (ended, "run the flow instead" in capsys.readouterr().err, kept_versions(database)) == ([2], True, [])
+
+
+def waits_for_a_lock(database_url: str) -> bool:
+    """Whether a transaction of the database waits for a lock."""
+    with psycopg.connect(database_url) as connection:
+        row = connection.execute(
+            "SELECT count(*) FROM pg_locks WHERE NOT granted"
+            " AND database = (SELECT oid FROM pg_database WHERE datname = current_database())"
+        ).fetchone()
+    return row is not None and row[0] > 0

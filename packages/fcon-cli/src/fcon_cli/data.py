@@ -29,6 +29,7 @@ from fcon_cli.services import open_store
 from fcon_cli.settings import DatabaseSettings
 from fcon_sdk.core.keys import record_key
 from fcon_sdk.core.partitions import Scheme, Values, slice_values
+from fcon_server.catalog.recording import hold_catalog
 from fcon_server.data.listing import record_now, slices_with_versions, version_records
 from fcon_server.data.partitions import ensure_partition, parse_scheme, parse_slice
 from fcon_server.data.reading import Read, start_read
@@ -111,21 +112,28 @@ _FLOW_READING = """
 """
 
 
-def _refuse_if_a_flow_reads(store: Store, context: Context, dataset_id: UUID, name: str) -> None:
+_PACKAGE = "SELECT package AS name FROM fcon.catalog_entry WHERE tenant_id = %(tenant_id)s AND id = %(dataset_id)s"
+
+
+def _refuse_in(tx: Transaction, dataset_id: UUID, name: str) -> None:
     """Raises ProblemError, naming the flow, when a flow in the code reads the dataset."""
-    with store.transaction(context) as tx:
-        found = tx.fetch_one(_Name, _FLOW_READING, {"dataset_id": dataset_id})
+    found = tx.fetch_one(_Name, _FLOW_READING, {"dataset_id": dataset_id})
     if found is not None:
         raise ProblemError(problems.read_by_a_flow(found.name, name))
 
 
-def _refuse_before_seal(store: Store, context: Context, started: Read, name: str) -> None:
-    """Cleans the read up and raises ProblemError when a flow came to read the dataset meanwhile, as by a switch."""
-    try:
-        _refuse_if_a_flow_reads(store, context, started.dataset.id, name)
-    except ProblemError:
-        started.clean_up()
-        raise
+def _refuse_if_a_flow_reads(store: Store, context: Context, dataset_id: UUID, name: str) -> None:
+    """Raises ProblemError, naming the flow, when a flow in the code reads the dataset: the check at the start."""
+    with store.transaction(context) as tx:
+        _refuse_in(tx, dataset_id, name)
+
+
+def _refuse_at_seal(tx: Transaction, dataset_id: UUID, name: str) -> None:
+    """The last check, in the seal's transaction, under the dataset's package's lock: no switch adds a flow till it commits."""
+    package = tx.fetch_one(_Name, _PACKAGE, {"dataset_id": dataset_id})
+    assert package is not None  # noqa: S101 - the dataset was found in the catalog, and entries stay
+    hold_catalog(tx, package.name)
+    _refuse_in(tx, dataset_id, name)
 
 
 def _dataset_id(store: Store, context: Context, name: str) -> UUID:
@@ -202,13 +210,16 @@ def _keep_scheme(tx: Transaction, dataset: Dataset, options: ReadOptions, slices
         ensure_partition(tx, dataset.id, dataset.scheme, values, labels)
 
 
-def _seal(read: Read) -> list[SliceResult]:
-    """Seal the read; a refused empty complete read is cleaned up and said as a problem."""
+def _seal(read: Read, name: str) -> list[SliceResult]:
+    """Seal the read, unless a flow came to read the dataset meanwhile, as by a switch; then it is cleaned up, as a refused empty complete read is, and said as a problem."""
     try:
-        return read.seal()
+        return read.seal(fence=lambda tx: _refuse_at_seal(tx, read.dataset.id, name))
     except EmptySliceError as err:
         read.clean_up()
         raise ProblemError(problems.slice_would_be_emptied(err.slice_name, held_elsewhere=err.held_elsewhere)) from None
+    except ProblemError:
+        read.clean_up()
+        raise
 
 
 def _kind(kind: str) -> str:
@@ -263,8 +274,7 @@ def read(settings: DatabaseSettings, options: ReadOptions, out: TextIO) -> None:
         started.add(record for _, record in records)
         if complete is not None:  # the file is the whole source: what it lacks is not there
             started.delete_missing()
-        _refuse_before_seal(store, context, started, options.dataset)
-        results = _seal(started)
+        results = _seal(started, options.dataset)
     except ReadInProgressError as err:
         started.clean_up()
         raise ProblemError(problems.slice_read_already(err.slice_name, err.version_id)) from None
