@@ -142,9 +142,6 @@ empty, there is no other to find, and the "not found" stands; testing the connec
 works before that (below). An empty first page that others follow shows nothing, and the fetch fails. An error, a refusal, a web page, an
 answer without the record or a "not found" after a redirect is never taken for a delete.
 
-`change=fc.Full()` is refused for such a dataset, by `fcon check` and when a version is built: it
-would delete whatever a list leaves out.
-
 ## Writing: the operation `records`
 
 Each record is one call. `key` is the field that holds the record's key. A flow gives:

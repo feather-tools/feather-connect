@@ -255,33 +255,15 @@ class Shop(MemorySource):
 """
 
 
-def test_a_full_read_of_a_source_that_keeps_missing_records_is_refused(project: Path, fcon: Fcon) -> None:
+def test_a_full_read_of_a_source_that_keeps_missing_records_is_only_warned_of(project: Path, fcon: Fcon) -> None:
     more = _KEEPS_MISSING + (
         'sales = fc.Dataset("sales", source=Shop(key="id"), key="id", change=fc.Full())\n'
         'sales_flow = fc.Flow("sales-in", sales, to=[MemoryDestination("sales-copy")])\n'
     )
     _flows(project, more=more)
 
-    status, output = fcon("check")
-
-    assert ("error", "full-deletes-unasked") in _codes(fcon)
-    assert status == 1
-    assert (
-        "the dataset sales is read with Full(), which deletes a record the read leaves out without asking the source, "
-        "and its source says that a missing record is not a deleted one" in output
-    )
-
-
-def test_a_full_read_of_a_tables_row_that_keeps_missing_records_is_refused(project: Path, fcon: Fcon) -> None:
-    more = _KEEPS_MISSING + (
-        'shops = fc.Slices("shop", [fc.Slice("north", source=MemorySource(key="id")), '
-        'fc.Slice("south", source=Shop(key="id"))])\n'
-        'sales = fc.Dataset("sales", source=shops, key="id", change=fc.Full())\n'
-        'sales_flow = fc.Flow("sales-in", sales, to=[MemoryDestination("sales-copy")])\n'
-    )
-    _flows(project, more=more)
-
-    assert ("error", "full-deletes-unasked") in _codes(fcon)
+    codes = _codes(fcon)
+    assert ("warning", "full-read-without-fetch") in codes and not [each for each in codes if each[0] == "error"]
 
 
 def test_two_flows_sending_one_dataset_and_change_stamps_are_warnings(project: Path, fcon: Fcon) -> None:
@@ -462,4 +444,5 @@ def test_a_full_read_its_source_cannot_fetch_is_a_warning(project: Path, fcon: F
         _LISTING.replace("fc.Events()", "fc.Full()").replace(', schedule="0 3 * * *"', "")
     )
 
-    assert _codes(fcon) == [("warning", "full-read-without-fetch")]
+    codes = _codes(fcon)
+    assert ("warning", "full-read-without-fetch") in codes and not [each for each in codes if each[0] == "error"]

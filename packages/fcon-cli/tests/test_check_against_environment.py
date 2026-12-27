@@ -159,11 +159,9 @@ def test_a_package_the_catalog_refuses_is_not_sent(
     with (Path("src") / package.replace("-", "_") / "orders_sync.py").open("a", encoding="utf-8") as file:
         file.write(
             "\nfrom fcon_sdk.testing import MemorySource\n"
-            'kept = MemorySource(key="id")\n'
-            'kept.deletes_note = fc.CheckNote("missing-records-kept", "a record missing is kept", "Give one=.")\n'
-            'sales = fc.Dataset("sales", kept, key="id", change=fc.Full())\n'
+            'pushed = fc.Dataset("sales", MemorySource(key="id"), key="id", change=fc.Events(secret=fc.Secret("hook"), signature="hmac-sha256"))\n'
         )
 
     code, output = fcon("check", "--env", "staging", "--json")
 
-    assert (code, "full-deletes-unasked" in output, "cannot-reach" in output) == (1, True, False)
+    assert (code, "webhook-without-connection" in output, "cannot-reach" in output) == (1, True, False)

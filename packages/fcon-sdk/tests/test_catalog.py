@@ -453,13 +453,11 @@ class KeepsMissing(fc.Source):
     ],
     ids=["its-source", "a-row-of-its-table"],
 )
-def test_a_full_read_of_a_source_that_keeps_missing_records_is_refused(source: fc.Source | fc.Slices):
+def test_a_full_read_of_a_source_that_keeps_missing_records_is_written(source: fc.Source | fc.Slices):
+    """A full read deletes a missing record only once the source says it is not there (#206): nothing to refuse."""
     orders = fc.Dataset("orders", source, key="order_id", change=fc.Full())
 
-    with pytest.raises(fc.FlowCodeError) as refused:
-        catalog(datasets=[orders])
-
-    assert (refused.value.code, refused.value.where) == ("full-deletes-unasked", "dataset orders")
+    assert item(catalog(datasets=[orders]), "datasets", "shop-flows.orders")["change"]["kind"] == "full"
 
 
 def test_a_read_by_change_of_a_source_that_keeps_missing_records_is_written():

@@ -4,8 +4,8 @@ Settings: each connector's settings class resolved with the project's values (`f
 secrets given placeholder values so none is read; a setting with no value anywhere is a warning,
 since each environment may give it. Then what the declarations alone cannot refuse: one name
 used by two kinds, parent routes the parent dataset does not have and cycles of parents,
-personal fields against the shape, an approval rule about a number on a field that is none, a dataset two flows share, change-stamp reads, full
-reads that delete unasked, deletes a destination skips, pushed data compared on a schedule by a source that can't fetch, and a full read
+personal fields against the shape, an approval rule about a number on a field that is none, a dataset two flows share, change-stamp reads,
+deletes a destination skips, pushed data compared on a schedule by a source that can't fetch, and a full read
 by one, which never deletes (`fcon_sdk.core.fetch_rules`). Issues 50 and 51 left the parent route and personal field checks here.
 """
 
