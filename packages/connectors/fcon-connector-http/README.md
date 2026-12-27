@@ -129,10 +129,13 @@ never later than its own start, and is kept only once the whole read is done. Wh
 `path` or `params` change, the next read asks for everything again. Without `changed`, each read
 asks for the whole list, and the hub keeps only what differs.
 
-**A record missing from a list is kept.** The hub never deletes one because the list no longer
-gives it, until it can ask the API for that record first (#206); `fcon check` says so. A record is
-deleted when it carries the mark `deleted=` names, or when an event names it and the API answers
-its own path (`one=`) with "not found" (404 or 410), in JSON or without a body. That counts only when
+**A record missing from a list is asked for first.** A list read whole each time (no `changed`)
+that gives the path of one record (`one=`) is a full read: the hub asks that path for each record
+the list no longer gives, and deletes it only when the API answers "not found"; a record the path
+still finds is kept, as it is now. Without `one=`, or with `changed`, a record missing from the
+list is kept, since the hub can't ask for it, or a read of what changed never lists it; `fcon check`
+says so. A record is also deleted when it carries the mark `deleted=` names, or when an event names
+it and its own path answers "not found". "Not found" is 404 or 410, in JSON or without a body. That counts only when
 the path finds another record: one fetched at the same time, else one from the list's first page.
 A mistyped path finds none, so it deletes nothing and the fetch fails, saying so. When the list is
 empty, there is no other to find, and the "not found" stands; testing the connection shows the path
@@ -246,7 +249,7 @@ token) of `fcon_sdk.boundary.signing_in`.
   records joins the front of a list while it is read, the read ends early, as if one had been skipped.
 - One record in a delivery's block is slow in the hub too, not only at the API. Where `set=` or `update=`
   names the record by `{key}`, an operator may raise the route's `batch-size` for a large first load.
-- A list that no longer gives a record keeps it, until #206.
+- A list that no longer gives a record keeps it, unless the list is read whole and gives `one=`.
 - The keys of a whole list are held in memory while it is read.
 - `{id}` comes only from the body of the create's answer: an API that gives the new record's address in
   a `Location` header alone needs an `update=` by `{key}`.

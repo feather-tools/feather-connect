@@ -3,10 +3,11 @@
 `RecordSource.read` gives the records of a list the flow describes: `listing` reads its pages,
 `seen` says what to give of them. Only the last block gives the read's position, since the pages
 come in the API's order and a read the hub keeps part way must start again where it began. A
-record the list no longer gives is never deleted: `list_all` waits for the hub to ask before it
-deletes (#206). `FetchingSource` also fetches by key, for a flow that gives `one=`: only the API's
-"not found" for the record's own path says it is gone, and only once that path has found another
-record. No key, parameter or record is logged.
+record the list no longer gives is never deleted by the list alone. `FetchingSource` also fetches
+by key, for a flow that gives `one=`: the hub asks it for a record an event names, and, for a list
+read whole, for one the list left out (#206). Only the API's "not found" for the record's own path
+says it is gone, and only once that path has found another record. No key, parameter or record is
+logged.
 """
 
 from collections.abc import Iterator, Mapping, Sequence
@@ -59,7 +60,7 @@ class RecordSource(Source):
         self.changed = _checked("changed", changed, ChangedSince, 'ChangedSince("updated_since", field="updated_at")')
         self.one = None if one is None else checked_key_path("one", one)
         self.deleted = _checked("deleted", deleted, Marked, 'Marked("status", "archived")')
-        self.deletes_note = _missing_kept(self.path, self.one)
+        self.deletes_note = _missing_kept(self.path, self.one, changed)
         self.overlap = overlap  # the dataset's look-back, which the hub takes off the position
         if overlap is not None and changed is None:
             raise FlowCodeError(
@@ -181,8 +182,13 @@ class FetchingSource(RecordSource):
             raise Fail(f"{finds_none}, not even one that {self.path} gives: check one=")
 
 
-def _missing_kept(path: str, one: str | None) -> CheckNote:
-    """What `fcon check` warns of: a record the list no longer gives is kept, and what the flow can do about it."""
+def _missing_kept(path: str, one: str | None, changed: ChangedSince | None) -> CheckNote | None:
+    """What `fcon check` warns of: a record the list no longer gives is kept, and what the flow can do about it.
+
+    None for a whole list with `one=`: a full read asks the API for a record its list left out (#206).
+    """
+    if one is not None and changed is None:
+        return None
     if one is None:
         return CheckNote(
             "missing-records-kept",
