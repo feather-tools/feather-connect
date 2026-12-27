@@ -125,11 +125,14 @@ def _check_missing(store: Store, dataset: Dataset, readers: Readers, open_read: 
     """Asks the source for each stored record a complete `Full()` read lacked; gives the keys it said are gone.
 
     The records it found are added to the read's records, each set to its row for a table's slice.
-    A key of a slice this read did not read, or whose source can't fetch, is left as it is.
+    A key of a slice this read did not read, or whose source can't fetch, is left as it is; one a
+    block said is deleted is not missing: that is the source's own word, as on a worker.
     """
     if not (isinstance(dataset.change, Full) and open_read.finished and all(open_read.finished.values())):
         return []
-    read = {str(record.get(dataset.key_field)) for record in open_read.records}
+    read = {str(record.get(dataset.key_field)) for record in open_read.records} | {
+        each.key for each in open_read.deletes
+    }
     slices = dict(_slices(dataset, readers))
     lacked: dict[str, list[str]] = {}
     for key, state in store.dataset_state(dataset.name).items():

@@ -146,6 +146,38 @@ def test_a_record_a_complete_read_lacked_that_its_source_still_has_goes_on_as_re
     assert _sent(engine.run(flow)) == [("upsert", "1002")]
 
 
+class ListsADelete(ListsSome):
+    """A memory source whose list also says the keys it names are deleted; it notes the keys it is asked for."""
+
+    def __init__(self, *orders: dict[str, object]) -> None:
+        super().__init__(*orders)
+        self.says_deleted: set[str] = set()
+        self.asked: list[str] = []
+
+    def read(
+        self, ctx: fc.Context, pos: fc.Position | None, partition: fc.Partition | None = None
+    ) -> Iterator[fc.Block]:
+        listed = [each for key, each in self.records.items() if key not in self.unlisted | self.says_deleted]
+        yield fc.Block(listed, deletes=[fc.Deleted(key) for key in sorted(self.says_deleted)], last=True)
+
+    def fetch(self, ctx: fc.Context, keys: Sequence[str]) -> Iterator[fc.Block]:
+        self.asked += keys
+        yield from super().fetch(ctx, keys)
+
+
+def test_a_delete_a_complete_read_reports_is_the_sources_own_word_and_never_asked_about() -> None:
+    """Review 2, level 1.2: a key the list says is deleted is not missing from it; one list of deletes, held once."""
+    source = ListsADelete(*(_order(each) for each in range(1001, 1011)))
+    engine = MemoryEngine(ControlledClock())
+    flow = _flow(source, fc.Full(delete_cap=0.1))
+    engine.run(flow)
+    source.says_deleted.add("1001")  # the list says it is deleted, and its record is still there to fetch
+    source.unlisted.add("1002")
+    source.remove("1002")
+    result = engine.run(flow)
+    assert (_sent(result), source.asked, result.counts.held) == ([("delete", "1001"), ("delete", "1002")], ["1002"], 0)
+
+
 def test_a_slice_a_split_read_no_longer_reads_is_not_checked() -> None:
     source, engine = ShopSlices(), MemoryEngine(ControlledClock())
     flow = _flow(source, fc.Full(delete_cap=1), partition=fc.ByValue("shop"))
