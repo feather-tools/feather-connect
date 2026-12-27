@@ -50,7 +50,7 @@ MENU = (
     ("Monitor", "Overview", OVERVIEW_PATH, Action.SEE_OVERVIEW),
     ("Monitor", "Runs", RUNS_PATH, Action.SEE_RUNS),
     ("Monitor", "Data", DATA_PATH, Action.SEE_STORED_DATA),
-    ("Monitor", "Workers", WORKERS_PATH, Action.SEE_RUNS),
+    ("Monitor", "Workers", WORKERS_PATH, Action.SEE_OVERVIEW),
     ("Approvals", "Holds", HOLDS_PATH, Action.DECIDE_HOLDS),
     ("Configure", "Flows", FLOWS_PATH, Action.SEE_FLOWS),
     ("Configure", "Routes", ROUTES_PATH, Action.SEE_DELIVERIES),

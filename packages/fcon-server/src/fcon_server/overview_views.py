@@ -92,7 +92,7 @@ def _number(count: int) -> str:
 def look_lines(who: Who, found: Attention) -> tuple[LookLine, ...]:
     """What needs a look, for the overview; each leads to its page when `who` may open it."""
     routes = ROUTES_PATH if who.may(Action.SEE_DELIVERIES) else ""
-    holds = HOLDS_PATH if who.may_decide_holds and who.may(Action.DECIDE_HOLDS) else ""
+    holds = HOLDS_PATH if who.may(Action.DECIDE_HOLDS) else ""
     return (
         LookLine(Link("Deliveries failed", routes), found.failed),
         LookLine(Link("Records set aside, as they were read or sent", routes), found.set_aside),
