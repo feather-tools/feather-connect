@@ -122,6 +122,14 @@ def _deletes_read(store: Store, dataset: Dataset, open_read: OpenRead, block: Bl
     return sum(1 for each in block.deletes if each.key in known)
 
 
+def _note_replaced(open_read: OpenRead, records: Sequence[Record], key_field: str) -> None:
+    """Notes, with its slice, the copy an earlier block gave of each key a block gives again: a worker counted it in its block."""
+    again = {str(record.get(key_field)) for record in records} & open_read.slice_of.keys()
+    if again:
+        earlier = {key: record for record in open_read.records if (key := str(record.get(key_field))) in again}
+        open_read.replaced += [(open_read.slice_of[key], record) for key, record in earlier.items()]
+
+
 def _read_blocks(store: Store, dataset: Dataset, readers: Readers) -> OpenRead:
     """Reads every slice not finished yet into the dataset's open read, resuming each from its cursor.
 
@@ -140,6 +148,7 @@ def _read_blocks(store: Store, dataset: Dataset, readers: Readers) -> OpenRead:
             _check_reported(dataset, block.deletes)
             deleted = _deletes_read(store, dataset, open_read, block)
             open_read.deleted[slice_key] = open_read.deleted.get(slice_key, 0) + deleted
+            _note_replaced(open_read, block.records, dataset.key_field)
             open_read.slice_of |= {str(record.get(dataset.key_field)): slice_key for record in block.records}
             _keep(open_read, _owned(dataset, partition, block.records), block.deletes, dataset.key_field)
             if block.cursor is not None:  # a block without a cursor leaves where the read got to
@@ -183,19 +192,26 @@ def _slice_key(dataset: Dataset, open_read: OpenRead, record: Record) -> str:
     return open_read.slice_of[str(record.get(dataset.key_field))]
 
 
-def _empty_slice(dataset: Dataset, open_read: OpenRead, passing: Sequence[Record]) -> str | None:
+def _empty_slice(
+    store: Store, dataset: Dataset, open_read: OpenRead, passing: Sequence[Record], ctx: Context
+) -> str | None:
     """Why a complete `Full()` read is refused: a slice whose list gave no record that passes (R3.9).
 
     None when the dataset allows an empty slice, or every slice's list gave a record that passed
     the transforms and shape check, or a delete counted as read (`_deletes_read`), as a worker
-    counts them (review 5, level 2.1). Checked per slice before anything is fetched, as a worker
+    counts them (review 5, level 2.1). A worker counts each block's records, so a passing copy a
+    later block gave again counts for its slice too, though the later copy wins (check of round 5,
+    level 2.1); such a copy goes through the checks only here, when its slice has nothing else. Checked per slice before anything is fetched, as a worker
     does, so another slice's records, or a fetch, never make an empty list look less empty.
     """
     if dataset.allow_empty or not _is_checked(dataset, open_read):
         return None
     passed = Counter(_slice_key(dataset, open_read, record) for record in passing)
     for slice_key in open_read.finished:
-        if not passed[slice_key] and not open_read.deleted.get(slice_key):
+        if passed[slice_key] or open_read.deleted.get(slice_key):
+            continue
+        replaced = (record for key, record in open_read.replaced if key == slice_key)
+        if not any(_checked(store, dataset, [record], ctx).passing for record in replaced):
             where = "" if slice_key == WHOLE else f" of slice {slice_key}"
             return f"the complete read found no records{where}; give the dataset allow_empty=True when a read may find none"
     return None
@@ -381,7 +397,7 @@ def read_dataset(store: Store, dataset: Dataset, readers: Readers, ctx: Context)
         return ReadOutcome(failure=_failure(err))
     refused = _ended_early(dataset, open_read)
     listed = _Checked([], []) if refused else _checked(store, dataset, open_read.records, ctx)
-    refused = refused or listed.failure or _empty_slice(dataset, open_read, listed.passing)
+    refused = refused or listed.failure or _empty_slice(store, dataset, open_read, listed.passing, ctx)
     if refused:
         del store.open_reads[dataset.name]
         return ReadOutcome(failure=refused)

@@ -263,6 +263,33 @@ def test_a_list_whose_every_record_is_left_out_is_refused_before_what_it_lacked_
     assert (result.read_failure is not None, source.asked, _sent(result)) == (True, [], [])
 
 
+class TwoBlocks(fc.Source):
+    """A source whose full read gives each list in a block of its own, the last one saying it is the last."""
+
+    def __init__(self, *blocks: list[dict[str, object]]) -> None:
+        self.blocks = blocks
+
+    def read(
+        self, ctx: fc.Context, pos: fc.Position | None, partition: fc.Partition | None = None
+    ) -> Iterator[fc.Block]:
+        for number, orders in enumerate(self.blocks, start=1):
+            yield fc.Block(orders, last=number == len(self.blocks))
+
+
+def test_a_list_whose_passing_copy_a_later_blocks_skipped_copy_replaces_is_not_empty() -> None:
+    """Check of round 5, level 2.1: a worker counts each block's passing records, the later copy still winning."""
+    source = TwoBlocks([_order(1001)], [_order(1001, updated_at=2)])
+    flow = _flow(source, fc.Full())
+
+    @flow.dataset.transform
+    def skip_the_second(change: fc.SourceChange, ctx: fc.Context) -> object:
+        return fc.Skip if change.record["updated_at"] == 2 else change
+
+    result = MemoryEngine(ControlledClock()).run(flow)
+
+    assert (result.read_failure, _sent(result)) == (None, [])
+
+
 class FetchFails(ListsSome):
     """A memory source whose list leaves out the keys it names, and whose fetch raises."""
 
