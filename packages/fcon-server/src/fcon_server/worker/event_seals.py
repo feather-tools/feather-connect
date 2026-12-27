@@ -143,7 +143,9 @@ def _claimed(  # noqa: PLR0913  # where it runs, the task, its slice, the seal's
             return _Claim([], Chosen(), settings)
         limit = budgets.batch_limit(tx, claimed.id)
         most = SEAL_AT if limit is None else limit.calls * settings.batch_size
-        events = claim_events(tx, _partition_id(claimed.partition_id), claimed.claim_token, expiry, most)
+        events = claim_events(
+            tx, _partition_id(claimed.partition_id), claimed.claim_token, expiry, most, fetches=fetches
+        )
         full = [each.key for each in events if each.kind == "full"]
         kept = kept_marks(tx, partition.dataset_id, full)
         is_cut = len(events) == most and has_events_left(tx, _partition_id(claimed.partition_id))
@@ -198,10 +200,11 @@ def _next_task(tx: Transaction, dataset_name: str, partition_id: UUID, at_least:
 
     It starts `at_least` from now, at the soonest.
     """
-    wait = next_wait(tx, partition_id)
+    dataset = pushed_dataset(tx, dataset_name)
+    wait = next_wait(tx, partition_id, fetches=dataset.event_kind == "trigger")
     if wait is None:
         return
-    ensure_seal_tasks(tx, pushed_dataset(tx, dataset_name), [partition_id], max(wait, at_least))
+    ensure_seal_tasks(tx, dataset, [partition_id], max(wait, at_least))
 
 
 def run_event_seal(  # noqa: PLR0913  # a hosted task's own arguments, and the seal's time limit

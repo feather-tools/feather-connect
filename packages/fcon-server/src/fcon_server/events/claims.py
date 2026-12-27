@@ -72,9 +72,10 @@ class ClaimedEvent:
 # earliest stored first, locked row by row so two seals never take the same event. A claim cut short
 # (by a budget's window) so takes no key before one stored earlier, which by key first could wait
 # for ever (adversarial round 6), and leaves of each key only later-stored events (review F3);
-# and none is taken while an earlier-stored one of its key that carries the record waits a try, which
-# would else be sealed over it when its wait ends (adversarial H1). One that only names its record,
-# to be fetched, holds back none: tickets order the answers (newest-version-wins, decision 4).
+# and none is taken while an earlier-stored one of its key waits a try, whose record would else be
+# sealed over it when its wait ends (adversarial H1). Where the dataset's definition in force
+# `fetches`, none holds back any: every event is fetched, and tickets order the answers
+# (newest-version-wins, decision 4).
 _CLAIM = """
     WITH chosen AS (
         SELECT tenant_id, id, created_at FROM fcon.inbox_event AS event
@@ -84,7 +85,7 @@ _CLAIM = """
             AND NOT EXISTS (
                 SELECT FROM fcon.inbox_event AS earlier
                 WHERE earlier.tenant_id = %(tenant_id)s AND earlier.partition_id = %(partition_id)s
-                    AND earlier.state = 'waiting' AND earlier.key = event.key AND earlier.kind = 'full'
+                    AND earlier.state = 'waiting' AND earlier.key = event.key AND NOT %(fetches)s
                     AND earlier.not_before > statement_timestamp()
                     AND (earlier.created_at, earlier.id) < (event.created_at, event.id)
             )
@@ -103,15 +104,23 @@ _CLAIM = """
 """
 
 
-def claim_events(
-    tx: Transaction, partition_id: UUID, token: UUID, expiry: timedelta, most: int = SEAL_AT
+def claim_events(  # noqa: PLR0913  # the slice, the claim's token and expiry, how many, and whether they are fetched
+    tx: Transaction,
+    partition_id: UUID,
+    token: UUID,
+    expiry: timedelta,
+    most: int = SEAL_AT,
+    *,
+    fetches: bool = False,
 ) -> list[ClaimedEvent]:
     """Claims the slice's events ready to seal, up to `SEAL_AT` or `most`, with `token` until `expiry` from the database's clock.
 
     Gives them in the claim's order: by key, then the order stored. `most` is smaller for a seal
     whose fetch a budget limits (call-budgets, design decision 9); the slice's next seal takes the rest.
+    Where the dataset's definition in force `fetches`, an event waiting a try holds back none of its key's.
     """
     params = {"partition_id": partition_id, "token": token, "expiry": expiry, "seal_at": min(SEAL_AT, most)}
+    params["fetches"] = fetches
     kept, let_go = cut_to_fit(tx.fetch_all(ClaimedEvent, _CLAIM, params | {"now": tx.now(), "engine": ENGINE}))
     if let_go:
         ids = [each.id for each in let_go]
@@ -570,7 +579,8 @@ class _Wait:
 
 
 # The time each waiting event may be claimed again: its live claim's expiry, its own "not before",
-# and the latest of its key's events stored before it that carry the record, as the claim waits for those (H1).
+# and, unless the dataset's definition in force fetches, the latest of its key's events stored
+# before it, as the claim waits for those (H1).
 _NEXT_WAIT = """
     SELECT greatest(min(greatest(
             coalesce(key_not_before, '-infinity'::timestamptz),
@@ -578,7 +588,7 @@ _NEXT_WAIT = """
         )) - statement_timestamp(), interval '0') AS wait
     FROM (
         SELECT event_claim_token, claim_expires_at,
-            greatest(not_before, max(CASE WHEN kind = 'full' THEN not_before END)
+            greatest(not_before, max(CASE WHEN NOT %(fetches)s THEN not_before END)
                 OVER (PARTITION BY key ORDER BY created_at, id)) AS key_not_before
         FROM fcon.inbox_event
         WHERE tenant_id = %(tenant_id)s AND partition_id = %(partition_id)s AND state = 'waiting'
@@ -587,7 +597,10 @@ _NEXT_WAIT = """
 """
 
 
-def next_wait(tx: Transaction, partition_id: UUID) -> timedelta | None:
-    """How long until the slice's first waiting event may be claimed, by the database's clock; None when none waits."""
-    found = tx.fetch_one(_Wait, _NEXT_WAIT, {"partition_id": partition_id})
+def next_wait(tx: Transaction, partition_id: UUID, *, fetches: bool) -> timedelta | None:
+    """How long until the slice's first waiting event may be claimed, by the database's clock; None when none waits.
+
+    As the claim (`claim_events`): where the dataset's definition in force `fetches`, no event waits for an earlier one.
+    """
+    found = tx.fetch_one(_Wait, _NEXT_WAIT, {"partition_id": partition_id, "fetches": fetches})
     return None if found is None else found.wait

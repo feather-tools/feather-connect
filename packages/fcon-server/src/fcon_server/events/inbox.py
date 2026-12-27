@@ -468,8 +468,8 @@ _DAYS_RUN = """
 
 # The slice's queued seal task starts no later than `delay` from now, as new events came; and now
 # once `SEAL_AT` events of the slice wait that a seal may claim (design decision 2): events waiting
-# out a failed fetch, held by a seal, or behind an earlier-stored one of their key carrying its record and waiting a try
-# (the claim's rule, adversarial I2), do not count. A task with an attempt already ended waits
+# out a failed fetch, held by a seal, or behind an earlier-stored one of their key waiting a try where
+# the dataset can't fetch (the claim's rule, adversarial I2), do not count. A task with an attempt already ended waits
 # out the engine's retry wait, which new events never shorten (adversarial G1).
 _START_SOONER = """
     UPDATE fcon.task
@@ -494,7 +494,7 @@ _START_NOW = """
                     AND NOT EXISTS (
                         SELECT FROM fcon.inbox_event AS earlier
                         WHERE earlier.tenant_id = %(tenant_id)s AND earlier.partition_id = %(partition_id)s
-                            AND earlier.state = 'waiting' AND earlier.key = event.key AND earlier.kind = 'full'
+                            AND earlier.state = 'waiting' AND earlier.key = event.key AND NOT %(fetches)s
                             AND earlier.not_before > statement_timestamp()
                             AND (earlier.created_at, earlier.id) < (event.created_at, event.id)
                     )
@@ -552,6 +552,7 @@ def ensure_seal_tasks(
         )
         task_id = add_seal_task(tx, task)
         params = {"id": task_id, "partition_id": partition_id, "seal_at": SEAL_AT, "now": tx.now(), "engine": ENGINE}
+        params["fetches"] = dataset.event_kind == "trigger"
         tx.execute(_START_SOONER, params | {"delay": delay})
         tx.execute(_START_NOW, params)
 

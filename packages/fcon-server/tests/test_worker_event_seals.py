@@ -34,7 +34,15 @@ from fcon_server.engine.errors import LeaseLostError
 from fcon_server.engine.runs import NewRun, add_run
 from fcon_server.engine.settings import default_settings
 from fcon_server.engine.tasks import NewTask, add_task
-from fcon_server.events.claims import RETRY_WAITS, ClaimedEvent, claim_events, keep_newest, kept_marks, still_held
+from fcon_server.events.claims import (
+    RETRY_WAITS,
+    ClaimedEvent,
+    claim_events,
+    keep_newest,
+    kept_marks,
+    next_wait,
+    still_held,
+)
 from fcon_server.events.inbox import Event, pushed_dataset, store_events
 from fcon_server.events.ordering import EventMark
 from fcon_server.hosting import session
@@ -1371,6 +1379,45 @@ def test_a_keys_newer_event_to_fetch_is_sealed_while_an_earlier_one_of_its_key_w
         ("evt-1", "waiting", 1),
         ("evt-2", "done", 0),
     ]
+
+
+def stored_before_fetch_came_in(shop: Shop, event_id: str) -> None:
+    """The event becomes one stored with its record, as under a version that could not fetch: it waits its try still."""
+    with psycopg.connect(shop.database_url) as connection:
+        connection.execute(
+            'UPDATE fcon.inbox_event SET kind = \'full\', payload = \'{"order_id": 1001, "status": "old"}\''
+            " WHERE tenant_id = %(tenant_id)s AND event_id = %(event_id)s",
+            {"tenant_id": shop.tenant.tenant_id, "event_id": event_id},
+        )
+
+
+def test_a_keys_newer_event_is_sealed_while_an_earlier_one_with_its_record_waits_a_try_where_the_dataset_fetches(
+    shop: Shop,
+):
+    """Newest-version-wins, decision 4: where fetch is in force, every event is fetched, so none holds back another."""
+    a_keys_event_delayed_by_a_failing_fetch(shop)
+    stored_before_fetch_came_in(shop, "evt-1")
+    shop.holds({"1001": {"order_id": 1001, "status": "paid"}})
+    shop.push_only("fetched", Event("evt-2", key="1001"))
+
+    shop.sealed()
+
+    assert [(row.event_id, row.state) for row in events(shop, "fetched")] == [("evt-1", "waiting"), ("evt-2", "done")]
+
+
+def test_the_next_wait_of_a_slice_that_fetches_waits_for_no_earlier_event_of_a_key(shop: Shop):
+    a_keys_event_delayed_by_a_failing_fetch(shop)
+    stored_before_fetch_came_in(shop, "evt-1")
+    with shop.store.transaction(shop.tenant) as tx:
+        store_events(tx, pushed_dataset(tx, f"{shop.package}.fetched"), [Event("evt-2", key="1001")])
+        partition_id = tx.fetch_one(
+            Id, "SELECT partition_id AS id FROM fcon.inbox_event WHERE tenant_id = %(tenant_id)s LIMIT 1"
+        )
+        assert partition_id is not None
+
+        wait = next_wait(tx, partition_id.id, fetches=True)
+
+    assert wait == timedelta(0)
 
 
 def test_a_keys_newer_event_to_fetch_has_the_slices_next_seal_wait_for_no_earlier_try(shop: Shop):
