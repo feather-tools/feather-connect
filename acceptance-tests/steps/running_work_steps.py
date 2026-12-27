@@ -518,13 +518,17 @@ def step_list_leaves_out_fails(context, first, second, failing, gone):
     _shop(context).list_leaves_out([first, second])
     _shop(context).shop_fails_on(failing)
     _shop(context).shop_forgets(gone)
+    context.waits_skipped = True  # the source fails try after try: time passes between the run's tries
 
 
 @when("a run of the orders ends")
 def step_run_of_orders_ends(context):
     context.asks_before = _shop(context).all_asks()
     context.orders_run = context.scenario_engine.queue_run(dp.ORDERS_FLOW)
-    _workers(context).run_ended(context.orders_run)
+    if getattr(context, "waits_skipped", False):
+        _workers(context).run_tried_until_ended(context.orders_run)
+    else:
+        _workers(context).run_ended(context.orders_run)
     _ok(context.scenario_engine.deliveries_settled(_shop(context).full_name(dp.WAREHOUSE), WITHIN_A_RUN_S))
 
 

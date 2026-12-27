@@ -264,6 +264,12 @@ _TRY_NOW = """
     UPDATE fcon.task SET not_before = statement_timestamp() WHERE id = %(id)s AND state = 'queued' RETURNING id
 """
 
+# "Time passes" for a whole run: the wait before each of its queued tasks' next try, skipped.
+_RUN_TRY_NOW = """
+    UPDATE fcon.task SET not_before = statement_timestamp()
+    WHERE run_id = %(id)s AND state = 'queued' AND not_before > statement_timestamp() RETURNING id
+"""
+
 # A run (#43's fcon.run), its tasks, the dataset's sealed versions and the route's deliveries (#36).
 SUCCEEDED = "succeeded"
 RUN_ENDED_STATES = (SUCCEEDED, FAILED, "cancelled", "skipped")
@@ -955,6 +961,19 @@ class Workers:
     def run_ended(self, run_id):
         """The run's state once it ended, succeeded or not, or once RUN_ENDS_WITHIN_S or the worker ran out."""
         return self._run_ended(run_id)
+
+    def run_tried_until_ended(self, run_id):
+        """The run's state once it ended, each wait before a try of its tasks skipped, as if time passed.
+
+        For a run whose task fails for now try after try: the engine's waits add up to about 30 minutes.
+        """
+        deadline = time.monotonic() + RUN_ENDS_WITHIN_S * CRASHES_TO_FAIL
+        while self.run_state(run_id) not in RUN_ENDED_STATES and time.monotonic() < deadline:
+            if self.process is not None and self.process.poll() is not None:
+                break
+            self._select(_RUN_TRY_NOW, id=run_id)
+            time.sleep(POLL_S)
+        return self.run_state(run_id)
 
     def run_succeeded(self, run_id):
         """Why the run did not end succeeded within RUN_ENDS_WITHIN_S, if it did not."""

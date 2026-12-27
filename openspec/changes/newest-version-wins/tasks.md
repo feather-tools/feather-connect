@@ -20,7 +20,7 @@
 - [x] 2.12 running-work: a killed command's slice is read again
 - [x] 2.13 events-and-readiness: an event that says an order was deleted, trusted without `fetch` and checked with it
 - [x] 2.14 stored-data: a read of a file into data a flow reads is refused
-- [ ] 2.15 running-work: an order the source always fails on is kept, and the rest delivered
+- [x] 2.15 running-work: an order the source always fails on is kept, and the rest delivered
 - [x] 2.16 package-switch: a switch, and a switch back, that take `fetch` away from the pushed orders are refused
 
 ## 3. What no scenario drives — the fault tests first, then each piece of code with the inner test that needs it
