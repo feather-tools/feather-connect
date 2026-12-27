@@ -1,6 +1,6 @@
 # 0058. DuckDB through its own Python package, a file opened only for each block
 
-- Status: proposed
+- Status: accepted (the owner, 27-Dec-2026)
 - Date: 2026-12-26
 - Decision-makers: the project owner
 - Decided in: issue #213 (`openspec/changes/connector-duckdb`)
