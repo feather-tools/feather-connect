@@ -386,15 +386,23 @@ def test_a_gone_for_a_record_never_held_of_another_dataset_keeps_nothing(store: 
     assert kept(store, tenant, dataset) is None
 
 
-def test_a_first_load_moves_no_tickets_up(store: Store, tenant: Context, monkeypatch: pytest.MonkeyPatch):
-    """A slice that keeps no record has no ticket to move up: the statement that would is never run."""
+def test_a_first_load_writes_each_record_once(store: Store, tenant: Context):
+    """A slice that keeps no record has no ticket to move up: no record state row is written twice."""
     dataset = orders()
-    monkeypatch.setattr("fcon_server.data.sealing._MOVE_UP", "SELECT 1 / 0")  # fails the seal, should it run
     read = comparison(store, tenant, dataset)
     read.add_block([an_order("paid", key) for key in (1001, 1002)])
 
     read.seal()
 
-    found = kept(store, tenant, dataset)
-    assert found is not None
-    assert (found.is_present, found.asked) == (True, read.asked)
+    with store.transaction(tenant) as tx:
+        versions = tx.fetch_all(
+            RowVersion,
+            "SELECT row_version FROM fcon.record_state WHERE tenant_id = %(tenant_id)s AND dataset_id = %(dataset_id)s",
+            {"dataset_id": dataset.id},
+        )
+    assert [each.row_version for each in versions] == [1, 1]
+
+
+@dataclass(frozen=True)
+class RowVersion:
+    row_version: int

@@ -373,20 +373,30 @@ NOT_THERE = UUID(int=0)  # the version of a record never held that a source said
 # Under the sealing lock: record state as it is now decides, not as the read saw it (decision 1), and
 # the tickets order the copy against it (`tickets.compare`, newest-version-wins decision 2). A
 # candidate with no fingerprint is a "gone" the source said; one with no copy, a key the read found
-# unchanged, which can only be unchanged still, older, or not sure.
+# unchanged, which can only be unchanged still, older, or not sure. An answer of the same content settles
+# its record all the same: in the same statement, the kept tickets move up to the later of each, in place
+# (newest-version-wins, decision 3), so an older copy never gets past it; a first load keeps nothing to move.
 _COMPARE = """
-    UPDATE pg_temp.seal_candidate c SET old_partition_id = s.partition_id, outcome = CASE
-        WHEN CASE WHEN c.fingerprint IS NULL THEN NOT s.is_present
-                WHEN c.fingerprint = %(set_aside)s THEN true
-                ELSE s.is_present AND s.fingerprint = c.fingerprint AND s.partition_id = c.partition_id END
-            THEN 'unchanged'
-        WHEN c.answered < s.asked THEN 'older'
-        WHEN c.has_copy AND (s.answered IS NULL OR c.asked > s.answered OR c.asked = s.asked) THEN CASE
-            WHEN c.fingerprint IS NULL THEN 'deleted' WHEN NOT s.is_present THEN 'added' ELSE 'changed' END
-        ELSE 'not_sure' END
-    FROM fcon.record_state s
-    WHERE c.tenant_id = %(tenant_id)s AND c.outcome IS NULL
-        AND s.tenant_id = %(tenant_id)s AND s.dataset_id = %(dataset_id)s AND s.key = c.key
+    WITH marked AS (
+        UPDATE pg_temp.seal_candidate c SET old_partition_id = s.partition_id, outcome = CASE
+            WHEN CASE WHEN c.fingerprint IS NULL THEN NOT s.is_present
+                    WHEN c.fingerprint = %(set_aside)s THEN true
+                    ELSE s.is_present AND s.fingerprint = c.fingerprint AND s.partition_id = c.partition_id END
+                THEN 'unchanged'
+            WHEN c.answered < s.asked THEN 'older'
+            WHEN c.has_copy AND (s.answered IS NULL OR c.asked > s.answered OR c.asked = s.asked) THEN CASE
+                WHEN c.fingerprint IS NULL THEN 'deleted' WHEN NOT s.is_present THEN 'added' ELSE 'changed' END
+            ELSE 'not_sure' END
+        FROM fcon.record_state s
+        WHERE c.tenant_id = %(tenant_id)s AND c.outcome IS NULL
+            AND s.tenant_id = %(tenant_id)s AND s.dataset_id = %(dataset_id)s AND s.key = c.key
+        RETURNING s.id AS state_id, c.outcome, c.asked, c.answered
+    )
+    UPDATE fcon.record_state s SET asked = greatest(s.asked, m.asked), answered = greatest(s.answered, m.answered),
+        updated_at = %(stamped_at)s, updated_by = %(stamped_by)s, row_version = s.row_version + 1
+    FROM marked m
+    WHERE m.outcome = 'unchanged' AND s.tenant_id = %(tenant_id)s AND s.id = m.state_id
+        AND (s.asked IS DISTINCT FROM greatest(s.asked, m.asked) OR s.answered IS DISTINCT FROM greatest(s.answered, m.answered))
 """
 # A dataset read from a table: a key another row's slice holds stays that row's while that row is
 # still in the table, and this copy is left out (slice-table, design decision 2; the read refuses it too, when it sees the state first).
@@ -427,28 +437,6 @@ _NOT_THERE = """
         c.asked, c.answered, %(stamped_at)s, %(stamped_by)s, %(stamped_at)s, %(stamped_by)s, 1
     FROM pg_temp.seal_candidate c WHERE c.tenant_id = %(tenant_id)s AND c.outcome = 'noted'
 """
-# An answer of the same content settles its record all the same: the kept tickets move up to the later
-# of each, in place (newest-version-wins, decision 3), so an older copy never gets past it.
-_MOVE_UP = """
-    UPDATE fcon.record_state s SET asked = greatest(s.asked, c.asked), answered = greatest(s.answered, c.answered),
-        updated_at = %(stamped_at)s, updated_by = %(stamped_by)s, row_version = s.row_version + 1
-    FROM pg_temp.seal_candidate c
-    WHERE c.tenant_id = %(tenant_id)s AND c.outcome = 'unchanged'
-        AND s.tenant_id = %(tenant_id)s AND s.dataset_id = %(dataset_id)s AND s.key = c.key
-        AND (s.asked IS DISTINCT FROM greatest(s.asked, c.asked) OR s.answered IS DISTINCT FROM greatest(s.answered, c.answered))
-"""
-_ANY_UNCHANGED = (
-    "SELECT true AS found FROM pg_temp.seal_candidate WHERE tenant_id = %(tenant_id)s AND outcome = 'unchanged' LIMIT 1"
-)
-
-
-@dataclass(frozen=True)
-class _Found:
-    """A row that says something was found."""
-
-    found: bool
-
-
 # The deletes the source said, each in the version of the slice its record was in.
 _SAID_DELETES = """
     UPDATE fcon.record_state s SET is_present = false, changed_version_id = c.version_id,
@@ -521,16 +509,14 @@ def _compare(tx: Transaction, sealing: _Sealing, blocks: Sequence[StoredBlock]) 
     tx.execute("CREATE INDEX ON pg_temp.seal_candidate (key)")
     tx.execute("ANALYZE pg_temp.seal_candidate")
     params = {"dataset_id": sealing.dataset.id, "set_aside": SET_ASIDE}
-    tx.execute(_COMPARE, params)
+    stamped = {**params, **tx.stamp()}
+    tx.execute(_COMPARE, stamped)
     if sealing.dataset.row_field is not None:
         rows = {"row_field": sealing.dataset.row_field, "row_names": list(sealing.dataset.row_names)}
         tx.execute(_HELD_ELSEWHERE, params | rows)
     tx.execute(_NEW, params)
-    stamped = {**params, **tx.stamp()}
     tx.execute(_WRITE_STATE, stamped)
     tx.execute(_NOT_THERE, stamped | {"not_there": NOT_THERE})
-    if tx.fetch_one(_Found, _ANY_UNCHANGED) is not None:  # a first load keeps nothing whose tickets could move up
-        tx.execute(_MOVE_UP, stamped)
     for deleted in tx.fetch_all(_Deleted, _SAID_DELETES, stamped):
         sealing.deleted.setdefault(deleted.version_id, []).append(deleted.key)
     tx.execute(_LEFT_OUT)
