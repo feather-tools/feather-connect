@@ -73,7 +73,7 @@ from fcon_sdk.connectors import Destination, Source, implements
 from fcon_sdk.contract import check_contract
 from fcon_sdk.core.current_values import current_values
 from fcon_sdk.core.keys import record_key
-from fcon_sdk.core.partitions import slice_values, values_key
+from fcon_sdk.core.partitions import slice_of, values_key
 from fcon_sdk.core.preconditions import declared, saying_yes
 from fcon_sdk.core.route_pieces import RoutePieces, RouteShaping, shaped
 from fcon_sdk.core.sending import outcomes_of
@@ -243,7 +243,7 @@ def _of_slice(dataset: Dataset, partition: Partition | None, records: Sequence[R
         record
         for record in records
         if record.get(dataset.key_field) is None
-        or values_key(slice_values(dataset.scheme, record, record_key(record, dataset.key_field))) == wanted
+        or values_key(slice_of(dataset.scheme, record_key(record, dataset.key_field), record)) == wanted
     ]
 
 

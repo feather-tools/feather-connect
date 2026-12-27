@@ -62,7 +62,7 @@ from fcon_sdk.boundary.self_check import CheckLine, LineOutcome, Part, SideValue
 from fcon_sdk.boundary.signing_in import hidden_values
 from fcon_sdk.changes import ChangeBlock, Outcomes, Status
 from fcon_sdk.core.keys import key_of, record_key
-from fcon_sdk.core.partitions import slice_values
+from fcon_sdk.core.partitions import slice_of
 from fcon_sdk.core.shape import Shape, invalid_reasons
 from fcon_sdk.engine.results import SetAside
 from fcon_sdk.values import JsonValue, Partition, is_count
@@ -283,7 +283,7 @@ def _checked(
             key = record_key(each.record, dataset.key_field)
             if "\x00" in key:
                 raise ValueError("the key holds a NUL character, which the store cannot keep")
-            slice_values(dataset.scheme, each.record, key)
+            slice_of(dataset.scheme, key, each.record)
             if key != each.source_key:
                 raise ValueError(f"a dataset transform changed the key from {each.source_key} to {key}")
             if reasons := ([] if checks.shape is None else invalid_reasons(checks.shape, each.record)):

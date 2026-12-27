@@ -5,7 +5,16 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from fcon_sdk.core.partitions import Field, Scheme, business_name, slice_bounds, slice_values, values_key
+from fcon_sdk.core.partitions import (
+    Field,
+    Scheme,
+    SliceNeedsRecordError,
+    business_name,
+    slice_bounds,
+    slice_of,
+    slice_values,
+    values_key,
+)
 
 BY_SHOP_AND_DAY = Scheme((Field("shop", "value", "shop"), Field("day", "day", "ordered_at")))
 ORDER = {"order_id": 1002, "shop": 12, "ordered_at": "2026-10-18T09:30:00+00:00", "amount": "12.00"}
@@ -55,6 +64,36 @@ def test_a_dataset_with_no_scheme_has_one_slice():
 def test_a_record_without_the_schemes_field_is_refused():
     with pytest.raises(ValueError, match="shop"):
         slice_values(Scheme((Field("shop", "value", "shop"),)), {"order_id": 1}, key="1")
+
+
+# -- the slice of a key, with or without its record ------------------------------------------------
+
+BY_BUCKET = Scheme((Field("bucket", "bucket", buckets=32),))
+
+
+def test_the_slice_of_a_key_with_its_record_comes_from_a_fields_value():
+    assert slice_of(Scheme((Field("shop", "value", "shop"),)), "1002", ORDER) == {"shop": 12}
+
+
+def test_the_slice_of_a_key_with_its_record_comes_from_its_day():
+    assert slice_of(BY_SHOP_AND_DAY, "1002", ORDER) == {"shop": 12, "day": "2026-10-18"}
+
+
+def test_the_slice_of_a_key_alone_is_its_bucket():
+    assert slice_of(BY_BUCKET, "1002") == slice_values(BY_BUCKET, ORDER, "1002")
+
+
+def test_the_slice_of_a_key_alone_in_a_dataset_with_no_scheme_is_the_one_slice():
+    assert slice_of(Scheme(), "1002") == {}
+
+
+def test_the_slice_of_a_key_alone_in_a_split_by_a_field_needs_the_record():
+    with pytest.raises(SliceNeedsRecordError, match="the record is needed to know the slice of a split by shop"):
+        slice_of(BY_SHOP_AND_DAY, "1002")
+
+
+def test_needing_the_record_is_a_value_error():
+    assert issubclass(SliceNeedsRecordError, ValueError)
 
 
 # -- the canonical spelling -----------------------------------------------------------------------

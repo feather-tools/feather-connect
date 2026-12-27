@@ -86,6 +86,24 @@ def slice_values(scheme: Scheme, record: Mapping[str, object], key: str) -> Valu
     return values
 
 
+class SliceNeedsRecordError(ValueError):
+    """A key alone can't say its slice: the dataset is split by a record's field, not only the key's hash."""
+
+
+def slice_of(scheme: Scheme, key: str, record: Mapping[str, object] | None = None) -> Values:
+    """The values of the slice the record of `key` belongs to: the one way to sort a record (#208, #207).
+
+    With the record, its own values decide. Without it, the key decides only when the scheme has no
+    fields or only `bucket` fields; otherwise `SliceNeedsRecordError` says the record is needed.
+    """
+    if record is not None:
+        return slice_values(scheme, record, key)
+    by_field = [field.name for field in scheme.fields if field.kind != "bucket"]
+    if by_field:
+        raise SliceNeedsRecordError(f"the record is needed to know the slice of a split by {', '.join(by_field)}")
+    return slice_values(scheme, {}, key)
+
+
 # Kept, not made per call as `json.dumps` with options does: reading spells every record's values.
 _ENCODER = json.JSONEncoder(sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
