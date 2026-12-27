@@ -342,7 +342,8 @@ class Read:
         find (events-and-readiness, decision 4). Each delete goes into the version of the slice its
         record is in, as record state says; a key the dataset holds no present record of is
         nothing to delete, but for a pushed dataset, whose seal notes it as "not there" in the key's
-        slice (newest-version-wins, design decision 3). `fence` is as for `add_block`. Deletes the
+        slice (newest-version-wins, design decision 3), and for a key this read already has a
+        candidate of, which the delete, its later answer, supersedes (decision 2). `fence` is as for `add_block`. Deletes the
         reader says itself, not the source (`delete_missing`), are not `counted` as records read.
         """
         if not keys:
@@ -356,8 +357,8 @@ class Read:
             present = [key for key in dict.fromkeys(keys) if key in states and states[key].is_present]
             held_in = {each.id: each for each in partitions(tx, list({states[key].partition_id for key in present}))}
             slice_of = {key: held_in[states[key].partition_id].values for key in present}
-            if self._dataset.is_pushed:
-                slice_of = {key: slice_values(self._dataset.scheme, {}, key) for key in dict.fromkeys(keys)} | slice_of
+            answered_before = dict.fromkeys(key for key in keys if self._dataset.is_pushed or key in self._candidates)
+            slice_of = {key: slice_values(self._dataset.scheme, {}, key) for key in answered_before} | slice_of
             for key, values in slice_of.items():
                 part = self._version_for(tx, values, slices)
                 part.records_read += int(counted)

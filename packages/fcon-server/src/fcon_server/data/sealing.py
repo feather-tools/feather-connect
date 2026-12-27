@@ -473,31 +473,34 @@ _TALLY = """
 
 
 def _candidate_rows(sealing: _Sealing, blocks: Sequence[StoredBlock]) -> list[tuple[object, ...]]:
-    """A row for each record of the read's records blocks; every copy of a key but the last is `superseded`.
+    """A row for each record of the read's records blocks, and the key list entries that are a key's last answer.
 
-    Each record's key and the fingerprint reading computed are read from the block's two columns
-    alone, the other fields left undecoded. A pushed dataset's read adds the last listing of each
-    key its key lists hold that no record holds: found unchanged, or set aside, with no copy.
+    Within one read, a key's last answer wins, whatever form it takes (newest-version-wins,
+    decision 2): blocks come in the order the read wrote them, a block's key list before its
+    records, so a record and its listing in one block are one answer, its record. Every records
+    copy that is not its key's last answer is `superseded`. A key list entry is kept when it is
+    its key's last answer: a key read but set aside, or skipped, after an earlier copy or delete;
+    or any key of a pushed dataset's read, found unchanged or set aside, with no copy. Each
+    record's key and fingerprint are read from the block's two columns alone.
     """
     partition_of = {version.id: version.partition_id for version in sealing.versions}
     rows: list[list[object]] = []
-    last: dict[str, int] = {}
-    listed: dict[str, list[object]] = {}
+    last: dict[str, int | list[object]] = {}  # a key's last answer: its records row's index, or its key list entry
     for block in blocks:
         tickets = [block.asked, block.answered]
+        head = [block.version_id, partition_of[block.version_id], block.id, block.created_at]
         if block.kind == "records":
             for index, (value, fingerprint) in enumerate(decode_fingerprints(block.data, sealing.dataset.key_field)):
                 last[str(value)] = len(rows)
-                row = [block.version_id, partition_of[block.version_id], block.id, block.created_at, index]
-                rows.append([*row, str(value), fingerprint, *tickets, True])
-        elif sealing.dataset.is_pushed:
-            for index, (key, fingerprint) in enumerate(decode_keys(block.data)):
-                row = [block.version_id, partition_of[block.version_id], block.id, block.created_at, index]
-                listed[key] = [*row, key, fingerprint, *tickets, False]
+                rows.append([*head, index, str(value), fingerprint, *tickets, True])
+            continue
+        for index, (key, fingerprint) in enumerate(decode_keys(block.data)):
+            if sealing.dataset.is_pushed or key in last:
+                last[key] = [*head, index, key, fingerprint, *tickets, False]
     found = [
         (*row, new_id(), None if last[cast(str, row[5])] == index else "superseded") for index, row in enumerate(rows)
     ]
-    return found + [(*row, new_id(), None) for key, row in listed.items() if key not in last]
+    return found + [(*entry, new_id(), None) for entry in last.values() if isinstance(entry, list)]
 
 
 def _compare(tx: Transaction, sealing: _Sealing, blocks: Sequence[StoredBlock]) -> None:

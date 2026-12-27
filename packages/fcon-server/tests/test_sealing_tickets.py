@@ -406,3 +406,48 @@ def test_a_first_load_writes_each_record_once(store: Store, tenant: Context):
 @dataclass(frozen=True)
 class RowVersion:
     row_version: int
+
+
+# -- decision 2: within one read, the key's last answer wins, whatever form it takes ----------------
+
+
+def plain(store: Store, tenant: Context, dataset: Dataset) -> Read:
+    """A complete read of the dataset's one slice in the way `read`, its question asked."""
+    return start_read(store, tenant, dataset, [ALL])
+
+
+def test_a_later_reported_delete_wins_over_a_record_listed_earlier(store: Store, tenant: Context):
+    dataset = orders(is_pushed=False)
+    read = plain(store, tenant, dataset)
+    read.add_block([an_order("new")])
+    read.add_deletes(["1001"])
+
+    read.seal()
+
+    assert status(store, tenant, dataset) is None
+
+
+def test_a_later_skipped_answer_keeps_the_record_a_delete_said_gone(store: Store, tenant: Context):
+    dataset = orders(is_pushed=False)
+    kept_as(store, tenant, dataset, an_order("new"))
+    read = plain(store, tenant, dataset)
+    read.add_deletes(["1001"])
+    read.add_block([], read_keys=["1001"])  # 1001 read again, and skipped
+
+    read.seal()
+
+    found = kept(store, tenant, dataset)
+    assert found is not None and (found.is_present, found.asked) == (True, read.asked)
+
+
+def test_a_later_set_aside_answer_keeps_the_record_a_changed_copy_said(store: Store, tenant: Context):
+    dataset = orders()
+    kept_as(store, tenant, dataset, an_order("new"))
+    read = changes(store, tenant, dataset)
+    read.add_block([an_order("paid")])
+    read.add_block([], read_keys=["1001"])  # 1001 read again, and set aside
+
+    read.seal()
+
+    found = kept(store, tenant, dataset)
+    assert (status(store, tenant, dataset), found is not None and found.asked == read.asked) == ("new", True)
