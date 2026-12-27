@@ -38,7 +38,18 @@
 - [x] 3.11 The missing records and their fetches in a complete read; taken over by the next attempt from what is stored, a try spared only when more answers are stored than at its start, and a budget wait then counted as progress, as the list's end and any answer of the source, an error included, are; a batch one budget window can't pay for fails the read, naming the budget and `fetch-batch-size`; what has no answer after the last try kept, the rest sealed; a fresh sign-in for each fetch; the early stop, judged once 100 answers are stored; no answer set aside
 - [x] 3.12 The host fetches for one slice of a table; the catalog says so; a package built earlier counts as having no fetch
 - [x] 3.13 The in-memory engine, `MemorySource` and `fcon data read` in full delete by the same rule
-- [ ] 3.14 A comparison of a million unchanged records sealed: its time measured, noted in this file
+- [x] 3.14 A comparison of a million unchanged records sealed: its time measured, noted in this file
+  - Measured 27-Dec-2026 on a developer's Windows laptop, Postgres 18 in the shared Docker container, through
+    `start_read`, `Read.add` and `Read.seal` (a script outside the suite): a dataset of 1,000,000 records loaded,
+    then read again whole, every record unchanged, one slice.
+  - Not pushed: the unchanged read's seal 2.2 s; record state untouched (202 rows updated in all, the versions'
+    and slices' own); the tables grew 38.1 MB (the read's blocks).
+  - Pushed: the same seal 100.3 s, of which marking the candidates 17.7 s and moving the tickets of every record
+    up 43.6 s; 1,000,202 rows updated, one in place per record (decision 3's extra writing); the tables grew the
+    same 38.1 MB, as the updates fit their pages.
+  - So the extra writing costs about 98 s a million records a comparison, not the few seconds the design expected.
+    Measuring it found a seal that timed out on a new dataset's first load of 20,000 records (the ticket update
+    joined each record to every candidate); fixed by looking the candidates up by key.
 - [x] 3.15 `comparison-without-fetch` and `full-read-without-fetch` in the flow library, and the plan's lasting failure in the same words; `fcon data read` refused for a dataset a flow reads, at its start and at its seal
 - [ ] 3.16 Every fault test of 3.1 passes, none still marked expected to fail
 
