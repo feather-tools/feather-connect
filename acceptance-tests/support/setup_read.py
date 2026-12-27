@@ -7,7 +7,7 @@ into a dataset, done as the developer's `fcon data read` does it, for a scenario
 The product refuses `fcon data read` for a dataset a flow reads (newest-version-wins, design decision 6):
 "run the flow instead". The deliveries, events-and-readiness, route-transforms and ledger scenarios still
 put their orders into such datasets as setup, so this helper reads them in through the same functions the
-command calls (`start_read`, `Read.add`, `Read.seal`), as `system:acceptance`, without the command's check.
+command calls (`start_read`, `Read.add`, `Read.delete_missing`, `Read.seal`), as `system:acceptance`, without the command's check.
 A test way in, never a flag of the product (the owner, 26-Dec-2026).
 
 It takes the command's arguments and prints what the command prints: one line per slice sealed (the
@@ -124,6 +124,8 @@ def read(database_url, asked):
         _leave_killed(database_url, context, started)
         return
     try:
+        if complete is not None:  # the file is the whole source: what it lacks is not there, as the command says
+            started.delete_missing()
         results = started.seal()
     except EmptySliceError as err:
         started.clean_up()
