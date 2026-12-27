@@ -528,7 +528,7 @@ class _Session:
         asked_about = deleted if self.asked is not None else []
         _check_asked(self.asked, asked_about + answered + sorted(failed.keys if failed else ()))
         crossed = [each.source_key for each in records if each.source_key]  # those set aside included
-        self._check_one_answer_each(crossed, _keys(frame, "skipped"), deleted)
+        self._check_one_answer_each(frame, len(records), crossed, deleted)
         if self.asked is None:
             read_keys = [
                 key for key in crossed + _keys(frame, "skipped") if "\x00" not in key
@@ -572,15 +572,18 @@ class _Session:
         )
         self.send("ack", cancel=cancel[0])
 
-    def _check_one_answer_each(self, crossed: Sequence[str], skipped: Sequence[str], deleted: Sequence[str]) -> None:
+    def _check_one_answer_each(self, frame: Frame, given: int, crossed: Sequence[str], deleted: Sequence[str]) -> None:
         """Raises `_Lasting` for a block of an earlier host that gives a key it also skips, or a fetch's it also deletes.
 
+        A fetch's block also may not read a record it neither gives nor skips: a copy it left out.
         A plain read's or a listing's block may give a record and delete it no more than a fetch's:
         the host refuses it (`_deleted_keys`); an event's own record and delete each cross as sent.
         """
-        _check_one_answer_each(crossed, skipped, "skips")
+        _check_one_answer_each(crossed, _keys(frame, "skipped"), "skips")
         if self.fetches:
             _check_one_answer_each(crossed, deleted, "deletes")
+            skipped = set(_keys(frame, "answered")) - set(crossed) - set(deleted)
+            _check_every_read_answered(_count(frame.header.get("read")), given, skipped)
 
     def answer_lookup(self, lookups: Lookups, frame: Frame) -> None:
         """Answers a lookup (`lookup_answer`); raises `ProtocolError` for a malformed one, `_Lasting` for one over the cap."""
@@ -632,6 +635,21 @@ def _check_one_answer_each(given: Sequence[str], other: Sequence[str], verb: str
     if both := set(given) & set(other):
         raise _Lasting(
             f"a block both gives and {verb} {len(both)} of its records, "
+            "so which came last is lost: install the package again with a newer fcon-sdk"
+        )
+
+
+def _check_every_read_answered(read: int, given: int, skipped: set[str]) -> None:
+    """Raises `_Lasting` for a fetch's block that read more records than it gives and skips, before any of it is written.
+
+    A host since fcon-sdk kept each key's last answer gives or skips each key it read once. An earlier
+    one leaves a skipped copy out of its body and gives a delete of its key as well, so the delete
+    could win over the later copy (check of round 5, level 1.1); only its read count shows the copy.
+    Each answered key with no record nor delete accounts for one skipped copy. Counts only.
+    """
+    if read > given + len(skipped):
+        raise _Lasting(
+            f"a block read {read - given - len(skipped)} more of its records than it gives or skips, "
             "so which came last is lost: install the package again with a newer fcon-sdk"
         )
 

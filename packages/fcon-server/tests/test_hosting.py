@@ -647,6 +647,27 @@ class TestAHostThatBreaksTheRules:
             0,
         )
 
+    def test_an_earlier_hosts_fetch_block_reading_a_record_it_neither_gives_nor_skips_fails_the_read_writing_none_of_it(
+        self, store: Store, tenant: Context, claimed: ClaimedTask, read: Read, package: Package
+    ) -> None:
+        """Check of round 5, level 1.1: the source deleted 1, then gave it again, a copy a transform skipped.
+
+        An earlier host sends the delete and leaves the skipped copy out of its body, so only the
+        block's read count shows it; its delete must not win.
+        """
+        host = ScriptedHost(block(read=1, answered=["1"], deletes=1, deleted_keys=["1"]))
+
+        ending = run_read(host, claimed, ENGINE, read, package.request(fetch=("1",)), CHECKS, NoCustomers())
+
+        assert (ending.outcome, ending.reason, written(store, tenant, read)) == (
+            "lasting",
+            (
+                "a block read 1 more of its records than it gives or skips, so which came last is lost: "
+                "install the package again with a newer fcon-sdk"
+            ),
+            0,
+        )
+
     def test_deletes_of_a_dataset_split_in_slices_fail_the_read(
         self, store: Store, tenant: Context, claimed: ClaimedTask, package: Package
     ) -> None:
