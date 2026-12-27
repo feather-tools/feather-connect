@@ -17,7 +17,9 @@ from read_client_kit import (
     TOKEN_URL,
     WRITE_CLIENT,
     WRITE_SECRET,
+    ErpConnection,
     ErpWithClient,
+    ErpWithSecretClient,
     declared,
     given_erp,
     set_secret_value,
@@ -153,3 +155,18 @@ def test_a_write_side_set_alone_never_says_same_client(store: Store, tenant: Con
     set_value(store, tenant, "write.token_url", TOKEN_URL)
 
     assert [each.same_client for each in shown(store, tenant).sign_ins] == [False]
+
+
+def test_the_write_sides_client_id_shows_not_set_while_the_read_side_has_none(store: Store, tenant: Context):
+    record(store, recorder(tenant), shop(declared(), ErpConnection))
+    set_value(store, tenant, "write.token_url", TOKEN_URL)
+
+    assert setting(shown(store, tenant), "write.client_id").source is not Source.READ_SIDE
+
+
+def test_a_client_id_kept_as_a_secret_never_says_same_client(store: Store, tenant: Context):
+    record(store, recorder(tenant), shop(declared(), ErpWithSecretClient))
+    for side in ("read", "write"):
+        set_value(store, tenant, f"{side}.token_url", TOKEN_URL)
+
+    assert [each.same_client for each in shown(store, tenant).sign_ins] == [False, False]

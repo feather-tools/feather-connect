@@ -14,7 +14,9 @@ from typing import Any
 
 import psycopg
 import pytest
-from connections_kit import operator, recorder, viewer
+from connections_kit import API_KEY, operator, recorder, viewer
+from connections_kit import ERP as PRICES_CONNECTION
+from connections_kit import shop as prices_shop
 from read_client_kit import (
     ERP,
     KEY,
@@ -295,3 +297,10 @@ def test_clearing_a_secret_the_connection_lacks_is_audited_without_its_name(
         clear(store, tenant, "write.typed-in-place")
 
     assert audit(database_url, tenant)[-1][:2] == ("refused", f"{ERP}/(an unknown secret)")
+
+
+def test_clearing_a_secret_of_no_sign_in_is_refused(store: Store, tenant: Context):
+    record(store, recorder(tenant), prices_shop())
+
+    with pytest.raises(SecretNotClearableError):
+        clear_secret(store, operator(tenant, ONE_CLIENT), Target(PRICES_CONNECTION, API_KEY))

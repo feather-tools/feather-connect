@@ -44,6 +44,12 @@ class ErpWithClient(ErpConnection):
     client_id: str | None = "code-client"
 
 
+class ErpWithSecretClient(ErpConnection):
+    """The ERP's connection whose client id is kept as a secret."""
+
+    client_id: fc.Secret = fc.Secret("client-id")  # pyright: ignore[reportIncompatibleVariableOverride] - the test's variant
+
+
 def declared(*, write_uses_read_client: bool = True) -> OAuth2:
     """The ERP package's sign-in by client credentials, its write side taking the read side's client unless told not to."""
     return OAuth2(
