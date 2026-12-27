@@ -15,8 +15,7 @@ import psycopg
 import pytest
 
 from fcon_sdk.core.fingerprints import record_fingerprint
-from fcon_sdk.core.partitions import Field, Scheme, Values
-from fcon_server.data import reading
+from fcon_sdk.core.partitions import Field, Scheme, Values, values_key
 from fcon_server.data.blocks import BlockRecord, decode_records
 from fcon_server.data.reading import (
     Read,
@@ -782,28 +781,46 @@ def read_changes(store: Store, tenant: Context, dataset: Dataset, slices: list[V
     start_read(store, tenant, dataset).add_block([an_order(1001 + at, day=day) for at, day in enumerate(days)])
 
 
+@dataclass(frozen=True)
+class OpenOfRead:
+    read_id: UUID
+    values: dict[str, object]
+
+
+def open_slices_by_read(store: Store, tenant: Context) -> dict[UUID, list[str]]:
+    """The slices each read of the tenant holds an open version of, by read, their values in their one spelling."""
+    with store.transaction(tenant) as tx:
+        found = tx.fetch_all(
+            OpenOfRead,
+            "SELECT version.read_id, partition.values FROM fcon.version AS version"
+            " JOIN fcon.partition AS partition ON partition.tenant_id = version.tenant_id"
+            " AND partition.id = version.partition_id"
+            " WHERE version.tenant_id = %(tenant_id)s AND partition.tenant_id = %(tenant_id)s AND version.state = 'open'",
+            {},
+        )
+    held: dict[UUID, list[str]] = {}
+    for each in found:
+        held.setdefault(each.read_id, []).append(values_key(each.values))
+    return {read_id: sorted(values) for read_id, values in held.items()}
+
+
 @pytest.mark.parametrize("read", [read_in_full, read_changes], ids=["complete", "changes-only"])
 def test_two_reads_meeting_two_abandoned_commands_in_opposite_orders_lock_them_in_one_order(
     store: Store,
     tenant: Context,
-    monkeypatch: pytest.MonkeyPatch,
+    database_url: str,
     read: Callable[[Store, Context, Dataset, list[Values]], None],
 ):
-    """Review 2, level 2.1: each would clean up the command it met first, then wait for the other's; they never deadlock."""
+    """Review 2, level 2.1: each would clean up the command it met first, then wait for the other's; they never deadlock.
+
+    Both commands' versions are held locked until both reads wait for them, so both reach the
+    take-over at once (review 3, test weakness 2); one read then holds both slices, the other finds
+    them read.
+    """
     dataset, monday = orders(), {"shop": 12, "day": "2026-10-19"}
-    for values in (SHOP_12_ON_18_OCT, monday):  # two commands, a slice each, both gone silent
-        lease_runs_out(store, tenant, start_read(store, tenant, dataset, [values]).read_id)
-    both_cleaned_one = threading.Barrier(2, timeout=3)  # each read has cleaned up a command, before the next
-    cleaned = reading.clean_up_in
-
-    def cleaning_up(tx: Transaction, read_id: UUID) -> None:
-        cleaned(tx, read_id)
-        try:
-            both_cleaned_one.wait()
-        except threading.BrokenBarrierError:  # the other read waits for a lock this one holds
-            pass
-
-    monkeypatch.setattr(reading, "clean_up_in", cleaning_up)
+    commands = [start_read(store, tenant, dataset, [values]).read_id for values in (SHOP_12_ON_18_OCT, monday)]
+    for read_id in commands:  # two commands, a slice each, both gone silent
+        lease_runs_out(store, tenant, read_id)
     raised: list[BaseException] = []
 
     def reading_slices(slices: list[Values]) -> threading.Thread:
@@ -817,7 +834,10 @@ def test_two_reads_meeting_two_abandoned_commands_in_opposite_orders_lock_them_i
         started.start()
         return started
 
-    readers = [reading_slices([SHOP_12_ON_18_OCT, monday]), reading_slices([monday, SHOP_12_ON_18_OCT])]
+    with psycopg.connect(database_url) as holder:
+        holder.execute("SELECT id FROM fcon.version WHERE read_id = ANY(%(ids)s) FOR UPDATE", {"ids": commands})
+        readers = [reading_slices([SHOP_12_ON_18_OCT, monday]), reading_slices([monday, SHOP_12_ON_18_OCT])]
+        wait_for_waiters(database_url, holder.info.backend_pid, 2)
     for each in readers:
         each.join(20)
 
@@ -825,6 +845,7 @@ def test_two_reads_meeting_two_abandoned_commands_in_opposite_orders_lock_them_i
         [False, False],
         [ReadInProgressError],
     )
+    assert list(open_slices_by_read(store, tenant).values()) == [sorted(map(values_key, [SHOP_12_ON_18_OCT, monday]))]
 
 
 def test_a_read_sealed_in_parts_holds_its_slice_between_its_parts(store: Store, tenant: Context):
