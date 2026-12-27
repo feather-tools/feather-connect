@@ -11,7 +11,7 @@ the hub sends them. Bound through the package's `upsert`, `replace_slice` and `a
 
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
-from typing import ClassVar, cast
+from typing import cast
 
 import duckdb
 
@@ -39,7 +39,7 @@ class TableWriter(Destination):
     The table needs no index on the key, but one row a key: a block fails when a key it writes has more.
     """
 
-    repeat_safe: ClassVar[RepeatSafe | None] = "update_by_key"
+    repeat_safe: RepeatSafe | None = "update_by_key"
 
     def __init__(
         self, name: str, *, table: str, key: str, deletes: Deletes = "apply", soft_column: str = "deleted_at"
@@ -287,7 +287,7 @@ class Appender(TableWriter):
     nothing twice; a delete is skipped, writing nothing (already current).
     """
 
-    repeat_safe: ClassVar[RepeatSafe | None] = "same_transaction"
+    repeat_safe: RepeatSafe | None = "same_transaction"
     deletes: Deletes = "skip"  # the class's, so the catalog lists it too
     # Not read: a key may have many rows and nothing says which is the newest, so a change is
     # compared with the last value sent, which is the last row this route added.

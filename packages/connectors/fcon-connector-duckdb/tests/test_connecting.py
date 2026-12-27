@@ -8,7 +8,7 @@ DuckDB is asked to open.
 
 import os
 import platform
-import resource
+import re
 import stat
 import subprocess
 import sys
@@ -38,6 +38,10 @@ HOLDER = (
     " print('open', flush=True); sys.stdin.read()"
 )
 TOKEN = "a-made-up-token"
+# Who holds a file (DuckDB for Windows names nobody), file modes and the umask are POSIX's: the worker runs on Linux.
+POSIX_ONLY = pytest.mark.skipif(
+    sys.platform == "win32", reason="who holds a file, file modes and the umask are POSIX's"
+)
 
 
 @contextmanager
@@ -63,6 +67,7 @@ def briefly(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(connecting, "BUSY_WAIT_S", 0.3)
 
 
+@POSIX_ONLY
 @pytest.mark.usefixtures("briefly")
 @pytest.mark.parametrize(("how", "read_only"), [("write", True), ("write", False), ("read", False)])
 def test_a_busy_file_is_tried_again_naming_the_program_that_holds_it(
@@ -163,11 +168,13 @@ def test_a_file_that_is_no_duckdb_database_fails(tmp_path: Path, context: MakeCo
     settings = DuckDBSettings.resolve(environment={"database": str(path)}).values
 
     with pytest.raises(
-        Fail, match=f"^the file {path} can't be opened: The file .* is not a valid DuckDB database file!$"
+        Fail,
+        match=f"^the file {re.escape(str(path))} can't be opened: The file .* is not a valid DuckDB database file!$",
     ):
         _opens(context(settings), settings)
 
 
+@POSIX_ONLY
 def test_a_file_the_workers_user_may_not_open_says_what_to_do(
     shop: Shop, context: MakeContext, monkeypatch: pytest.MonkeyPatch
 ):
@@ -180,6 +187,7 @@ def test_a_file_the_workers_user_may_not_open_says_what_to_do(
         _opens(context(shop.settings()), shop.settings())
 
 
+@POSIX_ONLY
 def test_a_folder_the_workers_user_may_not_enter_says_what_to_do(
     shop: Shop, context: MakeContext, monkeypatch: pytest.MonkeyPatch
 ):
@@ -192,6 +200,7 @@ def test_a_folder_the_workers_user_may_not_enter_says_what_to_do(
         _opens(context(shop.settings()), shop.settings())
 
 
+@POSIX_ONLY
 def test_what_duckdb_makes_beside_the_file_is_as_open_as_the_file(shop: Shop, context: MakeContext):
     shop.path.chmod(0o666)
     habit = os.umask(0o077)  # a package host's: its files are its own (ADR 0046)
@@ -205,6 +214,7 @@ def test_what_duckdb_makes_beside_the_file_is_as_open_as_the_file(shop: Shop, co
         os.umask(habit)
 
 
+@POSIX_ONLY
 def test_what_does_not_fit_in_memory_goes_to_a_folder_only_this_process_enters(
     shop: Shop, context: MakeContext, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -236,8 +246,12 @@ def test_sql_on_a_file_reaches_no_other_file_loads_no_extension_and_cannot_undo_
 def test_duckdb_keeps_inside_an_eighth_of_the_hosts_address_space(
     shop: Shop, context: MakeContext, monkeypatch: pytest.MonkeyPatch
 ):
+    if sys.platform == "win32":
+        pytest.skip("a process's address space is limited through POSIX's resource")
+    import resource  # POSIX only, so imported where Windows never reaches
+
     def limited(_: int) -> tuple[int, int]:
-        return 4096 * 1024 * 1024, resource.RLIM_INFINITY
+        return 4096 * 1024 * 1024, -1  # the soft limit, which the connector reads; the hard one is unlimited
 
     monkeypatch.setattr(resource, "getrlimit", limited)
     settings = shop.settings()

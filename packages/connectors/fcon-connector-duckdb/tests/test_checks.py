@@ -5,6 +5,7 @@ changes" and "The connection's settings choose a file or MotherDuck"; connector-
 """
 
 import io
+import sys
 from pathlib import Path
 
 import pytest
@@ -65,6 +66,7 @@ def test_a_missing_file_fails_the_test_and_is_not_made(tmp_path: Path):
     assert list(tmp_path.iterdir()) == []
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="DuckDB for Windows names nobody who holds a file")
 def test_a_busy_file_fails_the_test_naming_who_holds_it(shop: Shop, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(connecting, "BUSY_WAIT_S", 0.2)
 
