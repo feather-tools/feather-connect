@@ -662,6 +662,29 @@ def test_a_comparison_takes_its_slice_by_its_own_way_only_where_its_dataset_fetc
     assert found == [Way(way)]
 
 
+def test_a_comparison_whose_dataset_no_longer_takes_events_in_force_takes_turns_with_the_polls(
+    store: Store, tenant: Context, recorded: HostedCode, host: Host
+):
+    """As a pushed dataset whose fetch was taken away: a deployment since took compare= out (convention 19)."""
+    package = recorded.hosted.package
+    with store.transaction(tenant) as tx:  # the definition in force no longer takes events by key
+        tx.execute(
+            "UPDATE fcon.catalog_definition SET definition = definition - 'event_kind' WHERE tenant_id = %(tenant_id)s"
+            " AND entry_id = (SELECT id FROM fcon.catalog_entry WHERE tenant_id = %(tenant_id)s AND name = %(name)s)",
+            {"name": f"{package}.shops"},
+        )
+    claimed = claimed_read(store, tenant, package, "shops", scheme="shop", trigger="comparison")
+
+    run_read(store, tenant, RunningTask(claimed, default_settings()), host, recorded)
+
+    with store.transaction(tenant) as tx:
+        found = tx.fetch_all(
+            Way, "SELECT way FROM fcon.version WHERE tenant_id = %(tenant_id)s AND read_id = %(id)s", {"id": claimed.id}
+        )
+        ended = tx.fetch_one(Ended, _ENDED, {"id": claimed.id})
+    assert (sorted({each.way for each in found}), ended is not None and ended.state) == (["read"], "done")
+
+
 @dataclass(frozen=True)
 class ReadVersion:
     read_id: UUID

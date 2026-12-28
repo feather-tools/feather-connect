@@ -68,7 +68,7 @@ from fcon_server.engine.claims import ClaimedTask
 from fcon_server.engine.errors import LeaseLostError
 from fcon_server.engine.leases import renew
 from fcon_server.engine.settings import Settings
-from fcon_server.events.inbox import PushedDataset, ask_again, ensure_seal_tasks, pushed_dataset
+from fcon_server.events.inbox import NotPushedError, PushedDataset, ask_again, ensure_seal_tasks, pushed_dataset
 from fcon_server.hosting import session
 from fcon_server.hosting.calls import Calls, TaskBudgets
 from fcon_server.hosting.session import DatasetChecks, ReadEnding, ReadRequest
@@ -458,11 +458,16 @@ def _way(store: Store, context: Context, partition: PartitionDefinition, claimed
     """How the read task takes its slice: a comparison by its own way, where its dataset can fetch; any other a batch read.
 
     Without `fetch` nothing could settle which of two overlapping copies is newer, so every read
-    of the slice takes turns (newest-version-wins, design decision 5).
+    of the slice takes turns (newest-version-wins, design decision 5). So does a comparison of a
+    dataset no longer fed by events in force, a deployment since having taken its `compare=` out,
+    as a pushed dataset's whose fetch was taken away.
     """
-    if _lists_all(claimed) and fetches_in_force(store, context, partition):
-        return "comparison"
-    return "read"
+    if not _lists_all(claimed):
+        return "read"
+    try:
+        return "comparison" if fetches_in_force(store, context, partition) else "read"
+    except NotPushedError:
+        return "read"
 
 
 def checks_of_read(partition: PartitionDefinition, way: Way) -> DatasetChecks:
