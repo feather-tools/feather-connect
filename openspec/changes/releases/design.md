@@ -40,8 +40,9 @@ started again; a fault in the code or the workflow needs a new version, since a 
 
 The notes are made in this run from the merged pull requests between the last normal release's tag and
 this one. Today's kept draft stays as a preview only: it goes on collecting merges made after the tag,
-and takes its number from labels, not from the tag. Rejected: publishing that draft; the owner publishes the draft and the workflow fills it in
-afterwards, which shows a release with nothing in it while it builds, and after a failure.
+and takes its number from labels, not from the tag. Rejected: publishing that draft; the owner
+publishing first and the workflow filling it in, which shows an empty release while it builds, and
+after a failure.
 
 ### 2. The wheels on the releases are the record; the index is made from them each time
 
@@ -50,8 +51,8 @@ SHA-256, and publishes the whole site. A Pages site is replaced whole each time,
 it: #233 adds the documentation to the same run. The wheels are served from the site itself, since a
 release's own download address leads to another host, which the server and `fcon build --bundle` refuse.
 The release workflow starts `pages.yml` on `main`, as GitHub lets only the default branch publish the
-site, and waits for it. Running it again is always safe. Rejected: a `gh-pages` branch, which keeps every wheel in the repository's history for good and
-lets two workflows write over each other.
+site, and waits for it. Running it again is always safe. Rejected: a `gh-pages` branch, which keeps
+every wheel in the repository's history for good and lets two workflows write over each other.
 
 ### 3. The setup file is made at release time
 

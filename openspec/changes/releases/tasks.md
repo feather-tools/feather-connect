@@ -7,14 +7,14 @@
 ## 2. Step definitions — one task per group of pending steps; each = fails for the right reason → implement → passes → commit
 
 - [ ] 2.1 releases: everything at one version; a tag that doesn't match refused; a version released twice refused
-- [ ] 2.2 releases: the notes, with what changed and the image's digest
+- [ ] 2.2 releases: the notes, with what was merged before the tag and not after
 - [ ] 2.3 releases: a project stays on 0.1.0; a trial version is passed over
 - [ ] 2.4 project-commands: the first lock of a new project; a connector added later
 - [ ] 2.5 deployment: started from the release's download alone; another image under the same version is not run (the setup file as released, no image override, the local copies removed first)
 
 ## 3. What no scenario drives — each arrives with the inner test that needs it
 
-- [ ] 3.1 `scripts/release.py`: set and check the version everywhere; the released and the held-back packages; the index's pages with SHA-256; the notes from only the changes between two tags; the setup file (design 1, 2, 3, 6)
+- [ ] 3.1 `scripts/release.py`: set and check the version everywhere; the released and the held-back packages; the index's pages with SHA-256; the notes from only the changes between two tags, with the image's digest; the setup file (design 1, 2, 3, 6)
 - [ ] 3.2 Every released package at 0.1.0rc1, naming each other as design 4 says; its index page's details (description, links); `uv.lock` files
 - [ ] 3.3 The skeleton of `fcon new` names the index for every released package and lists `fcon-server` (design 5); a test keeps that list and the script's the same
 - [ ] 3.4 A release job on a tag, apart from the draft's: check, image per processor pushed and then smoke-tested, sign and check, release (design 1, 7); each job with only its own rights, every action pinned
