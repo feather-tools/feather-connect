@@ -197,3 +197,38 @@ def test_a_moved_records_delivery_waiting_for_its_old_slice_is_not_skipped_sayin
         f"delivery {moved} waits for delivery {old_slice}, applying in another slice:"
         " skip it once that one is done, so an older copy never lands last"
     )
+
+
+def test_a_replay_of_the_old_slice_never_lands_after_a_later_version_in_the_new_slice_once_the_move_was_skipped(
+    warehouse: Ledger,
+):
+    """The later version names no move, so only the replay's own wait keeps the two apart."""
+    destination: Destination = {}
+    old_slice = warehouse.seal(an_order(1001))
+    send_if_free(warehouse, destination, old_slice)
+    moved = warehouse.seal(an_order(1001, day=NEXT_DAY, amount="12.00"))
+    warehouse.run(lambda tx: operating.skip(tx, moved, "sent by hand"))
+    later = warehouse.seal(an_order(1001, day=NEXT_DAY, amount="13.00"))
+    replayed = warehouse.run(lambda tx: operating.replay(tx, old_slice, "the warehouse lost it"))
+    in_flight = warehouse.started(later)
+    changes = warehouse.run(lambda tx: sending.block_changes(tx, in_flight, 0)).changes
+    warehouse.run(lambda tx: sending.mark_block_started(tx, in_flight, 0))
+
+    replay = take(warehouse, replayed)  # while version 3's block is in flight
+    land(warehouse, destination, in_flight, 0, changes)
+    warehouse.run(lambda tx: recording.finish(tx, in_flight))
+    land_all(warehouse, destination, replay)
+    send_if_free(warehouse, destination, replayed)
+
+    assert destination == {"1001": "13.00"}
+
+
+def test_a_delivery_waits_behind_a_replay_applying_in_another_slice(warehouse: Ledger):
+    """A replay is rare: while one sends, the route's other slices wait for it, and it for them."""
+    old_slice = warehouse.seal(an_order(1001))
+    warehouse.apply(old_slice)
+    other = warehouse.seal(an_order(1002, day=NEXT_DAY))
+    replayed = warehouse.run(lambda tx: operating.replay(tx, old_slice, "the warehouse lost it"))
+    warehouse.started(replayed)
+
+    assert warehouse.start(other) == WaitingBehind(replayed, "applying")
