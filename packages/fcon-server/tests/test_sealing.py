@@ -295,44 +295,21 @@ def test_a_decimal_read_back_from_its_block_keeps_its_fingerprint(store: Store, 
 # -- deletes ---------------------------------------------------------------------------------------
 
 
-def test_a_complete_read_deletes_the_records_it_no_longer_returns(store: Store, tenant: Context):
+def test_a_complete_read_deletes_nothing_it_no_longer_returns(store: Store, tenant: Context):
+    """No delete is inferred from what a list left out (newest-version-wins, decision 7): only a "gone" deletes."""
     dataset = orders()
     three_orders(store, tenant, dataset)
 
     [result] = read_once(store, tenant, dataset, [an_order(1001), an_order(1002)], [SHOP_12_ON_18_OCT])
 
-    assert (result.kind, result.counts) == ("complete", Counts(records_read=2, deleted=1, unchanged=2))
-
-
-def test_a_deleted_record_is_removed_from_record_state(store: Store, tenant: Context):
-    dataset = orders()
-    three_orders(store, tenant, dataset)
-
-    read_once(store, tenant, dataset, [an_order(1001), an_order(1002)], [SHOP_12_ON_18_OCT])
-
-    assert [(row.key, row.is_present) for row in record_states(store, tenant, dataset)] == [
-        ("1001", True),
-        ("1002", True),
-        ("1003", False),
-    ]
-
-
-def test_a_delete_is_kept_as_a_delete_record_in_the_version(store: Store, tenant: Context):
-    dataset = orders()
-    three_orders(store, tenant, dataset)
-
-    [result] = read_once(store, tenant, dataset, [an_order(1001), an_order(1002)], [SHOP_12_ON_18_OCT])
-
-    blocks = [block for block in blocks_of(store, tenant, result.version_id) if block.kind == "records"]
-    records = [record for block in blocks for record in decode_records(block.data)]
-    assert [(record.fields, record.is_deleted) for record in records] == [({"order_id": "1003"}, True)]
+    assert (result.kind, result.counts) == ("complete", Counts(records_read=2, unchanged=2))
 
 
 def test_a_complete_read_keeps_the_list_of_keys_it_read(store: Store, tenant: Context):
     dataset = orders()
     three_orders(store, tenant, dataset)
 
-    [result] = read_once(store, tenant, dataset, [an_order(1001), an_order(1002)], [SHOP_12_ON_18_OCT])
+    [result] = read_once(store, tenant, dataset, [an_order(1001), an_order(1002, "12.00")], [SHOP_12_ON_18_OCT])
 
     assert [(block.kind, block.row_count) for block in blocks_of(store, tenant, result.version_id)] == [
         ("keys", 2),
@@ -352,7 +329,9 @@ def test_a_changes_only_read_deletes_nothing(store: Store, tenant: Context):
 def test_a_removed_record_read_again_is_added(store: Store, tenant: Context):
     dataset = orders()
     three_orders(store, tenant, dataset)
-    read_once(store, tenant, dataset, [an_order(1001), an_order(1002)], [SHOP_12_ON_18_OCT])
+    gone = start_read(store, tenant, dataset)
+    gone.add_deletes(["1003"])
+    gone.seal()
 
     [result] = read_once(store, tenant, dataset, [an_order(1003)])
 
@@ -381,13 +360,13 @@ def test_a_refused_empty_read_deletes_nothing(store: Store, tenant: Context):
     assert all(row.is_present for row in record_states(store, tenant, dataset))
 
 
-def test_a_dataset_that_allows_an_empty_slice_is_emptied(store: Store, tenant: Context):
+def test_a_dataset_that_allows_an_empty_slice_seals_an_empty_complete_read(store: Store, tenant: Context):
     dataset = orders(allows_empty=True)
     three_orders(store, tenant, dataset)
 
     [result] = read_once(store, tenant, dataset, [], [SHOP_12_ON_18_OCT])
 
-    assert result.counts == Counts(deleted=3)
+    assert result.counts == Counts()
 
 
 def test_a_record_moved_between_two_slices_of_one_complete_read_is_not_deleted(store: Store, tenant: Context):
@@ -726,8 +705,8 @@ def test_a_key_held_by_a_store_no_longer_in_the_table_moves_at_read_time(store: 
 def test_a_key_held_by_a_store_no_longer_in_the_table_moves_at_seal_time(store: Store, tenant: Context):
     dataset = stores()
     first = start_read(store, tenant, dataset, [{"store": "store-01"}])
-    second = start_read(store, tenant, replace(dataset, row_names=("store-02",)), [{"store": "store-02"}])
     first.add_block([a_sale("store-01")])
+    second = start_read(store, tenant, replace(dataset, row_names=("store-02",)), [{"store": "store-02"}])
     second.add_block([a_sale("store-02", "20.00")])
     first.seal()
 

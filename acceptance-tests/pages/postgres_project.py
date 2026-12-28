@@ -40,8 +40,6 @@ from pages.flow_runs import DATA, POLL_S, FlowRuns
 from support import stack
 
 POSTGRES_PACKAGE = "fcon-connector-postgres"
-POSTGRES_FOLDER = stack.REPO_ROOT / "packages" / "connectors" / POSTGRES_PACKAGE
-POSTGRES_VERSION = tomllib.loads((POSTGRES_FOLDER / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
 CONNECTION = "shop-db"
 SIDES = ("read", "write")
 PASSWORD = "password"  # the connection's secret, per side
@@ -76,13 +74,13 @@ name = "%(package)s"
 version = "%(version)s"
 description = "A shop's flows through its database: a package of the acceptance suite."
 requires-python = ">=3.14"
-dependencies = ["fcon-sdk", "%(postgres)s"]
+dependencies = ["fcon-sdk", "%(connector)s"]
 """
 _FCON_TOML = "# The contract of the flow library this package is written for.\ncontract = 1\n"
 _FLOW_INIT = '"""A shop\'s flows through its database: written by the acceptance suite."""\n'
 _FLOWS_HEAD = '''"""A shop's flows through its database: version %(version)s.
 
-Read and written through the Postgres connector package, by the names of its streams and operations.
+Read and written through a built-in connector package, by the names of its streams and operations.
 """
 
 from datetime import timedelta
@@ -90,21 +88,21 @@ from datetime import timedelta
 import fcon_sdk as fc
 from fcon_sdk.testing import MemoryDestination
 
-from fcon_connector_postgres import package as postgres
+from %(connector_module)s import package as %(code)s
 '''
-_ORDERS = ('\norders = fc.Dataset("%(dataset)s", source=postgres.stream("table", connection="%(connection)s", '
-           'table="%(table)s", key="%(key)s"%(options)s)%(change)s)\n')  # fmt: skip
+TABLE_DATASET = ('\n%(variable)s = fc.Dataset("%(dataset)s", source=%(code)s.stream("table", connection="%(connection)s", '
+                 'table="%(table)s", key="%(key)s"%(options)s)%(change)s)\n')  # fmt: skip
 _NAMED_BY_EVENTS = ", change=fc.Events()"  # the dataset is told of changes by events, and fetches each
-_PAID_ORDERS = ('\npaid_orders = fc.Dataset("%(dataset)s", source=postgres.stream("query", connection="%(connection)s", '
+_PAID_ORDERS = ('\npaid_orders = fc.Dataset("%(dataset)s", source=%(code)s.stream("query", connection="%(connection)s", '
                 'sql=%(sql)r, key="%(key)s", cursor="%(cursor)s"))\n')  # fmt: skip
 _BY_STORE = ('\norders = fc.Dataset("%(dataset)s", source=fc.Slices("%(field)s", [\n%(rows)s]), key="%(key)s", '
              'change=fc.Full())\n')  # fmt: skip
-_STORE_ROW = '    fc.Slice("%(store)s", source=postgres.stream("query", connection="%(connection)s", sql=%(sql)r, key="%(key)s")),\n'
+_STORE_ROW = '    fc.Slice("%(store)s", source=%(code)s.stream("query", connection="%(connection)s", sql=%(sql)r, key="%(key)s")),\n'
 STORE_QUERY = "SELECT * FROM orders WHERE store = '%s'"
 # A flow reading a dataset into memory, by the dataset: the flow, the dataset's variable in the code, the copy's name.
 _INTO_MEMORY_OF = {ORDERS: (ORDERS_IN, "orders", "order-copies"), PAID_ORDERS: (PAID_ORDERS_IN, "paid_orders", "paid-copies")}
 _INTO_MEMORY = '\n%(variable)s = fc.Flow("%(flow)s", %(dataset)s, to=[MemoryDestination("%(copies)s")])\n'
-_ROUTE = ('\norders_out = fc.Flow("%(flow)s", orders, to=[fc.Route(postgres.operation("%(operation)s", '
+_ROUTE = ('\norders_out = fc.Flow("%(flow)s", orders, to=[fc.Route(%(code)s.operation("%(operation)s", '
           'connection="%(connection)s", table="%(table)s", key="%(key)s"%(options)s), name="%(route)s"%(route_options)s)])\n')  # fmt: skip
 
 _APPLIED_ATTEMPT = """
@@ -119,7 +117,18 @@ _DELETED = """
 _READ_COUNTS = "SELECT records_read FROM fcon.task WHERE run_id = %(id)s AND kind = 'read' ORDER BY created_at"
 
 
-def _code_options(**given):
+class Connector:
+    """A built-in connector package of the workspace, and the name the flow's code gives it ("postgres")."""
+
+    def __init__(self, package, code):
+        self.package, self.code = package, code
+        self.module = package.replace("-", "_")
+        self.folder = stack.REPO_ROOT / "packages" / "connectors" / package
+        project = tomllib.loads((self.folder / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+        self.version = project["version"]
+
+
+def code_options(**given):
     """Options as the flow's code gives them: ', cursor="updated_at", overlap=timedelta(minutes=10)'."""
     shown = []
     for name, value in given.items():
@@ -131,12 +140,21 @@ def _code_options(**given):
 
 
 class PostgresProject(FlowRuns):
-    """The scenario's shop database and its flow package: declared, recorded, its connection set, run and delivered."""
+    """The scenario's shop database and its flow package: declared, recorded, its connection set, run and delivered.
+
+    The DuckDB scenarios' project (pages/duckdb_project.py) is this one with its own connector package,
+    connections and shop."""
+
+    connector = Connector(POSTGRES_PACKAGE, "postgres")
+    connection = CONNECTION  # the connection the routes write through
+    source_connection = CONNECTION  # the connection the dataset "orders" is read through
+    into_memory_of = _INTO_MEMORY_OF
+    missing = MISSING  # what the package says of a record of changes that isn't there
 
     def __init__(self, world, catalog, workers, connections):
         super().__init__(world, catalog, workers, connections)
-        self.shop = db.ShopDatabase(world)
-        self.postgres_installed = False
+        self.shop = self._shop(world)
+        self.connector_installed = False
         self.tls_mode = NO_TLS  # what both sides are set to; None leaves it unset
         self.sides_set = False
         self.reversed = None  # the delivery the operator reversed
@@ -146,24 +164,28 @@ class PostgresProject(FlowRuns):
         super().close()
         self.shop.close()
 
-    @staticmethod
-    def is_connection(name):
-        """Whether a connection the words name is the shop database's."""
-        return name == CONNECTION
+    def _shop(self, world):
+        """The scenario's shop, where the connector reads and writes."""
+        return db.ShopDatabase(world)
+
+    def is_connection(self, name):
+        """Whether a connection the words name is the shop's."""
+        return name == self.connection
 
     # -- the flow package -------------------------------------------------------------
 
     def ensure_installed(self):
-        """The Postgres connector package installed where the flow's code finds it, unless it is."""
-        if not self.postgres_installed:
-            self._install(POSTGRES_FOLDER, POSTGRES_PACKAGE, POSTGRES_VERSION)
-            self.postgres_installed = True
+        """The connector package installed where the flow's code finds it, unless it is."""
+        if not self.connector_installed:
+            self._install(self.connector.folder, self.connector.package, self.connector.version)
+            self.connector_installed = True
 
     def _installed_note(self):
-        return "with the Postgres connector package %s" % POSTGRES_VERSION
+        return "with %s %s" % (self.connector.package, self.connector.version)
 
     def _write_flow_package(self):
-        names = {"package": PACKAGE, "version": self.version, "postgres": POSTGRES_PACKAGE}
+        names = {"package": PACKAGE, "version": self.version, "connector": self.connector.package,
+                 "connector_module": self.connector.module, "code": self.connector.code}  # fmt: skip
         code = self.site / MODULE
         code.mkdir(parents=True, exist_ok=True)
         (self.folder / "pyproject.toml").write_text(_FLOW_PYPROJECT % names, encoding="utf-8")
@@ -176,10 +198,10 @@ class PostgresProject(FlowRuns):
     def declare_orders(self, cursor=db.CHANGE_COLUMN, overlap=None, delete_cap=None, change=""):
         """The dataset "orders" reading the shop's table of orders, by the change column `cursor` with the look-back
         `overlap`, or whole when `cursor` is None; `change` is the dataset's own way, in the code's words."""
-        options = _code_options(cursor=cursor, overlap=overlap, delete_cap=delete_cap)
-        names = {"dataset": ORDERS, "connection": CONNECTION, "table": db.ORDERS, "key": db.ORDER_KEY,
-                 "options": options, "change": change}  # fmt: skip
-        self.declared["orders"] = _ORDERS % names
+        options = code_options(cursor=cursor, overlap=overlap, delete_cap=delete_cap)
+        names = {"variable": "orders", "dataset": ORDERS, "code": self.connector.code, "connection": self.source_connection,
+                 "table": db.ORDERS, "key": db.ORDER_KEY, "options": options, "change": change}  # fmt: skip
+        self.declared["orders"] = TABLE_DATASET % names
         self.latest_dataset = ORDERS
 
     def declare_orders_named_by_events(self):
@@ -205,29 +227,29 @@ class PostgresProject(FlowRuns):
 
     def declare_orders_by_store(self, stores):
         """The dataset "orders" sliced by store: a table of slices, a row per store reading that store's orders whole."""
-        rows = "".join(_STORE_ROW % {"store": store, "connection": CONNECTION, "sql": STORE_QUERY % store,
-                                     "key": db.ORDER_KEY} for store in stores)  # fmt: skip
+        rows = "".join(_STORE_ROW % {"store": store, "code": self.connector.code, "connection": self.source_connection,
+                                     "sql": STORE_QUERY % store, "key": db.ORDER_KEY} for store in stores)  # fmt: skip
         self.declared["orders"] = _BY_STORE % {"dataset": ORDERS, "field": db.STORE, "rows": rows, "key": db.ORDER_KEY}
         self.latest_dataset = ORDERS
 
     def read_into_memory(self, dataset=ORDERS):
         """A flow reading the dataset into memory only: "the flow" from now on."""
-        flow, variable, copies = _INTO_MEMORY_OF[dataset]
+        flow, variable, copies = self.into_memory_of[dataset]
         self.declared[flow] = _INTO_MEMORY % {"variable": variable + "_in", "flow": flow, "dataset": variable,
                                               "copies": copies}  # fmt: skip
         self.flow = flow
 
     def declare_paid_orders(self):
         """The dataset "paid-orders" reading the query of the paid orders, by their change column."""
-        names = {"dataset": PAID_ORDERS, "connection": CONNECTION, "sql": PAID_QUERY, "key": db.ORDER_KEY,
-                 "cursor": db.CHANGE_COLUMN}  # fmt: skip
+        names = {"dataset": PAID_ORDERS, "code": self.connector.code, "connection": self.connection,
+                 "sql": PAID_QUERY, "key": db.ORDER_KEY, "cursor": db.CHANGE_COLUMN}  # fmt: skip
         self.declared["paid_orders"] = _PAID_ORDERS % names
         self.latest_dataset = PAID_ORDERS
 
     def send_to_copy(self, operation=UPSERT, deletes=None, soft_column=None):
         """The flow "orders-out" sending the orders to the route "order-copy": by key, or replacing slices; its
         deletes as the flow chose ("apply", "skip" or "soft" in `soft_column`). "The flow" from now on."""
-        options = _code_options(deletes=deletes, soft_column=soft_column)
+        options = code_options(deletes=deletes, soft_column=soft_column)
         route_options = ', write_mode="replace_slice"' if operation == REPLACE_SLICE else ""
         self._send(ORDER_COPY, operation, db.ORDER_COPY, options, route_options)
 
@@ -240,8 +262,9 @@ class PostgresProject(FlowRuns):
     def _send(self, route, operation, table, options, route_options):  # noqa: PLR0913 - the route, as the code names it
         if "orders" not in self.declared:
             self.declare_orders()
-        names = {"flow": ORDERS_OUT, "operation": operation, "connection": CONNECTION, "table": table,
-                 "key": db.ORDER_KEY, "options": options, "route": route, "route_options": route_options}  # fmt: skip
+        names = {"flow": ORDERS_OUT, "code": self.connector.code, "operation": operation,
+                 "connection": self.connection, "table": table, "key": db.ORDER_KEY, "options": options,
+                 "route": route, "route_options": route_options}  # fmt: skip
         self.declared["orders_out"] = _ROUTE % names
         self.flow, self.route = ORDERS_OUT, route
 
@@ -269,9 +292,9 @@ class PostgresProject(FlowRuns):
         self.sides_set = True
 
     def test(self):
-        """The operator tests the connection "shop-db" with the flow package's code."""
+        """The operator tests the shop's connection with the flow package's code."""
         self.ensure_recorded()
-        return self.connections.test(CONNECTION, folder=self.folder)
+        return self.connections.test(self.connection, folder=self.folder)
 
     # -- deliveries and reverses ------------------------------------------------------------
 

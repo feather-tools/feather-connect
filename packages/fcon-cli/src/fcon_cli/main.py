@@ -3,7 +3,7 @@
 The operator commands (`server`, `db`, `users`, `tokens`, `registry`, `catalog`, `settings`, `connections`,
 `connectors`, `secrets`, `data`, `worker`, `workers`) say every problem they stop for through the error helper (fcon_cli.problems)
 on stderr, with exit code 2; a connection's test that failed ends with 1. The project commands (`new`, `check`, `run`,
-`test`, `build`, fcon_cli.project) and the server commands (`status`, `runs`, `retry`, `holds`, `budgets`, `publish`,
+`test`, `build`, fcon_cli.project) and the server commands (`status`, `runs`, `retry`, `holds`, `budgets`, `datasets`, `publish`,
 `install`, `withdraw`, `uninstall`, `switch`, `packages`, fcon_cli.server_commands) print a report, as text or
 `--json`, and end with 0, 1 or 2.
 """
@@ -234,7 +234,7 @@ def _add_settings_parser(commands: Any) -> None:
 
 
 def _add_connections_parser(commands: Any) -> None:
-    """`fcon connections`: list, show, set, clear, set-secret and test the connections the code names."""
+    """`fcon connections`: list, show, set, clear, set-secret, clear-secret and test the connections the code names."""
     connections = commands.add_parser("connections", help="see, change and test the connections' settings and secrets")
     parser = connections.add_subparsers(dest="connections_command", required=True, metavar="command")
     parser.add_parser("list", help="list the connections: what uses each, what is set, the last test")
@@ -252,7 +252,12 @@ def _add_connections_parser(commands: Any) -> None:
     )
     secret.add_argument("name", help="the connection's name")
     secret.add_argument("secret", help="the secret's name, such as erp-api-key")
-    for each in (change, clear, secret):
+    clear_secret = parser.add_parser(
+        "clear-secret", help="clear the write side's own client secret: it then uses the read side's"
+    )
+    clear_secret.add_argument("name", help="the connection's name")
+    clear_secret.add_argument("secret", help="the secret's name, such as write.client-secret")
+    for each in (change, clear, secret, clear_secret):
         each.add_argument("--reason", help="why, for the audit log (every change needs one)")
         each.add_argument("--version", type=int, help="the version show gave: refused if changed since")
     test = parser.add_parser("test", help="test a connection with a package's code; exit 1 when it fails")
@@ -290,7 +295,7 @@ def _connections_command(args: argparse.Namespace) -> int:
         allow_http = load_sign_in_allow_http(os.environ, Path.cwd())
         return connection_commands.test(settings, args.name, args.package, key, allow_http, sys.stdout)
     else:
-        name = args.secret if command == "set-secret" else args.setting
+        name = args.secret if command in ("set-secret", "clear-secret") else args.setting
         change = connection_commands.Change(args.name, name, args.reason, args.version)
         if command == "set":
             allow_http = load_sign_in_allow_http(os.environ, Path.cwd())
@@ -298,6 +303,8 @@ def _connections_command(args: argparse.Namespace) -> int:
         elif command == "clear":
             allow_http = load_sign_in_allow_http(os.environ, Path.cwd())
             connection_commands.clear(settings, change, allow_http, sys.stdout)
+        elif command == "clear-secret":
+            connection_commands.clear_secret_value(settings, change, sys.stdout)
         else:
             key = load_encryption_key(os.environ, Path.cwd())
             connection_commands.set_secret_value(settings, change, key, sys.stdin, sys.stdout)

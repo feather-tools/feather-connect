@@ -1,0 +1,37 @@
+{#- The boxes of what needs approval on a route (waits_box_views.NeedsApproval), saved together (approval-ticks, #198).
+    A locked box is disabled, so it is not sent: the server keeps a required one ticked and leaves the others. -#}
+{% set section = view.needs_approval %}
+<section aria-labelledby="needs-approval">
+<h2 id="needs-approval">Needs approval</h2>
+<p class="detail">Tick any number. A change waits when any one ticked matches it. The number is how many of the last 7 days' changes each would have held, ticked or not.</p>
+{% if section.notice %}<p class="notice" role="status">{{ section.notice }}</p>{% endif %}
+<form class="needs-approval" method="post" action="{{ section.action }}">
+{{ csrf_field() }}
+{% for name, value in section.versions %}<input type="hidden" name="{{ name }}" value="{{ value }}">
+{% endfor %}
+<table class="compact values waits">
+<caption class="visually-hidden">Needs approval</caption>
+<thead><tr><th scope="col">Needs approval</th><th scope="col">What waits</th><th scope="col">Source</th><th scope="col" class="number">Last 7 days</th></tr></thead>
+<tbody>
+{% for line in section.lines %}
+<tr>
+<th scope="row"><span class="tick"><input type="checkbox" id="box-{{ line.key }}" name="tick.{{ line.key }}" value="on"{% if line.ticked %} checked{% endif %}{% if line.is_locked %} disabled{% endif %}{% if line.is_required %} aria-describedby="required-{{ line.key }}"{% endif %}>
+<label for="box-{{ line.key }}">{{ line.label }}</label></span>{% if line.detail %} <span class="detail">{{ line.detail }}</span>{% endif %}
+{% if line.is_required %} <span class="badge level-info">required by the flow</span> <span id="required-{{ line.key }}" class="detail">The flow requires it, so it can't be unticked.</span>{% endif %}</th>
+<td><label for="scope-{{ line.key }}" class="visually-hidden">What waits for {{ line.label }}</label>
+<select id="scope-{{ line.key }}" name="scope.{{ line.key }}"{% if line.is_locked %} disabled{% endif %}>
+{% for choice in line.scopes %}<option value="{{ choice.value }}"{% if choice.is_chosen %} selected{% endif %}>{{ choice.text }}</option>{% endfor %}
+</select></td>
+<td>{{ line.source }}</td>
+<td class="number">{{ line.would_hold }}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% if section.can_save %}
+{% if section.asks_reason %}<label for="choices-reason">Reason</label>
+<input id="choices-reason" name="reason" type="text" maxlength="500">{% endif %}
+<button type="submit">Save choices</button>
+{% endif %}
+</form>
+</section>

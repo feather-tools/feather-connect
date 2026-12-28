@@ -6,7 +6,8 @@ it, signs in by refresh token and checks each side with a signed-in call to the 
 local server here. Before the host starts, each set side gets its token through the shared token
 service, at a stub token address, which leaves the side's token row; a side not set is skipped
 before any call; a failed sign-in is the side's failed line; the host is handed only the access
-tokens; both sides signing in with one client id are warned about.
+tokens; both sides signing in with one client id are warned about, unless the package has its
+write side sign in with the read side's client by design (issue 218).
 """
 
 import logging
@@ -94,6 +95,11 @@ package = ConnectorPackage(
     ),
 )
 """
+
+# The POS package whose write side signs in with the read side's client unless given its own (issue 218).
+ONE_CLIENT_PACKAGE = POS_PACKAGE.replace(
+    'auth_scheme="Zoho-oauthtoken",', 'auth_scheme="Zoho-oauthtoken",\n        write_uses_read_client=True,'
+)
 
 FLOWS = """
 import fcon_sdk as fc
@@ -187,6 +193,7 @@ class Shop:
 
 @pytest.fixture
 def shop(
+    request: pytest.FixtureRequest,
     store: Store,
     tenant: Context,
     record_package: Callable[[str], HostedCode],
@@ -195,7 +202,8 @@ def shop(
     api: _Api,
 ) -> Shop:
     pos = f"pos_{secrets.token_hex(4)}"
-    (tmp_path / f"{pos}.py").write_text(POS_PACKAGE, encoding="utf-8")
+    package = cast(str, getattr(request, "param", POS_PACKAGE))
+    (tmp_path / f"{pos}.py").write_text(package, encoding="utf-8")
     info = tmp_path / "fcon_connector_pos-1.0.dist-info"
     info.mkdir()
     (info / "METADATA").write_text("Metadata-Version: 2.1\nName: fcon-connector-pos\nVersion: 1.0\n", encoding="utf-8")
@@ -301,6 +309,17 @@ def test_both_sides_signing_in_with_one_client_id_are_warned_about(shop: Shop, t
     outcome, lines = shop.test()
 
     assert (outcome, lines[-1]) == ("ok", SAME_CLIENT_ID)
+
+
+@pytest.mark.parametrize("shop", [ONE_CLIENT_PACKAGE], indirect=True, ids=["one-client-by-design"])
+def test_one_client_by_the_packages_choice_is_not_warned_about(shop: Shop, token_address: TokenAddress):
+    shop.set_side("read", "r34d-r3fr3sh")
+    shop.set_side("write", "wr1te-r3fr3sh")
+    gives(token_address, READ_TOKEN, WRITE_TOKEN)
+
+    _outcome, lines = shop.test()
+
+    assert [line for line in lines if line.part == "warning"] == []
 
 
 def test_sides_with_their_own_client_ids_are_not_warned_about(shop: Shop, token_address: TokenAddress):

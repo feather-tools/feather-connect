@@ -1016,6 +1016,25 @@ table + .opens {
   padding: 0.5rem 1rem;
 }
 
+.add-rule select {
+  width: auto;
+  margin: 0;
+}
+
+.add-rule input[name="value"] {
+  width: 8rem;
+}
+
+/* The boxes of what needs approval (approval-ticks, #198): each a `.tick`, its checkbox beside its label; Save below. */
+
+.needs-approval .tick label {
+  display: inline;
+}
+
+.needs-approval > button {
+  margin-top: 0.75rem;
+}
+
 .tried-value {
   max-width: 44rem;
   margin: 0.75rem 0;
@@ -1226,4 +1245,50 @@ table + .opens {
 .sign-in-form:has([data-way="client_details"]:checked) .of-client_details,
 .sign-in-form:has([data-way="refresh_token"]:checked) .of-refresh_token {
   display: block;
+}
+
+/* A dataset's Sync by ID form (sync-by-id): the ids, Force push, the routes to send to, and the reason, one below
+   the other. */
+
+.sync-form {
+  max-width: 40rem;
+  margin-bottom: 1.5rem;
+}
+
+.sync-form textarea {
+  width: 100%;
+  padding: 0.5rem 0.625rem;
+  font: inherit;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--field-border);
+  border-radius: 0.375rem;
+}
+
+.sync-form fieldset {
+  margin: 0.5rem 0;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--field-border);
+  border-radius: 0.375rem;
+}
+
+.sync-form legend {
+  padding: 0 0.25rem;
+  font-weight: 600;
+}
+
+.sync-form .check {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-weight: 400;
+}
+
+.sync-form .check input {
+  width: auto;
+  margin: 0;
+}
+
+.sync-form .detail {
+  margin-bottom: 0.5rem;
 }

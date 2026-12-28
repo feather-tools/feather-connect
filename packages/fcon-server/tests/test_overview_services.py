@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from uuid import UUID
 
+import psycopg
 import pytest
 from overview_kit import DAY, Shop, a_period, a_shop, declare
 from psycopg.types.json import Jsonb
@@ -21,6 +22,7 @@ from fcon_server.dashboard.budgets import User, budgets_shown
 from fcon_server.dashboard.picture import DESTINATIONS, FLOWS, ROUTES, SOURCES, picture
 from fcon_server.dashboard.search import LONGEST_SEARCH, MOST_FOUND, Found, FoundRecord, search
 from fcon_server.data.masking import HIDDEN
+from fcon_server.data.sealing import NOT_THERE, SET_ASIDE
 from fcon_server.events.periods import PAGE, periods_page
 from fcon_server.store.clock import SystemClock
 from fcon_server.store.context import Context
@@ -127,6 +129,21 @@ def test_a_deleted_record_is_found_as_deleted(store: Store, viewer: Caller, shop
     [found] = search(store, viewer, "1002").records
 
     assert (found.version, found.is_present) == (2, False)
+
+
+@pytest.mark.usefixtures("shop")
+def test_a_record_never_held_is_not_found(store: Store, viewer: Caller, database_url: str):
+    with psycopg.connect(database_url) as connection:  # as a seal notes a "gone" for a key never held
+        connection.execute(
+            "INSERT INTO fcon.record_state (tenant_id, id, dataset_id, key, partition_id, fingerprint,"
+            " changed_version_id, is_present, created_at, created_by, updated_at, updated_by, row_version)"
+            " SELECT tenant_id, gen_random_uuid(), dataset_id, '2002', partition_id, %(none)s, %(not_there)s, false,"
+            " created_at, created_by, updated_at, updated_by, 1 FROM fcon.record_state"
+            " WHERE tenant_id = %(tenant_id)s AND key = '1002'",
+            {"none": SET_ASIDE, "not_there": NOT_THERE, "tenant_id": viewer.context.tenant_id},
+        )
+
+    assert search(store, viewer, "2002").records == ()
 
 
 @pytest.mark.usefixtures("shop")

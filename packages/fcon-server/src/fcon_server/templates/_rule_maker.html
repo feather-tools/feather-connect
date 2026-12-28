@@ -1,0 +1,28 @@
+{#- The rule maker (rule_maker_views.Maker): a rule made by choosing its column, condition and what waits, and typing
+    its value; Try asks for the page again with the choices, and what it would have held comes with Save (approval-ticks,
+    #198). -#}
+{% set made = view.maker %}
+<h3>{{ made.heading }}</h3>
+<form class="add-rule" method="get" action="{{ made.path }}">
+{% if made.fixed %}<input type="hidden" name="rule" value="{{ made.fixed }}">{% endif %}
+<div><label for="rule-column">Column</label>
+{% if made.columns %}<select id="rule-column" name="column">
+{% for choice in made.columns %}<option value="{{ choice.value }}"{% if choice.is_chosen %} selected{% endif %}>{{ choice.text }}</option>{% endfor %}
+</select>{% else %}<input id="rule-column" name="column" type="text" maxlength="250" required value="{{ made.column }}" aria-describedby="rule-column-detail">{% endif %}</div>
+<div><label for="rule-condition">Condition</label>
+<select id="rule-condition" name="condition">
+{% for choice in made.conditions %}<option value="{{ choice.value }}"{% if choice.is_chosen %} selected{% endif %}>{{ choice.text }}</option>{% endfor %}
+</select></div>
+<div><label for="rule-value">Value</label>
+<input id="rule-value" name="value" type="text" inputmode="decimal" maxlength="30" value="{{ made.value }}"{% if made.value_problem %} aria-invalid="true" aria-describedby="rule-value-problem rule-value-detail"{% else %} aria-describedby="rule-value-detail"{% endif %}>
+{% if made.value_problem %}<p id="rule-value-problem" class="detail problem">{{ made.value_problem }}</p>{% endif %}</div>
+<div><label for="rule-waits">What waits</label>
+<select id="rule-waits" name="waits">
+{% for choice in made.scopes %}<option value="{{ choice.value }}"{% if choice.is_chosen %} selected{% endif %}>{{ choice.text }}</option>{% endfor %}
+</select></div>
+<button type="submit" class="outline">Try</button>
+{% if made.fixed %}<a href="{{ made.path }}">Cancel</a>{% endif %}
+</form>
+{% if made.column_detail %}<p id="rule-column-detail" class="detail">{{ made.column_detail }}</p>{% endif %}
+<p id="rule-value-detail" class="detail">A number, such as 30 for 30% or 1.00; none for "changes at all".</p>
+{% set open = made %}{% include "_tried.html" %}

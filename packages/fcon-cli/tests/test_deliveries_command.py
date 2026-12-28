@@ -196,6 +196,13 @@ def project(empty_database_url: str, monkeypatch: pytest.MonkeyPatch, tmp_path: 
     monkeypatch.chdir(folder)
     monkeypatch.setenv("FCON_DATABASE_URL", empty_database_url)
     monkeypatch.setattr(os, "environ", dict(os.environ))  # deliver takes the address out: never the session's own
+
+    # The setup reads orders and lines with `fcon data read`, which the product refuses for a dataset a flow
+    # reads (newest-version-wins, decision 6): a test way in, never a flag of the product (the owner, 26-Dec-2026).
+    def no_check(*_: object) -> None:
+        """Reads on, whatever flow reads the dataset."""
+
+    monkeypatch.setattr("fcon_cli.data._refuse_in", no_check)
     yield folder
 
 
@@ -259,7 +266,7 @@ def waiting(fcon: Fcon) -> list[str]:
 
 
 def test_what_a_rule_holds_waits_and_the_rest_is_sent(fcon: Fcon, project: Path):
-    set_setting("approval-rule.amount-moves", "amount moves over 30%")
+    set_setting("approval-rule.amount-moves", "amount change > 30%")
     read(fcon, project, "orders", {"order_id": 1001, "amount": 6}, {"order_id": 1002, "amount": 60})
 
     code, out, _ = fcon("data", "deliver", WAREHOUSE)
@@ -290,7 +297,7 @@ def test_a_delivery_that_waits_whole_is_held_and_nothing_of_it_is_sent(fcon: Fco
 
 
 def test_a_destination_that_cannot_be_read_leaves_the_delivery_applying(fcon: Fcon, project: Path):
-    set_setting("approval-rule.amount-moves", "amount moves over 30%")
+    set_setting("approval-rule.amount-moves", "amount change > 30%")
     (project / "cannot-read").touch()
     read(fcon, project, "orders", {"order_id": 1001, "amount": 6})
 
@@ -666,7 +673,7 @@ def test_the_deliveries_as_text_say_each_ones_state(fcon: Fcon, project: Path):
 
 def test_the_deliveries_say_how_many_changes_a_watched_rule_matched(fcon: Fcon, project: Path):
     set_setting("approval", "watch")
-    set_setting("approval-rule.low", "amount below 10.00")
+    set_setting("approval-rule.low", "amount < 10.00")
     read(fcon, project, "orders", {"order_id": 1001, "amount": 6}, {"order_id": 1002, "amount": 60})
     fcon("data", "deliver", WAREHOUSE)
 

@@ -151,12 +151,20 @@ class Behind:
 
 @dataclass
 class OpenRead:
-    """A read in progress: the records and deletes its blocks gave so far, and where to resume each slice."""
+    """A read in progress: the records and deletes its blocks gave so far, and where to resume each slice.
+
+    `slice_of` is the slice that listed each key last; `deleted`, how many deletes each slice
+    reported of a record held or read, which a worker counts as records read; `replaced`, each
+    copy a later block gave again, with its slice, which a worker counted in its own block.
+    """
 
     records: list[Record] = field(default_factory=list[Record])
     deletes: list[Deleted] = field(default_factory=list[Deleted])
     cursors: dict[str, Position] = field(default_factory=dict[str, Position])
     finished: dict[str, bool] = field(default_factory=dict[str, bool])
+    slice_of: dict[str, str] = field(default_factory=dict[str, str])
+    deleted: dict[str, int] = field(default_factory=dict[str, int])
+    replaced: list[tuple[str, Record]] = field(default_factory=list[tuple[str, Record]])
 
 
 @dataclass

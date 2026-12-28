@@ -26,6 +26,7 @@ type Connection = psycopg.Connection[tuple[object, ...]]
 type Insert = Callable[..., UUID]
 
 AT = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+LATER = datetime(2026, 12, 2, 9, 0, tzinfo=UTC)  # a second scheduled run's time
 WHO = {"created_at": AT, "created_by": "system:test"}
 CHANGES = {**WHO, "updated_at": AT, "updated_by": "system:test", "row_version": 1}
 A_PARTITION = "a partition of the test's tenant"  # `add_task` puts a real partition's id in its place
@@ -89,7 +90,7 @@ def add_task(
             "id": new_id(),
             "kind": "plan",
             "state": "queued",
-            "run_id": add_run(),
+            "run_id": values.pop("run_id") if "run_id" in values else add_run(),
             "flow_id": flow_id,
             "package_version": "1.0.0",
             "priority": "normal",
@@ -330,3 +331,25 @@ def test_a_flow_scheduled_twice_at_one_time_without_a_slice_is_refused(add_run: 
 
     with pytest.raises(psycopg.errors.UniqueViolation):
         add_run()
+
+
+# -- one open seal task of each kind per slice (newest-version-wins, design decision 5) --------------------
+
+
+def test_a_slice_holds_a_queued_event_seal_beside_a_queued_comparison_seal(
+    add_task: Insert, add_run: Insert, new_partition: Callable[[Context], UUID], tenant: Context
+):
+    partition_id = new_partition(tenant)
+    add_task(kind="seal", partition_id=partition_id)
+
+    add_task(kind="seal", partition_id=partition_id, is_hosted=True, run_id=add_run(scheduled_at=LATER))
+
+
+def test_a_slice_holds_one_queued_event_seal_at_a_time(
+    add_task: Insert, add_run: Insert, new_partition: Callable[[Context], UUID], tenant: Context
+):
+    partition_id = new_partition(tenant)
+    add_task(kind="seal", partition_id=partition_id, is_hosted=True)
+
+    with pytest.raises(psycopg.errors.UniqueViolation):
+        add_task(kind="seal", partition_id=partition_id, is_hosted=True, run_id=add_run(scheduled_at=LATER))

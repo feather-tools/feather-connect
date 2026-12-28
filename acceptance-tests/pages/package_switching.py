@@ -54,18 +54,50 @@ WHICH_IS_OFF = "which is off"
 SECRET_WITHOUT_VALUE = "the connection %s has no value for its secret %s"
 NEEDS_A_REASON = "%s needs a reason for every change"
 QUEUED_ON_SWITCHED_ON = "queued to run again, on the switched-on version"
+# A switch that takes `fetch` away from a pushed dataset (newest-version-wins, design decision 6): "keep `fetch` in the
+# source, or put that data in a new dataset"; going back, "switch the flow off and publish a fix that keeps `fetch`".
+KEEP_FETCH = "fetch"
+NEW_DATASET = "new dataset"
+SWITCH_THE_FLOW_OFF = "switch the flow off"
+PUBLISH_A_FIX = "publish a fix"
 
-# A destination whose connection needs a secret, named by the scenario.
+# The flow's module as the newest-version-wins scenarios write it: the orders the shop pushes as events, its source
+# able to fetch one by its key or not. The dataset, the flow and the destination keep the names `fcon new` gave them.
+_PUSHED_ORDERS = '''"""The flow orders-sync: the orders the shop pushes as events%(can)s."""
+
+import fcon_sdk as fc
+from fcon_sdk.testing import MemoryDestination
+
+SAMPLE = [{"id": 1, "name": "first"}]
+
+
+class Shop(fc.Source):
+    """The shop, pushing its orders as events: nothing is read from it."""
+
+
+class FetchingShop(Shop):
+    """The shop, which can also fetch an order by its key."""
+
+    def fetch(self, ctx, keys):
+        """Each order asked for, as the shop has it now."""
+        yield fc.Block([{"id": key, "name": "fetched"} for key in keys], last=True)
+
+
+records = fc.Dataset("orders-sync-records", source=%(source)s(), key="id", change=fc.Events())
+flow = fc.Flow("orders-sync", records, to=[MemoryDestination("orders-sync-destination")])
+'''
+
+# A destination whose connection has a secret, needed or not, named by the scenario.
 _SECRET_DESTINATION = '''
 
 class ShopApiSettings(fc.Settings):
     """The destination's settings: a secret, by its name."""
 
-    key: fc.Secret = fc.Secret(%(secret)r)
+    key: %(kind)s = fc.Secret(%(secret)r)
 
 
 class ShopApi(MemoryDestination):
-    """A destination of the connection %(connection)s, which needs its secret."""
+    """A destination of the connection %(connection)s, which has a secret."""
 
     connection = %(connection)r
     settings = ShopApiSettings
@@ -184,15 +216,26 @@ class PackageSwitching:
         assert 'fc.Flow("%s"' % old in text, text
         module.write_text(text.replace('fc.Flow("%s"' % old, 'fc.Flow("%s"' % new), encoding="utf-8")
 
-    def with_secret(self, package_version, connection, secret):
-        """The project's destination is of the connection `connection`, which needs the secret `secret`."""
+    def with_secret(self, package_version, connection, secret, needed=True):
+        """The project's destination is of the connection `connection`, which needs the secret `secret`, or can do without."""
         package, _ = pp.split(package_version)
         project = self._project(package, self._first_flow(package))
         module = project.folder / pc.FLOW_MODULE
         text = module.read_text(encoding="utf-8")
-        code = _SECRET_DESTINATION % {"connection": connection, "secret": secret}
+        code = _SECRET_DESTINATION % {"connection": connection, "secret": secret,
+                                      "kind": "fc.Secret" if needed else "fc.Secret | None"}  # fmt: skip
         text = text.replace("\nSAMPLE", code + "\n\nSAMPLE", 1).replace(_DESTINATION, 'ShopApi("orders-sync-destination")')
         module.write_text(text, encoding="utf-8")
+
+    def with_pushed_orders(self, package_version, fetches):
+        """The project's orders are pushed by the shop as events; its source can fetch one by its key when `fetches`."""
+        package, _ = pp.split(package_version)
+        project = self._project(package, self._first_flow(package))
+        source, can = ("FetchingShop", ", which it can fetch by their key") if fetches else ("Shop", "")
+        (project.folder / pc.FLOW_MODULE).write_text(_PUSHED_ORDERS % {"source": source, "can": can}, encoding="utf-8")
+        for test in (project.folder / "tests").glob("test_orders_sync.py"):  # of the sample flow, which reads
+            test.unlink()
+        self.world.screen.note("%s: the orders pushed as events%s" % (package_version, can))
 
     def installed(self, environment, package_version):
         """The version, as the project stands, built, published and installed, a worker running."""

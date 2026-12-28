@@ -11,34 +11,12 @@ Depends only on the connector kit and psycopg: never on the server, the command 
 connector or a flow (R13.16).
 """
 
-from collections.abc import Mapping
-from datetime import timedelta
-from typing import cast
-
 from fcon_connector_postgres.checks import check_sign_in, check_write
 from fcon_connector_postgres.reading import QuerySource, TableSource
 from fcon_connector_postgres.settings import PostgresSettings
 from fcon_connector_postgres.writing import Appender, SliceReplacer, TableWriter
-from fcon_sdk.change_detection import Cursor, Full
-from fcon_sdk.kit import Capabilities, ConnectorPackage, General, Operation, Stream
-
-READ_OPTIONS = ("key", "cursor", "overlap", "delete_cap", "block_size")  # what a flow may set on either stream
-WRITE_OPTIONS = ("table", "key", "deletes", "soft_column")  # what a flow may set on upsert and replace_slice
-WRITE_NEEDS = ("table", "key")
-
-
-def _read_general(options: Mapping[str, object]) -> General:
-    """A stream's key and how change is found, from the flow's options: by its cursor column, else full reads."""
-    cursor = cast(str | None, options.get("cursor"))
-    if cursor is None:
-        return General(str(options["key"]), Full(cast(float, options.get("delete_cap", 0.2))))
-    return General(str(options["key"]), Cursor(cursor, cast(timedelta | None, options.get("overlap"))))
-
-
-def _write_general(options: Mapping[str, object]) -> General:
-    """An operation's key, from the flow's options."""
-    return General(str(options["key"]))
-
+from fcon_sdk.kit import Capabilities, ConnectorPackage, Operation, Stream
+from fcon_sdk.kit.tables import READ_OPTIONS, WRITE_NEEDS, WRITE_OPTIONS, read_general, write_general
 
 package = ConnectorPackage(
     name="fcon-connector-postgres",
@@ -47,15 +25,15 @@ package = ConnectorPackage(
     capabilities=Capabilities(read_modes=("cursor", "full"), repeat_safe="update_by_key"),
     streams=(
         Stream(
-            "table", TableSource, general=_read_general, needs=("table", "key"), overridable=("table", *READ_OPTIONS)
+            "table", TableSource, general=read_general, needs=("table", "key"), overridable=("table", *READ_OPTIONS)
         ),
-        Stream("query", QuerySource, general=_read_general, needs=("sql", "key"), overridable=("sql", *READ_OPTIONS)),
+        Stream("query", QuerySource, general=read_general, needs=("sql", "key"), overridable=("sql", *READ_OPTIONS)),
     ),
     operations=(
         Operation(
             "upsert",
             TableWriter,
-            general=_write_general,
+            general=write_general,
             needs=WRITE_NEEDS,
             overridable=WRITE_OPTIONS,
             check_write=check_write,
@@ -63,7 +41,7 @@ package = ConnectorPackage(
         Operation(
             "replace_slice",
             SliceReplacer,
-            general=_write_general,
+            general=write_general,
             needs=WRITE_NEEDS,
             overridable=(*WRITE_OPTIONS, "time_column"),
             check_write=check_write,
@@ -71,7 +49,7 @@ package = ConnectorPackage(
         Operation(
             "append",
             Appender,
-            general=_write_general,
+            general=write_general,
             needs=WRITE_NEEDS,
             overridable=WRITE_NEEDS,
             check_write=check_write,

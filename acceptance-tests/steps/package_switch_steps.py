@@ -95,6 +95,15 @@ def step_installed_needing_secret(context, package, connection, secret, environm
     _switching(context).installed(environment, package)
 
 
+@given(
+    'the operator has installed "{package:Said}", whose connection "{connection:Said}" can do without the secret '
+    '"{secret:Said}", on "{environment:Said}"'
+)
+def step_installed_without_needing_secret(context, package, connection, secret, environment):
+    _switching(context).with_secret(package, connection, secret, needed=False)
+    _switching(context).installed(environment, package)
+
+
 @given('the connection "{connection:Said}" has no value for "{secret:Said}" on "{environment:Said}"')
 def step_no_secret(context, connection, secret, environment):
     """Nothing to do: no scenario's step sets one."""
@@ -304,3 +313,54 @@ def step_task_queued_on(context, package):
 @then('the switch is refused, saying "{environment:Said}" needs a reason for every change')
 def step_switch_needs_reason(context, environment):
     _ok(_switching(context).refused(ps.NEEDS_A_REASON % environment))
+
+
+# -- newest-version-wins: a switch never takes fetch away from pushed data ------------------------------------
+
+
+@given('"{package:Said}" is switched on on "{environment:Said}", whose orders the shop pushes as events and can fetch '
+       "one by one")  # fmt: skip
+def step_on_fetching(context, package, environment):
+    _switching(context).with_pushed_orders(package, fetches=True)
+    _switching(context).switched_on(environment, package)
+
+
+@given('the operator has installed "{package:Said}", whose orders the shop can\'t fetch one by one, on '
+       '"{environment:Said}"')  # fmt: skip
+def step_installed_not_fetching(context, package, environment):
+    _switching(context).with_pushed_orders(package, fetches=False)
+    _switching(context).installed(environment, package)
+
+
+@given('"{package:Said}" was switched on on "{environment:Said}", whose orders the shop pushes as events but can\'t '
+       "fetch one by one")  # fmt: skip
+def step_was_on_not_fetching(context, package, environment):
+    _switching(context).with_pushed_orders(package, fetches=False)
+    _switching(context).switched_on(environment, package)
+
+
+@given('"{package:Said}" is switched on on "{environment:Said}" since, whose orders the shop can fetch one by one')
+def step_on_since_fetching(context, package, environment):
+    _switching(context).with_pushed_orders(package, fetches=True)
+    _switching(context).switched_on(environment, package)
+
+
+@when('the operator switches "{package:Said}" back to "{version:Said}" on "{environment:Said}"')
+def step_switch_back(context, package, version, environment):
+    _switching(context).switch(environment, package, version)
+
+
+@then("the switch is refused, saying the orders' source must keep its fetch by key, or the data go to a new dataset")
+def step_refused_keep_fetch(context):
+    _ok(_switching(context).refused(ps.KEEP_FETCH, ps.NEW_DATASET))
+
+
+@then("the switch is refused, saying to switch the flow off and publish a fix that keeps the orders' fetch by key")
+def step_refused_switch_off(context):
+    _ok(_switching(context).refused(ps.SWITCH_THE_FLOW_OFF, ps.PUBLISH_A_FIX, ps.KEEP_FETCH))
+
+
+@then('"{package:Said}" is still switched on on "{environment:Said}"')
+def step_still_on(context, package, environment):
+    name, version = pp.split(package)
+    _ok(_switching(context).shows_no_switch(environment, name, live=version))

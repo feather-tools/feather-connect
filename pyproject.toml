@@ -18,6 +18,7 @@ members = ["packages/fcon-*", "packages/connectors/*", "packages/templates/*"]
 fcon-sdk = { workspace = true }
 fcon-server = { workspace = true }
 fcon-cli = { workspace = true }
+fcon-connector-duckdb = { workspace = true }
 fcon-connector-http = { workspace = true }
 fcon-connector-postgres = { workspace = true }
 fcon-connector-sap-s4-cpi = { workspace = true }
@@ -27,6 +28,7 @@ fcon-template-sap-product-feed = { workspace = true }
 # The built-in connector packages are in development's environment only, for their tests: the
 # product's image installs none of them (R13.16). The templates likewise, for `fcon new --template`.
 dev = [
+    "fcon-connector-duckdb",
     "fcon-connector-http",
     "fcon-connector-postgres",
     "fcon-connector-sap-s4-cpi",
@@ -47,6 +49,7 @@ testpaths = [
     "packages/fcon-sdk/tests",
     "packages/fcon-server/tests",
     "packages/fcon-cli/tests",
+    "packages/connectors/fcon-connector-duckdb/tests",
     "packages/connectors/fcon-connector-http/tests",
     "packages/connectors/fcon-connector-postgres/tests",
     "packages/connectors/fcon-connector-sap-s4-cpi/tests",
@@ -61,6 +64,7 @@ addopts = [
     "--cov=fcon_sdk",
     "--cov=fcon_server",
     "--cov=fcon_cli",
+    "--cov=fcon_connector_duckdb",
     "--cov=fcon_connector_http",
     "--cov=fcon_connector_postgres",
     "--cov=fcon_connector_sap_s4_cpi",
@@ -72,6 +76,7 @@ addopts = [
 markers = [
     "database: needs the Postgres server FCON_DATABASE_URL names; fails, never skips, when it is not running",
     "isolation: switches users: needs root on Linux and the pool users fcon-host-1 and fcon-host-2; fails, never skips, without them",
+    "docker: starts containers: needs Docker on Linux and the image postgres:18; fails, never skips, without them",
 ]
 filterwarnings = ["error"]
 
@@ -105,7 +110,7 @@ convention = "google"
 max-complexity = 10
 
 [tool.ruff.lint.isort]
-known-first-party = ["fcon_sdk", "fcon_server", "fcon_cli", "fcon_connector_http", "fcon_connector_postgres", "fcon_connector_sap_s4_cpi", "worktree_env", "check_migrations", "product_index", "check_templates"]
+known-first-party = ["fcon_sdk", "fcon_server", "fcon_cli", "fcon_connector_duckdb", "fcon_connector_http", "fcon_connector_postgres", "fcon_connector_sap_s4_cpi", "worktree_env", "check_migrations", "product_index", "check_templates"]
 
 [tool.ruff.lint.per-file-ignores]
 # Tests assert, start the command they test, and use made-up passwords.

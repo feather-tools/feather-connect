@@ -40,7 +40,8 @@ Operations (the write side), each general: the flow names the table and its key.
 | `append` | a new row for each change, never changing one, for a route with `write_mode="append"` | skipped | `table`, `key` |
 
 `deletes` is `apply` (the row is removed), `skip` (it is left) or `soft` (it is marked with the
-time of the delivery in `soft_column`, `deleted_at` unless named). A block is written in one
+time of the delivery in `soft_column`, `deleted_at` unless named; a record that comes back
+clears the mark, unless it sets that column itself). A block is written in one
 transaction; a row Postgres refuses for its data (a constraint, a type) is set aside with
 Postgres's message, and the block's other rows are written. A slice is matched by the columns
 named as its values (a dataset sliced by `store` replaces the rows whose `store` column holds the

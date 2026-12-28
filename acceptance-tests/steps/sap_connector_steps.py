@@ -28,6 +28,8 @@ from pages import connection_commands as cc
 from pages import erp_control_api as api
 from pages import erp_program as erp
 from pages import sap_project as sp
+from pages.connection_token import ERP_SYSTEM
+from support import world
 
 MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
           "November", "December")  # fmt: skip
@@ -119,6 +121,14 @@ def _is(given_, expected, what):
 
 def _project(context):
     return context.sap_project
+
+
+def _open_connection_page(context):
+    """The user's browser on the page of "shop-erp", signed in to the dashboard as an operator first, unless it is."""
+    if context.world.pages.get(world.THE_USER) is None:
+        context.dashboard.sign_in_operator()
+    context.connection_page.open(sp.CONNECTION)
+    return context.connection_page
 
 
 def _prices_of(held, product, area):
@@ -678,3 +688,112 @@ def step_archive_users(context):
     users = _project(context).users(context.sap_archive)
     wanted = {sp.WRITE_ENTRY_POINT: sp.WRITE_USER, sp.READ_ENTRY_POINT: sp.READ_USER}
     assert users == wanted, "the entry points call SAP as %r, not %r" % (users, wanted)
+
+
+# -- the write side signing in with the read side's client (openspec/changes/write-side-read-client) ------------
+
+
+@given('the write side of "{name:SapText}" has been set with ERP 1\'s addresses only')
+def step_write_side_addresses(context, name):
+    _is(name, sp.CONNECTION, "connection")
+    _project(context).use_write_side(sp.WRITE_ADDRESSES_ONLY)
+
+
+@given('the write side of "{name:SapText}" has been set with ERP 1\'s addresses only, and has signed in')
+def step_write_side_addresses_signed_in(context, name):
+    _is(name, sp.CONNECTION, "connection")
+    project = _project(context)
+    project.use_write_side(sp.WRITE_ADDRESSES_ONLY)
+    project.hold_sales(sp.sale(sp.SIGN_IN_SALE, sp.TEST_ORDER_LINES))  # posting it signs the write side in
+    project.post_sales()
+    _ok(project.posting_problem)
+    _ok(context.connection_tokens.holds_good_token(sp.CONNECTION, sp.WRITE))
+
+
+@given('the write side of "{name:SapText}" has been set with a client of its own ERP 1 accepts')
+def step_write_side_own_client(context, name):
+    _is(name, sp.CONNECTION, "connection")
+    _project(context).use_write_side(sp.WRITE_OWN_CLIENT)
+
+
+@given('the write side of "{name:SapText}" has been set with ERP 1\'s base address only, and another token address')
+def step_write_side_other_token(context, name):
+    _is(name, sp.CONNECTION, "connection")
+    _project(context).use_write_side(sp.WRITE_OTHER_TOKEN)
+
+
+@when('the user clears the write side\'s client id and client secret on the connection\'s page, giving the reason '
+      '"{reason:SapText}"')  # fmt: skip
+def step_clears_write_client(context, reason):
+    _project(context).ensure_ready()  # the sides set as the Givens say, before the page is opened
+    page = _open_connection_page(context)
+    page.clear_field(sp.CONNECTION, cc.ConnectionCommands.side_name(sp.WRITE, sp.CLIENT_ID), reason)
+    page.clear_secret(sp.CONNECTION, cc.ConnectionCommands.side_name(sp.WRITE, sp.CLIENT_SECRET), reason)
+
+
+@when('a run of the flow that reads the products of "{name:SapText}" ends, and then a run of the flow that posts its '
+      "sales")  # fmt: skip
+def step_products_then_posting(context, name):
+    _is(name, sp.CONNECTION, "connection")
+    _project(context).run(sp.PRODUCTS)
+    _project(context).post_sales()
+
+
+@when('the operator replaces the read side\'s client secret of "{name:SapText}", giving the reason "{reason:SapText}"')
+def step_replaces_read_client_secret(context, name, reason):
+    _is(name, sp.CONNECTION, "connection")
+    _project(context).replace_read_client_secret(reason)
+
+
+@then('the connection "{name:SapText}" shows the write side\'s client id and client secret as the read side\'s')
+def step_shows_read_client(context, name):
+    _is(name, sp.CONNECTION, "connection")
+    commands = context.connections
+    _ok(commands.shows_side_setting_from_read_side(name, sp.WRITE, sp.CLIENT_ID, erp.CLIENT_ID))
+    _ok(commands.shows_side_secret_as(name, sp.WRITE, sp.CLIENT_SECRET, cc.SECRET_OF_READ_SIDE))
+
+
+@then("the connection's page shows the write side's client id and client secret as the read side's")
+def step_page_shows_read_client(context):
+    page = _open_connection_page(context)
+    _ok(page.shows_from_read_side_problem(cc.ConnectionCommands.side_name(sp.WRITE, sp.CLIENT_ID), erp.CLIENT_ID))
+    _ok(page.shows_secret_of_read_side_problem(cc.ConnectionCommands.side_name(sp.WRITE, sp.CLIENT_SECRET)))
+
+
+@then("the connection's page shows the write side signed in with the same client as the read side")
+def step_page_shows_same_client(context):
+    _ok(_project(context).posting_problem)
+    _ok(_open_connection_page(context).signed_in_same_client_problem(sp.WRITE))
+
+
+@then("ERP 1 signed the program in twice, and the read side and the write side each hold a token of their own")
+def step_two_sign_ins_two_tokens(context):
+    given_ = context.given_tokens.token_calls(ERP_SYSTEM)
+    assert context.given_tokens.tokens_given(ERP_SYSTEM) == 2, "ERP 1's token calls: %r; %s" % (
+        given_, _project(context).posting_problem)  # fmt: skip
+    tokens = context.connection_tokens
+    for side in (sp.READ, sp.WRITE):
+        _ok(tokens.holds_good_token(sp.CONNECTION, side))
+    ids = {side: tokens.token_id(sp.CONNECTION, side) for side in (sp.READ, sp.WRITE)}
+    assert None not in ids.values() and ids[sp.READ] != ids[sp.WRITE], "the sides' tokens: %r" % ids
+
+
+@then('the posting fails before any call, saying "{reason:SapText}"')
+def step_posting_fails_before_any_call(context, reason):
+    project = _project(context)
+    _ok(project.posting_failed_saying(reason))
+    calls = context.erp_api.calls_since(project.posting_started_at) + project.other_token_address().calls()
+    assert not calls, "the posting made a call: %r" % calls
+
+
+@then('the connection "{name:SapText}" shows the write side\'s client secret as not set, the read side\'s being for '
+      "other addresses")  # fmt: skip
+def step_shows_secret_elsewhere(context, name):
+    _is(name, sp.CONNECTION, "connection")
+    _ok(context.connections.shows_side_secret_as(name, sp.WRITE, sp.CLIENT_SECRET, cc.SECRET_FOR_OTHER_ADDRESSES))
+
+
+@then('the connection "{name:SapText}" shows the write side not signed in yet')
+def step_shows_write_not_signed_in(context, name):
+    _is(name, sp.CONNECTION, "connection")
+    _ok(context.connections.not_signed_in_yet(name, sp.WRITE))

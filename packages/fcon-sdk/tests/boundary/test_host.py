@@ -14,6 +14,7 @@ from datetime import timedelta
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -141,7 +142,15 @@ class TestARead:
         frames = without_logs(host(read_task(package(PACKAGE)), ACK, ACK))
 
         first, second, end = frames
-        assert first.header == {"type": "block", "cursor": 2, "deletes": 0, "last": False, "read": 2, "calls": 0}
+        assert first.header == {
+            "type": "block",
+            "cursor": 2,
+            "deletes": 0,
+            "last": False,
+            "read": 2,
+            "calls": 0,
+            "last_answers": True,
+        }
         assert decode_block(first.body) == [
             CrossingRecord("1", {"order_id": 1, "amount": 10, "note": "token ****", "region": "in"}),
             CrossingRecord(
@@ -226,6 +235,12 @@ class TestARead:
             CrossingRecord("", {"order_id": None, "amount": 5}, "the record has no order_id, the dataset's key"),
         ]
 
+    def test_a_block_says_its_host_keeps_each_keys_last_answer(self, package: WritePackage) -> None:
+        """The owner, 27-Dec-2026: a fetching dataset refuses a block of a host that does not say so."""
+        frames = host(read_task(package(PACKAGE)), ACK, ACK)
+
+        assert [frame.header["last_answers"] for frame in frames if frame.type == "block"] == [True, True]
+
     def test_a_block_names_the_keys_its_transforms_skipped_so_a_complete_read_counts_them_read(
         self, package: WritePackage
     ) -> None:
@@ -243,6 +258,77 @@ class TestARead:
         (block, _) = host(read_task(module), ACK)
 
         assert block.header["skipped"] == ["1"]
+
+    SKIPS_LONG_KEYS = """
+        import fcon_sdk as fc
+        class Shop(fc.Source):
+            def read(self, ctx, pos, partition=None):
+                yield fc.Block([{"order_id": f"{n:03}" + "k" * 127} for n in range(500)], cursor=7, last=True)
+        orders = fc.Dataset("orders", source=Shop(), key="order_id", change=fc.Full())
+        @orders.transform
+        def skip_every_order(change, ctx):
+            return fc.Skip
+    """
+
+    def test_skipped_keys_more_than_a_header_takes_cross_in_frames_before_the_blocks_own(
+        self, package: WritePackage
+    ) -> None:
+        """Check of round 5, level 2.2: whatever key a dataset gives, the host splits what its header can't take."""
+        frames = host(read_task(package(self.SKIPS_LONG_KEYS)), *[ACK] * 5)
+
+        blocks = [frame.header for frame in frames if frame.type == "block"]
+        assert (
+            [key for each in blocks for key in cast(list[str], each.get("skipped", []))],
+            [(each["cursor"], each["last"]) for each in blocks][-2:],
+            frames[-1].header["outcome"],
+        ) == ([f"{n:03}" + "k" * 127 for n in range(500)], [(None, False), (7, True)], "done")
+
+    def test_a_stop_after_a_frame_of_skipped_keys_ends_the_read(self, package: WritePackage) -> None:
+        frames = without_logs(
+            host(read_task(package(self.SKIPS_LONG_KEYS)), {"type": "stop", "reason": "the lease was lost"})
+        )
+
+        assert [frame.type for frame in frames] == ["block"]
+
+    @pytest.mark.parametrize(
+        ("records", "crossed", "skipped"),
+        [
+            ('[{"order_id": 1, "amount": 12}, {"order_id": 1, "drop": True}]', [], ["1"]),
+            ('[{"order_id": 1, "drop": True}, {"order_id": 1, "amount": 12}]', ["1"], []),
+        ],
+        ids=["a usable copy then a skipped one", "a skipped copy then a usable one"],
+    )
+    def test_a_key_given_twice_in_a_block_crosses_as_its_last_copy_alone(
+        self, package: WritePackage, records: str, crossed: list[str], skipped: list[str]
+    ) -> None:
+        module = package(f"""
+            import fcon_sdk as fc
+            class Shop(fc.Source):
+                def read(self, ctx, pos, partition=None):
+                    yield fc.Block({records} + [{{"order_id": 2}}], last=True)
+            orders = fc.Dataset("orders", source=Shop(), key="order_id", change=fc.Full())
+            @orders.transform
+            def drop_marked(change, ctx):
+                return fc.Skip if change.record.get("drop") else change
+        """)
+
+        (block, _) = host(read_task(module), ACK)
+
+        crossing_keys = [each.source_key for each in decode_block(block.body)]
+        assert (crossing_keys, block.header.get("skipped", [])) == ([*crossed, "2"], skipped)
+
+    def test_a_usable_copy_followed_by_one_that_fails_its_shape_crosses_set_aside(self, package: WritePackage) -> None:
+        module = package("""
+            import fcon_sdk as fc
+            class Shop(fc.Source):
+                def read(self, ctx, pos, partition=None):
+                    yield fc.Block([{"order_id": 1, "amount": 12}, {"order_id": 1, "amount": "ten"}], last=True)
+            orders = fc.Dataset("orders", source=Shop(), key="order_id", change=fc.Full(), shape={"order_id": int, "amount": int})
+        """)
+
+        (block, _) = host(read_task(module), ACK)
+
+        assert [(each.source_key, each.invalid is not None) for each in decode_block(block.body)] == [("1", True)]
 
     def test_a_deleted_key_crosses_masked_as_the_record_it_names_does(self, package: WritePackage) -> None:
         module = package(gives(f'[], deletes=[fc.Deleted("{TOKEN}")], last=True'))

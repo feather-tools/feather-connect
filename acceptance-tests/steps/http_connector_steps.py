@@ -342,6 +342,29 @@ def step_fetches_at_mistyped_path(context, dataset, number):
     context.http_project.declare_orders(one='"%s"' % hp.MISTYPED_ONE)
 
 
+@given('the dataset "{dataset:HText}" reads the whole list, fetches one at "{path:HText}" and its id, and holds the '
+       "orders {first:d}, {second:d} and {third:d}")  # fmt: skip
+def step_reads_whole_list_and_fetches(context, dataset, path, first, second, third):
+    _orders(dataset)
+    project = context.http_project
+    _shop_holds(context, first, second, third)
+    project.declare_orders(one='"%s{key}"' % path)
+    _ok(project.run_well())
+
+
+@given("the shop's list no longer gives order {number:d}, though its path still finds it")
+def step_unlisted(context, number):
+    context.http_project.shop.unlisted.add(number)
+
+
+@then("the shop's API was asked for the orders {first:d} and {second:d} by their path")
+def step_asked_by_path(context, first, second):
+    shop = context.http_project.shop
+    for number in (first, second):
+        asked = shop.calls("GET", hp.ONE_ORDER.replace("{key}", str(number)))
+        assert asked, "the shop's API was never asked for order %d by its path" % number
+
+
 @given("a worker hosts the flow package, and an operator is signed in to the dashboard")
 def step_worker_and_operator(context):
     context.http_project.worker_hosting()

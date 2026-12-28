@@ -70,6 +70,7 @@ def dataset_of(dataset_id: UUID, definition: dict[str, object], package_version_
         package_version_id=package_version_id,
         row_field=None if table is None else str(table["field"]),
         row_names=() if table is None else tuple(str(row["name"]) for row in table["rows"]),
+        is_pushed=change_kind(definition) == "events",
     )
 
 
@@ -81,16 +82,19 @@ def change_kind(definition: dict[str, object]) -> str | None:
 
 @dataclass(frozen=True)
 class FlowDataset:
-    """A plan task's flow's dataset: its catalog entry, and its definition at the task's package version."""
+    """A plan task's flow's dataset: its catalog entry, and its definition at the task's package version; both names."""
 
     dataset_id: UUID
     definition: dict[str, object]
     package_version_id: UUID
+    flow: str
+    dataset: str
 
 
 # The flow's definition at the task's version names its dataset by its full name, in its package.
 _FLOW_DATASET = """
-    SELECT dataset.id AS dataset_id, definition.definition, version.id AS package_version_id
+    SELECT dataset.id AS dataset_id, definition.definition, version.id AS package_version_id, flow.name AS flow,
+        dataset.name AS dataset
     FROM fcon.catalog_entry AS flow
     JOIN fcon.package_version AS version
         ON version.tenant_id = flow.tenant_id AND version.package = flow.package AND version.version = %(version)s

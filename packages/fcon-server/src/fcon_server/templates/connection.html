@@ -72,7 +72,7 @@
 {% for line in view.secrets %}
 <tr>
 <th scope="row">{{ line.secret }}</th>
-<td><span class="badge {{ line.badge }}">{{ line.state }}</span></td>
+<td><span class="badge {{ line.badge }}">{{ line.state }}</span>{% if line.detail %} <span class="detail">{{ line.detail }}</span>{% endif %}</td>
 <td>{{ line.changed }}</td>
 <td class="changes">
 {% if line.editing %}
@@ -87,6 +87,16 @@
 </form>
 {% else %}
 <a href="{{ line.open.href }}">{{ line.open.text }}</a>
+{% endif %}
+{% if line.clear %}
+<form class="change" method="post" action="{{ line.clear.action }}">
+{{ csrf_field() }}
+<input type="hidden" name="change" value="clear">
+<input type="hidden" name="version" value="{{ line.clear.version }}">
+<label for="{{ line.clear.reason_id }}">Reason</label>
+<input id="{{ line.clear.reason_id }}" name="reason" type="text" maxlength="500">
+<p class="form-actions"><button type="submit" class="quiet">Clear</button></p>
+</form>
 {% endif %}
 </td>
 </tr>

@@ -1,6 +1,6 @@
 """The in-memory engine's read and seal (engine/reading.py, engine/sealing.py): slices, incomplete reads, transforms, failures, deletes."""
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from decimal import Decimal
 
 import pytest
@@ -8,7 +8,7 @@ import pytest
 import fcon_sdk as fc
 from fcon_sdk.engine import ControlledClock, Killed, MemoryEngine, RunResult, SetAside
 from fcon_sdk.engine.context import RunContext
-from fcon_sdk.testing import MemoryDestination, MemorySource
+from fcon_sdk.testing import FetchingMemorySource, MemoryDestination, MemorySource
 
 
 def _order(order_id: int, *, shop: int = 1, updated_at: int = 1) -> dict[str, object]:
@@ -39,6 +39,12 @@ class ShopSlices(fc.Source):
         assert partition is not None
         yield fc.Block(self.by_shop[int(str(partition.values["shop"]))], last=True)
 
+    def fetch(self, ctx: fc.Context, keys: Sequence[str]) -> Iterator[fc.Block]:
+        held = {str(each["order_id"]): each for orders in self.by_shop.values() for each in orders}
+        yield fc.Block(
+            [held[key] for key in keys if key in held], deletes=[fc.Deleted(key) for key in keys if key not in held]
+        )
+
 
 class CrashesInShopTwo(ShopSlices):
     """A source split by shop that crashes in shop 2 the first time, noting the slices it reads."""
@@ -58,15 +64,17 @@ class CrashesInShopTwo(ShopSlices):
 
 
 class NeverLast(fc.Source):
-    """A source whose read ends without its last block."""
+    """A source whose read is one block, which ends it without saying it is the last unless `last` says so."""
 
-    def __init__(self, *orders: dict[str, object]) -> None:
+    def __init__(self, *orders: dict[str, object], last: bool = False) -> None:
         self.orders = list(orders)
+        self.last = last
+        self.deletes: list[fc.Deleted] = []
 
     def read(
         self, ctx: fc.Context, pos: fc.Position | None, partition: fc.Partition | None = None
     ) -> Iterator[fc.Block]:
-        yield fc.Block(self.orders)
+        yield fc.Block(self.orders, deletes=self.deletes, last=self.last)
 
 
 class FailsOnce(MemorySource):
@@ -89,10 +97,318 @@ class FailsOnce(MemorySource):
 
 def test_a_full_read_split_by_the_sources_slices_reads_each_and_deletes_within_them() -> None:
     source, dw, engine = ShopSlices(), MemoryDestination("dw"), MemoryEngine(ControlledClock())
-    flow = _flow(source, fc.Full(delete_cap=0.5), partition=fc.ByValue("shop"))
+    flow = _flow(source, fc.Full(delete_cap=0.5), partition=fc.ByValue("shop"), allow_empty=True)
     assert _sent(engine.run(flow, destinations={"dw": dw})) == [("upsert", "1001"), ("upsert", "1002")]
     source.by_shop[2] = []
     assert _sent(engine.run(flow, destinations={"dw": dw})) == [("delete", "1002")]
+
+
+class ListsSome(FetchingMemorySource):
+    """A memory source whose list leaves out the keys it names, which it still fetches."""
+
+    def __init__(self, *orders: dict[str, object]) -> None:
+        super().__init__(orders, key="order_id")
+        self.unlisted: set[str] = set()
+
+    def read(
+        self, ctx: fc.Context, pos: fc.Position | None, partition: fc.Partition | None = None
+    ) -> Iterator[fc.Block]:
+        yield fc.Block([each for key, each in self.records.items() if key not in self.unlisted], last=True)
+
+
+class SaysNothing(MemorySource):
+    """A memory source that fetches, and says nothing of any key it is asked for."""
+
+    def fetch(self, ctx: fc.Context, keys: Sequence[str]) -> Iterator[fc.Block]:
+        yield fc.Block(last=True)
+
+
+def test_a_record_a_complete_read_lacked_whose_source_cannot_fetch_it_is_kept() -> None:
+    source, engine = MemorySource([_order(1001), _order(1002)], key="order_id"), MemoryEngine(ControlledClock())
+    flow = _flow(source, fc.Full(delete_cap=1))
+    engine.run(flow)
+    source.remove("1002")
+    assert engine.run(flow).counts.deleted == 0
+
+
+def test_a_record_a_complete_read_lacked_that_its_source_says_nothing_of_is_kept() -> None:
+    source, engine = SaysNothing([_order(1001), _order(1002)], key="order_id"), MemoryEngine(ControlledClock())
+    flow = _flow(source, fc.Full(delete_cap=1))
+    engine.run(flow)
+    source.remove("1002")
+    assert engine.run(flow).counts.deleted == 0
+
+
+def test_a_record_a_complete_read_lacked_that_its_source_still_has_goes_on_as_read() -> None:
+    source, engine = ListsSome(_order(1001), _order(1002)), MemoryEngine(ControlledClock())
+    flow = _flow(source, fc.Full(delete_cap=1))
+    engine.run(flow)
+    source.unlisted.add("1002")
+    source.put({**_order(1002), "total": Decimal("13.00")})
+    assert _sent(engine.run(flow)) == [("upsert", "1002")]
+
+
+class AnswersTwice(ListsSome):
+    """A memory source whose fetch answers each key twice, in two blocks: `deleted_last` says which answer comes last."""
+
+    def __init__(self, *orders: dict[str, object]) -> None:
+        super().__init__(*orders)
+        self.deleted_last = True
+
+    def fetch(self, ctx: fc.Context, keys: Sequence[str]) -> Iterator[fc.Block]:
+        found = fc.Block([self.records[key] for key in keys])
+        gone = fc.Block(deletes=[fc.Deleted(key) for key in keys])
+        yield from (found, gone) if self.deleted_last else (gone, found)
+
+
+@pytest.mark.parametrize(
+    ("deleted_last", "sent"), [(True, [("delete", "1002")]), (False, [("upsert", "1002")])], ids=["gone", "found"]
+)
+def test_a_record_a_complete_read_lacked_takes_the_last_answer_its_fetch_gave(
+    deleted_last: bool, sent: list[tuple[str, str]]
+) -> None:
+    """Review 4, level 1.3: a fetch's answers keep the source's order, as a worker's do."""
+    source, engine = AnswersTwice(_order(1001), _order(1002)), MemoryEngine(ControlledClock())
+    flow = _flow(source, fc.Full(delete_cap=1))
+    engine.run(flow)
+    source.unlisted.add("1002")
+    source.put({**_order(1002), "total": Decimal("13.00")})
+    source.deleted_last = deleted_last
+    assert _sent(engine.run(flow)) == sent
+
+
+class ListsADelete(ListsSome):
+    """A memory source whose list also says the keys it names are deleted; it notes the keys it is asked for."""
+
+    def __init__(self, *orders: dict[str, object]) -> None:
+        super().__init__(*orders)
+        self.says_deleted: set[str] = set()
+        self.asked: list[str] = []
+
+    def read(
+        self, ctx: fc.Context, pos: fc.Position | None, partition: fc.Partition | None = None
+    ) -> Iterator[fc.Block]:
+        listed = [each for key, each in self.records.items() if key not in self.unlisted | self.says_deleted]
+        yield fc.Block(listed, deletes=[fc.Deleted(key) for key in sorted(self.says_deleted)], last=True)
+
+    def fetch(self, ctx: fc.Context, keys: Sequence[str]) -> Iterator[fc.Block]:
+        self.asked += keys
+        yield from super().fetch(ctx, keys)
+
+
+def _says_one_deleted_lacks_another(delete_cap: float) -> tuple[ListsADelete, fc.Flow, MemoryEngine]:
+    """Ten stored orders; then the list says 1001 is deleted, and lacks 1002, which the source no longer has."""
+    source = ListsADelete(*(_order(each) for each in range(1001, 1011)))
+    engine = MemoryEngine(ControlledClock())
+    flow = _flow(source, fc.Full(delete_cap=delete_cap))
+    engine.run(flow)
+    source.says_deleted.add("1001")  # the list says it is deleted, and its record is still there to fetch
+    source.unlisted.add("1002")
+    source.remove("1002")
+    return source, flow, engine
+
+
+def test_a_delete_a_complete_read_reports_is_the_sources_own_word_and_never_asked_about() -> None:
+    """Review 2, level 1.2: a key the list says is deleted is not missing from it."""
+    source, flow, engine = _says_one_deleted_lacks_another(delete_cap=1)
+    result = engine.run(flow)
+    assert (_sent(result), source.asked) == ([("delete", "1001"), ("delete", "1002")], ["1002"])
+
+
+def test_a_reported_and_a_checked_delete_are_held_together_by_the_cap() -> None:
+    """Review 3, level 2.1: two of ten deleted is over a cap of 10%, whichever way each delete was found."""
+    _, flow, engine = _says_one_deleted_lacks_another(delete_cap=0.1)
+    result = engine.run(flow)
+    assert (_sent(result), result.counts.held) == ([], 2)
+
+
+def test_an_empty_list_is_refused_before_what_it_lacked_is_fetched() -> None:
+    """Review 2, level 2.5: the empty-list safeguard counts the list alone, as a worker does (review 4, test weakness 3)."""
+    source, engine = ListsADelete(_order(1001), _order(1002)), MemoryEngine(ControlledClock())
+    flow = _flow(source, fc.Full(delete_cap=1))
+    engine.run(flow)
+    source.unlisted |= {"1001", "1002"}  # the list gives nothing; a fetch still finds both
+    assert (engine.run(flow).read_failure is not None, source.asked) == (True, [])
+
+
+def _skips_1002(flow: fc.Flow) -> fc.Flow:
+    @flow.dataset.transform
+    def skip(change: fc.SourceChange, ctx: fc.Context) -> object:
+        return fc.Skip if change.key == "1002" else change
+
+    return flow
+
+
+def _shape_only(flow: fc.Flow) -> fc.Flow:
+    return flow
+
+
+@pytest.mark.parametrize(
+    ("unusable", "dataset", "transformed"),
+    [
+        (_order(1002), {}, _skips_1002),
+        ({"order_id": 1002, "updated_at": 1}, {"shape": {"order_id": int, "total": Decimal}}, _shape_only),
+    ],
+    ids=["skipped by a transform", "set aside by the shape check"],
+)
+def test_a_list_whose_every_record_is_left_out_is_refused_before_what_it_lacked_is_fetched(
+    unusable: dict[str, object], dataset: dict[str, object], transformed: Callable[[fc.Flow], fc.Flow]
+) -> None:
+    """Review 5, level 2.1: a worker counts the records that pass, so a list of none that pass is empty.
+
+    Only the first case has the transform, so the second's record reaches the shape check (check of round 5, level 2.3).
+    """
+    source, engine = ListsADelete(_order(1001), unusable), MemoryEngine(ControlledClock())
+    flow = transformed(_flow(source, fc.Full(delete_cap=1), **dataset))
+    source.unlisted.add("1002")
+    engine.run(flow)
+    held = dict(engine.store.snapshot["orders"])
+    source.unlisted.clear()
+    source.remove("1001")  # the list gives 1002 alone; a fetch would say 1001 is gone
+
+    result = engine.run(flow)
+
+    assert (result.read_failure is not None, source.asked, _sent(result), engine.store.snapshot["orders"]) == (
+        True,
+        [],
+        [],
+        held,
+    )
+
+
+class TwoBlocks(fc.Source):
+    """A source whose full read gives each list in a block of its own, the last one saying it is the last."""
+
+    def __init__(self, *blocks: list[dict[str, object]]) -> None:
+        self.blocks = blocks
+
+    def read(
+        self, ctx: fc.Context, pos: fc.Position | None, partition: fc.Partition | None = None
+    ) -> Iterator[fc.Block]:
+        for number, orders in enumerate(self.blocks, start=1):
+            yield fc.Block(orders, last=number == len(self.blocks))
+
+
+def test_a_list_whose_passing_copy_a_later_blocks_skipped_copy_replaces_is_not_empty() -> None:
+    """Check of round 5, level 2.1: a worker counts each block's passing records, the later copy still winning."""
+    source = TwoBlocks([_order(1001)], [_order(1001, updated_at=2)])
+    flow = _flow(source, fc.Full())
+
+    @flow.dataset.transform
+    def skip_the_second(change: fc.SourceChange, ctx: fc.Context) -> object:
+        return fc.Skip if change.record["updated_at"] == 2 else change
+
+    result = MemoryEngine(ControlledClock()).run(flow)
+
+    assert (result.read_failure, _sent(result)) == (None, [])
+
+
+def test_a_copy_a_later_block_replaces_still_fails_the_version_when_its_shape_fails() -> None:
+    """Codex round 6, level 2: a worker checks each block's copy as it crosses, so the first copy's failure counts."""
+    invalid: dict[str, object] = {"order_id": 1001, "updated_at": 1}  # no total, which the shape needs
+    valid = _order(1001, updated_at=2)
+    source = TwoBlocks([invalid], [valid], [_order(1001, updated_at=3)])
+    flow = _flow(source, fc.Full(), shape={"order_id": int, "total": Decimal}, on_invalid="fail_version")
+
+    @flow.dataset.transform
+    def skip_the_third(change: fc.SourceChange, ctx: fc.Context) -> object:
+        return fc.Skip if change.record["updated_at"] == 3 else change
+
+    result = MemoryEngine(ControlledClock()).run(flow)
+
+    assert (result.read_failure, _sent(result)) == (
+        "the shape check failed the read: record 1001: total is missing",
+        [],
+    )
+
+
+class FetchFails(ListsSome):
+    """A memory source whose list leaves out the keys it names, and whose fetch raises."""
+
+    def fetch(self, ctx: fc.Context, keys: Sequence[str]) -> Iterator[fc.Block]:
+        raise ConnectionError("the shop's database went away")
+
+
+def test_an_error_of_the_fetch_fails_the_read() -> None:
+    source, engine = FetchFails(_order(1001), _order(1002)), MemoryEngine(ControlledClock())
+    flow = _flow(source, fc.Full(delete_cap=1))
+    engine.run(flow)
+    source.unlisted.add("1002")
+
+    result = engine.run(flow)
+
+    assert result.read_failure is not None and "ConnectionError: the shop's database went away" in result.read_failure
+
+
+def test_a_fetched_record_the_shape_check_fails_the_version_for_fails_the_read() -> None:
+    """The records a fetch finds go through the checks after the list's, each once (review 5, level 2.1)."""
+    source, engine = ListsSome(_order(1001), _order(1002)), MemoryEngine(ControlledClock())
+    flow = _flow(source, fc.Full(delete_cap=1), shape={"order_id": int, "total": Decimal}, on_invalid="fail_version")
+    engine.run(flow)
+    source.unlisted.add("1002")
+    source.records["1002"] = {"order_id": 1002, "updated_at": 2}
+
+    result = engine.run(flow)
+
+    assert result.read_failure == "the shape check failed the read: record 1002: total is missing"
+
+
+def test_an_empty_list_of_a_slice_never_loaded_is_refused() -> None:
+    """Review 4, level 2.2: as a worker, which refuses a complete version that read nothing, held or not."""
+    source = ShopSlices()
+    source.by_shop[2] = []
+    result = MemoryEngine(ControlledClock()).run(_flow(source, fc.Full(delete_cap=1), partition=fc.ByValue("shop")))
+    assert (result.read_failure is not None, _sent(result)) == (True, [])
+
+
+def test_a_list_that_only_reports_a_delete_is_not_empty() -> None:
+    """Review 4, level 2.2: a worker counts a reported delete of a held record as a record read."""
+    source, engine = ListsADelete(_order(1001)), MemoryEngine(ControlledClock())
+    flow = _flow(source, fc.Full(delete_cap=1))
+    engine.run(flow)
+    source.says_deleted.add("1001")
+    assert _sent(engine.run(flow)) == [("delete", "1001")]
+
+
+def test_an_empty_list_of_one_slice_is_refused_while_another_slice_lists_records() -> None:
+    """Review 3, level 2.2: the empty-list safeguard is per slice, as a worker's."""
+    source, engine = ShopSlices(), MemoryEngine(ControlledClock())
+    flow = _flow(source, fc.Full(delete_cap=1), partition=fc.ByValue("shop"))
+    engine.run(flow)
+    source.by_shop[2] = []
+    result = engine.run(flow)
+    assert (result.read_failure is not None, _sent(result)) == (True, [])
+
+
+class ReportsADeleteInShopTwo(ShopSlices):
+    """A source split by shop whose shop 2 list says shop 1's order 1001 is deleted."""
+
+    def read(
+        self, ctx: fc.Context, pos: fc.Position | None, partition: fc.Partition | None = None
+    ) -> Iterator[fc.Block]:
+        assert partition is not None
+        if partition.values["shop"] == 2:
+            yield fc.Block(self.by_shop[2], deletes=[fc.Deleted("1001")], last=True)
+        else:
+            yield from super().read(ctx, pos, partition)
+
+
+def test_a_delete_a_slice_reports_in_a_dataset_split_in_slices_fails_the_read() -> None:
+    """Review 3, level 1.3: one slice's word could remove another's record; a worker refuses it too."""
+    source, engine = ShopSlices(), MemoryEngine(ControlledClock())
+    flow = _flow(source, fc.Full(delete_cap=1), partition=fc.ByValue("shop"))
+    engine.run(flow)
+    flow = _flow(ReportsADeleteInShopTwo(), fc.Full(delete_cap=1), partition=fc.ByValue("shop"))
+    result = engine.run(flow)
+    assert (result.read_failure is not None, _sent(result)) == (True, [])
+
+
+def test_a_slice_a_split_read_no_longer_reads_is_not_checked() -> None:
+    source, engine = ShopSlices(), MemoryEngine(ControlledClock())
+    flow = _flow(source, fc.Full(delete_cap=1), partition=fc.ByValue("shop"))
+    engine.run(flow)
+    del source.by_shop[2]
+    assert engine.run(flow).counts.deleted == 0
 
 
 def test_a_split_read_that_crashed_resumes_with_the_slices_it_had_not_finished() -> None:
@@ -103,13 +419,27 @@ def test_a_split_read_that_crashed_resumes_with_the_slices_it_had_not_finished()
     assert source.read_slices == [1, 2, 2]
 
 
-def test_a_read_that_ends_without_its_last_block_decides_no_deletes() -> None:
-    source, engine = NeverLast(_order(1001), _order(1002)), MemoryEngine(ControlledClock())
+def _ends_early_after_a_complete_read() -> tuple[NeverLast, fc.Flow, MemoryEngine]:
+    """Two stored orders from a complete read; then the read ends without its last block, listing 1001 alone."""
+    source, engine = NeverLast(_order(1001), _order(1002), last=True), MemoryEngine(ControlledClock())
     flow = _flow(source, fc.Full(delete_cap=1))
     engine.run(flow)
-    source.orders = [_order(1001)]
+    source.orders, source.last = [_order(1001)], False
+    return source, flow, engine
+
+
+def test_a_full_read_that_ends_without_its_last_block_fails() -> None:
+    """Review 4, level 2.1: as on a worker, which fails it saying the package said it was done too soon."""
+    _, flow, engine = _ends_early_after_a_complete_read()
     result = engine.run(flow)
-    assert (result.counts.deleted, _sent(result)) == (0, [])
+    assert (result.read_failure is not None, _sent(result)) == (True, [])
+
+
+def test_a_full_read_that_ends_without_its_last_block_sends_no_delete_it_reported() -> None:
+    """Review 4, test weakness 2: a delete the source reports is its own word, but an incomplete read seals nothing."""
+    source, flow, engine = _ends_early_after_a_complete_read()
+    source.deletes = [fc.Deleted("1002")]
+    assert _sent(engine.run(flow)) == []
 
 
 def test_a_record_without_its_key_is_set_aside() -> None:
@@ -176,7 +506,7 @@ def test_a_shape_check_that_fails_the_version_seals_nothing() -> None:
 
 def test_an_empty_complete_read_fails_unless_the_dataset_allows_it() -> None:
     for allow_empty, failed in ((False, True), (True, False)):
-        source, engine = MemorySource([_order(1001)], key="order_id"), MemoryEngine(ControlledClock())
+        source, engine = FetchingMemorySource([_order(1001)], key="order_id"), MemoryEngine(ControlledClock())
         flow = _flow(source, fc.Full(delete_cap=1), allow_empty=allow_empty)
         engine.run(flow)
         source.remove("1001")
@@ -241,10 +571,11 @@ def test_each_slice_of_a_table_is_read_through_its_rows_source() -> None:
 
 def test_a_source_given_to_the_run_reads_every_row_of_a_table() -> None:
     table = fc.Slices("shop", [fc.Slice("shop-a", source=NeverLast()), fc.Slice("shop-b", source=NeverLast())])
-    orders = fc.Dataset("orders", source=table, key="order_id", change=fc.Full())
+    # shop-b's one record is shop-a's key: none of its own passes, an empty list a worker refuses unless allowed
+    orders = fc.Dataset("orders", source=table, key="order_id", change=fc.Full(), allow_empty=True)
     flow = fc.Flow("orders-sync", orders, to=[MemoryDestination("dw")])
 
-    result = MemoryEngine(ControlledClock()).run(flow, sources={"orders": NeverLast(_order(1001))})
+    result = MemoryEngine(ControlledClock()).run(flow, sources={"orders": NeverLast(_order(1001), last=True)})
 
     assert result.counts.read == 2
 

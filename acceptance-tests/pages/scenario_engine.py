@@ -25,6 +25,7 @@ from pages.scheduling import ENVIRONMENT
 
 # The settings as the words name them; pages/catalog_commands.py SETTING_NAMES gives their names in `fcon settings`.
 SWITCH, ON, OFF = "switch", "on", "off"
+SCHEDULE = "schedule"
 READINESS_INTERVAL = "readiness interval"
 VALUE_OF_WORDS = {"run again": "run-again", "ignore": "ignore", "warn": "warn"}
 # The readiness interval the scenarios run with unless they set one: the catalog's 5 minutes would hold
@@ -59,6 +60,13 @@ _DELIVERED_AND_READ = """
 """
 
 _TASK_STATE = "SELECT state FROM fcon.task WHERE id = %(id)s"
+_RUN_LOG = "SELECT message FROM fcon.task_log_line WHERE run_id = %(run_id)s ORDER BY logged_at"
+# The route's deliveries not yet settled: waiting, or being applied or reversed.
+_UNSETTLED = """
+    SELECT count(*) FROM fcon.delivery AS delivery
+    JOIN fcon.catalog_entry AS route ON route.tenant_id = delivery.tenant_id AND route.id = delivery.route_id
+    WHERE route.name = %(route)s AND delivery.state IN ('waiting', 'applying', 'reversing')
+"""
 
 
 class ScenarioEngine:
@@ -95,6 +103,10 @@ class ScenarioEngine:
         for local in flows:
             if local not in self.switched_off:
                 self.set(self.project.flow_name(local), SWITCH, ON)
+
+    def give_schedule(self, flow, schedule):
+        """The operator gives the flow a schedule, where its code gives none."""
+        self.set(self.project.flow_name(flow), SCHEDULE, schedule)
 
     def switch_off(self, flow):
         self.switched_off.add(flow)
@@ -174,6 +186,24 @@ class ScenarioEngine:
         raise AssertionError("no worker claimed the read of run %s within %d s; its read: %r; the worker printed:\n%s"
                              % (run_id, CLAIMED_WITHIN_S, self._rows(_READ_TASK, run_id=run_id),
                                 self.workers.output()))  # fmt: skip
+
+    def run_log_says(self, run_id, *fragments):
+        """Why no line of the run's task logs, nor of what the worker printed, says every one of `fragments`, if
+        none does: the worker's own count of a read's records may be in either."""
+        lines = [row[0] for row in self._rows(_RUN_LOG, run_id=run_id)] + self.workers.output().splitlines()
+        if any(all(fragment in line for fragment in fragments) for line in lines):
+            return None
+        return "no line of the run's logs or the worker's output says %r; the last say:\n%s" % (
+            fragments, "\n".join(lines[-40:]))  # fmt: skip
+
+    def deliveries_settled(self, route, within_s):
+        """Why the route (named in full) still has a delivery waiting or being applied after within_s, if it has."""
+        deadline = time.monotonic() + within_s
+        while (unsettled := self._rows(_UNSETTLED, route=route)[0][0]) > 0:
+            if time.monotonic() > deadline:
+                return "%d deliveries to %s still waiting or being applied after %d s" % (unsettled, route, within_s)
+            time.sleep(POLL_S)
+        return None
 
     def task_state(self, task_id):
         return self._rows(_TASK_STATE, id=task_id)[0][0]

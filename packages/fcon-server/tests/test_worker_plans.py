@@ -10,7 +10,6 @@ import threading
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from uuid import UUID
 
 import pytest
@@ -34,7 +33,7 @@ pytestmark = [pytest.mark.database, pytest.mark.usefixtures("empty_queue")]
 
 DATASETS = """
 import fcon_sdk as fc
-from fcon_sdk.testing import MemoryDestination, MemorySource
+from fcon_sdk.testing import FetchingMemorySource, MemoryDestination, MemorySource
 
 orders = fc.Dataset("orders", source=MemorySource([{"id": 1}], key="id"), key="id", change=fc.Full())
 orders_flow = fc.Flow("orders-copy", orders, to=[MemoryDestination("orders-copy-destination")])
@@ -56,7 +55,7 @@ sales = fc.Dataset("sales", source=stores, key="id", change=fc.Full())
 sales_flow = fc.Flow("sales-copy", sales, to=[MemoryDestination("sales-copy-destination")])
 
 
-class Listing(MemorySource):  # pushed records whose source can also list them all
+class Listing(FetchingMemorySource):  # pushed records whose source can also list them all, and fetch one
     def list_all(self, ctx):
         yield fc.Block(list(self.records.values()), last=True)
 
@@ -65,6 +64,20 @@ listed = fc.Dataset("listed", source=Listing([], key="id"), key="id", change=fc.
 listed_flow = fc.Flow("listed-copy", listed, to=[MemoryDestination("listed-copy-destination")], schedule="0 2 * * *")
 unscheduled = fc.Dataset("unscheduled", source=Listing([], key="id"), key="id", change=fc.Events())
 unscheduled_flow = fc.Flow("unscheduled-copy", unscheduled, to=[MemoryDestination("unscheduled-copy-destination")])
+
+
+class OnlyListing(fc.Source):  # pushed records whose source lists them all, and can't fetch one
+    def read(self, ctx, pos, partition=None):
+        yield fc.Block([], last=True)
+
+    def list_all(self, ctx):
+        yield fc.Block([], last=True)
+
+
+unfetched = fc.Dataset("unfetched", source=OnlyListing(), key="id", change=fc.Events())
+unfetched_flow = fc.Flow(
+    "unfetched-copy", unfetched, to=[MemoryDestination("unfetched-copy-destination")], schedule="0 2 * * *"
+)
 """
 
 TIME_LIMIT_S = 600.0
@@ -106,10 +119,6 @@ _ENTRY = "SELECT id FROM fcon.catalog_entry WHERE tenant_id = %(tenant_id)s AND 
 _TASKS = """
     SELECT kind, state, partition_id FROM fcon.task WHERE tenant_id = %(tenant_id)s AND run_id = %(run_id)s
     ORDER BY CASE kind WHEN 'plan' THEN 0 WHEN 'read' THEN 1 ELSE 2 END
-"""
-_OPEN_SEAL = """
-    SELECT id FROM fcon.task WHERE tenant_id = %(tenant_id)s AND kind = 'seal' AND partition_id = %(partition_id)s
-        AND state IN ('queued', 'waiting')
 """
 _RUN = "SELECT state FROM fcon.run WHERE tenant_id = %(tenant_id)s AND id = %(id)s"
 _ATTEMPTS = """
@@ -257,51 +266,18 @@ def events_waiting(store: Store, tenant: Context, package: str, *order_ids: int)
         store_events(tx, dataset, [Event(f"evt-{each}", record={"id": each}) for each in order_ids])
 
 
-def test_a_comparison_reads_the_buckets_whose_events_are_not_waiting_for_a_seal_first(
+def test_a_comparison_reads_and_seals_a_bucket_whose_events_wait_for_their_seal(
     store: Store, tenant: Context, package: str
 ):
-    events_waiting(store, tenant, package, 1001)
+    """Events are sealed beside the comparison of their slice (newest-version-wins, design decision 5)."""
+    events_waiting(store, tenant, package, 1001)  # in bucket 1
     claimed = claimed_plan(store, tenant, package, "listed")
 
     planned(store, tenant, claimed)
 
-    free = the_slice(store, tenant, package, "listed", "bucket:2", {"bucket": 0})
-    assert tasks_of(store, tenant, claimed) == [
-        Task("plan", "queued", None),  # back later for the bucket whose events wait
-        Task("read", "queued", free),
-        Task("seal", "queued", free),
-    ]
-
-
-def test_a_comparison_reads_a_bucket_whose_events_waited_once_they_are_sealed(
-    store: Store, tenant: Context, package: str, force_task: Callable[..., None]
-):
-    events_waiting(store, tenant, package, 1001)
-    claimed = claimed_plan(store, tenant, package, "listed")
-    planned(store, tenant, claimed)
     busy = the_slice(store, tenant, package, "listed", "bucket:2", {"bucket": 1})
-    with store.transaction(tenant) as tx:
-        [event_seal] = tx.fetch_all(Id, _OPEN_SEAL, {"partition_id": busy})
-    force_task(tenant, event_seal.id, state="done")
-    force_task(tenant, claimed.id, not_before=datetime(2000, 1, 1, tzinfo=UTC))
-    with store.transaction(tenant) as tx:
-        again = claim(tx, default_settings(), kinds=["plan"])
-    assert again is not None and again.id == claimed.id
-
-    planned(store, tenant, again)
-
-    tasks = tasks_of(store, tenant, claimed)
-    assert tasks[0] == Task("plan", "done", None)
-    assert [task.kind for task in tasks if task.partition_id == busy] == ["read", "seal"]
-
-
-def test_a_comparison_whose_every_bucket_waits_for_a_seal_waits_for_them(store: Store, tenant: Context, package: str):
-    events_waiting(store, tenant, package, 1001, 1003)
-    claimed = claimed_plan(store, tenant, package, "listed")
-
-    planned(store, tenant, claimed)
-
-    assert attempts_of(store, tenant, claimed) == [Attempt("retried", "another run's seal of the slice is still open")]
+    assert tasks_of(store, tenant, claimed)[0] == Task("plan", "done", None)
+    assert [task.kind for task in tasks_of(store, tenant, claimed) if task.partition_id == busy] == ["read", "seal"]
 
 
 def test_a_plan_of_a_pushed_dataset_whose_flow_has_no_schedule_adds_no_read(
@@ -439,3 +415,20 @@ def test_a_plan_of_a_run_by_hand_reads_and_seals_every_rows_slice(store: Store, 
     assert sorted((task.kind, str(task.partition_id)) for task in tasks_of(store, tenant, claimed)[1:]) == sorted(
         (kind, str(each)) for each in slices for kind in ("read", "seal")
     )
+
+
+def test_a_plan_comparing_pushed_data_its_source_cannot_fetch_fails_its_run_saying_why(
+    store: Store, tenant: Context, package: str
+):
+    claimed = claimed_plan(store, tenant, package, "unfetched")
+
+    planned(store, tenant, claimed)
+
+    assert attempts_of(store, tenant, claimed) == [
+        Attempt(
+            "failed",
+            f"the flow {package}.unfetched-copy compares the pushed dataset {package}.unfetched on a schedule, and its"
+            " source can't fetch a record by its key. Add fetch(ctx, keys) to the source, or take the flow's schedule"
+            " away.",
+        )
+    ]

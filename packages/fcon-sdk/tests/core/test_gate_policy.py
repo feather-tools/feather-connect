@@ -78,47 +78,47 @@ def test_a_mode_of_an_earlier_version_is_the_mode_it_means():
 
 
 def test_an_operators_rule_goes_over_the_flows_of_its_name():
-    now = policy({MOVES: "price moves over 30%"}, {MOVES: "price moves over 50%"})
+    now = policy({MOVES: "price change > 30%"}, {MOVES: "price change > 50%"})
 
-    assert now.rules == {"price-moves": NamedRule(read_rule("price moves over 50%"), is_required=False)}
+    assert now.rules == {"price-moves": NamedRule(read_rule("price change > 50%"), is_required=False)}
 
 
 def test_an_operator_adds_a_rule_of_a_new_name():
-    assert rules(policy({MOVES: "price moves over 30%"}, {"approval-rule.new": "any new"})) == {
+    assert rules(policy({MOVES: "price change > 30%"}, {"approval-rule.new": "any new"})) == {
         "new": "any new",
-        "price-moves": "price moves over 30%",
+        "price-moves": "price change > 30%",
     }
 
 
 def test_the_rules_are_in_the_order_of_their_names():
-    assert list(policy({MOVES: "price moves over 30%", FREE: "price below 1.00"}).rules) == [
+    assert list(policy({MOVES: "price change > 30%", FREE: "price < 1.00"}).rules) == [
         "no-free-items",
         "price-moves",
     ]
 
 
 def test_a_rule_switched_off_is_not_in_the_policy():
-    assert policy({MOVES: "price moves over 30%"}, {MOVES: "off"}).rules == {}
+    assert policy({MOVES: "price change > 30%"}, {MOVES: "off"}).rules == {}
 
 
 @pytest.mark.parametrize(
     ("operators", "applies"),
     [
-        ("price below 2.00", "price below 2.00"),
-        ("price below 0.50", "price below 1.00"),
-        ("off", "price below 1.00"),
-        ("price below 0.50, hold delivery", "price below 1.00, hold delivery"),
+        ("price < 2.00", "price < 2.00"),
+        ("price < 0.50", "price < 1.00"),
+        ("off", "price < 1.00"),
+        ("price < 0.50, hold delivery", "price < 1.00, hold delivery"),
     ],
     ids=["stricter", "looser", "off", "looser-but-wider"],
 )
 def test_the_stricter_of_the_flows_and_the_operators_applies_for_a_required_rule(operators: str, applies: str):
-    now = policy({FREE: "price below 1.00"}, {FREE: operators}, FREE_REQUIRED)
+    now = policy({FREE: "price < 1.00"}, {FREE: operators}, FREE_REQUIRED)
 
     assert (rules(now), now.rules["no-free-items"].is_required) == ({"no-free-items": applies}, True)
 
 
 def test_a_required_rule_the_operator_left_alone_is_the_flows():
-    assert rules(policy({FREE: "price below 1.00"}, {}, FREE_REQUIRED)) == {"no-free-items": "price below 1.00"}
+    assert rules(policy({FREE: "price < 1.00"}, {}, FREE_REQUIRED)) == {"no-free-items": "price < 1.00"}
 
 
 def test_the_operators_limits_go_over_the_flows_one_by_one():
@@ -174,8 +174,8 @@ def test_what_is_no_share_is_none(typed: str):
 
 
 def test_the_fingerprint_is_the_same_however_the_policy_came_about():
-    flows = policy({"approval": "every-delivery", MOVES: "price moves over 30%", FREE: "any new"})
-    operators = policy({FREE: "any new"}, {MOVES: "price moves over 30%", "approval": "always"})
+    flows = policy({"approval": "every-delivery", MOVES: "price change > 30%", FREE: "any new"})
+    operators = policy({FREE: "any new"}, {MOVES: "price change > 30%", "approval": "always"})
 
     assert flows.fingerprint == operators.fingerprint
 
@@ -186,7 +186,7 @@ def test_the_fingerprint_is_the_same_however_the_policy_came_about():
         ({"approval": "watch"}, Required()),
         ({"approval-group": "department"}, Required()),
         ({"mass-delete-share": "20%"}, Required()),
-        ({MOVES: "price moves over 30%, hold group"}, Required()),
+        ({MOVES: "price change > 30%, hold group"}, Required()),
         ({FREE: "any new"}, Required()),
         ({}, Required(rules=frozenset({"price-moves"}))),
         ({}, Required(mass_delete=True)),
@@ -194,7 +194,7 @@ def test_the_fingerprint_is_the_same_however_the_policy_came_about():
     ids=["mode", "group", "limit", "scope", "another-rule", "required-rule", "required-limits"],
 )
 def test_the_fingerprint_changes_with_the_policy(operator: dict[str, str], required: Required):
-    flow = {MOVES: "price moves over 30%"}
+    flow = {MOVES: "price change > 30%"}
 
     assert policy(flow, operator, required).fingerprint != policy(flow).fingerprint
 

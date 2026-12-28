@@ -138,7 +138,7 @@ listed_flow = fc.Flow("listed-copy", listed, to=[MemoryDestination("listed-copy-
 levels = fc.Dataset("levels", source=MemorySource([], key="id"), key="id", change=fc.Full())
 levels_flow = fc.Flow("levels-copy", levels, to=[fc.Route(Stock("stock"), budget="shop-api")])
 counts = fc.Dataset("counts", source=MemorySource([], key="id"), key="id", change=fc.Full())
-moves = fc.Approval(rules={"count-moves": "count moves over 50%%"})
+moves = fc.Approval(rules={"count-moves": "count change > 50%%"})
 counts_flow = fc.Flow("counts-copy", counts, to=[fc.Route(Shelf("shelf"), budget="shop-api", approval=moves)])
 """
 

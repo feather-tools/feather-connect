@@ -16,7 +16,7 @@ import fcon_sdk as fc
 from fcon_sdk.changes import Record
 from fcon_sdk.connectors import Deletes
 from fcon_sdk.engine import ControlledClock, EngineSettings, MemoryEngine, RunResult
-from fcon_sdk.testing import MemoryDestination, MemorySource
+from fcon_sdk.testing import FetchingMemorySource, MemoryDestination
 
 
 def _item(item: int, price: str = "100.00", *, store: int = 12, changed: int = 1, **more: object) -> dict[str, object]:
@@ -27,9 +27,14 @@ class Shop:
     """The prices of a shop, sent by one engine to one route: each `run` reads and delivers once."""
 
     def __init__(self, tills: fc.Route | None = None, *items: Mapping[str, object], block_size: int = 500) -> None:
-        self.source = MemorySource(items or (_item(1001), _item(1002)), key="item", cursor="changed")
+        self.source = FetchingMemorySource(items or (_item(1001), _item(1002)), key="item")
         prices = fc.Dataset(
-            "prices", source=self.source, key="item", change=fc.Cursor("changed"), partition=fc.ByValue("store")
+            "prices",
+            source=self.source,
+            key="item",
+            change=fc.Full(delete_cap=1),  # deletes are judged by the route's gate here, not the dataset's cap
+            partition=fc.ByValue("store"),
+            allow_empty=True,
         )
         self.flow = fc.Flow("price-sync", prices, to=[tills or fc.Route(MemoryDestination("tills"))])
         self.engine = MemoryEngine(ControlledClock(), EngineSettings(block_size=block_size))
@@ -61,7 +66,7 @@ def _route(approval: fc.Approval | None = None, tills: MemoryDestination | None 
     return fc.Route(tills or MemoryDestination("tills"), approval=approval)
 
 
-MOVES = fc.Approval(rules={"price-moves": "price moves over 30%"})
+MOVES = fc.Approval(rules={"price-moves": "price change > 30%"})
 
 
 def _sent(result: RunResult) -> list[tuple[str, str]]:
@@ -121,7 +126,7 @@ def test_a_record_new_at_the_destination_has_nothing_to_compare_and_goes() -> No
 def test_a_mass_delete_waits_while_the_rest_goes() -> None:
     shop = _full_shop()
     for item in range(1002, 1012):
-        shop.source.delete(str(item))
+        shop.source.remove(str(item))
     shop.change(1001, "110.00")
     result = shop.run()
     assert _sent(result) == [("upsert", "1001")]
@@ -132,7 +137,7 @@ def test_a_mass_delete_waits_while_the_rest_goes() -> None:
 def test_a_few_deletes_go() -> None:
     shop = _full_shop()
     for item in range(1002, 1011):
-        shop.source.delete(str(item))
+        shop.source.remove(str(item))
     assert (len(_sent(shop.run())), len(shop.tills.records)) == (9, 11)
 
 
@@ -155,7 +160,7 @@ def test_a_record_that_moved_away_is_not_counted_in_its_old_slice() -> None:
         shop.change(item, "100.00", store=14)
     shop.run()
     for item in range(1001, 1011):
-        shop.source.delete(str(item))
+        shop.source.remove(str(item))
     assert _waits(shop.run())[0] == ("1001", "delete", "would delete 10 of 10 records")
 
 
@@ -168,7 +173,7 @@ def test_nothing_is_counted_twice_by_a_record_sent_in_pieces() -> None:
 
     shop.run()
     for item in range(1001, 1006):
-        shop.source.delete(str(item))
+        shop.source.remove(str(item))
     assert (len(_sent(shop.run())), shop.tills.records) == (15, {})
 
 
@@ -181,7 +186,7 @@ class KeepsDeletes(MemoryDestination):
 def test_deletes_the_destination_skips_are_no_mass_delete() -> None:
     shop = _full_shop(_route(tills=KeepsDeletes("tills")))
     for item in range(1001, 1021):
-        shop.source.delete(str(item))
+        shop.source.remove(str(item))
     result = shop.run()
     assert (result.holds("tills"), {each.status for each in result.ledger("tills")}) == ([], {"skipped"})
 
@@ -216,12 +221,12 @@ def test_every_delivery_waits_as_one_and_holds_back_the_next() -> None:
 def test_no_approval_lets_a_mass_delete_go() -> None:
     shop = _full_shop(_route(fc.Approval(mode="never")))
     for item in range(1001, 1021):
-        shop.source.delete(str(item))
+        shop.source.remove(str(item))
     assert (shop.run().holds("tills"), shop.tills.records) == ([], {})
 
 
 def test_watching_holds_nothing_and_counts_what_would_have_waited() -> None:
-    shop = Shop(_route(fc.Approval(mode="watch", rules={"price-moves": "price moves over 30%"})))
+    shop = Shop(_route(fc.Approval(mode="watch", rules={"price-moves": "price change > 30%"})))
     shop.run()
     shop.change(1001, "200.00")
     result = shop.run()
@@ -230,7 +235,7 @@ def test_watching_holds_nothing_and_counts_what_would_have_waited() -> None:
 
 
 def test_a_rule_that_holds_the_delivery_sends_nothing_of_it() -> None:
-    shop = Shop(_route(fc.Approval(rules={"no-free-items": "price below 1.00, hold delivery"})), block_size=1)
+    shop = Shop(_route(fc.Approval(rules={"no-free-items": "price < 1.00, hold delivery"})), block_size=1)
     shop.run()
     shop.change(1001, "110.00")
     shop.change(1002, "0.00")
@@ -243,7 +248,7 @@ def test_a_rule_that_holds_the_delivery_sends_nothing_of_it() -> None:
 
 
 def test_a_rule_that_holds_a_group_holds_the_others_of_it_too() -> None:
-    approval = fc.Approval(group="department", rules={"no-free-items": "price below 1.00, hold group"})
+    approval = fc.Approval(group="department", rules={"no-free-items": "price < 1.00, hold group"})
     items = _item(1001, department="dairy"), _item(1002, "0.00", department="dairy"), _item(1003, department="bakery")
     result = Shop(_route(approval), *items).run()
     assert _sent(result) == [("upsert", "1003")]
@@ -271,7 +276,7 @@ def _replacing(approval: fc.Approval | None = None) -> fc.Route:
 def test_a_replaced_slice_waits_whole_for_the_records_it_would_lose() -> None:
     shop = _full_shop(_replacing())
     for item in range(1002, 1012):
-        shop.source.delete(str(item))
+        shop.source.remove(str(item))
     shop.change(1001, "110.00")
     result = shop.run()
     assert (_sent(result), len(shop.tills.records)) == ([], 20)
@@ -289,7 +294,7 @@ def test_a_replaced_slice_counts_against_what_its_last_replacement_sent() -> Non
     shop = _full_shop(_replacing())
     for first in (1001, 1010):  # nine and nine: neither is a mass delete, though the 18 together would be
         for item in range(first, first + 9):
-            shop.source.delete(str(item))
+            shop.source.remove(str(item))
         assert shop.run().holds("tills") == []
     assert len(shop.tills.records) == 2
 
@@ -409,7 +414,7 @@ def test_a_later_change_of_a_waiting_record_waits_behind_it_and_others_go() -> N
 
 def test_a_later_change_of_a_waiting_group_waits_behind_it() -> None:
     items = _item(1001, department="dairy"), _item(1002, department="dairy"), _item(1003, department="bakery")
-    approval = fc.Approval(group="department", rules={"price-moves": "price moves over 30%, hold group"})
+    approval = fc.Approval(group="department", rules={"price-moves": "price change > 30%, hold group"})
     shop = Shop(_route(approval), *items)
     shop.run()
     shop.change(1001, "200.00", department="dairy")
@@ -422,7 +427,7 @@ def test_a_later_change_of_a_waiting_group_waits_behind_it() -> None:
 
 
 def test_a_change_behind_another_is_kept_when_the_rest_of_its_delivery_waits_whole() -> None:
-    rules = {"price-moves": "price moves over 30%", "no-free-items": "price below 1.00, hold delivery"}
+    rules = {"price-moves": "price change > 30%", "no-free-items": "price < 1.00, hold delivery"}
     shop = Shop(_route(fc.Approval(rules=rules)))
     shop.run()
     shop.change(1001, "200.00")
@@ -446,18 +451,18 @@ def test_a_group_of_another_slice_does_not_wait_behind() -> None:
 
 
 def test_a_change_that_waits_behind_another_is_no_part_of_a_later_mass_delete() -> None:
-    approval = fc.Approval(rules={"price-moves": "price moves over 30%"})
+    approval = fc.Approval(rules={"price-moves": "price change > 30%"})
     shop = _full_shop(_route(approval))
     shop.change(1001, "200.00")
     shop.run()
     for item in range(1001, 1011):  # ten, of which one waits behind its own change
-        shop.source.delete(str(item))
+        shop.source.remove(str(item))
     result = shop.run()
     assert (len(_sent(result)), [(each.key, each.behind) for each in result.holds("tills")]) == (9, [("1001", 1)])
 
 
 def test_a_split_record_waits_in_the_pieces_that_match() -> None:
-    shop = Shop(_route(fc.Approval(rules={"no-free-items": "price below 1.00"})), _item(1001))
+    shop = Shop(_route(fc.Approval(rules={"no-free-items": "price < 1.00"})), _item(1001))
 
     @shop.route.transform
     def per_size(change: fc.Change, ctx: fc.Context) -> object:
@@ -471,7 +476,7 @@ def test_a_split_record_waits_in_the_pieces_that_match() -> None:
 
 @pytest.mark.parametrize("mode", ["never", "watch"])
 def test_a_required_rule_holds_in_every_mode(mode: str) -> None:
-    rules = {"no-free-items": fc.Rule("price below 1.00", required=True)}
+    rules = {"no-free-items": fc.Rule("price < 1.00", required=True)}
     approval = fc.Approval(mode="never" if mode == "never" else "watch", rules=rules)
     result = Shop(_route(approval), _item(1001, "0.00"), _item(1002)).run()
     assert (_sent(result), len(result.holds("tills"))) == ([("upsert", "1002")], 1)
@@ -567,7 +572,7 @@ def test_every_approved_piece_of_a_split_record_goes_in_blocks_of_the_engines_si
 def test_an_approved_delete_deletes() -> None:
     shop = _full_shop()
     for item in range(1001, 1021):
-        shop.source.delete(str(item))
+        shop.source.remove(str(item))
     shop.run()
     shop.engine.approve(shop.flow, "tills")
     assert (len(_sent(shop.run())), shop.tills.records) == (20, {})
@@ -595,7 +600,7 @@ def test_a_delivery_approved_whole_has_all_its_tries() -> None:
 def test_a_replaced_slice_approved_loses_its_records() -> None:
     shop = _full_shop(_replacing())
     for item in range(1001, 1021):
-        shop.source.delete(str(item))
+        shop.source.remove(str(item))
     shop.run()
     shop.engine.approve(shop.flow, "tills")
     result = shop.run()
@@ -607,7 +612,7 @@ def test_a_whole_delivery_approved_still_says_which_deletes_the_destination_skip
     shop.run()
     shop.engine.approve(shop.flow, "tills")
     shop.run()
-    shop.source.delete("1001")
+    shop.source.remove("1001")
     shop.run()
     shop.engine.approve(shop.flow, "tills")
     assert [(each.key, each.status) for each in shop.run().ledger("tills")] == [("1001", "skipped")]
@@ -661,7 +666,7 @@ def test_a_record_first_approved_as_already_there_is_deleted_when_its_source_del
     shop.tills.records["1001#0"] = shop.source.records["1001"]
     shop.engine.approve(shop.flow, "tills", "1001")
     shop.run()
-    shop.source.delete("1001")
+    shop.source.remove("1001")
     assert [(each.key, each.op) for each in shop.run().holds("tills")] == [("1001", "delete")]
     shop.engine.approve(shop.flow, "tills", "1001")
     shop.run()
@@ -731,7 +736,7 @@ def test_a_split_record_rejected_is_set_aside_once() -> None:
 def test_a_delivery_rejected_whole_is_skipped_with_the_reason_and_the_next_goes() -> None:
     shop = _full_shop(_replacing())
     for item in range(1002, 1012):
-        shop.source.delete(str(item))
+        shop.source.remove(str(item))
     shop.run()
     for item in range(1002, 1012):
         shop.change(item, "100.00")
@@ -853,7 +858,7 @@ def test_part_of_a_delivery_that_waits_whole_cannot_be_decided() -> None:
 
 
 def test_deletes_held_as_the_dataset_was_read_cannot_be_decided_here() -> None:
-    source = MemorySource([_item(1001), _item(1002)], key="item")
+    source = FetchingMemorySource([_item(1001), _item(1002)], key="item")
     flow = fc.Flow(
         "price-sync",
         fc.Dataset("prices", source=source, key="item", change=fc.Full()),

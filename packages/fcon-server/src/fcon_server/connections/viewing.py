@@ -5,7 +5,8 @@ not set; each comes with its row's version, 0 when it has none, which a change m
 secret shows only as set or not, with who set it and when: no read path here touches its sealed
 bytes. The last test comes with its self-check's lines, when it was one. A connection that signs
 in with OAuth2 shows, for each side set (a setting or a secret of it given), where its sign-in
-stands (`sign_in_shown`; issue 88, point 5). One whose operator chooses how each side signs in
+stands (`sign_in_shown`; issue 88, point 5); where its package lets the write side take the read
+side's client, the write side's client shows as `read_client_shown` says (issue 218). One whose operator chooses how each side signs in
 shows each side whole (`sides_shown`; ADR 0057), and counts only what the chosen kinds need. A connection the code no longer names is still shown while it has stored values, flagged.
 For `fcon connections list|show` now, and the pages (#87) later; seeing needs `SEE_CONNECTIONS`.
 """
@@ -26,11 +27,13 @@ from fcon_server.connections.named import (
     named_connections,
     settable_connections,
 )
+from fcon_server.connections.read_client_shown import is_same_client, with_read_client
 from fcon_server.connections.refusals import NoSuchConnectionError
 from fcon_server.connections.self_check import from_json
 from fcon_server.connections.shown_values import ShownSecret, ShownSetting, Source
 from fcon_server.connections.sides_shown import ShownSide, set_by_name, shown_sides
 from fcon_server.connections.sign_in_shown import ShownSignIn, side_sign_ins
+from fcon_server.connections.sign_in_values import SideSignIn, side_sign_in
 from fcon_server.connections.test_requests import is_testing
 from fcon_server.store.transaction import Store, Transaction
 from fcon_server.users.names import names_of
@@ -99,8 +102,11 @@ class ShownConnection:
 
     @property
     def secrets_count(self) -> tuple[int, int]:
-        """How many of its secrets are set, and how many it needs: of a side's sign-in, the chosen kind's."""
-        needed = [each.is_set for each in self.other_secrets]
+        """How many of its secrets are set, and how many it needs: of a side's sign-in, the chosen kind's.
+
+        A write side's client secret taken from the read side's counts as set.
+        """
+        needed = [each.is_set or each.from_read_side for each in self.other_secrets]
         needed += [is_set for side in self.sides for is_set in side.needed_secrets()]
         return sum(needed), len(needed)
 
@@ -230,6 +236,9 @@ def _shown(name: str, named: NamedConnection | None, stored: _Stored, is_in_code
     fields: Mapping[str, Schema] = named.settings
     settings = tuple(_setting(each, fields[each], stored.settings.get(each)) for each in sorted(fields))
     secrets = tuple(_secret(each, stored.secrets.get(each)) for each in sorted(named.secrets))
+    write = _write_sign_in(named)
+    if write is not None:
+        settings, secrets = with_read_client(write, settings, secrets)
     sides = shown_sides(named, settings, secrets)
     return ShownConnection(name, named.users, is_in_code, settings, secrets, last_test, sides=sides)
 
@@ -246,6 +255,23 @@ def list_connections(store: Store, caller: Caller) -> list[ShownConnection]:
         _shown(name, named.get(name) or _to_set(settable.get(name), coming), stored.get(name, _Stored()), name in named)
         for name in sorted(names)
     ]
+
+
+def _write_sign_in(named: NamedConnection) -> SideSignIn | None:
+    """The write side of a connection a connector signs in to with the one OAuth2 its package declares; None for any other."""
+    side = None if named.sign_in is None else side_sign_in(named.sign_in)
+    return None if side is None else replace(side, side="write")
+
+
+def _with_same_client(shown: ShownConnection, named: NamedConnection | None) -> tuple[ShownSignIn, ...]:
+    """The connection's Sign-in lines, the write side's saying when it signs in with the read side's client id.
+
+    Only while both sides are set, as the self-check warns only then: a side not set shares nothing.
+    """
+    write = None if named is None else _write_sign_in(named)
+    both_set = {each.side for each in shown.sign_ins} == set(SIDES)
+    same = write is not None and both_set and is_same_client(write, shown.settings)
+    return tuple(replace(each, same_client=same and each.side == "write") for each in shown.sign_ins)
 
 
 def _signs_in(named: NamedConnection) -> bool:
@@ -274,8 +300,8 @@ def show_connection(store: Store, caller: Caller, name: str) -> ShownConnection:
         tokens = {each.side: each for each in side_sign_ins(tx, name, SIDES)}
         if named is None and not stored.has_values:
             raise NoSuchConnectionError(name)
-        shown = _shown(name, named, stored, is_in_code)
+        shown = replace(_shown(name, named, stored, is_in_code), sign_ins=sign_ins)
         sides = tuple(
             replace(set_by_name(each, partial(names_of, tx)), token=tokens[each.side]) for each in shown.sides
         )
-    return replace(shown, is_testing=testing, sign_ins=sign_ins, sides=sides)
+    return replace(shown, is_testing=testing, sign_ins=_with_same_client(shown, named), sides=sides)

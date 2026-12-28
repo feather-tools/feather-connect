@@ -17,7 +17,8 @@ the orders, their log and the record of changes. The server offers no TLS. Its t
 The suite reads the package's SQL file, as an operator does, and never imports the package. It
 touches the database directly to set up what the shop holds, to ask what its tables hold, and
 to move the times the record of changes recorded back, as time passing would. Every table,
-column, user and phrase the steps rely on lives here.
+column, user and phrase the steps rely on lives here. `ShopTables` holds the questions the DuckDB scenarios'
+shop files (pages/shop_file.py) answer too.
 """
 
 import secrets
@@ -94,7 +95,56 @@ def changed_at(clock_time):
     return FIRST_CHANGE.replace(hour=hours, minute=minutes)
 
 
-class ShopDatabase:
+class ShopTables:
+    """Questions about what the shop's tables hold, for any shop whose page object gives a table's `rows`."""
+
+    def rows(self, table):
+        """The table's rows, each a dict of its columns, in the order of their order number."""
+        raise NotImplementedError
+
+    def rows_of(self, table, order_id):
+        """The table's rows of that order."""
+        return [row for row in self.rows(table) if row[ORDER_KEY] == order_id]
+
+    def order_ids(self, table):
+        """The order numbers the table's rows hold, one per row, in order."""
+        return [row[ORDER_KEY] for row in self.rows(table)]
+
+    def holds_only(self, table, order_ids):
+        """Why the table does not hold exactly one row for each of these orders, if it does not."""
+        held = self.order_ids(table)
+        return None if held == sorted(order_ids) else "the shop's %s holds the orders %r, not %r" % (table, held, order_ids)
+
+    def holds_total(self, table, order_id, total):
+        """Why the table does not hold exactly one row of that order, with that total, if it does not."""
+        rows = self.rows_of(table, order_id)
+        if len(rows) == 1 and rows[0][TOTAL] == Decimal(total):
+            return None
+        return "the shop's %s holds for order %d the rows %r, not one with the total %s" % (table, order_id, rows, total)
+
+    def holds_totals(self, table, order_id, totals):
+        """Why the table does not hold a row of that order for each of these totals, and no other, if it does not."""
+        found = sorted(row[TOTAL] for row in self.rows_of(table, order_id))
+        if found == sorted(Decimal(total) for total in totals):
+            return None
+        return "the shop's %s holds for order %d the totals %r, not %r" % (table, order_id, found, totals)
+
+    def marked_between(self, table, order_id, column, started, ended):
+        """Why the table's row of that order is not marked in `column` with a time from `started` to `ended`, if not."""
+        rows = self.rows_of(table, order_id)
+        marked = rows[0].get(column) if len(rows) == 1 else None
+        if marked is not None and started <= marked <= ended:
+            return None
+        return "the shop's %s holds for order %d the rows %r, not one marked in %s from %s to %s" % (
+            table, order_id, rows, column, started, ended)  # fmt: skip
+
+    def store_of(self, table, order_id):
+        """The store of the table's row of that order, or None when it has none or several."""
+        rows = self.rows_of(table, order_id)
+        return rows[0][STORE] if len(rows) == 1 else None
+
+
+class ShopDatabase(ShopTables):
     """The scenario's shop database: made on first use, its users, its tables, and what they hold."""
 
     def __init__(self, world):
@@ -242,48 +292,7 @@ class ShopDatabase:
         with self._admin(self.name) as shop, shop.cursor(row_factory=dict_row) as cursor:
             return cursor.execute(statement).fetchall()
 
-    def rows_of(self, table, order_id):
-        """The table's rows of that order."""
-        return [row for row in self.rows(table) if row[ORDER_KEY] == order_id]
-
-    def order_ids(self, table):
-        """The order numbers the table's rows hold, one per row, in order."""
-        return [row[ORDER_KEY] for row in self.rows(table)]
-
     def change_records(self):
         """The rows of the record of changes."""
         with self._admin(self.name) as shop, shop.cursor(row_factory=dict_row) as cursor:
             return cursor.execute(sql.SQL("SELECT * FROM {}").format(sql.Identifier(CHANGE_TABLE))).fetchall()
-
-    def holds_only(self, table, order_ids):
-        """Why the table does not hold exactly one row for each of these orders, if it does not."""
-        held = self.order_ids(table)
-        return None if held == sorted(order_ids) else "the shop's %s holds the orders %r, not %r" % (table, held, order_ids)
-
-    def holds_total(self, table, order_id, total):
-        """Why the table does not hold exactly one row of that order, with that total, if it does not."""
-        rows = self.rows_of(table, order_id)
-        if len(rows) == 1 and rows[0][TOTAL] == Decimal(total):
-            return None
-        return "the shop's %s holds for order %d the rows %r, not one with the total %s" % (table, order_id, rows, total)
-
-    def holds_totals(self, table, order_id, totals):
-        """Why the table does not hold a row of that order for each of these totals, and no other, if it does not."""
-        found = sorted(row[TOTAL] for row in self.rows_of(table, order_id))
-        if found == sorted(Decimal(total) for total in totals):
-            return None
-        return "the shop's %s holds for order %d the totals %r, not %r" % (table, order_id, found, totals)
-
-    def marked_between(self, table, order_id, column, started, ended):
-        """Why the table's row of that order is not marked in `column` with a time from `started` to `ended`, if not."""
-        rows = self.rows_of(table, order_id)
-        marked = rows[0].get(column) if len(rows) == 1 else None
-        if marked is not None and started <= marked <= ended:
-            return None
-        return "the shop's %s holds for order %d the rows %r, not one marked in %s from %s to %s" % (
-            table, order_id, rows, column, started, ended)  # fmt: skip
-
-    def store_of(self, table, order_id):
-        """The store of the table's row of that order, or None when it has none or several."""
-        rows = self.rows_of(table, order_id)
-        return rows[0][STORE] if len(rows) == 1 else None

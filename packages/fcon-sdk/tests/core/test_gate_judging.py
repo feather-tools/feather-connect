@@ -36,7 +36,7 @@ from fcon_sdk.core.gate_policy import Policy, Required, policy_in_force
 DOUBLED = {"item": 1001, "price": Decimal("200.00"), "department": "dairy"}
 SMALL = {"item": 1002, "price": Decimal("110.00"), "department": "bakery"}
 AT_100 = {"price": Decimal("100.00"), "department": "dairy"}
-MOVES = {"approval-rule.price-moves": "price moves over 30%"}
+MOVES = {"approval-rule.price-moves": "price change > 30%"}
 WHY_DOUBLED = "price moves from 100.00 to 200.00, more than 30%"
 
 
@@ -81,15 +81,15 @@ def test_every_piece_is_judged_where_each_waits(mode: str):
 
 
 def test_a_watched_rule_judges_every_piece():
-    assert judges_pieces(rules("watch", dear="price above 100"))
+    assert judges_pieces(rules("watch", dear="price > 100"))
 
 
 def test_a_rule_not_required_judges_nothing_with_no_approval():
-    assert not judges_pieces(rules("never", dear="price above 100"))
+    assert not judges_pieces(rules("never", dear="price > 100"))
 
 
 def test_a_required_rule_judges_every_piece_with_no_approval():
-    assert judges_pieces(rules("never", required=True, dear="price above 100"))
+    assert judges_pieces(rules("never", required=True, dear="price > 100"))
 
 
 @pytest.mark.parametrize(
@@ -114,29 +114,29 @@ def test_the_required_limits_count_with_no_approval():
 
 @pytest.mark.parametrize("scope", ["group", "delivery"])
 def test_a_rule_that_holds_more_than_its_change_needs_the_whole_delivery(scope: str):
-    assert needs_whole(rules(low=f"price below 1, hold {scope}"), 0, replaces_slices=False)
+    assert needs_whole(rules(low=f"price < 1, hold {scope}"), 0, replaces_slices=False)
 
 
 def test_a_rule_that_holds_only_its_change_does_not_need_the_whole_delivery():
-    assert not needs_whole(rules(low="price below 1"), 0, replaces_slices=False)
+    assert not needs_whole(rules(low="price < 1"), 0, replaces_slices=False)
 
 
 def test_a_watched_rule_never_needs_the_whole_delivery():
-    assert not needs_whole(rules("watch", low="price below 1, hold delivery"), 0, replaces_slices=False)
+    assert not needs_whole(rules("watch", low="price < 1, hold delivery"), 0, replaces_slices=False)
 
 
 def test_any_rule_needs_the_whole_delivery_on_a_route_that_replaces_slices():
-    assert needs_whole(rules(low="price below 1"), 0, replaces_slices=True)
+    assert needs_whole(rules(low="price < 1"), 0, replaces_slices=True)
 
 
 @pytest.mark.parametrize(
     ("said", "replaces", "reads"),
     [
-        (rules(moves="price moves over 30%"), False, False),
-        (rules(moves="price moves over 30%, hold delivery"), False, True),
-        (rules(moves="price moves over 30%", group="department"), False, False),
-        (rules("by-group", moves="price moves over 30%", group="department"), False, True),
-        (rules(moves="price moves over 30%"), True, True),
+        (rules(moves="price change > 30%"), False, False),
+        (rules(moves="price change > 30%, hold delivery"), False, True),
+        (rules(moves="price change > 30%", group="department"), False, False),
+        (rules("by-group", moves="price change > 30%", group="department"), False, True),
+        (rules(moves="price change > 30%"), True, True),
         (rules(gone="any delete, hold delivery"), False, False),
         (policy(), True, False),
     ],
@@ -169,13 +169,13 @@ def test_only_the_preconditions_in_force_are_asked():
 @pytest.mark.parametrize(
     ("said", "needs"),
     [
-        (rules(moves="price moves over 30%"), True),
+        (rules(moves="price change > 30%"), True),
         (rules(unit="unit changes"), True),
         (rules(new="any new"), True),
-        (rules(low="price below 1.00"), False),
+        (rules(low="price < 1.00"), False),
         (rules(gone="any delete"), False),
         (policy(approval="by-group", approval_group="department"), True),
-        (rules(group="department", low="price below 1, hold group"), True),
+        (rules(group="department", low="price < 1, hold group"), True),
     ],
     ids=["moves", "changes", "any-new", "bounds", "any-delete", "by-a-field", "holds-a-fields-group"],
 )
@@ -187,27 +187,27 @@ def test_the_destinations_value_is_read_first_only_for_what_compares(said: Polic
 
 
 def test_a_piece_no_rule_matches_goes():
-    assert judge(rules(moves="price moves over 30%"), Verdict(), piece(SMALL)) == Judged()
+    assert judge(rules(moves="price change > 30%"), Verdict(), piece(SMALL)) == Judged()
 
 
 def test_a_piece_a_rule_matches_waits_saying_why():
-    judged = judge(rules(moves="price moves over 30%"), Verdict(), piece(DOUBLED))
+    judged = judge(rules(moves="price change > 30%"), Verdict(), piece(DOUBLED))
 
-    assert judged == Judged(True, "moves", "price moves over 30%", WHY_DOUBLED, matched=("moves",))
+    assert judged == Judged(True, "moves", "price change > 30%", WHY_DOUBLED, matched=("moves",))
 
 
 def test_every_rule_a_piece_matches_is_counted():
-    judged = judge(rules(dear="price above 150", moves="price moves over 30%"), Verdict(), piece(DOUBLED))
+    judged = judge(rules(dear="price > 150", moves="price change > 30%"), Verdict(), piece(DOUBLED))
 
     assert (judged.rule, judged.matched) == ("dear", ("dear", "moves"))
 
 
 def test_a_watched_rule_is_counted_holding_nothing():
-    assert judge(rules("watch", moves="price moves over 30%"), Verdict(), piece(DOUBLED)) == Judged(matched=("moves",))
+    assert judge(rules("watch", moves="price change > 30%"), Verdict(), piece(DOUBLED)) == Judged(matched=("moves",))
 
 
 def test_a_required_rule_holds_when_only_watching():
-    assert judge(rules("watch", required=True, moves="price moves over 30%"), Verdict(), piece(DOUBLED)).waits
+    assert judge(rules("watch", required=True, moves="price change > 30%"), Verdict(), piece(DOUBLED)).waits
 
 
 def test_every_record_waits_with_no_rule_to_name():
@@ -239,15 +239,15 @@ def test_a_group_is_told_by_a_digest_that_never_shows_its_value():
 
 
 def test_a_change_waits_when_another_of_its_group_does():
-    said = rules(group="department", low="price below 1.00, hold group")
+    said = rules(group="department", low="price < 1.00, hold group")
 
     judged = judge(said, Verdict(groups={group_digest("bakery"): "low"}), piece(SMALL))
 
-    assert judged == Judged(True, "low", "price below 1.00, hold group", group=group_digest("bakery"))
+    assert judged == Judged(True, "low", "price < 1.00, hold group", group=group_digest("bakery"))
 
 
 def test_a_change_of_another_group_goes():
-    said = rules(group="department", low="price below 1.00, hold group")
+    said = rules(group="department", low="price < 1.00, hold group")
 
     assert not judge(said, Verdict(groups={group_digest("dairy"): "low"}), piece(SMALL)).waits
 
@@ -300,17 +300,17 @@ def test_a_split_records_deletes_count_once():
 
 
 def test_a_rule_that_holds_the_delivery_holds_it_whole():
-    found = verdict(rules(low="price below 1, hold delivery"), {"1001": piece({"price": 0})}, Holdings(200))
+    found = verdict(rules(low="price < 1, hold delivery"), {"1001": piece({"price": 0})}, Holdings(200))
 
     assert found == Verdict(is_whole=True, why="a change matches the rule low")
 
 
 def test_a_rule_that_holds_a_slice_as_its_group_holds_the_delivery():
-    assert verdict(rules(low="price below 1, hold group"), {"1001": piece({"price": 0})}, Holdings(200)).is_whole
+    assert verdict(rules(low="price < 1, hold group"), {"1001": piece({"price": 0})}, Holdings(200)).is_whole
 
 
 def test_a_rule_that_holds_a_fields_group_holds_that_group():
-    said = rules(group="department", low="price below 1, hold group")
+    said = rules(group="department", low="price < 1, hold group")
 
     found = verdict(said, {"1001": piece({"price": 0, "department": "dairy"}), "1002": piece(SMALL)}, Holdings(200))
 
@@ -331,7 +331,7 @@ def test_a_mass_delete_is_said_of_a_delivery_that_waits_anyway():
 
 
 def test_a_watched_rule_holds_no_delivery():
-    said = rules("watch", low="price below 1, hold delivery")
+    said = rules("watch", low="price < 1, hold delivery")
 
     assert verdict(said, {"1001": piece({"price": 0})}, Holdings(200)) == Verdict()
 
@@ -362,7 +362,7 @@ def test_a_replacement_of_other_records_deletes_the_ones_before():
 
 
 def test_any_match_holds_a_replacement_whole():
-    found = verdict(rules(moves="price moves over 30%"), {"2000": piece(DOUBLED)}, holding(1), replaces=True)
+    found = verdict(rules(moves="price change > 30%"), {"2000": piece(DOUBLED)}, holding(1), replaces=True)
 
     assert found == Verdict(is_whole=True, why="a change matches the rule moves")
 
@@ -451,10 +451,10 @@ def test_a_piece_of_a_group_that_waits_names_it(said: Policy, department: str, i
 # -- each rule apart ---------------------------------------------------------------------------
 
 ALONE = {
-    "moves": "price moves over 30%",
-    "moves-group": "price moves over 50.00, hold group",
-    "low": "price below 60, hold delivery",
-    "high": "price above 150",
+    "moves": "price change > 30%",
+    "moves-group": "price change > 50.00, hold group",
+    "low": "price < 60, hold delivery",
+    "high": "price > 150",
     "kind": "department changes",
     "new": "any new, hold group",
     "gone": "any delete",
@@ -500,7 +500,7 @@ def test_each_rule_apart_holds_what_the_gate_would_were_it_the_only_one(replaces
 def test_a_change_beside_a_record_not_known_is_not_compared_apart():
     unknown = piece(DOUBLED, current=NoRecord.NOT_KNOWN)
     apart = Apart(
-        {"moves": read_rule("price moves over 30%, hold group"), "high": read_rule("price above 150")},
+        {"moves": read_rule("price change > 30%, hold group"), "high": read_rule("price > 150")},
         "department",
         replaces_slices=False,
     )

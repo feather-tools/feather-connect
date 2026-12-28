@@ -51,6 +51,12 @@ engine's waits before a delivery's next try skipped as time passing would (its f
 minute). What each delivery answered for each sale is read with `fcon data follow <invoice> --route
 <route> --json`; a failed delivery's reason from the scenario's database. Every name, code text
 and phrase of the flow package the steps rely on lives here.
+
+The write side may instead be set with ERP 1's addresses only, its client then the read side's
+(openspec/changes/write-side-read-client); with a client of its own, another client id and secret
+ERP 1 takes, as it takes any; or with ERP 1's base address and another token address, one of the
+scenario's own that keeps every call it gets (support/token_address.py), so a step can say it was
+never called. The read side is always set first.
 """
 
 import json
@@ -73,6 +79,7 @@ from pages.database_commands import Result
 from pages.scheduling import ENVIRONMENT
 from pages.workers import DELIVERY_ENDED_STATES as DELIVERY_ENDED
 from support import stack
+from support.token_address import TokenAddress
 
 SAP_PACKAGE = "fcon-connector-sap-s4-cpi"
 SAP_MODULE = "fcon_connector_sap_s4_cpi"
@@ -157,6 +164,13 @@ READ_ENTRY_POINT, WRITE_ENTRY_POINT = "Read entry point", "Write entry point"  #
 CREDENTIAL_PROPERTY = "credentialName"  # a receiver's property: the CPI credential it calls SAP with
 READ_USER, WRITE_USER = "FCON_S4_READ", "FCON_S4_WRITE"  # the credentials' names the archive starts out with
 BPMN = "{http://www.omg.org/spec/BPMN/20100524/MODEL}"
+
+# How the operator sets the write side (openspec/changes/write-side-read-client): with ERP 1's client details, with
+# ERP 1's addresses only (its client then the read side's), with a client of its own, or at another token address.
+WRITE_IN_FULL, WRITE_ADDRESSES_ONLY, WRITE_OWN_CLIENT, WRITE_OTHER_TOKEN = "in full", "addresses", "own", "other token"
+OWN_WRITE_CLIENT = ("fcon-acceptance-write", "any-write-secret")  # ERP 1 takes any client; these say whose call it was
+SIGN_IN_SALE = "INV-000009"  # a sale posted as setup, so that the write side has signed in
+NEW_READ_CLIENT_SECRET = "any-secret-renewed"  # noqa: S105 - what the operator replaces the read side's with
 
 _FLOW_PYPROJECT = """[project]
 name = "%(package)s"
@@ -322,6 +336,8 @@ class SapProject(ConnectorProject):
                          + _flow(PRICES)}  # fmt: skip
         self.in_use = False  # whether the scenario's words set a side of "shop-erp"
         self.sides = set()  # the sides of "shop-erp" the scenario's words set (the read side when they set none)
+        self.write_as = WRITE_IN_FULL  # how the operator sets the write side, when the words set it
+        self.other_token = None  # the other token address the write side may be set at (support/token_address.py)
         self.condition_type = None  # the read side's condition type, when the scenario sets one
         self.sales = {}  # {invoice: the sale}: what the scenario's file of sales holds
         self.posting_started_at = None  # when the latest run of the flow that posts the sales was queued
@@ -361,10 +377,24 @@ class SapProject(ConnectorProject):
         self.sides.add(READ)
         self.condition_type = condition_type
 
-    def use_write_side(self):
-        """The write side of "shop-erp" is to be set with ERP 1's client details."""
+    def use_write_side(self, how=WRITE_IN_FULL):
+        """The write side of "shop-erp" is to be set with ERP 1's client details, or as `how` says (WRITE_*)."""
         self.in_use = True
         self.sides.add(WRITE)
+        self.write_as = how
+
+    def other_token_address(self):
+        """A token address of the scenario's own that is not ERP 1's: it answers nothing a sign-in could use, and
+        keeps every call it gets, so a step can say it was never called."""
+        if self.other_token is None:
+            self.other_token = TokenAddress()
+        return self.other_token
+
+    def close(self):
+        """The scenario's flow package and its folder removed, the other token address stopped."""
+        if self.other_token is not None:
+            self.other_token.close()
+        super().close()
 
     @property
     def posts_sales(self):
@@ -443,14 +473,36 @@ class SapProject(ConnectorProject):
         """As the operator: each side of "shop-erp" the scenario names (the read side when it names none) set to
         ERP 1's addresses and client details."""
         address = self.simulator.start()
-        for side in sorted(self.sides or {READ}):
-            settings = {BASE_URL: address + erp.ADDRESS, TOKEN_URL: address + erp.TOKEN_PATH, CLIENT_ID: erp.CLIENT_ID}
-            if side == READ and self.condition_type is not None:
-                settings[CONDITION_TYPE] = self.condition_type
-            for setting, value in settings.items():
+        for side in sorted(self.sides or {READ}):  # the read side first: the write side may use its client
+            settings, client_secret = self._side_values(side, address)
+            for setting, value in settings.items():  # the token address before the secret, which is kept for it
                 self.connections.has_set_side_setting(CONNECTION, side, setting, value)
-            self.connections.has_set_side_secret(CONNECTION, side, CLIENT_SECRET, erp.CLIENT_SECRET)
+            if client_secret is not None:
+                self.connections.has_set_side_secret(CONNECTION, side, CLIENT_SECRET, client_secret)
         self.sides_set = True
+
+    def _side_values(self, side, address):
+        """The settings the operator sets on the side, in order, and its client secret (None: the operator sets none)."""
+        base_url, token_url = address + erp.ADDRESS, address + erp.TOKEN_PATH
+        if side == READ:
+            settings = {BASE_URL: base_url, TOKEN_URL: token_url, CLIENT_ID: erp.CLIENT_ID}
+            if self.condition_type is not None:
+                settings[CONDITION_TYPE] = self.condition_type
+            return settings, erp.CLIENT_SECRET
+        if self.write_as == WRITE_ADDRESSES_ONLY:
+            return {BASE_URL: base_url, TOKEN_URL: token_url}, None
+        if self.write_as == WRITE_OTHER_TOKEN:
+            return {BASE_URL: base_url, TOKEN_URL: self.other_token_address().address()}, None
+        client_id, client_secret = OWN_WRITE_CLIENT if self.write_as == WRITE_OWN_CLIENT else (
+            erp.CLIENT_ID, erp.CLIENT_SECRET)  # fmt: skip
+        return {BASE_URL: base_url, TOKEN_URL: token_url, CLIENT_ID: client_id}, client_secret
+
+    def replace_read_client_secret(self, reason):
+        """The operator replaces the read side's client secret (with one ERP 1 takes, as it takes any)."""
+        self.ensure_ready()
+        result = self.connections.set_side_secret(CONNECTION, READ, CLIENT_SECRET, NEW_READ_CLIENT_SECRET, reason)
+        if not result.ended_well():
+            raise AssertionError("replacing the read side's client secret did not work: %r" % result)
 
     @staticmethod
     def is_connection(name):

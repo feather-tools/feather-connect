@@ -1,7 +1,8 @@
 """The approval gate's rules: which changes of a route wait for a person, and why (approval-gate; ADR 0049).
 
 A route's rules are settings, each one line of text, the same from the flow and from the operator
-(design decision 5): `read_rule` reads one, `str` writes it in its one canonical spelling. The
+(design decision 5): `read_rule` reads one, `str` writes it in its one canonical spelling, with symbols
+such as `price change > 30%` and `price < 1.00` (ADR 0059). The
 worker and the in-memory engine judge with these same rules, on each piece as it would be sent:
 `why_held` says why a rule holds one, `why_mass_delete` why a delivery's deletes wait. A required
 rule can only be made stricter: `is_as_strict` and `limits_are_as_strict` check an operator's
@@ -33,7 +34,7 @@ type Sent = Literal["new", "update", "delete"]
 """What a change does at the destination: adds a record, updates one, or deletes one."""
 
 WHAT_A_RULE_IS = (
-    "one of 'price moves over 30%', 'price moves over 5.00', 'price below 1.00', 'price above 9999',"
+    "one of 'price change > 30%', 'price change > 5.00', 'price < 1.00', 'price > 9999',"
     " 'unit changes', 'any new', 'any update', 'any delete', 'flow code' or 'off';"
     " each but 'off' may end in ', hold group' or ', hold delivery'"
 )
@@ -45,8 +46,19 @@ LONGEST_RULE = 300  # characters of the spelling of a rule that is set: a field'
 _SCOPE = re.compile(r"(?P<rule>.*?)(?<! ) *+, *+hold ++(?P<scope>group|delivery)")
 # A limit's digits are bounded: more of them is a typing mistake.
 _NUMBER = r"\d{1,15}(?:\.\d{1,10})?"
-_MOVES = re.compile(rf"(?P<field>.+?)(?<! ) ++moves ++over ++(?P<over>{_NUMBER})(?P<percent> *%)?", re.ASCII)
-_OUT_OF_BOUNDS = re.compile(rf"(?P<field>.+?)(?<! ) ++(?P<side>below|above) ++(?P<limit>-?{_NUMBER})", re.ASCII)
+# A field compared with a symbol has none in its name, and `change >` after a field is always the move, so a
+# field whose name ends in " change" takes no bound: `price change < 5` is no rule.
+_MOVES = re.compile(rf"(?P<field>[^<>]+?)(?<! ) ++change *+> *+(?P<over>{_NUMBER})(?P<percent> *+%)?", re.ASCII)
+_OUT_OF_BOUNDS = re.compile(
+    rf"(?P<field>[^<>]+?)(?<! )(?<! change) *+(?P<sign>[<>]) *+(?P<limit>-?{_NUMBER})", re.ASCII
+)
+# The words an earlier version wrote, `price moves over 30%`, `price below 1.00` and `price above 9999`: still
+# read, so a line stored or a package built before ADR 0059 keeps its rule, but never written nor listed.
+_MOVES_IN_WORDS = re.compile(rf"(?P<field>.+?)(?<! ) ++moves ++over ++(?P<over>{_NUMBER})(?P<percent> *%)?", re.ASCII)
+_OUT_OF_BOUNDS_IN_WORDS = re.compile(
+    rf"(?P<field>.+?)(?<! ) ++(?P<side>below|above) ++(?P<limit>-?{_NUMBER})", re.ASCII
+)
+_SIDES: dict[str, Side] = {"<": "below", ">": "above"}
 _CHANGES = re.compile(r"(?P<field>.+?)(?<! ) ++changes")
 _ANY_OF = re.compile(r"any +(?P<what>new|update|delete)")
 _FLOW_CODE = re.compile(r"flow +code")
@@ -110,7 +122,7 @@ class Moves(_Scoped):
     is_percent: bool
 
     def __str__(self) -> str:
-        return self._spelled(f"{self.field} moves over {self.limit_text}")
+        return self._spelled(f"{self.field} change > {self.limit_text}")
 
     @property
     def limit_text(self) -> str:
@@ -127,7 +139,8 @@ class OutOfBounds(_Scoped):
     limit: Decimal
 
     def __str__(self) -> str:
-        return self._spelled(f"{self.field} {self.side} {_number_text(self.limit)}")
+        sign = "<" if self.side == "below" else ">"
+        return self._spelled(f"{self.field} {sign} {_number_text(self.limit)}")
 
 
 @dataclass(frozen=True)
@@ -172,8 +185,10 @@ type Rule = Moves | OutOfBounds | Changes | AnyOf | FlowCode | Off
 def read_rule(text: str) -> Rule:
     """The rule a line spells; raises `RuleError`, saying what a rule is, for anything else.
 
-    Spaces around words are free, except inside a field's name, which is kept as it is written. A rule
-    longer than `LONGEST_RULE` is read too: the limit is of what may be set, not of what is stored.
+    Spaces around words and symbols are free, except inside a field's name, which is kept as it is
+    written. The words of an earlier version (`price moves over 30%`, `price below 1.00`) are read as the
+    rule their symbols spell. A rule longer than `LONGEST_RULE` is read too: the limit is of what may be
+    set, not of what is stored.
     """
     line = text.strip()
     if not line.isprintable():  # one line, with no tab or control character a list would show wrongly
@@ -193,9 +208,11 @@ def _read_scoped(rule: str, scope: Scope) -> Rule | None:
         return AnyOf(cast(Sent, found["what"]), scope=scope)
     if _FLOW_CODE.fullmatch(rule):
         return FlowCode(scope=scope)
-    if found := _MOVES.fullmatch(rule):
+    if found := _MOVES.fullmatch(rule) or _MOVES_IN_WORDS.fullmatch(rule):
         return Moves(found["field"], Decimal(found["over"]), is_percent=found["percent"] is not None, scope=scope)
     if found := _OUT_OF_BOUNDS.fullmatch(rule):
+        return OutOfBounds(found["field"], _SIDES[found["sign"]], Decimal(found["limit"]), scope=scope)
+    if found := _OUT_OF_BOUNDS_IN_WORDS.fullmatch(rule):
         return OutOfBounds(found["field"], cast(Side, found["side"]), Decimal(found["limit"]), scope=scope)
     if found := _CHANGES.fullmatch(rule):
         return Changes(found["field"], scope=scope)

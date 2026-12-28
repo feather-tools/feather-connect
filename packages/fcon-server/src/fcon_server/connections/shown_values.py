@@ -14,6 +14,7 @@ class Source(StrEnum):
 
     OPERATOR = "operator"
     CODE = "code"
+    READ_SIDE = "read side"  # the write side's client id taken from the read side's (issue 218)
     NOT_SET = "not set"
 
 
@@ -38,6 +39,10 @@ class ShownSecret:
     """One secret: whether it is set, who set it last and when, and its version; never its value.
 
     `addresses_fingerprint` is of the addresses a sign-in's secret was saved for; None for any other.
+    For the write side's client secret where the write side takes the read side's client (issue
+    218): `from_read_side` says it is not set and the read side's is in force; `read_side_elsewhere`
+    that it is not set and the read side's is saved for other addresses, so none is; `can_clear`
+    that it is set and clearing it brings back the read side's.
     """
 
     secret: str
@@ -46,3 +51,6 @@ class ShownSecret:
     changed_at: datetime | None
     version: int
     addresses_fingerprint: str | None = field(default=None, repr=False)
+    from_read_side: bool = False
+    read_side_elsewhere: bool = False
+    can_clear: bool = False

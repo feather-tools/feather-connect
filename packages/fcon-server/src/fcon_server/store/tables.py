@@ -177,6 +177,14 @@ DATASET_CLOSURE = Table("fcon.dataset_closure", key=("tenant_id", "dataset_id"),
 BUDGET = Table("fcon.budget", key=("tenant_id", "id"), changes=True)
 BUDGET_WINDOW = Table("fcon.budget_window", key=("tenant_id", "id"), changes=True)
 
+# Sync by id (sync-by-id, design § Data; ADR 0060): a sync an operator asked for and the routes it
+# ticks, and the keys of a forced delivery. Their rows never change; written through the store's
+# helpers, audited, so the audit log keeps who asked for which ids.
+SYNC_REQUEST = Table("fcon.sync_request", key=("tenant_id", "id"), changes=False)
+SYNC_ROUTE = Table("fcon.sync_route", key=("tenant_id", "id"), changes=False)
+FORCED_RECORD = Table("fcon.forced_record", key=("tenant_id", "id"), changes=False)
+SYNCING = (SYNC_REQUEST, SYNC_ROUTE, FORCED_RECORD)
+
 # The tables whose rows the engine adds as its own work, without an audit record (ADR 0030): its
 # runs and tasks, and the readiness periods its checks make (events-and-readiness, decision 6).
 ENGINE_WORK = (*ENGINE, READINESS_PERIOD)
@@ -208,4 +216,5 @@ TABLES = (
     BUDGET,
     BUDGET_WINDOW,
     *REGISTRY,
+    *SYNCING,
 )

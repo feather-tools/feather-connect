@@ -9,7 +9,8 @@ steps of a connector package's connection (connection_sides_steps.py): given
 the till's connection or the dataset "shop-flows.invoices", they go to the
 connector packages' project (pages/connector_project.py); given the shop
 database's connection "shop-db", testing it goes to the Postgres connector's
-project (pages/postgres_project.py); given "shop-pos" or "shop-erp", which sign
+project (pages/postgres_project.py), and "shop-file" to the DuckDB-connector scenarios'
+(pages/duckdb_project.py); given "shop-pos" or "shop-erp", which sign
 in with OAuth2, to the oauth2-sign-in project (pages/oauth2_project.py); given "shop-api", a web
 API's, to the HTTP connector's project (pages/http_project.py).
 
@@ -205,6 +206,8 @@ def step_tests(context, name):
         context.connector_project.test()
     elif context.postgres_project.is_connection(name):
         context.postgres_project.test()
+    elif context.duckdb_project.is_connection(name):
+        context.duckdb_project.test()
     elif context.oauth2_project.is_connection(name):
         context.oauth2_project.test(name)
     elif context.http_project.is_connection(name):

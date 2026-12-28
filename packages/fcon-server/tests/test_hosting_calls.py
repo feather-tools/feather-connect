@@ -71,6 +71,17 @@ class TestWorkThatCouldNeverFinish:
 
         assert calls.answer(ask(calls=3)) == {"never": self.REASON}
 
+    def test_a_checks_batch_a_whole_window_cannot_pay_for_says_to_lower_the_fetch_batch_size(self) -> None:
+        """Newest-version-wins, design decision 7: a complete read's checks fetch in batches of `fetch-batch-size`."""
+        calls = Calls(Service([Granted(a_block(3)), self.wait()]))
+        calls.batch = 500
+        calls.answer(ask())
+
+        assert calls.answer(ask(calls=3)) == {
+            "never": "a batch of 500 needs more calls than budget shop-api allows in a window: raise the limit,"
+            " or lower `fetch-batch-size`"
+        }
+
     def test_a_wait_with_room_for_the_work_in_a_whole_window_stays_a_wait(self) -> None:
         calls = Calls(Service([Granted(a_block(3)), self.wait()]))
         calls.answer(ask())

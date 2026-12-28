@@ -547,6 +547,26 @@ def test_events_behind_an_earlier_one_of_their_key_waiting_a_try_never_start_a_s
     assert task.starts_in > timedelta(0)
 
 
+def test_events_behind_an_earlier_one_of_their_key_waiting_a_try_start_a_seal_task_at_once_where_it_fetches(
+    store: Store, tenant: Context, set_setting: SetSetting, database_url: str
+):
+    """Newest-version-wins, decision 4: where fetch is in force, the earlier one, stored with its record before, holds back none."""
+    one_slice = a_pushed_catalog(store, tenant, buckets=1, event_kind="trigger")
+    switched_on(set_setting, tenant, one_slice)
+    store_in(store, tenant, one_slice, Event("evt-first", key="1001"))
+    in_back_off(database_url, tenant)
+    with psycopg.connect(database_url) as connection:  # stored with its record, under a version that could not fetch
+        connection.execute(
+            "UPDATE fcon.inbox_event SET kind = 'full', payload = '{\"order_id\": 1001}' WHERE tenant_id = %(tenant_id)s",
+            {"tenant_id": tenant.tenant_id},
+        )
+
+    store_in(store, tenant, one_slice, *[Event(f"evt-{n}", key="1001") for n in range(SEAL_AT)])
+
+    [task] = seal_tasks(store, tenant, one_slice)
+    assert task.starts_in <= timedelta(0)
+
+
 def test_a_new_event_brings_its_slices_later_seal_task_forward(
     store: Store, tenant: Context, pushed: PushedCatalog, set_setting: SetSetting, database_url: str
 ):

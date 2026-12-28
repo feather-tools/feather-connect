@@ -6,7 +6,8 @@ counted on its taken id, convention 13's `ON CONFLICT DO NOTHING`), keeps each e
 hosted seal task, in the flow's day's run, starting `SEAL_EVERY` after the database's clock, or at
 once when `SEAL_AT` events of the slice wait. All in the caller's one short transaction. The rows
 are the engine's own work, written set-based without an audit record (ADR 0030). Called by issue
-58's receiver and by `fcon data push`. Its log line names counts, never a key or a payload.
+58's receiver, by `fcon data push`, and by a sync by id, whose events name it and whose slices'
+seal tasks are manual work, started now (ADR 0060). Its log line names counts, never a key or a payload.
 """
 
 import logging
@@ -22,7 +23,7 @@ from zoneinfo import ZoneInfo
 from fcon_sdk.boundary.columns import refuse_hub_names
 from fcon_sdk.core.exact_json import exact_json
 from fcon_sdk.core.keys import record_key
-from fcon_sdk.core.partitions import Field, Scheme, Values, slice_values, values_key
+from fcon_sdk.core.partitions import Field, Scheme, Values, slice_of, values_key
 from fcon_server.catalog.known_settings import Kind, setting_named
 from fcon_server.connections.named import connection_of, webhook_secret
 from fcon_server.data.partitions import ensure_partition
@@ -227,7 +228,7 @@ def _accepted(dataset: PushedDataset, number: int, event: Event) -> _Accepted:
         _refuse_unstorable(event, key, payload)
     except ValueError as err:
         raise EventRefusedError(number, str(err)) from None
-    return _Accepted(number, event, key, payload, slice_values(dataset.scheme, {}, key))
+    return _Accepted(number, event, key, payload, slice_of(dataset.scheme, key))
 
 
 _NUL_IN_JSON = re.compile(r"(?<!\\)(?:\\\\)*\\u0000")  # an escaped NUL, not a backslash spelt before "u0000"
@@ -284,11 +285,12 @@ _TAKE_IDS = """
 _KEEP_EVENTS = """
     INSERT INTO fcon.inbox_event (
         tenant_id, id, created_at, created_by, updated_at, updated_by, row_version, dataset_id, partition_id, kind,
-        key, sequence, payload, is_deleted, event_id, source, type, event_time, subject, correlation_id, state
+        key, sequence, payload, is_deleted, event_id, source, type, event_time, subject, correlation_id, state,
+        sync_request_id
     )
     SELECT a.tenant_id, a.id, %(stamped_at)s, %(stamped_by)s, %(stamped_at)s, %(stamped_by)s, 1, %(dataset_id)s,
         a.partition_id, %(kind)s, a.key, a.sequence, a.payload::jsonb, a.is_deleted, a.event_id, a.source, a.type,
-        a.event_time, a.subject, a.correlation_id, 'waiting'
+        a.event_time, a.subject, a.correlation_id, 'waiting', %(sync_request_id)s::uuid
     FROM pg_temp.inbox_arrival a WHERE a.tenant_id = %(tenant_id)s AND a.number = ANY(%(numbers)s)
 """
 
@@ -308,12 +310,15 @@ class _EventId:
     event_id: str
 
 
-def store_events(tx: Transaction, dataset: PushedDataset, events: Sequence[Event]) -> StoredCounts:
+def store_events(
+    tx: Transaction, dataset: PushedDataset, events: Sequence[Event], sync_request_id: UUID | None = None
+) -> StoredCounts:
     """Keeps each event not taken before, waiting in its key's slice, and makes sure each such slice has its seal task.
 
     Every event is checked first: one that breaks a rule raises `EventRefusedError` and nothing of
     the call is stored. An event whose id the dataset already took, in an earlier call or earlier
-    in this one, is counted as a repeat on that id and stored no more.
+    in this one, is counted as a repeat on that id and stored no more. The events of a sync by id
+    name it (`sync_request_id`): their slices' seal tasks are manual work, started now (ADR 0060).
     """
     accepted = [_accepted(dataset, number, event) for number, event in enumerate(events, start=1)]
     partitions = _partitions(tx, dataset, accepted)
@@ -321,7 +326,13 @@ def store_events(tx: Transaction, dataset: PushedDataset, events: Sequence[Event
     stamp = tx.stamp()
     taken_ids = {row.event_id for row in tx.fetch_all(_EventId, _TAKE_IDS, {"dataset_id": dataset.id, **stamp})}
     taken, repeats = _taken(accepted, taken_ids)
-    params = {"dataset_id": dataset.id, "kind": dataset.event_kind, "numbers": [each.number for each in taken]}
+    numbers = [each.number for each in taken]
+    params = {
+        "dataset_id": dataset.id,
+        "kind": dataset.event_kind,
+        "numbers": numbers,
+        "sync_request_id": sync_request_id,
+    }
     tx.execute(_KEEP_EVENTS, params | stamp)
     if repeats:
         ids, counts = list(repeats), list(repeats.values())
@@ -388,6 +399,43 @@ def _taken(accepted: Sequence[_Accepted], taken_ids: set[str]) -> tuple[list[_Ac
     return taken, repeats
 
 
+# -- the hub's own questions ------------------------------------------------------------------------------
+
+# A trigger event naming each record a seal was not sure of (newest-version-wins, decision 4): stored
+# as any event, waiting in its slice, even when one of the key waits already; it locks no event.
+_ASK_AGAIN = """
+    INSERT INTO fcon.inbox_event (
+        tenant_id, id, created_at, created_by, updated_at, updated_by, row_version, dataset_id, partition_id, kind,
+        key, event_id, state
+    )
+    SELECT asked.tenant_id, asked.id, %(stamped_at)s, %(stamped_by)s, %(stamped_at)s, %(stamped_by)s, 1,
+        %(dataset_id)s, asked.partition_id, 'trigger', asked.key, 'fcon-asked-' || asked.id, 'waiting'
+    FROM (
+        SELECT %(tenant_id)s::text AS tenant_id, id, partition_id, key
+        FROM unnest(%(ids)s::uuid[], %(partition_ids)s::uuid[], %(keys)s::text[]) AS each (id, partition_id, key)
+    ) AS asked
+    WHERE asked.tenant_id = %(tenant_id)s
+"""
+
+
+def ask_again(tx: Transaction, dataset_name: str, unsure: Sequence[tuple[UUID, str]]) -> PushedDataset | None:
+    """Stores a trigger event for each record a seal was not sure of, by slice and key, in the seal's transaction.
+
+    Only a pushed dataset whose definition in force fetches by key asks again: gives it then, for
+    its seal tasks to be added in the next transaction (an event seal locks its run before its
+    slice, so adding them here, under the slice's lock, could lock both out). None, storing
+    nothing, for any other dataset, or when nothing was unsure: the copies are left out.
+    """
+    found = tx.fetch_one(_Definition, _DATASET, {"name": dataset_name})
+    if not unsure or found is None or found.definition.get("event_kind") != "trigger":
+        return None
+    ids = [new_id() for _ in unsure]
+    params = {"ids": ids, "partition_ids": [each[0] for each in unsure], "keys": [each[1] for each in unsure]}
+    tx.execute(_ASK_AGAIN, {"dataset_id": found.id, **params, **tx.stamp()})
+    logger.info("dataset %s of tenant %s: %d records asked for again", found.id, tx.tenant_id, len(unsure))
+    return pushed_dataset(tx, dataset_name)
+
+
 # -- the seal tasks ---------------------------------------------------------------------------------------
 
 
@@ -431,8 +479,8 @@ _DAYS_RUN = """
 
 # The slice's queued seal task starts no later than `delay` from now, as new events came; and now
 # once `SEAL_AT` events of the slice wait that a seal may claim (design decision 2): events waiting
-# out a failed fetch, held by a seal, or behind an earlier-stored one of their key waiting a try
-# (the claim's rule, adversarial I2), do not count. A task with an attempt already ended waits
+# out a failed fetch, held by a seal, or behind an earlier-stored one of their key waiting a try where
+# the dataset can't fetch (the claim's rule, adversarial I2), do not count. A task with an attempt already ended waits
 # out the engine's retry wait, which new events never shorten (adversarial G1).
 _START_SOONER = """
     UPDATE fcon.task
@@ -457,7 +505,7 @@ _START_NOW = """
                     AND NOT EXISTS (
                         SELECT FROM fcon.inbox_event AS earlier
                         WHERE earlier.tenant_id = %(tenant_id)s AND earlier.partition_id = %(partition_id)s
-                            AND earlier.state = 'waiting' AND earlier.key = event.key
+                            AND earlier.state = 'waiting' AND earlier.key = event.key AND NOT %(fetches)s
                             AND earlier.not_before > statement_timestamp()
                             AND (earlier.created_at, earlier.id) < (event.created_at, event.id)
                     )
@@ -467,6 +515,26 @@ _START_NOW = """
         AND NOT EXISTS (
             SELECT FROM fcon.task_attempt WHERE tenant_id = %(tenant_id)s AND task_id = %(id)s
         )
+"""
+
+
+# A sync's slice (ADR 0060): its queued seal task becomes manual work, started now. A task with an
+# attempt already ended keeps waiting out the engine's retry wait (adversarial G1), raised all the same.
+_RAISE_TO_MANUAL = """
+    UPDATE fcon.task
+    SET trigger = 'manual', updated_at = %(now)s, updated_by = %(engine)s, row_version = row_version + 1,
+        not_before = CASE WHEN EXISTS (
+            SELECT FROM fcon.task_attempt WHERE tenant_id = %(tenant_id)s AND task_id = %(id)s
+        ) THEN not_before ELSE least(not_before, statement_timestamp()) END
+    WHERE tenant_id = %(tenant_id)s AND id = %(id)s AND state = 'queued'
+"""
+
+# The slices of these with an event of a sync waiting that a seal may claim now.
+_SYNCED_SLICES = """
+    SELECT DISTINCT partition_id AS id FROM fcon.inbox_event
+    WHERE tenant_id = %(tenant_id)s AND partition_id = ANY(%(partition_ids)s) AND state = 'waiting'
+        AND sync_request_id IS NOT NULL AND (not_before IS NULL OR not_before <= statement_timestamp())
+        AND (event_claim_token IS NULL OR claim_expires_at < statement_timestamp())
 """
 
 
@@ -494,15 +562,18 @@ def ensure_seal_tasks(
     """Makes sure each slice has its hosted seal task, of the first flow by name switched on; none when no flow is on.
 
     A task added starts `delay` after the database's clock; one already queued to start later is
-    brought forward to then. Called when events are stored, by an
-    event seal leaving events waiting, and by the sweeper. A switched-off flow's events wait: the
-    sweeper adds their tasks once it is on again (issue 42 round 3).
+    brought forward to then. A slice with an event of a sync by id ready to claim gets manual work
+    started now, and its queued task is raised to it (sync-by-id, design decision 2). Called when
+    events are stored, by an event seal leaving events waiting, and by the sweeper. A switched-off
+    flow's events wait: the sweeper adds their tasks once it is on again (issue 42 round 3).
     """
     flow = _flow_on(tx, dataset.name)
     if flow is None or not partition_ids:
         return
     run_id = _days_run(tx, flow)
+    synced = {row.id for row in tx.fetch_all(_Id, _SYNCED_SLICES, {"partition_ids": list(partition_ids)})}
     for partition_id in partition_ids:
+        is_manual = partition_id in synced
         task = NewTask(
             "seal",
             flow.id,
@@ -510,11 +581,15 @@ def ensure_seal_tasks(
             run_id=run_id,
             partition_id=partition_id,
             is_hosted=True,
-            delay=delay,
-            trigger="event",
+            delay=timedelta(0) if is_manual else delay,
+            trigger="manual" if is_manual else "event",
         )
         task_id = add_seal_task(tx, task)
         params = {"id": task_id, "partition_id": partition_id, "seal_at": SEAL_AT, "now": tx.now(), "engine": ENGINE}
+        params["fetches"] = dataset.event_kind == "trigger"
+        if is_manual:
+            tx.execute(_RAISE_TO_MANUAL, params)
+            continue
         tx.execute(_START_SOONER, params | {"delay": delay})
         tx.execute(_START_NOW, params)
 

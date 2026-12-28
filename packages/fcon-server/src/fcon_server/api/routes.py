@@ -9,6 +9,7 @@ it. `ApiRoute` answers every refusal in the API's form. The gate opens
 worker thread, as every store call does, off the event loop. The install route waits a bounded
 time for its outcome, in a worker thread too (package-install, design decision 5). The switch route
 switches a package's version, or cancels or restarts its switch (package-switch, design decision 7).
+The syncs route starts a sync by id or a force push (sync-by-id; issue 208).
 """
 
 import asyncio
@@ -22,6 +23,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect, Request
+from starlette.responses import Response
 
 from fcon_server.api import runs
 from fcon_server.api.access import api_caller, json_body
@@ -31,6 +33,7 @@ from fcon_server.api.errors import ApiError, ApiRoute, bad_request
 from fcon_server.api.status import Status, environment_status
 from fcon_server.budgets.limits import ListedBudget, NewLimits, clear_limits, list_budgets, set_limits
 from fcon_server.catalog.definitions import CodeValueError, NotDefinitionsError, read_definitions
+from fcon_server.data_views import sync_answers_path
 from fcon_server.delivery import deciding, holds
 from fcon_server.delivery.hold_groups import By
 from fcon_server.delivery.parts import Group, Kind, Part, group_of
@@ -41,6 +44,8 @@ from fcon_server.registry.removing import Removed, uninstall, withdraw
 from fcon_server.registry.switching import PackageShown, cancel_switch, list_packages, restart_switch, switch
 from fcon_server.store.tables import HOLD, PACKAGE_STATE, PUBLISHED_VERSION
 from fcon_server.store.transaction import Store
+from fcon_server.syncing import SyncAsked, sync_records
+from fcon_server.syncing.answers import IdAnswer, SyncAnswers, sync_answers
 from fcon_server.users.rights import Action, Caller, require, require_hold_approver
 
 logger = logging.getLogger("fcon.api")
@@ -434,6 +439,83 @@ def _add_holds(routes: APIRouter, environment: Environment) -> None:
         return _decide(request, caller, environment, hold_id, body, approve=False)
 
 
+def _texts(body: dict[str, object], name: str) -> list[str]:
+    """The body's `name`, a list of texts, empty when absent; raises `ApiError` (422) for anything else."""
+    value = body.get(name, [])
+    if not isinstance(value, list) or not all(isinstance(each, str) for each in cast(list[object], value)):
+        raise bad_request(f"{name} is not a list of texts", f'Send {name} as ["...", ...].')
+    return cast(list[str], value)
+
+
+def _sync_asked(name: str, body: dict[str, object]) -> SyncAsked:
+    """The sync the body asks for: `ids`, `force`, `routes` (local or full names) and an optional `id`; 422 otherwise."""
+    given = body.get("id")
+    try:
+        sync_id = None if given is None else UUID(str(given))
+    except ValueError:
+        raise bad_request("id is not a UUID", "Send the sync's own id as a UUID, or leave it out.") from None
+    return SyncAsked(name, _texts(body, "ids"), _flag(body, "force"), _texts(body, "routes"), sync_id)
+
+
+def _id_answer_body(answer: IdAnswer) -> dict[str, object]:
+    """An id's answer as the API gives it: what it came to, its version, why, and each route's state."""
+    return {
+        "id": answer.id,
+        "answer": answer.answer,
+        "version": answer.version,
+        "why": answer.why,
+        "routes": [
+            {"route": each.route, "state": each.state, "until": None if each.until is None else each.until.isoformat()}
+            for each in answer.routes
+        ],
+    }
+
+
+def sync_answers_body(sync: SyncAnswers) -> dict[str, object]:
+    """A sync's answers as the API gives them: how it was asked, how many ids are answered of all, and each answer."""
+    return {
+        "id": str(sync.id),
+        "dataset": sync.dataset,
+        "force": sync.is_force,
+        "routes": list(sync.routes),
+        "reason": sync.reason,
+        "answered": sync.answered,
+        "of": len(sync.answers),
+        "answers": [_id_answer_body(each) for each in sync.answers],
+    }
+
+
+def _add_syncs(routes: APIRouter) -> None:
+    """Adds the routes that start a sync by id or a force push, and read its answers (sync-by-id; issue 208)."""
+
+    @routes.post("/datasets/{name}/syncs", status_code=201)
+    def start_sync(
+        request: Request,
+        response: Response,
+        caller: Calling,
+        name: str,
+        _: Annotated[None, Depends(_allowed(Action.SYNC_RECORDS))],
+        body: Body,
+    ) -> dict[str, str]:
+        """Starts the sync the body asks for: 201, or 200 for an id sent again, with the sync's id and answers page."""
+        asked = _sync_asked(name, body)
+        started = sync_records(_store(request), _with_reason(caller, body), asked)
+        if not started.is_new:
+            response.status_code = 200
+        return {"id": str(started.id), "url": sync_answers_path(name, started.id)}
+
+    @routes.get("/datasets/{name}/syncs/{sync_id}")
+    def sync_answers_of(request: Request, caller: Calling, name: str, sync_id: UUID) -> dict[str, object]:
+        """The sync's answers; 404 for a sync that is not the dataset's, 403 for a viewer."""
+        try:
+            found = sync_answers(_store(request), caller, name, sync_id)
+        except LookupError:
+            raise ApiError(
+                404, "not-found", f"{name} has no sync {sync_id}", "Check the dataset and the sync's id."
+            ) from None
+        return sync_answers_body(found)
+
+
 def router(environment: Environment) -> APIRouter:
     """The API's routes, for the server's `environment`."""
     routes = APIRouter(prefix="/api/v1", dependencies=[Depends(api_caller)], route_class=ApiRoute)
@@ -489,5 +571,6 @@ def router(environment: Environment) -> APIRouter:
     _add_publishing(routes, environment)
     _add_installing(routes, environment)
     _add_switching(routes, environment)
+    _add_syncs(routes)
 
     return routes

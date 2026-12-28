@@ -226,6 +226,37 @@ Running only `up -d --build` also upgrades first, but Compose stops the old serv
 upgrade runs: if the upgrade then fails (`service "migrate" didn't complete successfully`), the
 new server does not start, and the site answers with an error until the upgrade succeeds.
 
+### The upgrade that stops the workers first
+
+One upgrade needs the workers stopped while it runs: `20261226T1800Z_newest_version_wins` (the
+newest version of a record wins, #206). `fcon db status` lists it among the upgrades waiting. If it
+is there, stop the workers before the upgrade, and start them again only with the new version:
+
+```sh
+git pull
+docker compose -f deploy/compose.yaml build
+docker compose -f deploy/compose.yaml stop worker
+docker compose -f deploy/compose.yaml run --rm migrate
+docker compose -f deploy/compose.yaml up -d
+```
+
+Why: from this version on, a seal compares every copy with the kept record by its tickets, so an
+older copy never overwrites a newer one, and a full read deletes only what its source, asked by
+key, says is gone. A worker of the previous version does neither: it seals by the old rules, and
+still deletes every record a list left out. Beside the new version it could write an older copy over
+a newer one. So no old worker may run once the upgrade is in.
+
+The server goes on during those minutes, and so do webhooks: events are stored in the inbox, and
+runs and tasks wait in the database. The new workers take them all up when they start. A read an
+old worker left finished but not sealed has no tickets, so the new seal treats it as "not sure"
+against anything read since, and asks the source again. Nothing has to be read again.
+
+To go back to the previous version: stop the workers, cancel the runs that still have an open read,
+and put the previous version back. It ignores the new columns, and deletes by its own rules again.
+
+On a cloud host, scale the worker service to none before the deploy whose pre-deploy step runs
+this upgrade, and back up once the new version is live.
+
 ### A Postgres on the same machine
 
 The containers reach the machine itself as `host.docker.internal`:
@@ -242,6 +273,53 @@ Postgres must listen on Docker's bridge, not only on `localhost`, and allow Dock
   of its own in that range).
 
 Then reload Postgres.
+
+### A DuckDB file
+
+A flow can write to, and read from, a DuckDB file on the worker's machine
+(`packages/connectors/fcon-connector-duckdb`). Give the file a folder of its own, outside the setup,
+and hand that folder to the `worker` container in a file beside `deploy/compose.yaml`, such as
+`deploy/compose.duckdb.yaml`:
+
+```yaml
+services:
+  worker:
+    volumes:
+      - /srv/analytics:/data/analytics
+```
+
+Name both files in every command: `docker compose -f deploy/compose.yaml -f deploy/compose.duckdb.yaml ...`.
+Then, on the machine:
+
+1. Make the file with its tables and its record of changes (the package's README has the SQL), in
+   `/srv/analytics`. The connector never makes a file.
+2. Let the package hosts use it. Each runs as a user of its own, with no group in common, so the
+   file and its folder must be open to every user:
+   `chmod 777 /srv/analytics` and `chmod 666 /srv/analytics/shop.duckdb`. To keep the machine's own
+   users out, put the folder inside one only root may enter; Docker mounts it all the same.
+3. Set the connection's `database` to the path inside the container, `/data/analytics/shop.duckdb`.
+
+Every flow package on that worker can then open the file. For data another package must not see, use
+MotherDuck, where each connection has its own token, or Postgres.
+
+Use a local disk, not a network share. Any worker may run any flow, so every worker must find the folder
+at the same path: run them all on this machine, each with the volume. With workers on several machines,
+use MotherDuck. A report tool that keeps the file
+open stops deliveries until it closes it (`docs/runbook.md`).
+
+### MotherDuck
+
+For a MotherDuck database, DuckDB downloads its MotherDuck extension, a signed program library, into the
+package host's own folder on first use. Docker lets no program run from that folder, so change its
+line under `tmpfs:` of the `worker` in `deploy/compose.yaml`:
+
+```yaml
+      - /var/lib/fcon/hosts:mode=0755,exec
+```
+
+A package's code can then also run other programs it writes there; it stays its own user, with no
+right and no other package's files. The worker must reach `extensions.duckdb.org` and MotherDuck over
+https. This has not been tried in the production setup yet.
 
 ## A cloud host that runs containers
 
@@ -322,6 +400,8 @@ signed in: sessions are kept in the database, not signed with the key.
 the new key; and remove the old one once it says so. The steps are in the runbook,
 [Changing the key secrets are encrypted with](runbook.md#changing-the-key-secrets-are-encrypted-with).
 
-## Not yet
+## Backups
 
-- Backups are the database administrator's: the setup holds no data.
+Backups are the database administrator's: the setup holds no data. How to make them, how to
+restore to a point in time, and the drill that rehearses it, are in the runbook:
+[Backups and a restore to a point in time](runbook.md#backups-and-a-restore-to-a-point-in-time).

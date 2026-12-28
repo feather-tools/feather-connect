@@ -150,7 +150,18 @@ def start_fcon(arguments, settings, stdin_text=None):
     .env fills in a setting), with only the given FCON_* settings, and
     `stdin_text` as what is typed into it (nothing, when None). Returns the
     running process, its stdout and stderr piped; finish it with finish_fcon()."""
-    command = [shutil.which("uv") or "uv", "run", "--project", str(REPO_ROOT), "fcon", *arguments]
+    return _start_in_workspace(["fcon", *arguments], settings, stdin_text)
+
+
+def start_workspace_python(script, arguments, settings):
+    """`uv run python <script> <arguments>`: a test helper run with the workspace's Python, the product's
+    own functions at hand, as start_fcon() runs a command; finish it with finish_fcon()."""
+    return _start_in_workspace(["python", str(script), *arguments], settings, None)
+
+
+def _start_in_workspace(what, settings, stdin_text):
+    """`uv run <what>` in the workspace, from an empty directory of its own, with only the given settings."""
+    command = [shutil.which("uv") or "uv", "run", "--project", str(REPO_ROOT), *what]
     own_group = (
         {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
         if sys.platform == "win32"
@@ -168,7 +179,7 @@ def start_fcon(arguments, settings, stdin_text=None):
     )
     process.empty_directory = empty
     process.stdin_bytes = None if stdin_text is None else stdin_text.encode("utf-8")
-    track(process, "fcon " + " ".join(arguments))
+    track(process, " ".join(what))
     return process
 
 

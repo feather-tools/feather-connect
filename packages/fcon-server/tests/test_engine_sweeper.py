@@ -220,6 +220,48 @@ def test_a_seal_whose_lease_expired_while_its_slices_next_seal_is_queued_ends_fo
     assert read_task(store, tenant, first).state == "cancelled"
 
 
+def test_an_event_seal_whose_lease_expired_while_only_a_comparisons_seal_is_queued_is_queued_again(
+    store: Store,
+    tenant: Context,
+    flow_id: UUID,
+    force_task: ForceTask,
+    force_run: ForceTask,
+    new_partition: Callable[[Context], UUID],
+):
+    """A comparison's seal never takes an event seal's events (newest-version-wins, design decision 5)."""
+    run_id = a_run(store, tenant, flow_id)
+    force_run(tenant, run_id, state="running")
+    partition_id = new_partition(tenant)
+    event_seal = a_seal(store, tenant, flow_id, run_id, partition_id)
+    expired(store, tenant, force_task, event_seal)
+    a_seal(store, tenant, flow_id, run_id, partition_id, is_hosted=False)
+
+    reclaim_expired_leases(store, tenant)
+
+    assert read_task(store, tenant, event_seal).state == "queued"
+
+
+def test_a_comparisons_seal_whose_lease_expired_while_an_event_seal_is_queued_is_queued_again(
+    store: Store,
+    tenant: Context,
+    flow_id: UUID,
+    force_task: ForceTask,
+    force_run: ForceTask,
+    new_partition: Callable[[Context], UUID],
+):
+    """Fault test 8's case: the comparison's seal is returned beside the slice's queued event seal."""
+    run_id = a_run(store, tenant, flow_id)
+    force_run(tenant, run_id, state="running")
+    partition_id = new_partition(tenant)
+    comparison = a_seal(store, tenant, flow_id, run_id, partition_id, is_hosted=False)
+    expired(store, tenant, force_task, comparison)
+    a_seal(store, tenant, flow_id, run_id, partition_id)
+
+    reclaim_expired_leases(store, tenant)
+
+    assert read_task(store, tenant, comparison).state == "queued"
+
+
 def test_a_batch_seal_whose_lease_expired_while_its_slices_next_seal_is_queued_is_not_cancelled(
     store: Store,
     tenant: Context,

@@ -21,6 +21,11 @@ queries of a Postgres database outside Feather Connect, with the read side's use
 rows with the write side's, keeping a record of its changes, `fcon_change`, in that database so a
 delivery can be reversed (ADR 0042). That database is the operator's, never the product's.
 
+The connector for DuckDB and MotherDuck (`packages/connectors/fcon-connector-duckdb`, #213) does the
+same for tables kept for reports and analysis: in a DuckDB file on the worker's machine, which the
+host running the flow opens only while it writes a block or takes a read's rows out (ADR 0058), or in
+a MotherDuck database, reached over https with an access token. The file is the operator's too.
+
 The SAP S4 CPI connector (`packages/connectors/fcon-connector-sap-s4-cpi`, #124) reads SAP
 S/4HANA's products and selling prices through one pass-through integration flow (iFlow) in the
 customer's SAP Integration Suite (CPI), which passes calls on its allow-list to SAP's standard
@@ -89,7 +94,9 @@ flowchart LR
   **record blocks**, one zstd Parquet file per block, in a table with one partition per day so old
   days are dropped whole (made 90 days ahead by `fcon db upgrade`).
 - **Record state** is one row per dataset and key: fingerprint, current slice, last-changed
-  version, present or removed. Sealing compares each read with it and writes only what changed.
+  version, present or removed, and the tickets of the answer that last settled it. Sealing
+  compares each read with it and writes only what changed and is newer (below, "Two reads of one
+  slice").
 - **Commit numbers** rise per dataset, given last in sealing, so "as of N" is exact. The
   **snapshot** of a partition is a base as of N plus the later versions; compaction swaps a new
   base in whole.
@@ -109,7 +116,8 @@ tables, written only by `fcon_server.engine`:
   after its day ends in the flow's time zone.
 - **`fcon.task`**: the four kinds (plan, read, seal, deliver) in one table. Queued with a "not
   before", claimed with a token and a lease, waiting with its reason, or done, failed or
-  cancelled. Unique indexes keep one open task per delivery and one open seal task per partition.
+  cancelled. Unique indexes keep one open task per delivery and one open seal task of each kind
+  (a run's, an event seal's) per partition.
   A seal task is claimable only once every read of its run has ended.
 - **`fcon.task_attempt`**: one row per claim that ends with an outcome, appended only.
 
@@ -183,6 +191,110 @@ closes periods.
 
 Nothing expires yet: retention, emptying whole days (ADR 0039), is #126. The keeping times
 default to 180 days.
+
+## Two reads of one slice: tickets, ways and the checks of a full read
+
+A pushed dataset's comparison can take an hour, and its events go on meanwhile (#206, ADRs 0053 to
+0055). So two reads of one record can overlap, and the one sealed last may hold the older copy. The
+newest version must still win (Q-19).
+
+**Tickets** (`fcon_server.data.tickets`, ADR 0053). A ticket is a number from the database sequence
+`fcon.read_ticket`, as a shop's queue machine gives them. A read draws one before each question to
+its source (*asked*), committed before the question goes out, and one in the transaction that
+stores each block (*answered*). A list or a poll is one question; each request to fetch keys is
+another. Each block keeps both, and each row of record state keeps those of the block that last
+settled it. No clock decides anything: a clock set back would make a later read look older.
+
+The seal compares each copy with the kept record, under the slice's sealing lock
+(`fcon_server.data.sealing`):
+
+| The copy, against the kept record | What happens |
+|---|---|
+| Same content (or "gone", and already gone) | Unchanged; the kept tickets move up to the later of each |
+| Asked after the kept answer, or answering the same question | Newer: written, or deleted |
+| Answered before the kept one was asked | Older: left out, counted in the seal's log line |
+| Overlapped, with other content | Not sure: left out, and the record is asked for again |
+
+Example: a comparison asks (ticket 10) and stores order 1001 as "paid" at 30. Meanwhile the shop
+ships it; the event's fetch asks (15), gets "shipped" (16) and is sealed. At the comparison's seal,
+10 to 30 overlaps 15 to 16 and the content differs, so "paid" is left out and order 1001 is asked
+for again (asked 41). 41 is after 16, so that answer wins. A record kept before the upgrade has no
+tickets: any copy is newer.
+
+For a pushed dataset every answer settles its record, also one that changed nothing: a record
+found unchanged, one the transforms or the shape check left out, and one the hub never held that a
+fetch found gone (a row "not there", shown on no page). Else a price that went 10, 12, then 10
+again could see a comparison's 12 written over a fetch's newer 10. It costs a comparison two numbers
+written on every record it listed: about 100 s a million unchanged records on a laptop (task 3.14).
+
+**Asking again** (`fcon_server.events.inbox.ask_again`). A run's seal stores a trigger event in the
+inbox for each record it wasn't sure of, in its own transaction; the slice's event seal task is
+added in the next (or by the sweeper). An event seal stores no new question: what it isn't sure of
+is its own event's, which waits for its next try, as a failed fetch does: 30 s, 2 min, 10 min, then
+every hour. Once the dataset's `retry-for` has passed (7 days by default), the record is set aside:
+"it kept changing while it was read: send its event again". Only a dataset whose definition in
+force has `fetch` asks again; for any other the copy is left out and counted.
+
+**Sync by id and force push** (`fcon_server.syncing`, ADR 0060). An operator's sync is stored as a
+request in `fcon.sync_request` (audited: who asked, the ids, a force push's reason, and the routes
+ticked in `fcon.sync_route`). Each id becomes a trigger event in the inbox, in the slice
+`slice_of` gives it, linked to the request. The slice's seal task gets the trigger `manual`, a
+queued one is raised to it, and its manual events are claimed first. From there it is the event
+seal: fetch, tickets, seal. When an event is marked done, it keeps its answer (`outcome`: changed,
+unchanged, deleted, not found) from the record state its seal settled. For each id of a force push
+answered "unchanged", the seal makes a `forced` delivery per ticked route and slice. Its keys are
+in `fcon.forced_record`. When sent, it reads each record's newest copy from the version that last
+changed it, through the route's approval rules and order. The answers page, the API and
+`fcon datasets refresh` read the same answers (`fcon_server.syncing.answers`). For now this works
+only for a dataset fed by events whose source fetches by key; polled datasets come with #207.
+
+**Which slice** (`fcon_sdk.core.partitions.slice_of`). One function gives a record's slice: from the
+record's own values when it has the record, and from the key alone only when the key decides it
+(no split, or the key's hash).
+
+**Ways** (`fcon.version.way`, ADR 0054). A slice has one open read of each way: `read` (a poll or
+batch read), `comparison` (a pushed dataset's full read) and `fetch` (an event seal's fetch by key).
+So events are fetched and sealed while their slice's comparison runs; two polls or two comparisons
+of one slice still never run together. Where the dataset's definition in force has no `fetch`,
+every read, an event seal's too, is of the way `read`, so they take turns, as before: nothing could
+settle which copy is newer. A slice also has one open seal task of each kind, a run's and an event
+seal's. A task's read opens its slice's version before it asks the source and holds it to its last
+seal. A version opened by `fcon data read` has only its five-minute lease: a read that finds its
+way held by one whose lease ran out cleans it up and goes on, and the command, should it come back,
+stops ("another read took the slice over: read again"). Leases are written and judged by the
+database's clock.
+
+**The checks of a full read** (`fcon_server.worker.checks`, `fcon_server.data.missing`, ADR 0055).
+Sealing infers no delete. When a complete read's list ends, its versions keep the list's asked
+ticket, and the worker works out the *missing* records: present in the slice, not among the keys
+read, and last settled before the list was asked for (one settled since was read by someone later,
+so its absence says nothing). The same read task then fetches them by key, 100 keys first and 500
+at a time after, in the order of their hash, through the host's fetch frame, with the dataset's
+budget, `fetch-batch-size` and `fetch-time-limit`, and a fresh sign-in for each request:
+
+| The source's answer for a missing record | What happens |
+|---|---|
+| The record | Stored as read: the list left it out |
+| Not there | Stored as a delete, in the read's version |
+| An error for now, or past the time limit | Asked again by the task's next try; after its last, kept, counted in the log, and the read sealed without it |
+| An error for good, or no word about it | Kept, and set aside as "fetch failed" |
+
+Every answer is stored in the read's version, so a budget wait, a crash or the next try goes on from
+what is stored, and lists nothing again. A try is spent only when an attempt ends with no more
+answers stored than at its start. Once 100 answers are stored, the first 100 in hash order judge the
+list: more than 50 still there fails the read for good, "the source's list is incomplete", and
+nothing is changed. All of a comparison's deletes so end in one version, and the mass-delete limit
+sees their true number.
+
+A source without `fetch` deletes nothing in a full read: the missing records are counted, logged
+and kept. `fcon check` warns of such a dataset (`full-read-without-fetch`), and refuses a flow that
+compares a pushed dataset on a schedule without `fetch` (`comparison-without-fetch`); the plan of
+one published earlier, or scheduled by an operator, fails for good in the same words, and its events
+go on. A switch, or recording, that takes `fetch` away from a pushed dataset whose last definition
+had it is refused (`fcon_server.catalog.fetch_kept`). `fcon data read` is refused for a dataset a
+flow reads. Where the source has no `fetch`, an event that itself says a record was deleted is
+trusted, as the source's own word. The in-memory engine asks the source by key the same way, and
+`fcon data read` of a whole file says its deletes itself.
 
 ## The host boundary: package code apart from the database
 
@@ -611,7 +723,7 @@ bounded number of stored blocks and versions, then offers to look further or say
 | Pages | Who | What they read and change |
 |---|---|---|
 | **Routes** (`/routes`, `/deliveries/<id>`; `route_pages`, `delivery_pages`) | operator | Each route's state, open work and last delivery; its deliveries, the failed ones grouped by their last attempt's error; its set-aside records, sent again or dismissed with a reason (`delivery.acting`); pause for 1 hour, 4 hours, 1 day or 7 days, resume, switch, settings. A delivery's counts, attempts, answers and what was sent; **Retry** on a failed one requeues its last task, as `fcon retry` does |
-| **What waits** (`/routes/<name>/what-waits`; `waits_pages`) | operator | The approval settings, which of them the flow requires, and how many of the last 7 days' changes each rule or limit would have held, a value typed and not saved included (`delivery.trying`: 20,000 changes at most, each rule counted alone whatever the mode; no count of a rule with a limit for someone without the personal-data right, where the dataset has personal fields) |
+| **What waits** (`/routes/<name>/what-waits`; `waits_pages`) | operator | The approval settings, which of them the flow requires, and how many of the last 7 days' changes each rule or limit would have held, a value tried and not saved included; every delete, new record, update and flow precondition as a tick box (`waits_choices`: the fewest setting changes), and a rule made by choosing its column, condition and value (`rule_maker`), written with symbols (ADR 0059) (`delivery.trying`: 20,000 changes at most, each rule counted alone whatever the mode; no count of a rule with a limit for someone without the personal-data right, where the dataset has personal fields) |
 | **Holds** (`/holds`; `hold_pages`) | approver, an operator or above | The holds, waiting ones first, oldest on top; one by reason, by the route's group field or by record; a confirmation that says what a decision will do, then the decision |
 | **Data** (`/data`; `data_pages`) | anyone signed in; settings changed by an operator | The datasets, their slices and versions; two versions compared, at most 200 versions and 20,000 changes apart; one record by its key, through its versions and on each route |
 | **Overview** (`/`, `/flow-picture`, `/record-counts`, `/readiness`, `/budgets`, `/search`; `overview_pages`) | anyone signed in | Today's record counts and what needs a look; the flow picture, an SVG placed and drawn on the server (200 boxes at most) with a table of the same links under it; record counts for today (UTC), the last 24 hours or a day; the periods flows wait for; the budgets; the header's search, for part of a name or exactly a record's key |

@@ -339,14 +339,14 @@ FREE = "approval-rule.no-free-items"
 
 
 def tills(
-    version: str = "1.1", *, free: str = "price below 1.00", write_mode: str = "upsert", **rules: str
+    version: str = "1.1", *, free: str = "price < 1.00", write_mode: str = "upsert", **rules: str
 ) -> dict[str, Any]:
     """A package version whose route requires approval of free items; `rules` are more of its rules, by name."""
     route = {
         "name": TILLS,
         "dataset": ORDERS,
         "write_mode": write_mode,
-        "settings": {FREE: free, "approval-rule.price-moves": "price moves over 30%"}
+        "settings": {FREE: free, "approval-rule.price-moves": "price change > 30%"}
         | {f"approval-rule.{name}": rule for name, rule in rules.items()},
         "approval_required": {"rules": ["no-free-items"], "mass_delete": False},
     }
@@ -361,32 +361,32 @@ def note_of(capsys: pytest.CaptureFixture[str], setting: str) -> list[str]:
 
 def test_show_gives_the_flows_own_limit_beside_the_operators(database: str, capsys: pytest.CaptureFixture[str]):
     record(tills())
-    run(capsys, "set", TILLS, "approval-rule.price-moves", "price moves over 20%")
+    run(capsys, "set", TILLS, "approval-rule.price-moves", "price change > 20%")
 
     shown = note_of(capsys, "approval-rule.price-moves")
 
     assert (shown[0], shown[1], shown[-1]) == (
-        "price moves over 20%",
+        "price change > 20%",
         "operator",
-        "the code's is price moves over 30%",
+        "the code's is price change > 30%",
     )
 
 
 def test_show_says_which_rule_the_code_requires(database: str, capsys: pytest.CaptureFixture[str]):
     record(tills())
 
-    assert note_of(capsys, FREE) == ["price below 1.00", "code", "required by the code"]
+    assert note_of(capsys, FREE) == ["price < 1.00", "code", "required by the code"]
 
 
 def test_show_says_when_an_operators_value_is_too_loose_to_apply(database: str, capsys: pytest.CaptureFixture[str]):
     record(tills())
-    run(capsys, "set", TILLS, FREE, "price below 2.00")
-    record(tills("1.2", free="price below 5.00"))
+    run(capsys, "set", TILLS, FREE, "price < 2.00")
+    record(tills("1.2", free="price < 5.00"))
 
     assert note_of(capsys, FREE) == [
-        "price below 5.00",
+        "price < 5.00",
         "code",
-        "required by the code; the operator's, price below 2.00, is looser",
+        "required by the code; the operator's, price < 2.00, is looser",
     ]
 
 
@@ -417,12 +417,12 @@ def test_show_says_a_route_that_replaces_slices_waits_whole(database: str, capsy
 def test_set_refuses_to_loosen_what_the_code_requires(database: str, capsys: pytest.CaptureFixture[str]):
     record(tills())
 
-    code, _, err = run(capsys, "set", TILLS, FREE, "price below 0.50")
+    code, _, err = run(capsys, "set", TILLS, FREE, "price < 0.50")
 
     assert (code, err.splitlines()) == (
         2,
         [
-            f"error: the {FREE} cannot be 'price below 0.50': the flow requires at least 'price below 1.00'.",
+            f"error: the {FREE} cannot be 'price < 0.50': the flow requires at least 'price < 1.00'.",
             "  Give one at least as strict; asking for less needs a new version of the flow.",
         ],
     )

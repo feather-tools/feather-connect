@@ -103,7 +103,7 @@ def test_a_record_rejected_twice_is_set_aside_once_more(route: NewRoute, set_set
 
 
 def test_a_refused_record_sent_again_is_judged_like_any_other(route: NewRoute):
-    shop, prices_out = Shop(refuses={"1001"}), route({"approval-rule.low": "amount below 1.00"})
+    shop, prices_out = Shop(refuses={"1001"}), route({"approval-rule.low": "amount < 1.00"})
     deliver(prices_out, shop, an_order(1001))
     shop.refuses.clear()
 
@@ -133,7 +133,7 @@ def test_the_set_aside_row_of_a_record_sent_again_is_replaced_once_it_waits_behi
             for n, amount in enumerate(("0.50", "5.00"))
         ]
 
-    shop, orders = Shop(shape_of=lines, refuses={"1001-1"}), route({"approval-rule.low": "amount below 1.00"})
+    shop, orders = Shop(shape_of=lines, refuses={"1001-1"}), route({"approval-rule.low": "amount < 1.00"})
     deliver(orders, shop, an_order(1001))
     assert (len(waiting(orders)), set_aside_rows(orders)) == (1, [("refused", "open")])
 

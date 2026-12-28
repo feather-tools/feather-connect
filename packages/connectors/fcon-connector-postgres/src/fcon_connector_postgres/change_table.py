@@ -13,7 +13,7 @@ The operator creates the table from `change_table.sql`. Called by the writers
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Literal, cast
 
 from psycopg import sql
@@ -22,12 +22,11 @@ from psycopg.types.json import Jsonb
 from fcon_connector_postgres.connecting import Connection, identifier
 from fcon_connector_postgres.settings import PostgresSettings
 from fcon_sdk.changes import ChangeBlock, Fail
-from fcon_sdk.core.keys import block_key
+from fcon_sdk.kit.tables import KEPT_FOR, removed_ref
 
 type Op = Literal["written", "added", "changed", "deleted", "marked", "appended", "removed"]
 type Row = Mapping[str, object]  # a table's row, as `to_jsonb` gives it
 
-KEPT_FOR = timedelta(days=30)  # how long a delivery can be reversed (ADR 0042)
 # The most blocks past KEPT_FOR a block's write removes, each whole: more than the one it adds, so
 # the record keeps up, and each no bigger than one transaction already wrote (design 7).
 PRUNED_PER_BLOCK = 2
@@ -109,11 +108,6 @@ def record_block(writing: Writing, target: str) -> None:
     record(writing, Recorded(writing.block.block_key, target, {}, "written"))
 
 
-def removed_ref(block: ChangeBlock, row_key: str) -> str:
-    """The reference of a row the delivery's first block removed from its slice."""
-    return f"{block_key(block.delivery_id, 0)}:removed:{row_key}"
-
-
 def removed_row(writing: Writing, row_key: str) -> Row | None:
     """The row as it was before the delivery's first block removed it from its slice, or None."""
     statement = sql.SQL("SELECT before FROM {} WHERE change_ref = %s").format(writing.change_table)
@@ -146,11 +140,13 @@ def reverse(writing: Writing) -> None:
 
     A row is put back as it was before, upserted by its recorded key column, or removed when the
     change added it.
-    Raises `Fail`, changing nothing, when the block has changes and the record of changes no
-    longer holds the block: it was removed past `KEPT_FOR`.
+    Raises `Fail`, changing nothing, when the block has changes, or is a slice's first and removed
+    its rows, and the record of changes no longer holds the block: it was written more than
+    `KEPT_FOR` ago, whether or not a prune has removed it yet.
     """
     block = writing.block
-    if not _hold(writing) and block.changes:
+    clears_slice = block.block_no == 0 and block.kind in {"complete", "starting"}
+    if (block.changes or clears_slice) and not _hold(writing):
         raise Fail(f"the record of changes no longer holds delivery {block.delivery_id}")
     marked = sql.SQL("UPDATE {} SET reversed_at = %s WHERE change_ref = %s").format(writing.change_table)
     for undo in _to_undo(writing):
@@ -159,9 +155,12 @@ def reverse(writing: Writing) -> None:
 
 
 def _hold(writing: Writing) -> bool:
-    """Whether the record of changes holds the block, keeping it from a prune until the reverse commits."""
-    statement = sql.SQL("SELECT 1 FROM {} WHERE change_ref = %s FOR SHARE").format(writing.change_table)
-    return writing.connection.execute(statement, (writing.block.block_key,)).fetchone() is not None
+    """Whether the record of changes holds the block, written no more than `KEPT_FOR` ago, keeping it from a prune until the reverse commits."""
+    statement = sql.SQL("SELECT 1 FROM {} WHERE change_ref = %s AND written_at >= %s FOR SHARE").format(
+        writing.change_table
+    )
+    given = (writing.block.block_key, writing.now - KEPT_FOR)
+    return writing.connection.execute(statement, given).fetchone() is not None
 
 
 def _to_undo(writing: Writing) -> list[_Undo]:

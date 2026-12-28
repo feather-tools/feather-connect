@@ -15,7 +15,10 @@ their turn (C1); then:
 - a new token or base address clears the side's client secret and refresh token, and the
   refresh token the system gave, audited "the address changed": no secret goes to an address it
   was not entered for (B1);
-- a sign-in secret is saved with the fingerprint of the addresses in force (`addresses`, C1).
+- a sign-in secret is saved with the fingerprint of the addresses in force (`addresses`, C1);
+- a new read side client id or client secret, where the write side takes the read side's client
+  (`read_client`), starts the write side afresh too, its row locked after the read side's
+  (write-side-read-client design decision 3).
 
 The token row's clearing is audited, with the edit's reason. Never reads or logs a secret's value.
 """
@@ -25,6 +28,7 @@ from dataclasses import dataclass, replace
 from uuid import UUID
 
 from fcon_server.connections.named import NamedConnection
+from fcon_server.connections.read_client import CLIENT_PARTS, takes_read_client
 from fcon_server.connections.refusals import RefreshTokenInUseError
 from fcon_server.connections.sealing import EncryptionKey
 from fcon_server.connections.sign_in_values import SideSignIn, addresses_now, side_sign_in, stored_names
@@ -125,11 +129,21 @@ def take_refresh_token(tx: Transaction, row: SideRow, value: str, key: Encryptio
 
 @dataclass(frozen=True)
 class HeldSide:
-    """A side whose sign-in an edit changes: the part, its token row locked, and the addresses in force before it."""
+    """A side whose sign-in an edit changes: the part, its token row locked, and the addresses in force before it.
+
+    `taker` is the write side's token row, locked too, when the edit is of the read side's client
+    and the write side takes it (`read_client`); None otherwise.
+    """
 
     edited: EditedPart
     row: SideRow
     addresses: str
+    taker: SideRow | None = None
+
+    def _start_taker_afresh(self, tx: Transaction) -> None:
+        """Starts afresh the write side that takes the read side's client, when there is one."""
+        if self.taker is not None:
+            start_afresh(tx, self.taker, {})
 
     def setting_edited(self, tx: Transaction) -> None:
         """Starts the side afresh after one of its sign-in settings was set or cleared, in the edit's transaction.
@@ -140,6 +154,7 @@ class HeldSide:
         side = self.edited.side
         if self.edited.part not in _ADDRESSES or addresses_now(tx, side) == self.addresses:
             start_afresh(tx, self.row, {})
+            self._start_taker_afresh(tx)
             return
         named = stored_names(side)
         for part in _CLEARED_BY_AN_ADDRESS:
@@ -156,13 +171,25 @@ class HeldSide:
             take_refresh_token(tx, self.row, value, key)
         else:
             start_afresh(tx, self.row, {})
+            self._start_taker_afresh(tx)
+
+    def secret_cleared(self, tx: Transaction) -> None:
+        """Starts the side afresh as one of its sign-in secrets is cleared, before the secret's row goes."""
+        start_afresh(tx, self.row, {})
 
 
 def hold(tx: Transaction, edited: EditedPart) -> HeldSide:
-    """Locks the side's token row and reads the addresses in force: before the edit writes."""
+    """Locks the side's token row and reads the addresses in force: before the edit writes.
+
+    An edit of the read side's client also locks the write side's row, after the read side's,
+    where the write side takes that client.
+    """
     side = edited.side
     row = lock_side(tx, side.connection, side.side)
-    return HeldSide(edited, row, addresses_now(tx, side))
+    is_read_client = side.side == "read" and edited.part in CLIENT_PARTS
+    takes = is_read_client and takes_read_client("write", side.declaration)
+    taker = lock_side(tx, side.connection, "write") if takes else None
+    return HeldSide(edited, row, addresses_now(tx, side), taker)
 
 
 @dataclass(frozen=True)

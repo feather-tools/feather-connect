@@ -106,6 +106,8 @@ class Action(StrEnum):
     ACT_ON_SET_ASIDE = "send set-aside records again or dismiss them"
     SEE_STORED_DATA = "see stored data"
     SEE_AUDIT_LOG = "see the audit log"
+    # Syncing records by id, and force pushing them (sync-by-id, design § Threats).
+    SYNC_RECORDS = "sync records by id"
 
 
 RIGHTS = {
@@ -139,6 +141,7 @@ RIGHTS = {
     Action.ACT_ON_SET_ASIDE: Role.OPERATOR,
     Action.SEE_STORED_DATA: Role.VIEWER,
     Action.SEE_AUDIT_LOG: Role.ADMINISTRATOR,
+    Action.SYNC_RECORDS: Role.OPERATOR,
 }
 
 

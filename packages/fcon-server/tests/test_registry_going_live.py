@@ -7,6 +7,7 @@ catalog refuses when its entries move (a webhook secret another package's datase
 names) fails the switch at once, with why.
 """
 
+import json
 from typing import Any
 from uuid import UUID
 
@@ -14,6 +15,8 @@ import psycopg
 import pytest
 from switch_kit import definitions_of, installed, operator, state_of, switched_on
 
+from fcon_server.catalog.definitions import read_definitions
+from fcon_server.catalog.recording import record
 from fcon_server.engine.operators import cancel_task
 from fcon_server.engine.runs import NewRun, add_run
 from fcon_server.engine.tasks import NewTask, add_task
@@ -304,6 +307,31 @@ def test_a_switch_whose_webhook_secret_another_package_switched_on_since_fails_w
     assert (after.state, after.live_version_id, after.target_version_id) == ("failed", None, version_id)
     assert (after.last_error or "").startswith("the switch could not be taken live: refund-flows.orders's webhook")
     assert "shop-flows.orders of shop-flows" in (after.last_error or "")
+
+
+def pushed_orders(version: str, *, fetches: bool) -> bytes:
+    """A load check's answer for shop-flows `version`: its orders pushed as events, their source fetching by key or not."""
+    dataset = {
+        "name": "shop-flows.orders",
+        "change": {"kind": "events"},
+        "source": {"implements": ["read", "fetch"] if fetches else ["read"]},
+    }
+    return definitions_of(version, flows=[], datasets=[dataset])
+
+
+def test_a_switch_taking_fetch_away_since_a_recording_gave_it_fails_with_why(store: Store, tenant: Context):
+    installed(store, tenant, "1.2", pushed_orders("1.2", fetches=False))
+    switched_on(store, tenant, "1.2")
+    version_id = installed(store, tenant, "1.3", pushed_orders("1.3", fetches=False))
+    switch(store, operator(tenant), "shop-flows", "1.3")
+    record(store, operator(tenant), read_definitions(json.loads(pushed_orders("1.4", fetches=True))))
+
+    assert not take_live(store, tenant, state_of(store, tenant).package_id, version_id)
+
+    assert state_of(store, tenant).last_error == (
+        "the switch could not be taken live: the source of shop-flows.orders can't fetch a record by its key,"
+        " as its last version could"
+    )
 
 
 def moved_after_each_read(store: Store, context: Context, monkeypatch: pytest.MonkeyPatch) -> None:

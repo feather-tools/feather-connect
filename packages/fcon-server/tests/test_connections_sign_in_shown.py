@@ -96,3 +96,9 @@ def test_each_state_in_words():
         "paused until 11:40: the system turned down its new access token too",
         "not signed in yet",
     ]
+
+
+def test_a_write_side_signing_in_with_the_read_sides_client_says_so():
+    shown = ShownSignIn("write", "not_yet", same_client=True)
+
+    assert sign_in_words(shown, str) == "not signed in yet, same client as the read side"

@@ -78,7 +78,7 @@ def check_into(report: Report, start: Path) -> tuple[Project, Declarations | Non
             try:
                 for finding in transform_versions.transform_findings(project, declared):
                     report.add(finding)
-            except FlowCodeError as err:  # what the catalog refuses, such as a Full() read that deletes unasked
+            except FlowCodeError as err:  # what the catalog refuses, such as two datasets sharing a webhook secret
                 report.add_error(err)
     return project, declared
 

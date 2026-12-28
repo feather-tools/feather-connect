@@ -26,6 +26,8 @@ from fcon_server.run_pages import caller_of, only_plain_names, store_of, who_of
 from fcon_server.run_views import AFTER_FIELD, BEFORE_FIELD, DATA_PATH, address
 from fcon_server.setting_forms import Pressed, answer_change, shown, write_setting
 from fcon_server.setting_views import CHANGED_FIELD, CLEAR_CHANGE, EDIT_FIELD, Asked, words_of
+from fcon_server.syncing.form import takes_syncs
+from fcon_server.users.rights import Action
 
 DATASET_PATH = DATA_PATH + "/{name}"
 SLICE_PATH = DATASET_PATH + "/slices/{slice_id}"
@@ -67,11 +69,17 @@ def _number(text: str) -> int | None:
     return int(text) if text.isascii() and text.isdigit() and len(text) <= _LONGEST_NUMBER else None
 
 
+def may_sync(request: Request, name: str) -> bool:
+    """Whether the signed-in user may sync the dataset's records by id, and the dataset can be: the Sync by ID tab."""
+    who = who_of(request)
+    return who.may(Action.SYNC_RECORDS) and takes_syncs(store_of(request), caller_of(request), name)
+
+
 def _dataset_page(request: Request, name: str, alert: str | None = None, status_code: int = 200) -> Response:
     """A page of the dataset's slices, with a refusal's text if any."""
     after = _id(_query(request, AFTER_FIELD))
     page = slices_page(store_of(request), caller_of(request), name, after)
-    view = views.dataset_view(who_of(request), page, after, alert)
+    view = views.dataset_view(who_of(request), page, after, alert, may_sync=may_sync(request, name))
     return render("dataset.html", view, status_code, request=request)
 
 
@@ -118,7 +126,7 @@ def _settings_page(
 ) -> Response:
     """The dataset's settings as `asked`, with a refusal's text if any."""
     entry = shown_settings(store_of(request), caller_of(request), name, Kind.DATASET)
-    view = views.dataset_settings_view(who_of(request), entry, asked, alert)
+    view = views.dataset_settings_view(who_of(request), entry, asked, alert, may_sync=may_sync(request, name))
     return render("dataset_settings.html", view, status_code, request=request)
 
 

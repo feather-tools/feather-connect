@@ -5,6 +5,10 @@ as one read, `versions` lists the dataset's slices and their versions, `record` 
 `system:fcon-data` in the request's tenant (`default` until M2) and find the dataset by its full name among the
 catalog's datasets. Every refusal is a problem through the error helper.
 
+`read` is refused for a dataset any flow in the code reads, on a schedule, by events or run by hand: a command must
+never share a dataset with a task (newest-version-wins, design decision 6). It is checked at the command's start, and
+again before its seal, in case a switch added such a flow meanwhile.
+
 Until the catalog holds a dataset's key and scheme (the connector kit will write them), `read` keeps the ones it is
 given (`--key`, `--by`, `--time-zone`) in the labels of each slice it reads, and `versions` and `record` take them
 from there.
@@ -25,6 +29,7 @@ from fcon_cli.services import open_store
 from fcon_cli.settings import DatabaseSettings
 from fcon_sdk.core.keys import record_key
 from fcon_sdk.core.partitions import Scheme, Values, slice_values
+from fcon_server.catalog.recording import hold_catalog
 from fcon_server.data.listing import record_now, slices_with_versions, version_records
 from fcon_server.data.partitions import ensure_partition, parse_scheme, parse_slice
 from fcon_server.data.reading import Read, start_read
@@ -82,6 +87,53 @@ _DATASET = """
     SELECT id FROM fcon.catalog_entry
     WHERE tenant_id = %(tenant_id)s AND kind = 'dataset' AND name = %(name)s
 """
+
+
+@dataclass(frozen=True)
+class _Name:
+    """A catalog entry's name."""
+
+    name: str
+
+
+# The first flow in the code that reads the dataset, at the version its entry is on.
+_FLOW_READING = """
+    SELECT flow.name FROM fcon.catalog_entry AS flow
+    JOIN fcon.catalog_definition AS definition
+        ON definition.tenant_id = flow.tenant_id AND definition.package_version_id = flow.package_version_id
+            AND definition.entry_id = flow.id
+    JOIN fcon.catalog_entry AS dataset
+        ON dataset.tenant_id = flow.tenant_id AND dataset.kind = 'dataset'
+            AND dataset.name = definition.definition ->> 'dataset'
+    WHERE flow.tenant_id = %(tenant_id)s AND definition.tenant_id = %(tenant_id)s AND dataset.tenant_id = %(tenant_id)s
+        AND flow.kind = 'flow' AND flow.is_in_code AND dataset.id = %(dataset_id)s
+    ORDER BY flow.name
+    LIMIT 1
+"""
+
+
+_PACKAGE = "SELECT package AS name FROM fcon.catalog_entry WHERE tenant_id = %(tenant_id)s AND id = %(dataset_id)s"
+
+
+def _refuse_in(tx: Transaction, dataset_id: UUID, name: str) -> None:
+    """Raises ProblemError, naming the flow, when a flow in the code reads the dataset."""
+    found = tx.fetch_one(_Name, _FLOW_READING, {"dataset_id": dataset_id})
+    if found is not None:
+        raise ProblemError(problems.read_by_a_flow(found.name, name))
+
+
+def _refuse_if_a_flow_reads(store: Store, context: Context, dataset_id: UUID, name: str) -> None:
+    """Raises ProblemError, naming the flow, when a flow in the code reads the dataset: the check at the start."""
+    with store.transaction(context) as tx:
+        _refuse_in(tx, dataset_id, name)
+
+
+def _refuse_at_seal(tx: Transaction, dataset_id: UUID, name: str) -> None:
+    """The check in each seal's transaction, under the dataset's package's lock: no switch adds a flow till it commits."""
+    package = tx.fetch_one(_Name, _PACKAGE, {"dataset_id": dataset_id})
+    assert package is not None  # noqa: S101 - the dataset was found in the catalog, and entries stay
+    hold_catalog(tx, package.name)
+    _refuse_in(tx, dataset_id, name)
 
 
 def _dataset_id(store: Store, context: Context, name: str) -> UUID:
@@ -159,11 +211,10 @@ def _keep_scheme(tx: Transaction, dataset: Dataset, options: ReadOptions, slices
 
 
 def _seal(read: Read) -> list[SliceResult]:
-    """Seal the read; a refused empty complete read is cleaned up and said as a problem."""
+    """Seal the read; a complete read that would empty a slice it may not is said as a problem (the caller cleans up)."""
     try:
         return read.seal()
     except EmptySliceError as err:
-        read.clean_up()
         raise ProblemError(problems.slice_would_be_emptied(err.slice_name, held_elsewhere=err.held_elsewhere)) from None
 
 
@@ -205,23 +256,27 @@ def read(settings: DatabaseSettings, options: ReadOptions, out: TextIO) -> None:
     records = read_records(options.file)
     store, context = open_store(settings), _context()
     dataset_id = _dataset_id(store, context, options.dataset)
+    _refuse_if_a_flow_reads(store, context, dataset_id, options.dataset)
     _check_kept(store, context, options, Dataset(dataset_id, options.key, scheme))
     dataset = Dataset(dataset_id, options.key, scheme, options.fields, options.allow_empty)
     values = _values_of(dataset, options.file, records)
     with store.transaction(context) as tx:
         _keep_scheme(tx, dataset, options, [*values, *(complete or [])])
     try:
-        started = start_read(store, context, dataset, complete)
+        # each seal, part way or last, checks again that no flow came to read the dataset meanwhile, as by a switch
+        started = start_read(
+            store, context, dataset, complete, seal_fence=lambda tx: _refuse_at_seal(tx, dataset_id, options.dataset)
+        )
     except ReadInProgressError as err:
         raise ProblemError(problems.slice_read_already(err.slice_name, err.version_id)) from None
     try:
         started.add(record for _, record in records)
+        if complete is not None:  # the file is the whole source: what it lacks is not there
+            started.delete_missing()
         results = _seal(started)
     except ReadInProgressError as err:
         started.clean_up()
         raise ProblemError(problems.slice_read_already(err.slice_name, err.version_id)) from None
-    except ProblemError:
-        raise
     except Exception:
         started.clean_up()  # a failed read leaves no open version for the lease to end
         raise

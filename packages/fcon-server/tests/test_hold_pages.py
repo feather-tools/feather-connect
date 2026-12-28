@@ -84,7 +84,7 @@ def three_moves(route: NewRoute, **items: object) -> Ledger:
 def a_price_and_deletes(route: NewRoute) -> tuple[Shop, Ledger]:
     """A hold of a price too low for order 1001 and the deletes of 1002 and 1003."""
     shop = Shop()
-    orders = route({"approval-rule.low": "amount below 1.00", "approval-rule.gone": "any delete", **NO_LIMITS})
+    orders = route({"approval-rule.low": "amount < 1.00", "approval-rule.gone": "any delete", **NO_LIMITS})
     deliver(orders, shop, *(an_order(each) for each in (1001, 1002, 1003)))
     shop.written.clear()
     deliver(orders, shop, an_order(1001, amount="0.50"), slices=DAY)
@@ -274,7 +274,7 @@ def test_a_group_whose_value_cannot_be_told_is_numbered(
 
 
 def test_what_waits_only_with_its_delivery_is_not_said_to_wait_for_every_change(client: TestClient, route: NewRoute):
-    orders = route({**NO_LIMITS, "approval-rule.dear": "amount above 100, hold delivery"})
+    orders = route({**NO_LIMITS, "approval-rule.dear": "amount > 100, hold delivery"})
     deliver(orders, Shop(), an_order(1001, amount="500.00"), an_order(1002))
 
     assert words(page(client, path_of(orders)), ".groups tbody th a") == ["dear", "Waits with the rest of its delivery"]
@@ -377,7 +377,7 @@ def test_the_groups_have_their_counts_and_buttons(client: TestClient, route: New
     path = path_of(three_moves(route))
     by_reason, by_field = page(client, path), page(client, f"{path}?by=field")
 
-    assert row(by_reason, "price-moves amount moves over 30%")[1] == "3"
+    assert row(by_reason, "price-moves amount change > 30%")[1] == "3"
     assert [row(by_field, name)[1] for name in ("dairy", "bakery")] == ["2", "1"]
     assert words(by_field, ".narrowing a[aria-current]") == ["By department"]
     assert "dairy" not in "".join(str(each["href"]) for each in by_field.select("a[href]"))
@@ -466,7 +466,7 @@ def test_an_approver_who_may_not_see_personal_data_sees_no_value_anywhere(site: 
 
     assert "1001" in texts[1]
     assert "price-moves" in texts[1]
-    assert "amount moves over 30%" in texts[1]
+    assert "amount change &gt; 30%" in texts[1]
     for text in (*texts, str(confirm)):
         assert not [value for value in ("10.00", "15.00", "20.00", "30.00", "dairy", "bakery", "50%") if value in text]
 

@@ -20,6 +20,7 @@ from typing import IO
 from uuid import UUID
 
 from psycopg.types.json import Jsonb
+from whole_reads import seal_whole
 
 from fcon_sdk.boundary.frames import Frame, read_frame, write_frame
 from fcon_sdk.boundary.secrets import Redactor
@@ -123,6 +124,7 @@ class PushedCatalog:
     dataset_id: UUID
     flows: dict[str, UUID]
     connection: str
+    routes: dict[str, UUID] = field(default_factory=dict[str, UUID])
 
 
 def a_pushed_catalog(
@@ -133,13 +135,15 @@ def a_pushed_catalog(
     buckets: int = 4,
     flows: tuple[str, ...] = ("orders-copy",),
     webhook: str | None = None,
+    routes: tuple[str, ...] = (),
 ) -> PushedCatalog:
     """Records a package version declaring the dataset `<package>.order-events`, fed by events, and flows reading it.
 
     The dataset is keyed by `order_id` and split into `buckets` of its key's hash; its events are
     `event_kind` (full or trigger). With a `webhook` secret, signed `hmac-sha256`, its source reads
     through the connection `<package>-orders`, which `PushedCatalog.connection` names. Every flow is
-    switched off, as the product's default is.
+    switched off, as the product's default is. Each of `routes`, `<package>.<name>`, delivers the
+    dataset; `PushedCatalog.routes` gives their ids by local name.
     """
     package = f"shop-{secrets.token_hex(3)}"
     dataset = f"{package}.order-events"
@@ -174,7 +178,17 @@ def a_pushed_catalog(
             )
             for name in flows
         }
-    return PushedCatalog(dataset, dataset_id, flow_ids, connection)
+        route_ids = {
+            name: _entry(
+                tx,
+                "route",
+                f"{package}.{name}",
+                version,
+                {"name": f"{package}.{name}", "dataset": dataset, "write_mode": "upsert"},
+            )
+            for name in routes
+        }
+    return PushedCatalog(dataset, dataset_id, flow_ids, connection, route_ids)
 
 
 def an_order(order_id: int, day: str = "2026-10-18", amount: str = "10.00") -> dict[str, object]:
@@ -220,10 +234,9 @@ class Ledger:
         return Dataset(self.dataset_id, "order_id", BY_DAY, allows_empty=self.allows_empty)
 
     def read_in(self, *records: dict[str, object], slices: list[Values] | None = None, block_size: int = 1000) -> None:
-        """Reads and seals the records into the dataset, `block_size` to a records block."""
+        """Reads and seals the records into the dataset, `block_size` to a records block; a complete read says its deletes."""
         read = start_read(self.store, self.tenant, self.dataset, slices, ReadSettings(block_size=block_size))
-        read.add(list(records))
-        read.seal()
+        seal_whole(self.store, self.tenant, read, records)
 
     def seal(self, *records: dict[str, object], slices: list[Values] | None = None, block_size: int = 1000) -> UUID:
         """Reads and seals the records, as `read_in`; gives the id of the route's newest delivery."""

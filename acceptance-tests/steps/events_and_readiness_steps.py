@@ -5,6 +5,11 @@ and closed with `fcon readiness` (pages/events_project.py,
 pages/event_commands.py, pages/scenario_engine.py, pages/readiness.py). The
 reads of orders reuse the stored-data page object (pages/data_commands.py).
 
+The newest-version-wins change adds a comparison of the orders running beside
+their events (its list held once read and let go), the shop asked for an order
+again, a project checked for a comparison without a fetch, and events that say
+an order was deleted.
+
 The webhooks change adds a shop that closes the day (`Block(closed_through=...)`,
 read by a worker) and the scheduled full comparison of pushed orders the shop
 can list (`list_all()`); the webhook itself is in webhooks_steps.py.
@@ -19,6 +24,7 @@ from behave import given, register_type, then, when
 from pages import delivery_project as dp
 from pages import event_commands as ec
 from pages import events_project as ep
+from pages import project_commands as pc
 from pages import readiness as rd
 from pages.data_commands import CHANGED_AMOUNT, day_of
 
@@ -622,3 +628,251 @@ def step_back_then_ran(context, flow, day):
 @then('the audit log records the operator closing {day:Day} of "{flow:Name}" for shop {shop:d}, with the reason')
 def step_close_audited(context, day, flow, shop):
     _ok(context.audit_log.period_close_problems(day, shop, context.close_reason))
+
+
+# -- newest-version-wins: a comparison beside the events --------------------------------------------------
+
+
+def _comparison_held(context):
+    """A comparison of the orders queued, its list held once the shop has read every order it has, not yet stored."""
+    _project(context).hold_list()
+    context.comparison_run = _engine(context).queue_run(dp.ORDERS_FLOW)
+    context.comparison_read = _engine(context).read_claimed(context.comparison_run)
+    _ok(_project(context).list_given_within(WITHIN_A_ROUTE_S))
+
+
+def _event_reached(context, order_id, status):
+    """The event naming the order pushed, and the warehouse holding it with that status."""
+    _push(context, ec.trigger_event(order_id))
+    _ok(_project(context).holds_within(order_id, status, WITHIN_A_ROUTE_S))
+
+
+@given('a dataset of orders whose events only name the order, which the shop can list in full, delivered to the route '
+       '"{route:Name}"')  # fmt: skip
+def step_orders_listed_fetching(context, route):
+    _warehouse(route)
+    _orders_given(context, ep.LISTED_FETCHING)
+
+
+@given('the warehouse holds order {order_id:d}, status "{status:Name}"')
+@given('the warehouse holds order {order_id:d}, status "{status:Name}", which the shop\'s system still has')
+def step_warehouse_holds(context, order_id, status):
+    _project(context).shop_holds(order_id, status=status)
+    whole = _project(context).sends_whole_records()
+    _push(context, ec.full_event(order_id, status) if whole else ec.trigger_event(order_id))
+    _ok(_project(context).holds_within(order_id, status, WITHIN_A_ROUTE_S))
+
+
+@given('a comparison of the orders is running, and has read order {order_id:d} as "{status:Name}"')
+def step_comparison_read(context, order_id, status):
+    _project(context).shop_holds(order_id, status=status)
+    _comparison_held(context)
+
+
+@given("a comparison of the orders is running, and has read every order the shop had")
+def step_comparison_read_all(context):
+    _project(context).shop_holds(ORDERS_OF_A_DAY[0], status="paid")
+    _comparison_held(context)
+
+
+@given("the shop shipped order {order_id:d} since, and its event reached the warehouse")
+def step_shipped_since(context, order_id):
+    _project(context).shop_holds(order_id, status="shipped")
+    _event_reached(context, order_id, "shipped")
+
+
+@given("the shop made order {order_id:d} since, and its event reached the warehouse")
+def step_made_since(context, order_id):
+    _project(context).shop_holds(order_id, status="paid")
+    _event_reached(context, order_id, "paid")
+
+
+@given("the shop removed order {order_id:d} since, and its event deleted it at the warehouse")
+def step_removed_since(context, order_id):
+    _project(context).shop_forgets(order_id)
+    event = ec.trigger_event(order_id)
+    _push(context, event)
+    # Sealed while the comparison runs: the warehouse may never have held the order, so its absence alone says nothing.
+    _ok(context.event_commands.event_done_within(event["id"], WITHIN_A_ROUTE_S))
+    _ok(_project(context).deleted_within(order_id, WITHIN_A_ROUTE_S))
+
+
+@given("the shop is being asked for order {order_id:d}, and has not answered")
+def step_being_asked(context, order_id):
+    _project(context).shop_holds(order_id, status="paid")
+    _project(context).hold_fetch(order_id)
+    _push(context, ec.trigger_event(order_id))
+    _ok(_project(context).fetch_waiting_within(order_id, WITHIN_A_ROUTE_S))
+
+
+@given('a comparison that read order {order_id:d} as "{status:Name}" ends meanwhile')
+def step_comparison_ends_meanwhile(context, order_id, status):
+    _project(context).shop_holds(order_id, status=status)
+    context.comparison_run = _engine(context).queue_run(dp.ORDERS_FLOW)
+    _ok(_engine(context).run_succeeded(context.comparison_run))
+
+
+@when("the shop ships order {order_id:d} and sends an event naming it")
+def step_ships_and_sends(context, order_id):
+    _project(context).shop_holds(order_id, status="shipped")
+    _push(context, ec.trigger_event(order_id))
+
+
+@when('the shop answers that order {order_id:d} is "{status:Name}"')
+def step_shop_answers(context, order_id, status):
+    _project(context).shop_holds(order_id, status=status)
+    _project(context).let_fetch_go(order_id)
+
+
+@when("the comparison ends")
+def step_comparison_ends(context):
+    _project(context).let_list_go()
+    context.workers.run_ended(context.comparison_run)
+
+
+@when("the comparison ends and is delivered")
+def step_comparison_ends_delivered(context):
+    _project(context).let_list_go()
+    _ok(_engine(context).run_succeeded(context.comparison_run))
+    _ok(_engine(context).deliveries_settled(_project(context).full_name(dp.WAREHOUSE), WITHIN_A_ROUTE_S))
+
+
+@then('the warehouse holds order {order_id:d}, status "{status:Name}"')
+def step_holds_now(context, order_id, status):
+    _ok(_project(context).holds_within(order_id, status, WITHIN_A_ROUTE_S))
+
+
+@then("the comparison of the orders is still running")
+def step_comparison_still_running(context):
+    state = _engine(context).task_state(context.comparison_read)
+    assert state == "claimed", "the comparison's read is %s" % state
+
+
+@then('the warehouse still holds order {order_id:d}, status "{status:Name}"')
+def step_still_holds_status(context, order_id, status):
+    held = _project(context).status_held(order_id)
+    assert held == [status], "the warehouse holds order %d with the statuses %r" % (order_id, held)
+
+
+@then("the warehouse still holds order {order_id:d}")
+def step_still_holds(context, order_id):
+    assert _project(context).postings_of(order_id), "the warehouse holds no order %d" % order_id
+
+
+@then("the warehouse still holds no order {order_id:d}")
+def step_still_holds_none(context, order_id):
+    held = _project(context).postings_of(order_id)
+    assert not held, "the warehouse holds order %d: %r" % (order_id, held)
+
+
+@then('the warehouse was never sent order {order_id:d} as "{older:Name}" after "{newer:Name}"')
+def step_never_sent_older(context, order_id, older, newer):
+    sent = _project(context).statuses_sent(order_id)
+    after = sent[sent.index(newer) + 1 :] if newer in sent else []
+    assert newer in sent and older not in after, "the warehouse was sent order %d as %r, in that order" % (order_id, sent)
+
+
+@then("within {seconds:d} seconds the shop's system was asked for order {order_id:d} twice: for its event, and once more")
+def step_asked_twice(context, seconds, order_id):
+    _ok(_project(context).asks_come_to(order_id, 2, seconds))
+
+
+@then("within {seconds:d} seconds order {order_id:d} is set aside, saying it kept changing while it was read")
+def step_set_aside_kept_changing(context, seconds, order_id):
+    _ok(context.event_commands.set_aside_kept_changing_within(order_id, dp.WAREHOUSE, seconds))
+
+
+# -- newest-version-wins: a comparison needs a fetch ------------------------------------------------------
+
+
+@given("a flow on a schedule, whose orders the shop pushes as events and can list in full, but not fetch one by one")
+def step_scheduled_listing_project(context):
+    context.project_commands.started_flow("shop-flows", "orders-sync")
+    context.project_commands.orders_listed_without_fetch(pushed=True)
+
+
+@given("a flow with no schedule, whose orders the shop pushes as events and can list in full, but not fetch one by one")
+def step_unscheduled_listing(context):
+    _orders_given(context, ep.LISTED_UNSCHEDULED)
+
+
+@given("the operator has given the flow a schedule")
+def step_operator_schedule(context):
+    _engine(context).give_schedule(dp.ORDERS_FLOW, ep.LISTED_SCHEDULE)
+
+
+@then("the check fails, saying the orders' source must be able to fetch an order by its key")
+def step_check_needs_fetch(context):
+    _ok(context.project_commands.exited(pc.FAILING))
+    _ok(context.project_commands.says(pc.COMPARISON_WITHOUT_FETCH, pc.FETCH))
+
+
+@then("it fails, saying the orders' source must be able to fetch an order by its key")
+def step_comparison_needs_fetch(context):
+    _ok(context.workers.run_failed_saying(context.comparison_run, *ep.COMPARISON_NEEDS_FETCH))
+
+
+@then('an event with order {order_id:d}, status "{status:Name}", still reaches the warehouse within {seconds:d} seconds')
+def step_event_still_reaches(context, order_id, status, seconds):
+    _push(context, ec.full_event(order_id, status))
+    _ok(_project(context).holds_within(order_id, status, seconds))
+
+
+# -- newest-version-wins: an event that says a record was deleted -------------------------------------------
+
+
+@given("a dataset of orders pushed by the shop as events, which the shop can't fetch one by one, delivered to the route "
+       '"{route:Name}"')  # fmt: skip
+def step_orders_pushed_no_fetch(context, route):
+    _warehouse(route)
+    _orders_given(context, ep.FULL_EVENTS)
+
+
+@given('a dataset of orders pushed by the shop as events, which the shop can fetch by its key, delivered to the route '
+       '"{route:Name}"')  # fmt: skip
+def step_orders_pushed_fetching(context, route):
+    _warehouse(route)
+    _orders_given(context, ep.TRIGGER_EVENTS)
+
+
+# -- sync-by-id: the same orders, delivered to two routes (record_sync_steps.py syncs them) -------------------
+
+
+def _two_routes(route, other):
+    assert (route, other) == (dp.WAREHOUSE, dp.CRM), "the project's orders go to %r and %r, not %r and %r" % (
+        dp.WAREHOUSE, dp.CRM, route, other)  # fmt: skip
+
+
+@given('a dataset of orders pushed by the shop as events, which the shop can fetch by its key, delivered to the routes '
+       '"{route:Name}" and "{other:Name}"')  # fmt: skip
+def step_orders_pushed_fetching_two_routes(context, route, other):
+    _two_routes(route, other)
+    _project(context).routes = [dp.WAREHOUSE, dp.CRM]
+    _orders_given(context, ep.TRIGGER_EVENTS)
+
+
+@given('a dataset of orders pushed by the shop as events, which the shop can fetch by its key, delivered to the routes '
+       '"{route:Name}" and "{other:Name}", where the warehouse\'s rules hold any order for approval')  # fmt: skip
+def step_orders_pushed_fetching_two_routes_held(context, route, other):
+    step_orders_pushed_fetching_two_routes(context, route, other)
+    context.record_sync.rules_hold_any_order(dp.WAREHOUSE)
+
+
+@given('a dataset of orders read by their change time, delivered to the route "{route:Name}"')
+def step_orders_by_change_time(context, route):
+    _warehouse(route)
+    _project(context).give_orders(ep.BY_CHANGE_TIME)
+
+
+@when("the shop sends an event saying order {order_id:d} was deleted")
+def step_sends_deleted(context, order_id):
+    context.asks_before = _project(context).asks_for(order_id)
+    event = ec.deleted_event(order_id)
+    context.deleted_event = event["id"]
+    _push(context, event)
+
+
+@then("the shop's system is asked for order {order_id:d}")
+def step_shop_asked(context, order_id):
+    _ok(_project(context).asks_come_to(order_id, context.asks_before + 1, WITHIN_A_ROUTE_S))
+    _ok(context.event_commands.event_done_within(context.deleted_event, WITHIN_A_ROUTE_S))

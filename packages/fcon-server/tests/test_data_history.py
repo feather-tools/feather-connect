@@ -456,7 +456,7 @@ def test_every_state_of_a_delivery_has_its_words():
 
 def test_a_change_let_go_is_the_last_outcome_until_it_is_taken(route: NewRoute):
     """At 10.00 there; 20.00 waited, was approved, and its delivery failed: the destination has 10.00 still."""
-    orders, shop = route({"approval-rule.big": "amount above 15.00"}), Shop()
+    orders, shop = route({"approval-rule.big": "amount > 15.00"}), Shop()
     deliver(orders, shop, an_order(1002))
     deliver(orders, shop, an_order(1002, amount="20.00"))
     assert now(orders) == "waits for approval"
@@ -472,7 +472,7 @@ def test_a_change_let_go_is_the_last_outcome_until_it_is_taken(route: NewRoute):
 
 
 def test_a_change_let_go_and_taken_is_applied(route: NewRoute):
-    orders, shop = route({"approval-rule.big": "amount above 15.00"}), Shop()
+    orders, shop = route({"approval-rule.big": "amount > 15.00"}), Shop()
     deliver(orders, shop, an_order(1002, amount="20.00"))
     released = approve(orders)
     assert released is not None
