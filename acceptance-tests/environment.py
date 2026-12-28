@@ -64,6 +64,7 @@ from pages.scenario_engine import ScenarioEngine
 from pages.retired_role import RetiredRole
 from pages.scheduling import Scheduling
 from pages.server_log import ServerLog
+from pages.sidebar import Sidebar
 from pages.shop_webhook import ShopWebhook
 from pages.sign_in_card import SignInCard
 from pages.sign_in_page import SignInPage
@@ -156,6 +157,7 @@ def before_scenario(context, scenario):
     context.sign_in_page = SignInPage(context.world)
     context.not_found_page = NotFoundPage(context.world)
     context.overview = OverviewPage(context.world)
+    context.sidebar = Sidebar(context.world)
     context.choose_password = ChoosePasswordPage(context.world)
     context.form_expired = FormExpiredPage(context.world)
     context.another_site = AnotherSite(context.world)

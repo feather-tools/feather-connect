@@ -20,6 +20,7 @@ SET_ROLE = "set-role"
 LIST = "list"
 ADMIN_FLAG = "--admin"
 ROLE_FLAG = "--role"
+APPROVER_FLAG = "--approver"  # the right to decide holds
 DATABASE_SETTING = "FCON_DATABASE_URL"
 # What `fcon users add` says when the password it was given works only once.
 WORKS_ONCE = "Their password works for one sign-in; then they choose their own."
@@ -128,6 +129,15 @@ class UserCommands:
                 self.add_administrator(name, SAMPLE_PASSWORD)
             else:
                 self.add_with_own_password(name, "administrator", SAMPLE_PASSWORD)
+        return name, self.passwords[name]
+
+    def with_role(self, name, role, approver=False):
+        """(name, password) of a user of that role (and the right to decide holds,
+        when asked) the scenario can sign in as: added now, the sample password
+        their own, unless the scenario added them."""
+        if name not in self.passwords:
+            extra = [APPROVER_FLAG] if approver else []
+            self.add_with_own_password(name, role, SAMPLE_PASSWORD, extra=extra)
         return name, self.passwords[name]
 
     def new_user(self):

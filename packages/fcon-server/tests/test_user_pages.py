@@ -63,7 +63,8 @@ def test_the_users_show_their_role_rights_state_and_when_they_were_seen(client: 
     assert ann[1:5] == ["administrator", "no", "no", "active"]
     assert (ann[5].endswith("UTC"), ann[6].endswith("UTC"), vera[6]) == (True, True, "never")
     assert words(shown, ".tabs [aria-current=page]") == ["Users"]
-    assert words(shown, ".sidebar [aria-current=page]") == ["Administration"]
+    assert words(shown, ".sidebar [aria-current=page]") == ["Users"]
+    assert words(page(client, "/users/vera"), ".sidebar [aria-current=page]") == ["Users"]
     assert [link["href"] for link in shown.select("tbody th a")] == ["/users/ann", OLIVE, "/users/vera"]
 
 
