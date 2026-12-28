@@ -55,7 +55,7 @@ DELETED = "Not found: it was here before, so it's now deleted"
 NOT_FOUND = "Not found"
 WAITING_AFTER_FAILURE = "Waiting: the source failed, tried again at"
 # How a route was sent the record, in the cell "Sent to".
-SENT, PAUSED, HELD = "sent", "paused until", "waits for approval"
+SENT, PAUSED, HELD = "sent", "waits, paused until", "waits for approval"
 ROUTES_APART, ROUTE_AND_HOW = "; ", ": "
 ONE_CHANGED = "1 changed"
 

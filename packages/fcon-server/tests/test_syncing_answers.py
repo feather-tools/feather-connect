@@ -172,6 +172,17 @@ def test_a_force_pushed_id_found_unchanged_names_the_routes_ticked(shop: Shop):
     assert (answer.answer, answer.is_forced, answer.routes) == ("unchanged", True, (RouteAnswer("crm", "waiting"),))
 
 
+def test_a_force_push_behind_a_change_held_for_approval_waits_for_approval(shop: Shop):
+    held_and_sealed(shop, "1001")
+    moved(shop, deliveries(shop, "live")["crm"], "held")
+
+    started = force_pushed(shop, "1001", routes=("crm",))
+    seal_every_slice(shop)
+
+    [answer] = sync_answers(shop.store, operator(shop.tenant), fetched(shop), started.id).answers
+    assert answer.routes == (RouteAnswer("crm", "held"),)
+
+
 def test_an_id_found_unchanged_without_a_force_push_goes_nowhere(shop: Shop):
     held_and_sealed(shop, "1001")
 

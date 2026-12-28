@@ -39,7 +39,7 @@ _COUNTED: dict[AnswerKind, str] = {
     "set_aside": "set aside",
 }
 # How the cell "Sent to" says how far a route got, a paused one adding until when.
-_HOW = {"sent": "sent", "waiting": "waiting", "paused": "paused", "held": "waits for approval", "failed": "failed"}
+_HOW = {"sent": "sent", "waiting": "waiting", "paused": "waits, paused", "held": "waits for approval", "failed": "failed"}
 DELETED = "Not found: it was here before, so it's now deleted"
 
 
@@ -181,7 +181,7 @@ def _answer_text(answer: IdAnswer) -> str:
 
 
 def _how(route: RouteAnswer) -> str:
-    """How far the id got on the route: `sent`, or `paused until <time>`."""
+    """How far the id got on the route: `sent`, or `waits, paused until <time>`."""
     if route.until is not None:
         return f"{_HOW[route.state]} until {when(route.until)}"
     return _HOW[route.state]

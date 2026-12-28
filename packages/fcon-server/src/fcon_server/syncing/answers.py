@@ -186,27 +186,32 @@ class _Sent:
     is_forced: bool
 
 
-# A delivery carrying an id holds it for approval when it is held, or the id waits in a record of it.
+# A delivery carrying an id holds it for approval when it is held, when the id waits in a record of it,
+# or when it waits behind a delivery of its route and slice held for approval (the UI verifier, point 7).
 _SENT = """
-    SELECT e.key, d.route_id, d.state, EXISTS (
+    WITH carried AS (
+        SELECT e.key, d.id AS delivery_id, false AS is_forced
+        FROM fcon.inbox_event e
+        JOIN fcon.delivery d ON d.tenant_id = %(tenant_id)s AND d.version_id = e.version_id AND d.kind = 'live'
+        WHERE e.tenant_id = %(tenant_id)s AND e.sync_request_id = %(id)s AND e.outcome IN ('changed', 'deleted')
+        UNION ALL
+        SELECT f.key, f.delivery_id, true
+        FROM fcon.forced_record f
+        WHERE f.tenant_id = %(tenant_id)s AND f.sync_request_id = %(id)s
+    )
+    SELECT c.key, d.route_id, d.state, EXISTS (
             SELECT FROM fcon.waiting_record w
-            WHERE w.tenant_id = %(tenant_id)s AND w.route_id = d.route_id AND w.key = e.key
+            WHERE w.tenant_id = %(tenant_id)s AND w.route_id = d.route_id AND w.key = c.key
                 AND w.waits_for = 'approval' AND w.state = 'waiting'
                 AND (w.delivery_id = d.id OR w.origin_delivery_id = d.id)
-        ) AS is_held, false AS is_forced
-    FROM fcon.inbox_event e
-    JOIN fcon.delivery d ON d.tenant_id = %(tenant_id)s AND d.version_id = e.version_id AND d.kind = 'live'
-    WHERE e.tenant_id = %(tenant_id)s AND e.sync_request_id = %(id)s AND e.outcome IN ('changed', 'deleted')
-    UNION ALL
-    SELECT f.key, d.route_id, d.state, EXISTS (
-            SELECT FROM fcon.waiting_record w
-            WHERE w.tenant_id = %(tenant_id)s AND w.route_id = d.route_id AND w.key = f.key
-                AND w.waits_for = 'approval' AND w.state = 'waiting'
-                AND (w.delivery_id = d.id OR w.origin_delivery_id = d.id)
-        ), true
-    FROM fcon.forced_record f
-    JOIN fcon.delivery d ON d.tenant_id = %(tenant_id)s AND d.id = f.delivery_id
-    WHERE f.tenant_id = %(tenant_id)s AND f.sync_request_id = %(id)s
+        ) OR (d.state = 'waiting' AND EXISTS (
+            SELECT FROM fcon.delivery before
+            WHERE before.tenant_id = %(tenant_id)s AND before.route_id = d.route_id
+                AND before.partition_id = d.partition_id AND before.state = 'held'
+                AND (before.commit_number, before.id) < (d.commit_number, d.id)
+        )) AS is_held, c.is_forced
+    FROM carried c
+    JOIN fcon.delivery d ON d.tenant_id = %(tenant_id)s AND d.id = c.delivery_id
 """
 
 

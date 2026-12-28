@@ -169,7 +169,7 @@ def test_sent_to_says_how_far_each_route_got():
     [row] = rows_of(an_answer(routes=routes))
 
     assert row.sent_to == (
-        "crm: sent; erp: waiting; shop: waits for approval; warehouse: paused until 2099-01-01 00:00:00 UTC; web: failed"
+        "crm: sent; erp: waiting; shop: waits for approval; warehouse: waits, paused until 2099-01-01 00:00:00 UTC; web: failed"
     )
 
 
