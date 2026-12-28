@@ -9,8 +9,10 @@ ordering, or applying, so an older copy in flight there never lands last (severa
 decision 5; ADR 0061 point 4); it takes those slices' locks with its own. Both ways: a delivery also
 waits behind one applying in another slice whose version moved records from its own, such as a
 replay of the old slice made while the new one sends; that one locked this slice when it started.
-A replay and a delivery of any other slice of the route wait for each other while one is applying;
-a replay's start takes the route's lock alone, every other start shares it, so they see each other.
+A delivery an operator makes of an older copy out of line (`OUT_OF_LINE`: a replay, a set-aside
+record sent again) and a delivery of any other slice of the route wait for each other while one is
+applying; such a delivery's start takes the route's lock alone, every other start shares it, so they
+see each other.
 `held_with_its_waits` gives what a delivery waits for in other slices, for an operator's skip to refuse. `start` opens a
 `running` attempt holding a lease on the database's clock (ADR 0029), refuses while another
 attempt's lease is live, and ends one whose lease passed as `crashed` (the design's adversarial
@@ -40,20 +42,23 @@ _LOCK = """
 """
 
 
-REPLAY_LOCK_CLASS = 207  # the advisory lock class of a route's starts as a replay sees them (issue 207)
+REPLAY_LOCK_CLASS = 207  # the advisory lock class of a route's starts as an out-of-line one sees them (issue 207)
+# The kinds an operator makes of an older copy, out of its version's line: an old version replayed, a
+# set-aside record sent again. A later version names no move back to their slice, so they wait apart.
+OUT_OF_LINE = ("replay", "released")
 _ROUTE_LOCK = "SELECT pg_advisory_xact_lock(%(lock_class)s, hashtext(%(tenant_id)s || ':' || %(route_id)s::text))"
 _ROUTE_LOCK_SHARED = (
     "SELECT pg_advisory_xact_lock_shared(%(lock_class)s, hashtext(%(tenant_id)s || ':' || %(route_id)s::text))"
 )
 
 
-def _lock_route(tx: Transaction, route_id: UUID, *, is_replay: bool) -> None:
-    """Takes the route's lock of starts before any slice's: a replay's alone, any other's shared with one another.
+def _lock_route(tx: Transaction, route_id: UUID, *, is_out_of_line: bool) -> None:
+    """Takes the route's lock of starts before any slice's: an out-of-line one's alone, any other's shared.
 
-    So a replay and a delivery of another slice never start side by side unseen by each other,
+    So an out-of-line delivery and one of another slice never start side by side unseen by each other,
     while the route's other starts still go together.
     """
-    query = _ROUTE_LOCK if is_replay else _ROUTE_LOCK_SHARED
+    query = _ROUTE_LOCK if is_out_of_line else _ROUTE_LOCK_SHARED
     tx.execute(query, {"lock_class": REPLAY_LOCK_CLASS, "route_id": route_id})
 
 
@@ -122,9 +127,10 @@ class _Blocker:
 # In a slice the records moved from, only an earlier one counts, applying too, so two never wait for each other.
 # The wait goes the other way too: a delivery waits behind one applying in another slice whose version moved
 # records from its own (a replay of the old slice, made at its old commit while the new slice sends). Of two
-# applying at once only the later waits, so again never the two for each other. A replay, rare, and a
-# delivery of any other slice of the route wait for each other while one is applying, the same way: a
-# replay of an old version names no move, nor does a later version once the move between was skipped.
+# applying at once only the later waits, so again never the two for each other. An out-of-line delivery
+# (a replay or a resend, rare) and a delivery of any other slice of the route wait for each other while one
+# is applying, the same way: an older copy names no move, nor does a later version once the move between
+# was skipped.
 _BLOCKER = """
     SELECT id, state FROM ((SELECT id, state, commit_number FROM fcon.delivery
     WHERE tenant_id = %(tenant_id)s AND route_id = %(route_id)s AND partition_id = ANY(%(partition_ids)s::uuid[])
@@ -146,7 +152,7 @@ _BLOCKER = """
     UNION ALL
     (SELECT id, state, commit_number FROM fcon.delivery
     WHERE tenant_id = %(tenant_id)s AND route_id = %(route_id)s AND state = 'applying'
-        AND partition_id <> %(partition_id)s AND (kind = 'replay' OR %(is_replay)s)
+        AND partition_id <> %(partition_id)s AND (kind = ANY(%(out_of_line)s) OR %(is_out_of_line)s)
         AND (%(is_applying)s IS FALSE OR (commit_number, id) < (%(commit_number)s, %(id)s))
     ORDER BY commit_number, id LIMIT 1)) AS found
     ORDER BY commit_number, id LIMIT 1
@@ -230,7 +236,7 @@ def start(
     """
     found = ledger.read(tx, delivery_id)
     moved_from = _moved_from(tx, found)
-    _lock_route(tx, found.route_id, is_replay=found.kind == "replay")
+    _lock_route(tx, found.route_id, is_out_of_line=found.kind in OUT_OF_LINE)
     lock_slices(tx, [(found.route_id, partition_id) for partition_id in (found.partition_id, *moved_from)])
     delivery = ledger.read(tx, delivery_id, held=True)
     if delivery.state not in {"waiting", "applying", "reversing"}:
@@ -305,7 +311,8 @@ def _order_params(delivery: Delivery, moved_from: list[UUID]) -> dict[str, objec
         "commit_number": delivery.commit_number,
         "done": sorted(DONE_FOR_ORDERING),
         "is_applying": delivery.state == "applying",
-        "is_replay": delivery.kind == "replay",
+        "is_out_of_line": delivery.kind in OUT_OF_LINE,
+        "out_of_line": list(OUT_OF_LINE),
     }
 
 

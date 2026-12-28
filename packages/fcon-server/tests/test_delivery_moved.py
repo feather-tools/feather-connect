@@ -7,13 +7,14 @@ newer slice's delivery must wait for the older slice's earlier ones, or version 
 """
 
 from contextlib import suppress
+from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
 import pytest
 from server_kit import Ledger, an_order
 
-from fcon_server.delivery import ledger, operating, order, recording, sending
+from fcon_server.delivery import ledger, operating, order, recording, resending, sending
 from fcon_server.delivery.operating import OperationRefusedError
 from fcon_server.delivery.order import Started, WaitingBehind
 from fcon_server.delivery.sending import Change
@@ -232,3 +233,55 @@ def test_a_delivery_waits_behind_a_replay_applying_in_another_slice(warehouse: L
     warehouse.started(replayed)
 
     assert warehouse.start(other) == WaitingBehind(replayed, "applying")
+
+
+@dataclass(frozen=True)
+class SetAside:
+    id: UUID
+
+
+def set_aside_by_the_destination(warehouse: Ledger, delivery_id: UUID) -> UUID:
+    """The destination refuses the delivery's records, so each is set aside; gives the set-aside record."""
+    attempt = warehouse.started(delivery_id)
+
+    def refuse(tx: Transaction) -> None:
+        for block in sending.blocks_to_send(tx, attempt):
+            changes = sending.block_changes(tx, attempt, block.number).changes
+            answers = [recording.Answer.to(change, "refused", reason="unknown product") for change in changes]
+            recording.block_done(tx, attempt, block.number, answers)
+        recording.finish(tx, attempt)
+
+    warehouse.run(refuse)
+    found = warehouse.run(
+        lambda tx: tx.fetch_one(
+            SetAside,
+            "SELECT id FROM fcon.set_aside_record WHERE tenant_id = %(tenant_id)s AND delivery_id = %(id)s",
+            {"id": delivery_id},
+        )
+    )
+    assert found is not None
+    return found.id
+
+
+def test_a_set_aside_record_sent_again_never_lands_after_a_later_version_in_the_new_slice_once_the_move_was_skipped(
+    warehouse: Ledger,
+):
+    """A resend sends an older copy out of line, as a replay does, so it waits the same way."""
+    destination: Destination = {}
+    old_slice = warehouse.seal(an_order(1001))
+    set_aside = set_aside_by_the_destination(warehouse, old_slice)
+    moved = warehouse.seal(an_order(1001, day=NEXT_DAY, amount="12.00"))
+    warehouse.run(lambda tx: operating.skip(tx, moved, "sent by hand"))
+    later = warehouse.seal(an_order(1001, day=NEXT_DAY, amount="13.00"))
+    released = warehouse.run(lambda tx: resending.resend(tx, set_aside))
+    in_flight = warehouse.started(later)
+    changes = warehouse.run(lambda tx: sending.block_changes(tx, in_flight, 0)).changes
+    warehouse.run(lambda tx: sending.mark_block_started(tx, in_flight, 0))
+
+    resent = take(warehouse, released)  # while version 3's block is in flight
+    land(warehouse, destination, in_flight, 0, changes)
+    warehouse.run(lambda tx: recording.finish(tx, in_flight))
+    land_all(warehouse, destination, resent)
+    send_if_free(warehouse, destination, released)
+
+    assert destination == {"1001": "13.00"}
