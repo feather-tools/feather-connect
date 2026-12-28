@@ -246,11 +246,14 @@ answered "unchanged", the seal makes a `forced` delivery per ticked route and sl
 in `fcon.forced_record`. When sent, it reads each record's newest copy from the version that last
 changed it, through the route's approval rules and order. The answers page, the API and
 `fcon datasets refresh` read the same answers (`fcon_server.syncing.answers`). For now this works
-only for a dataset fed by events whose source fetches by key; polled datasets come with #207.
+for a dataset fed by events whose source fetches by key, and for a polled dataset that declares
+`pushes=` or `compare=` and whose source fetches (#207).
 
 **Which slice** (`fcon_sdk.core.partitions.slice_of`). One function gives a record's slice: from the
 record's own values when it has the record, and from the key alone only when the key decides it
-(no split, or the key's hash).
+(no split, or the key's hash). `slice_of_key` gives the *whole slice* for a key of a value, day or
+month split, a partition with no values, named "All": its events wait there, and a record they
+bring is sorted into its own slice when sealed.
 
 **Ways** (`fcon.version.way`, ADR 0054). A slice has one open read of each way: `read` (a poll or
 batch read), `comparison` (a pushed dataset's full read) and `fetch` (an event seal's fetch by key).
@@ -295,6 +298,44 @@ had it is refused (`fcon_server.catalog.fetch_kept`). `fcon data read` is refuse
 flow reads. Where the source has no `fetch`, an event that itself says a record was deleted is
 trusted, as the source's own word. The in-memory engine asks the source by key the same way, and
 `fcon data read` of a whole file says its deletes itself.
+
+## Several triggers on one dataset
+
+A polled dataset can also take webhooks and a scheduled full comparison (#207, ADR 0061):
+
+```python
+fc.Dataset("orders", source=Shop(), key="order_id", change=fc.Cursor("updated_at"),
+           partition=fc.ByValue("shop"),
+           pushes=fc.Events(secret=fc.Secret("shop_webhook"), signature="hmac-sha256"),
+           compare=fc.Compare(schedule="0 2 * * *"))
+```
+
+- **A webhook is a notice to fetch.** Such a dataset takes events by key (its catalog item's
+  `event_kind` is `trigger`), so its events go into the inbox and are fetched and sealed as a
+  pushed dataset's are, with tickets, so the newest copy wins whichever trigger brought it.
+  `fcon check` refuses `pushes=` whose source can't fetch (`webhooks-without-fetch`) and
+  `compare=` whose source can neither list nor fetch (`comparison-without-list-or-fetch`).
+- **The comparison's schedule is a dataset setting**, `full-comparison-schedule`: the code's
+  value is the default, an operator sets another or `none` on the dataset's Settings page or with
+  `fcon settings`, and clears it back. It is refused on a dataset that declares no comparison.
+  The scheduler (`fcon_server.engine.scheduler`) gives such a flow a second entry, whose runs are
+  marked `fcon.run.is_comparison` and counted apart from the polls, so a long comparison never
+  holds back the next poll. A slice has one open seal task of a comparison and one of anything
+  else, so polls are read and sealed while the comparison reads.
+- **Read once** (`fcon_server.worker.plans`, `fcon_server.worker.reads`). A dataset split by
+  `partition=` without a table is read by one task on the whole slice, which holds the poll's
+  position; the read sorts each record into its own slice, opening a version there. A comparison
+  is one read on the whole slice, complete over every slice the dataset has (and every bucket of a
+  key-hash split), so its missing records and deletes are worked out across all of them. A
+  complete read is refused as empty only when all its slices together kept nothing. A table of
+  slices still reads a row each.
+- **A record that moved slice** (`fcon_server.delivery.order`). A version notes the slices its
+  records moved from (`moved_from_partition_ids`); its delivery locks those slices with its own and
+  waits behind any earlier delivery there that is not done, so the old copy can't land after the
+  new one. A delete noted in the whole slice for a record held elsewhere moves the record there,
+  so the same wait orders it. The delivery's page names what it waits behind and its slice.
+- **On the dashboard**, the dataset's page has a Triggers table: each trigger, its schedule in
+  force (or "Off") and who set it, with a link to change it for a role that may.
 
 ## The host boundary: package code apart from the database
 

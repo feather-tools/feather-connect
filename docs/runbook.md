@@ -1257,6 +1257,35 @@ scheduled run's plan for good in the same words. Its events go on being sealed a
 - **When to escalate:** the refusal for a source that has `fetch`: send the flow's name and version
   to the developers.
 
+### A dataset's full comparison doesn't run, or runs at the wrong time
+
+A polled dataset that declares `compare=` is compared in full on its own schedule, the dataset
+setting `full-comparison-schedule` (#207). Its runs are marked "comparison" in `fcon runs` and on
+the flow's runs page, and are counted apart from the polls: a long comparison doesn't hold back the
+next poll, and a poll doesn't hold back a comparison.
+
+- **First checks:** the dataset's page, Triggers: the Full comparison row shows the schedule in
+  force, "Off" when it is switched off, and whether the dataset's code or an operator set it. The
+  flow's own `on` and `paused-until` stop its comparisons too. Then "A flow doesn't run on its
+  schedule" above.
+- **What to do:** set another schedule, or `none` to switch it off, on the dataset's Settings page
+  (or `fcon settings set <dataset> full-comparison-schedule "..." --reason "..."`); clear it to go
+  back to the code's.
+- **Refused: "the dataset `<dataset>` declares no full comparison".** Only a dataset whose code
+  gives `compare=Compare(schedule=...)` has this schedule; a pushed dataset is compared on its
+  flow's schedule. Clearing is always allowed.
+- **When to escalate:** comparison runs on a schedule the Triggers row doesn't show: send the
+  dataset's name and `fcon runs --flow <flow>` to the developers.
+
+### A check refuses `webhooks-without-fetch` or `comparison-without-list-or-fetch`
+
+A webhook on a polled dataset is only a notice to fetch the record by its id, and a full
+comparison lists every record and asks the source for those it no longer lists. `fcon check`
+refuses `pushes=` on a source without `fetch(ctx, keys)`, and `compare=` on one without `list_all`
+and `fetch`; a plan of a comparison run whose source lacks them fails for good in the same words.
+The developer adds the calls named, or takes `pushes=` or `compare=` away, and publishes again. The
+poll goes on meanwhile.
+
 ### A read fails: "the source's list is incomplete"
 
 When a full read's list leaves records out, the hub asks the source for them. If more than 50 of
