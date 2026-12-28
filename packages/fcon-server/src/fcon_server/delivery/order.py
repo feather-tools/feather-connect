@@ -3,9 +3,13 @@
 `lock_slices` takes the transaction lock of each route and slice, sorted, in a lock class of its
 own; a seal takes them after its progress row, and `start` before it reads a slice's deliveries.
 `start` lets a delivery go when every earlier one of its route and slice is done for ordering
-(`fcon_sdk.core.order`) and none other is applying; it opens a `running` attempt holding a lease
-on the database's clock (ADR 0029), refuses while another attempt's lease is live, and ends one
-whose lease passed as `crashed` (the design's adversarial review, point 2).
+(`fcon_sdk.core.order`) and none other is applying. A delivery of a version whose records moved
+from other slices also waits behind every earlier one of the route in those slices not done for
+ordering, or applying, so an older copy in flight there never lands last (several-triggers, design
+decision 5; ADR 0061 point 4); it takes those slices' locks with its own. `start` opens a
+`running` attempt holding a lease on the database's clock (ADR 0029), refuses while another
+attempt's lease is live, and ends one whose lease passed as `crashed` (the design's adversarial
+review, point 2).
 """
 
 from collections.abc import Iterable
@@ -58,7 +62,10 @@ class Started:
 
 @dataclass(frozen=True)
 class WaitingBehind:
-    """The delivery waits behind the first of its route and slice not done for ordering, in that one's state."""
+    """The delivery waits behind the first of its route and slice not done for ordering, in that one's state.
+
+    The one waited behind may be in a slice the delivery's records moved from.
+    """
 
     delivery_id: UUID
     state: str
@@ -90,15 +97,29 @@ class _Blocker:
 # An earlier delivery not done for ordering, or another one applying; ties at one commit go by id. One
 # applying already passed the first test when it started, so it resumes behind none but another applying:
 # a release made since at an earlier commit waits for it, crashed or not, never the two for each other.
+# In a slice the records moved from, only an earlier one counts, applying too, so two never wait for each other.
 _BLOCKER = """
     SELECT id, state FROM fcon.delivery
-    WHERE tenant_id = %(tenant_id)s AND route_id = %(route_id)s AND partition_id = %(partition_id)s
+    WHERE tenant_id = %(tenant_id)s AND route_id = %(route_id)s AND partition_id = ANY(%(partition_ids)s::uuid[])
         AND id <> %(id)s
         AND (
             ((commit_number, id) < (%(commit_number)s, %(id)s) AND state <> ALL(%(done)s) AND %(is_applying)s IS FALSE)
-            OR state = 'applying'
+            OR (state = 'applying'
+                AND (partition_id = %(partition_id)s OR (commit_number, id) < (%(commit_number)s, %(id)s)))
         )
     ORDER BY commit_number, id LIMIT 1
+"""
+
+
+@dataclass(frozen=True)
+class _MovedFrom:
+    """The slices a version's records moved from."""
+
+    moved_from_partition_ids: list[UUID]
+
+
+_MOVED_FROM = """
+    SELECT moved_from_partition_ids FROM fcon.version WHERE tenant_id = %(tenant_id)s AND id = %(id)s
 """
 
 
@@ -166,7 +187,8 @@ def start(
     route in the code is not there.
     """
     found = ledger.read(tx, delivery_id)
-    lock_slices(tx, [(found.route_id, found.partition_id)])
+    moved_from = _moved_from(tx, found)
+    lock_slices(tx, [(found.route_id, partition_id) for partition_id in (found.partition_id, *moved_from)])
     delivery = ledger.read(tx, delivery_id, held=True)
     if delivery.state not in {"waiting", "applying", "reversing"}:
         raise StateMoveError(f"a {delivery.state} delivery cannot start")
@@ -178,7 +200,7 @@ def start(
     live = next((attempt for attempt in running if attempt.is_live), None)
     if live is not None:
         return BeingDelivered(delivery.id, live.number)
-    blocker = tx.fetch_one(_Blocker, _BLOCKER, _order_params(delivery))
+    blocker = tx.fetch_one(_Blocker, _BLOCKER, _order_params(delivery, moved_from))
     if blocker is not None:
         return WaitingBehind(blocker.id, blocker.state)
     for attempt in running:
@@ -198,12 +220,19 @@ def start(
     return Started(delivery.id, _new_attempt(tx, delivery.id, lease), block_size, is_cut_to_fit, cache)
 
 
-def _order_params(delivery: Delivery) -> dict[str, object]:
-    """The parameters of the query that finds what the delivery waits behind."""
+def _moved_from(tx: Transaction, delivery: Delivery) -> list[UUID]:
+    """The slices the records of the delivery's version moved from; none for a delivery of no version (a state)."""
+    found = tx.fetch_all(_MovedFrom, _MOVED_FROM, {"id": delivery.version_id})
+    return [partition_id for version in found for partition_id in version.moved_from_partition_ids]
+
+
+def _order_params(delivery: Delivery, moved_from: list[UUID]) -> dict[str, object]:
+    """The parameters of the query that finds what the delivery waits behind, in its slice or those it moved from."""
     return {
         "id": delivery.id,
         "route_id": delivery.route_id,
         "partition_id": delivery.partition_id,
+        "partition_ids": [delivery.partition_id, *moved_from],
         "commit_number": delivery.commit_number,
         "done": sorted(DONE_FOR_ORDERING),
         "is_applying": delivery.state == "applying",

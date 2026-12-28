@@ -13,7 +13,7 @@ import pytest
 from server_kit import Ledger, an_order
 
 from fcon_server.delivery import recording, sending
-from fcon_server.delivery.order import Started
+from fcon_server.delivery.order import Started, WaitingBehind
 from fcon_server.delivery.sending import Change
 from fcon_server.store.transaction import Transaction
 
@@ -63,3 +63,37 @@ def test_a_moved_records_older_version_in_flight_from_its_old_slice_never_lands_
     send_if_free(warehouse, destination, new_slice)
 
     assert destination == {"1001": "12.00"}
+
+
+def test_a_moved_records_delivery_waits_behind_a_failed_one_of_its_old_slice(warehouse: Ledger):
+    old_slice = warehouse.seal(an_order(1001))
+    new_slice = warehouse.seal(an_order(1001, day=NEXT_DAY, amount="12.00"))
+    warehouse.move(old_slice, "applying", "failed")
+
+    assert warehouse.start(new_slice) == WaitingBehind(old_slice, "failed")
+
+
+def test_a_moved_records_delivery_starts_once_its_old_slices_earlier_one_is_done(warehouse: Ledger):
+    old_slice = warehouse.seal(an_order(1001))
+    new_slice = warehouse.seal(an_order(1001, day=NEXT_DAY, amount="12.00"))
+    warehouse.move(old_slice, "skipped")
+
+    assert isinstance(warehouse.start(new_slice), Started)
+
+
+def test_a_later_delivery_of_the_old_slice_applying_does_not_hold_up_a_moved_records_delivery(warehouse: Ledger):
+    """Only an earlier one counts in a slice moved from, so two deliveries never wait for each other."""
+    old_slice = warehouse.seal(an_order(1001))
+    new_slice = warehouse.seal(an_order(1001, day=NEXT_DAY, amount="12.00"))
+    later_in_old_slice = warehouse.seal(an_order(1002))
+    warehouse.apply(old_slice)
+    warehouse.started(later_in_old_slice)
+
+    assert isinstance(warehouse.start(new_slice), Started)
+
+
+def test_a_record_that_did_not_move_waits_for_no_other_slice(warehouse: Ledger):
+    warehouse.started(warehouse.seal(an_order(1001)))
+    other_slice = warehouse.seal(an_order(1002, day=NEXT_DAY))
+
+    assert isinstance(warehouse.start(other_slice), Started)
