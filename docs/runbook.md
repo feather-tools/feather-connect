@@ -1052,6 +1052,20 @@ only there (other routes and slices go on).
 - **When to escalate:** a delivery that fails again after a retry, with an error that names the
   product rather than the destination, goes to the developers with its attempts' output.
 
+### A delivery waits behind another slice
+
+A record moved to another slice (its order's day changed, say), and its new slice's delivery
+waits until every earlier delivery of the record's old slice, on that route, is done. Otherwise
+the old copy, still being sent or tried again there, could land after the new one and overwrite
+it. So while the old slice is stuck behind a failed or held delivery, the new slice waits too.
+
+- **First checks:** on the dashboard, the waiting delivery's page shows "Waits behind" with the
+  version and the slice, for example "version 1 in slice 18 Oct 2026", and links to that delivery.
+  The deliver task's waiting reason, `waiting behind delivery <id>, <state>`, names it too.
+- **What to do:** settle the old slice's delivery as the section above says: retry it once the
+  cause is fixed, skip it with a reason if it should never go, or decide its hold. The new slice's
+  delivery then goes by itself, and it carries the newer copy.
+
 ### Changes wait for approval
 
 A route's approval gate holds unusual changes for a person and sends the rest (issue #171;
