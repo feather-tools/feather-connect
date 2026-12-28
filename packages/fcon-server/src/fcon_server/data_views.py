@@ -200,17 +200,13 @@ class DatasetView:
     shell: Shell
     facts: tuple[LinkedFact, ...]
     triggers: tuple[TriggerLine, ...]
+    triggers_change: bool  # whether the Triggers table has a column of links: only when one of its lines has one
     record_action: str
     lines: tuple[SliceLine, ...]
     first: Link | None
     next: Link | None
     alert: str | None
     empty: str = "No slice yet. Slices appear here once the dataset has been read."
-
-    @property
-    def triggers_change(self) -> bool:
-        """Whether the Triggers table has a column of links to change them: only when one of its lines has one."""
-        return any(line.change is not None for line in self.triggers)
 
 
 def dataset_facts(who: Who, head: DatasetHead) -> tuple[LinkedFact, ...]:
@@ -265,6 +261,7 @@ def dataset_view(  # noqa: PLR0913  # who, the page read, where it starts, a ref
         ),
         facts=dataset_facts(who, page.dataset),
         triggers=tuple(triggers),
+        triggers_change=any(line.change is not None for line in triggers),
         record_action=record_path(name),
         lines=tuple(
             SliceLine(

@@ -173,6 +173,7 @@ ignore_names = [
     "asks_reason",
     "test_action",
     "checksum_shown",
+    "triggers_change",
     "has_failed",
     "intro",
     "is_quiet",
