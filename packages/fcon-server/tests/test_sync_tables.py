@@ -75,7 +75,9 @@ def test_a_delivery_may_be_forced_with_its_keys(store: Store, tenant: Context):
                 "state": "waiting",
             },
         )
-        tx.insert(FORCED_RECORD, {"delivery_id": forced["id"], "key": "1001"})
+        values = {"dataset_id": of.dataset_id, "keys": ["1001"], "is_force": True, "reason": "lost"}
+        request = tx.insert(SYNC_REQUEST, values)
+        tx.insert(FORCED_RECORD, {"delivery_id": forced["id"], "sync_request_id": request["id"], "key": "1001"})
 
 
 def test_an_inbox_events_answer_is_one_of_four(store: Store, tenant: Context, database_url: str):

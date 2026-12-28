@@ -59,17 +59,22 @@ ALTER TABLE fcon.delivery
     ADD CONSTRAINT delivery_kind
         CHECK (kind IN ('live', 'starting', 'catch_up', 'moved_out', 'replay', 'released', 'forced'));
 
--- Rows never change: a key a forced delivery sends, at most 100 per delivery. Each key's copy is
--- read when it is sent, from the version that last changed the record.
+-- Rows never change: a key a forced delivery sends, at most 100 per delivery, and the force push it
+-- answers, whose answers page names the routes it went to. Each key's copy is read when it is sent,
+-- from the version that last changed the record.
 CREATE TABLE fcon.forced_record (
     tenant_id text COLLATE pg_c_utf8 NOT NULL REFERENCES fcon.tenant (tenant_id),
     id uuid NOT NULL,
     delivery_id uuid NOT NULL,
+    sync_request_id uuid NOT NULL,
     key text COLLATE pg_c_utf8 NOT NULL,
     created_at timestamptz NOT NULL,
     created_by text NOT NULL,
     PRIMARY KEY (tenant_id, id),
-    CONSTRAINT forced_record_of_delivery FOREIGN KEY (tenant_id, delivery_id) REFERENCES fcon.delivery (tenant_id, id)
+    CONSTRAINT forced_record_of_delivery FOREIGN KEY (tenant_id, delivery_id) REFERENCES fcon.delivery (tenant_id, id),
+    CONSTRAINT forced_record_of_sync_request FOREIGN KEY (tenant_id, sync_request_id)
+        REFERENCES fcon.sync_request (tenant_id, id)
 );
 
 CREATE INDEX forced_record_delivery ON fcon.forced_record (tenant_id, delivery_id);
+CREATE INDEX forced_record_sync_request ON fcon.forced_record (tenant_id, sync_request_id, key);

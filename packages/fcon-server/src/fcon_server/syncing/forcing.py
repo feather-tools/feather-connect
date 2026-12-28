@@ -53,4 +53,4 @@ def force_push(tx: Transaction, dataset_id: UUID, partition_id: UUID, unchanged:
     lock_slices(tx, [(route_id, partition_id) for route_id in on])
     for request in forced:
         routes = [on[route_id] for route_id in request.route_ids if route_id in on]
-        add_forced(tx, dataset_id, routes, partition_id, sorted(set(keys[request.id])))
+        add_forced(tx, request.id, dataset_id, routes, partition_id, sorted(set(keys[request.id])))

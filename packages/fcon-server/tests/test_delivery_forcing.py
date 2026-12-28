@@ -21,6 +21,7 @@ from fcon_server.delivery.order import Paused, WaitingBehind
 from fcon_server.delivery.routes import route
 from fcon_server.delivery.sending import RecordsGoneError
 from fcon_server.store.context import Context
+from fcon_server.store.tables import SYNC_REQUEST
 from fcon_server.store.transaction import Store, Transaction
 
 pytestmark = pytest.mark.database
@@ -51,7 +52,10 @@ def forced(warehouse: Ledger, *keys: str) -> UUID:
 
     def make(tx: Transaction) -> UUID:
         partition_id = slice_of(tx, warehouse, keys[0])
-        [made] = forcing.add_forced(tx, warehouse.dataset_id, [route(tx, warehouse.route_id)], partition_id, keys)
+        values = {"dataset_id": warehouse.dataset_id, "keys": list(keys), "is_force": True, "reason": "lost"}
+        request_id = UUID(str(tx.insert(SYNC_REQUEST, values)["id"]))
+        to = [route(tx, warehouse.route_id)]
+        [made] = forcing.add_forced(tx, request_id, warehouse.dataset_id, to, partition_id, keys)
         return made
 
     return warehouse.run(make)

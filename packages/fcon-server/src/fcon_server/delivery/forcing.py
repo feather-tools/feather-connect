@@ -31,10 +31,17 @@ _LAST_COMMIT = """
 """
 
 
-def add_forced(
-    tx: Transaction, dataset_id: UUID, routes: Sequence[Route], partition_id: UUID, keys: Sequence[str]
+def add_forced(  # noqa: PLR0913  # the force push, its dataset, routes, slice and keys
+    tx: Transaction,
+    request_id: UUID,
+    dataset_id: UUID,
+    routes: Sequence[Route],
+    partition_id: UUID,
+    keys: Sequence[str],
 ) -> list[UUID]:
-    """Makes a forced delivery of the keys of the slice for each route, after the route-and-slice locks; gives them.
+    """Makes a forced delivery of the keys of the slice for each route, for the force push `request_id`; gives them.
+
+    The route-and-slice locks are taken first.
 
     Its commit is the dataset's last: every delivery made in the slice before is at or below it,
     and a forced one made later has a later id, so it goes after them all.
@@ -50,7 +57,7 @@ def add_forced(
         if delivery_id is None:  # pragma: no cover - a forced delivery has no unique rule
             continue
         for key in keys:
-            tx.insert(FORCED_RECORD, {"delivery_id": delivery_id, "key": key})
+            tx.insert(FORCED_RECORD, {"delivery_id": delivery_id, "sync_request_id": request_id, "key": key})
         made.append(delivery_id)
     return made
 
