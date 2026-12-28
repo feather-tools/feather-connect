@@ -158,3 +158,25 @@ def test_each_id_of_a_sync_changed_in_its_own_shop_is_answered_changed(shop: Sho
     sync(shop)
 
     assert answers(shop) == [Answer("1001", "changed", True), Answer("1002", "changed", True)]
+
+
+@dataclass(frozen=True)
+class Forced:
+    values: dict[str, object]
+
+
+def test_a_force_push_of_records_of_two_shops_is_delivered_in_each_records_own_shop(shop: Shop):
+    """So it waits in line with that shop's deliveries, and a newer copy sent there never lands first (convention 20)."""
+    two_shops_held(shop)
+
+    sync(shop, force=True)
+
+    with shop.store.transaction(shop.tenant) as tx:
+        forced = tx.fetch_all(
+            Forced,
+            'SELECT p."values" FROM fcon.delivery d JOIN fcon.partition p ON p.tenant_id = d.tenant_id'
+            " AND p.id = d.partition_id WHERE d.tenant_id = %(tenant_id)s AND p.tenant_id = %(tenant_id)s"
+            " AND d.dataset_id = %(id)s AND d.kind = 'forced' ORDER BY p.\"values\"::text",
+            {"id": shop.entry("orders")},
+        )
+    assert forced == [Forced({"shop": "A"}), Forced({"shop": "B"})]
