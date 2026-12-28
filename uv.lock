@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.14"
 resolution-markers = [
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy'",
@@ -396,7 +396,7 @@ wheels = [
 
 [[package]]
 name = "fcon-cli"
-version = "0.0.0"
+version = "0.1.0rc1"
 source = { editable = "packages/fcon-cli" }
 dependencies = [
     { name = "fcon-sdk" },
@@ -415,7 +415,7 @@ requires-dist = [
 
 [[package]]
 name = "fcon-connector-duckdb"
-version = "0.1.0"
+version = "0.1.0rc1"
 source = { editable = "packages/connectors/fcon-connector-duckdb" }
 dependencies = [
     { name = "duckdb" },
@@ -430,7 +430,7 @@ requires-dist = [
 
 [[package]]
 name = "fcon-connector-http"
-version = "0.1.0"
+version = "0.1.0rc1"
 source = { editable = "packages/connectors/fcon-connector-http" }
 dependencies = [
     { name = "fcon-sdk" },
@@ -441,7 +441,7 @@ requires-dist = [{ name = "fcon-sdk", editable = "packages/fcon-sdk" }]
 
 [[package]]
 name = "fcon-connector-postgres"
-version = "0.1.0"
+version = "0.1.0rc1"
 source = { editable = "packages/connectors/fcon-connector-postgres" }
 dependencies = [
     { name = "fcon-sdk" },
@@ -467,7 +467,7 @@ requires-dist = [{ name = "fcon-sdk", editable = "packages/fcon-sdk" }]
 
 [[package]]
 name = "fcon-sdk"
-version = "0.0.0"
+version = "0.1.0rc1"
 source = { editable = "packages/fcon-sdk" }
 dependencies = [
     { name = "packaging" },
@@ -491,7 +491,7 @@ provides-extras = ["testing"]
 
 [[package]]
 name = "fcon-server"
-version = "0.0.0"
+version = "0.1.0rc1"
 source = { editable = "packages/fcon-server" }
 dependencies = [
     { name = "argon2-cffi" },

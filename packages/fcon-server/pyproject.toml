@@ -1,12 +1,12 @@
 [project]
 name = "fcon-server"
-version = "0.0.0"
+version = "0.1.0rc1"
 description = "Feather Connect's server: the dashboard's pages, health and readiness."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.14"
 dependencies = [
-    "fcon-sdk",
+    "fcon-sdk==0.1.0rc1",
     "fastapi",
     "starlette",
     "psycopg[binary]",

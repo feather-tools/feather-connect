@@ -1,12 +1,12 @@
 [project]
 name = "fcon-connector-postgres"
-version = "0.1.0"
+version = "0.1.0rc1"
 description = "Feather Connect's connector for Postgres: reads tables and queries, writes rows into tables."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.14"
 dependencies = [
-    "fcon-sdk",
+    "fcon-sdk>=0.1.0rc1",
     "psycopg[binary]>=3.3.9",
 ]
 

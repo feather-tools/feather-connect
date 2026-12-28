@@ -1,0 +1,328 @@
+# Publishes a release when the owner tags a version, such as v0.2.0 (#235, ADR 0061;
+# openspec/changes/archive/*-releases/design.md says why in this order).
+#
+#   check -> image (each processor) and wheels -> sign -> release -> index
+#
+# No release appears before its image and packages are built, tested and signed. After a passing
+# fault, run the failed jobs again. A fault in the code or in this file needs a new version: a tag
+# is never moved. If only "index" failed, the release is out: run pages.yml again.
+#
+# Started by hand it is a dry run: it checks, builds, tests, and writes the notes and the setup
+# file with a made-up digest, but pushes, signs and publishes nothing.
+#
+# Safety: a rule on GitHub lets only the owner create v* tags; it is the real barrier, since a tag
+# runs the workflow of its own commit. Each job has only the rights it needs, and the jobs that
+# build the code can't publish a release or sign. Every action and the contents list's scanner are
+# pinned, and no secret is stored. The steps' logic is in scripts/release.py, which has tests.
+name: Publish a release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/feather-tools/fcon
+  # A dry run's image was pushed nowhere, so its notes and setup file name this digest.
+  NO_DIGEST: sha256:0000000000000000000000000000000000000000000000000000000000000000
+
+jobs:
+  check:
+    name: Check the version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+      publishes: ${{ steps.version.outputs.publishes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Take the tag, or the code's own version in a dry run
+        id: version
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            tag="$GITHUB_REF_NAME"
+            publishes=true
+          else
+            tag="v$(uv version --package fcon-server --short)"
+            publishes=false
+          fi
+          { echo "tag=$tag"; echo "version=${tag#v}"; echo "publishes=$publishes"; } >> "$GITHUB_OUTPUT"
+      - name: Refuse a tag whose code is not on main
+        if: github.ref_type == 'tag'
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+      - name: Refuse a version that is not the code's, or is published already
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.draft | not) | .tag_name' > "$RUNNER_TEMP/published.txt"
+          uv run --no-project scripts/release.py check "$TAG" --published "$RUNNER_TEMP/published.txt"
+
+  wheels:
+    name: Packages
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv run --no-project scripts/release.py build --output wheels
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wheels
+          path: wheels/*.whl
+          if-no-files-found: error
+
+  # Built on a machine of its own kind, pushed by its digest alone, then fetched back and tested,
+  # so what is tested is what is published. A dry run tests it where it was built.
+  image:
+    name: Image (${{ matrix.processor }})
+    needs: check
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        include:
+          - processor: amd64
+            machine: ubuntu-latest
+          - processor: arm64
+            machine: ubuntu-24.04-arm
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: feather
+          POSTGRES_PASSWORD: feather
+          POSTGRES_DB: feather
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U feather -d feather"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # No build cache: nothing another run kept can reach a release.
+      - name: Build, in a dry run
+        if: needs.check.outputs.publishes == 'false'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/${{ matrix.processor }}
+          load: true
+          tags: fcon:release
+      - name: Sign in to the image registry
+        if: needs.check.outputs.publishes == 'true'
+        env:
+          TOKEN: ${{ github.token }}
+        run: echo "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - name: Build and push by digest, with the contents list
+        id: push
+        if: needs.check.outputs.publishes == 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/${{ matrix.processor }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          labels: org.opencontainers.image.version=${{ needs.check.outputs.version }}
+          provenance: mode=max
+          sbom: generator=docker.io/docker/buildkit-syft-scanner:stable-1@sha256:a190379321cf51fba8c284a1834555b55e7bf58d577d574db23370461defc430
+      - name: Fetch it back and keep its digest
+        if: needs.check.outputs.publishes == 'true'
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+          PROCESSOR: ${{ matrix.processor }}
+        run: |
+          docker pull "$IMAGE@$DIGEST"
+          docker tag "$IMAGE@$DIGEST" fcon:release
+          mkdir digests && echo "$DIGEST" > "digests/$PROCESSOR"
+      - run: scripts/smoke-image.sh fcon:release
+        env:
+          SMOKE_DATABASE_URL: postgresql://feather:feather@localhost:5432/feather
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: needs.check.outputs.publishes == 'true'
+        with:
+          name: digest-${{ matrix.processor }}
+          path: digests/
+          if-no-files-found: error
+
+  # Joins the two images under a passing name, signs the joined image by its digest with this
+  # workflow's own identity (no key), then checks the signature and the contents lists as an operator would.
+  sign:
+    name: Sign the image
+    needs: [check, image]
+    if: needs.check.outputs.publishes == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      packages: write
+      id-token: write
+    outputs:
+      digest: ${{ steps.join.outputs.digest }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: digest-*
+          path: digests
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+      - name: Sign in to the image registry
+        env:
+          TOKEN: ${{ github.token }}
+        run: echo "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - name: Join the two images
+        id: join
+        run: |
+          joined="$IMAGE:build-$GITHUB_RUN_ID"
+          docker buildx imagetools create --tag "$joined" "$IMAGE@$(cat digests/amd64)" "$IMAGE@$(cat digests/arm64)"
+          digest="$(docker buildx imagetools inspect "$joined" --format '{{json .Manifest}}' | jq --exit-status --raw-output .digest)"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - name: Sign
+        env:
+          DIGEST: ${{ steps.join.outputs.digest }}
+        run: cosign sign --yes "$IMAGE@$DIGEST"
+      - name: Check the signature, and that each processor's contents list names the product
+        env:
+          DIGEST: ${{ steps.join.outputs.digest }}
+        run: |
+          cosign verify "$IMAGE@$DIGEST" \
+            --certificate-identity "https://github.com/$GITHUB_WORKFLOW_REF" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+          for processor in linux/amd64 linux/arm64; do
+            docker buildx imagetools inspect "$IMAGE@$DIGEST" --format "{{json (index .SBOM \"$processor\")}}" \
+              | jq --exit-status 'any(.SPDX.packages[]; .name == "fcon-server")' > /dev/null
+          done
+
+  # A dry run writes the same files and keeps them with the run, to be looked at.
+  release:
+    name: Release
+    needs: [check, wheels, image, sign]
+    if: ${{ !cancelled() && needs.wheels.result == 'success' && needs.image.result == 'success' && (needs.sign.result == 'success' || needs.check.outputs.publishes == 'false') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      packages: write
+      issues: read
+      pull-requests: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.check.outputs.tag }}
+      VERSION: ${{ needs.check.outputs.version }}
+      DIGEST: ${{ needs.sign.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wheels
+          path: files
+      - name: Write the notes and the setup file
+        run: |
+          # A dry run has no tag yet: the notes are those of this commit.
+          git rev-parse --verify --quiet "refs/tags/$TAG" > /dev/null || git tag "$TAG"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/issues?labels=breaking&state=closed" --jq '.[].number' > breaking.txt
+          uv run --no-project scripts/release.py setup "$TAG" --digest "${DIGEST:-$NO_DIGEST}" --output files
+          uv run --no-project scripts/release.py notes "$TAG" --digest "${DIGEST:-$NO_DIGEST}" --breaking breaking.txt --output notes.md
+          cat notes.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: needs.check.outputs.publishes == 'false'
+        with:
+          name: dry-run
+          path: |
+            files/*
+            notes.md
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        if: needs.check.outputs.publishes == 'true'
+      # Every file is attached to a draft first, so the release appears complete; an immutable
+      # release takes no file afterwards. A draft an earlier try left, or the kept preview of
+      # release.yml when it guessed this same tag, is replaced.
+      - name: Publish
+        if: needs.check.outputs.publishes == 'true'
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+            --jq ".[] | select(.draft and .tag_name == \"$TAG\") | .id" \
+            | while read -r id; do gh api --method DELETE "repos/$GITHUB_REPOSITORY/releases/$id"; done
+          kind=--latest
+          case "$VERSION" in *rc*) kind=--prerelease ;; esac
+          gh release create "$TAG" --draft --verify-tag --title "$TAG" --notes-file notes.md "$kind" files/*
+          echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker buildx imagetools create --tag "$IMAGE:$VERSION" "$IMAGE@$DIGEST"
+          gh release edit "$TAG" --draft=false
+
+  # Rebuilds the package index with the new release in it (pages.yml, on main: GitHub lets only the
+  # default branch publish the site), waits for it, then uses it as a server and a developer do.
+  index:
+    name: Package index
+    needs: [check, release]
+    if: ${{ !cancelled() && needs.release.result == 'success' && needs.check.outputs.publishes == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wheels
+          path: wheels
+      - name: Rebuild the site and wait for it
+        run: |
+          asked_by="$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT"
+          gh workflow run pages.yml --ref main --field asked_by="$asked_by"
+          for _ in $(seq 1 30); do
+            run="$(gh run list --workflow pages.yml --event workflow_dispatch --json databaseId,displayTitle \
+              --jq ".[] | select(.displayTitle | endswith(\"$asked_by\")) | .databaseId")"
+            [ -n "$run" ] && break
+            sleep 5
+          done
+          [ -n "$run" ] || { echo "::error::pages.yml did not start. Run it by hand on main."; exit 1; }
+          gh run watch "$run" --exit-status --interval 10
+      - name: Every wheel is there, given with no redirect, as a server needs
+        run: |
+          # The site's old pages may be served for some minutes after a change.
+          for attempt in $(seq 1 20); do
+            uv run --no-project scripts/release.py check-index --wheels wheels && exit 0
+            sleep 30
+          done
+          exit 1
+      - name: A new project locks this release
+        run: |
+          uv sync --locked --no-dev
+          mkdir "$RUNNER_TEMP/shop-flows"
+          uv run --no-sync --directory "$RUNNER_TEMP/shop-flows" --project "$GITHUB_WORKSPACE" fcon new flow orders-sync
+          cd "$RUNNER_TEMP/shop-flows"
+          uv add --no-sync "fcon-sdk==$VERSION" "fcon-connector-postgres==$VERSION"
+          uv add --no-sync --dev "fcon-sdk[testing]==$VERSION" "fcon-server==$VERSION" "fcon-cli==$VERSION"

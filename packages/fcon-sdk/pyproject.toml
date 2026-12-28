@@ -1,6 +1,6 @@
 [project]
 name = "fcon-sdk"
-version = "0.0.0"
+version = "0.1.0rc1"
 description = "Feather Connect's flow library: flows that move data from one source to many destinations."
 readme = "README.md"
 license = "MIT"
