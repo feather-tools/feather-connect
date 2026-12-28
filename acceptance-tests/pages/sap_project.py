@@ -48,7 +48,10 @@ priced by `to_PricingElement`) and a goods issue (`A_MaterialDocumentHeader`, go
 reference itself from the sale's key. The write side is set as the operator sets it, like the read
 side; a run of "sales-out" is waited for until its deliveries to both routes have ended, the
 engine's waits before a delivery's next try skipped as time passing would (its first is a
-minute). What each delivery answered for each sale is read with `fcon data follow <invoice> --route
+minute). The scenario's workers then take one task at a time, so a run's sales order is posted
+before its goods movement, never at the same moment: ERP 1's "answer lost after posting" loses the
+next document made, and a scenario that names the sales order's lost answer must get that one, not
+the goods movement's (issue 228). What each delivery answered for each sale is read with `fcon data follow <invoice> --route
 <route> --json`; a failed delivery's reason from the scenario's database. Every name, code text
 and phrase of the flow package the steps rely on lives here.
 
@@ -403,8 +406,9 @@ class SapProject(ConnectorProject):
 
     def hold_sales(self, *sales):
         """The scenario's file of sales holds these sales (and those it held of other invoices); the flow that posts
-        them declared."""
+        them declared, its routes delivered one after the other (the module's description says why)."""
         if not self.posts_sales:
+            self.workers.one_task_at_a_time()
             self.declared[SALES] = _SALES % {
                 "file": str(self.scenario_folder / SALES_FILE), "dataset": SALES, "key": SALE_KEY, "flow": SALES_OUT,
                 "day": SALE_DAY, "plant": SALE_PLANT, "location": SALE_LOCATION, "lines": SALE_LINES,
