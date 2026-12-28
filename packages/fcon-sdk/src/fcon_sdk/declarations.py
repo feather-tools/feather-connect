@@ -21,7 +21,7 @@ from datetime import timedelta
 from typing import Literal, cast, overload
 
 from fcon_sdk.approval import Approval, Check, Precondition, approval_required, approval_settings
-from fcon_sdk.change_detection import ChangeDetection, Cursor, Events, Full
+from fcon_sdk.change_detection import ChangeDetection, Compare, Cursor, Events, Full
 from fcon_sdk.connectors import DELETES, REPEAT_SAFE, Destination, Source, implements
 from fcon_sdk.core.gate import Mode, Scope
 from fcon_sdk.core.gate_policy import Required
@@ -181,6 +181,8 @@ class Dataset:
     `budget` names the call budget its reads and event fetches count against (call-budgets, decision 1);
     `fingerprint_exclude` names fields that change on every read; `allow_empty` lets a
     complete read empty a slice; `partition_labels` gives a slice's labels from its values.
+    A polled dataset (`change=Cursor(...)`) may also take webhooks, `pushes=Events(...)`, and a full
+    comparison on a schedule of its own, `compare=Compare(...)` (#207 decision 1).
     A dataset whose `source` is a table of slices is split by the table's field, a slice per row.
     One whose source was bound from a connector package's stream takes the stream's key, change
     and shape where it gives none of its own (`fcon_sdk.kit`).
@@ -201,6 +203,8 @@ class Dataset:
     fingerprint_exclude: tuple[str, ...] = ()
     allow_empty: bool = False
     partition_labels: Callable[[Mapping[str, object]], Mapping[str, str]] | None = None
+    pushes: Events | None = None
+    compare: Compare | None = None
     transforms: list[Transform] = field(default_factory=list[Transform], init=False)
     scheme: Scheme = field(default_factory=Scheme, init=False)
 
@@ -224,6 +228,7 @@ class Dataset:
                 'Name the field that identifies a record, such as key="order_id".',
             )
         self._check_change(where)
+        self._check_triggers(where)
         self._check_fetched_key(where)
         self.scheme = scheme_of(where, self._splits(where))
         self._check_shape(where)
@@ -242,17 +247,52 @@ class Dataset:
             self.shape = binding.shape
 
     def _check_fetched_key(self, where: str) -> None:
-        """Refuses a pushed dataset's own key over a stream that fetches by its own: a key looked up by another is "not there"."""
+        """Refuses a pushed dataset's own key, or one with webhooks, over a stream that fetches by its own: a key looked up by another is "not there"."""
         source = self.source
         if not isinstance(source, Source) or source.binding is None:
             return
         binding = source.binding
-        if isinstance(self.change, Events) and self.key != binding.key and implements(source, "fetch"):
+        if self._takes_events and self.key != binding.key and implements(source, "fetch"):
             raise _refuse(
                 where,
                 "key-not-the-streams",
                 f"the dataset's key {self.key} is not {binding.key}, the key its stream fetches records by",
                 f"Leave out key, or give the stream the key {self.key}.",
+            )
+
+    @property
+    def _takes_events(self) -> bool:
+        """Whether the dataset takes events by key: it is pushed, or polled with webhooks too."""
+        return isinstance(self.change, Events) or self.pushes is not None
+
+    def _check_triggers(self, where: str) -> None:
+        """Refuses webhooks or a comparison of the wrong kind, beside a change that is not a cursor, or over a table."""
+        triggers = {"pushes": (self.pushes, Events), "compare": (self.compare, Compare)}
+        for name, (given, kind) in triggers.items():
+            if given is not None and not isinstance(cast(object, given), kind):
+                raise _refuse(
+                    where, "bad-trigger", f"{name} is {given!r}", f"Give {name}={kind.__name__}(...), or leave it out."
+                )
+        if self.pushes is None and self.compare is None:
+            return
+        if not isinstance(self.change, Cursor):
+            why = (
+                "a pushed dataset already takes events; its full comparison is its flow's schedule"
+                if isinstance(self.change, Events)
+                else "a full read already compares in full"
+            )
+            raise _refuse(
+                where,
+                "trigger-without-cursor",
+                f"pushes= and compare= go beside a cursor only: {why}",
+                'Give change=Cursor("updated_at") to keep them, or take pushes= and compare= away.',
+            )
+        if isinstance(self.source, Slices):
+            raise _refuse(
+                where,
+                "trigger-on-table",
+                "a dataset read from a table of slices takes no pushes= or compare=",
+                "Take pushes= and compare= away, or read the dataset from one source split by partition=.",
             )
 
     def _check_change(self, where: str) -> None:

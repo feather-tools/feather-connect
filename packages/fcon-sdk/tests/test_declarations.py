@@ -6,8 +6,10 @@ from typing import Any
 import pytest
 
 import fcon_sdk as fc
+from fcon_sdk.change_detection import ChangeDetection
 from fcon_sdk.core.partitions import Field
 from fcon_sdk.core.shape import ShapeField
+from fcon_sdk.partitioning import Split
 
 
 def refused(code: str, make: Any, *args: Any, **kwargs: Any) -> fc.FlowCodeError:
@@ -135,6 +137,78 @@ def test_dataset_transforms_are_kept_in_order(orders: fc.Dataset):
         return fc.Skip
 
     assert orders.transforms == [clean, drop_tests]
+
+
+# -- several triggers on one polled dataset (issue 207, design decision 1) ---------------------------
+
+NIGHTLY = fc.Compare("0 2 * * *")
+
+
+@pytest.mark.parametrize(
+    "split", [fc.ByValue("shop"), fc.ByDay("created_at"), fc.ByMonth("created_at"), fc.ByKeyHash(8)]
+)
+def test_a_polled_dataset_with_webhooks_and_a_comparison_may_be_split_any_way(shop: fc.Source, split: Split):
+    orders = fc.Dataset(
+        "orders",
+        shop,
+        key="order_id",
+        change=fc.Cursor("updated_at"),
+        pushes=fc.Events(),
+        compare=NIGHTLY,
+        partition=split,
+    )
+
+    assert (orders.pushes, orders.compare) == (fc.Events(), NIGHTLY)
+
+
+def test_a_dataset_has_no_webhooks_or_comparison_of_its_own_by_default(shop: fc.Source):
+    orders = fc.Dataset("orders", shop, key="order_id", change=fc.Cursor("updated_at"))
+
+    assert (orders.pushes, orders.compare) == (None, None)
+
+
+@pytest.mark.parametrize(
+    ("change", "trigger"), [(fc.Events(), {"pushes": fc.Events()}), (fc.Full(), {"compare": NIGHTLY})]
+)
+def test_a_second_trigger_beside_a_change_that_is_not_a_cursor_is_refused(
+    shop: fc.Source, change: ChangeDetection, trigger: dict[str, object]
+):
+    error = refused("trigger-without-cursor", fc.Dataset, "orders", shop, key="order_id", change=change, **trigger)
+
+    assert error.fix.startswith("Give change=Cursor(")
+
+
+def test_a_trigger_beside_a_pushed_dataset_is_refused_saying_it_already_takes_events(shop: fc.Source):
+    error = refused(
+        "trigger-without-cursor", fc.Dataset, "orders", shop, key="order_id", change=fc.Events(), compare=NIGHTLY
+    )
+
+    assert "a pushed dataset already takes events; its full comparison is its flow's schedule" in error.message
+
+
+def test_a_trigger_beside_a_full_read_is_refused_saying_it_already_compares(shop: fc.Source):
+    error = refused(
+        "trigger-without-cursor", fc.Dataset, "orders", shop, key="order_id", change=fc.Full(), pushes=fc.Events()
+    )
+
+    assert "a full read already compares in full" in error.message
+
+
+def test_a_second_trigger_on_a_dataset_read_from_a_table_is_refused(shop: fc.Source, crm: fc.Destination):
+    refused(
+        "trigger-on-table",
+        fc.Dataset,
+        "sales",
+        stores(shop, crm),
+        key="sale_id",
+        change=fc.Cursor("updated_at"),
+        compare=NIGHTLY,
+    )
+
+
+@pytest.mark.parametrize("trigger", [{"pushes": NIGHTLY}, {"compare": fc.Events()}, {"compare": "0 2 * * *"}])
+def test_a_trigger_of_the_wrong_kind_is_refused(shop: fc.Source, trigger: dict[str, object]):
+    refused("bad-trigger", fc.Dataset, "orders", shop, key="order_id", change=fc.Cursor("updated_at"), **trigger)
 
 
 # -- routes ---------------------------------------------------------------------------------------

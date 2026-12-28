@@ -122,3 +122,16 @@ def test_a_signature_scheme_the_hub_does_not_know_is_refused():
         fc.Events(secret=fc.Secret("shop_webhook"), signature="hmac-sha1")
 
     assert caught.value.code == "unknown-signature"
+
+
+def test_a_comparison_is_kept_by_its_schedule_in_its_canonical_spelling():
+    assert fc.Compare(schedule="every 060m").as_json() == {"schedule": "every 60m"}
+
+
+@pytest.mark.parametrize("schedule", ["nightly", "every 30s", "every 400d"])
+def test_a_comparison_schedule_that_is_not_a_schedule_is_refused(schedule: str):
+    with pytest.raises(fc.FlowCodeError) as caught:
+        fc.Compare(schedule)
+
+    assert caught.value.code == "bad-schedule"
+    assert caught.value.where == f"Compare({schedule!r})"

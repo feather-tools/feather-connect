@@ -8,9 +8,9 @@
 
 ## 2. The flow library
 
-- [ ] 2.1 `Compare(schedule=...)`; `pushes=` and `compare=` on a dataset, refused where the change is not a cursor or the source is a table
-- [ ] 2.2 The catalog item: `pushes`, `compare`, the comparison's code schedule, the dataset marked as taking events by key
-- [ ] 2.3 `fcon check`: a webhook whose source can't fetch, a comparison whose source can't list or fetch
+- [x] 2.1 `Compare(schedule=...)`; `pushes=` and `compare=` on a dataset, refused where the change is not a cursor or the source is a table
+- [x] 2.2 The catalog item: `pushes`, `compare`, the comparison's code schedule, the dataset marked as taking events by key
+- [x] 2.3 `fcon check`: a webhook whose source can't fetch, a comparison whose source can't list or fetch
 
 ## 3. The engine: each arrives with the inner test that needs it
 
