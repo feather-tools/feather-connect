@@ -106,7 +106,10 @@ The fault test runs version 1 of order 1001 still being sent from slice A while 
 B. Each block is checked against what the route holds before it is sent, but two blocks in flight together
 pass that check both, and the older can land last. So a delivery of a version whose records moved from other
 slices waits, as it waits in its own slice, behind every earlier delivery of the route in those slices that is
-not done for ordering. Its page names the delivery it waits behind.
+not done for ordering. The wait goes both ways for one applying: a delivery in the old slice, a replay of
+its last version included, waits while a delivery of the new slice that moved records from it is applying;
+of two applying at once only the later waits, so two never wait for each other. Its page names the delivery
+it waits behind.
 
 *Rejected:* a wait per key (each delivery would have to list its keys for others to look up); one delivery
 line per route for the whole dataset (one stuck slice would hold up all of them, always, against #164 point 3).
