@@ -334,7 +334,7 @@ fc.Dataset("orders", source=Shop(), key="order_id", change=fc.Cursor("updated_at
   records moved from (`moved_from_partition_ids`); its delivery locks those slices with its own and
   waits behind any earlier delivery there that is not done, so the old copy can't land after the
   new one; and a delivery of the old slice, a replay included, waits while such a delivery is
-  applying. A delete noted in the whole slice for a record held elsewhere moves the record there,
+  applying. An operator can't skip a delivery while it waits for another slice. A delete noted in the whole slice for a record held elsewhere moves the record there,
   so the same wait orders it. The delivery's page names what it waits behind and its slice.
 - **On the dashboard**, the dataset's page has a Triggers table: each trigger, its schedule in
   force (or "Off") and who set it, with a link to change it for a role that may.

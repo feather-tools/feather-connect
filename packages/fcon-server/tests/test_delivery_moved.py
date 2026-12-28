@@ -6,6 +6,7 @@ the route holds before sending it; but two blocks in flight together pass that c
 newer slice's delivery must wait for the older slice's earlier ones, or version 1 can land last.
 """
 
+from contextlib import suppress
 from typing import Any
 from uuid import UUID
 
@@ -13,6 +14,7 @@ import pytest
 from server_kit import Ledger, an_order
 
 from fcon_server.delivery import ledger, operating, order, recording, sending
+from fcon_server.delivery.operating import OperationRefusedError
 from fcon_server.delivery.order import Started, WaitingBehind
 from fcon_server.delivery.sending import Change
 from fcon_server.store.transaction import Transaction
@@ -158,3 +160,40 @@ def test_of_two_applying_at_once_in_a_slice_and_the_slice_its_records_moved_from
         return warehouse.run(lambda tx: order.waits_behind(tx, ledger.read(tx, delivery_id)))
 
     assert (waits(old_slice), waits(new_slice)) == (None, WaitingBehind(old_slice, "applying"))
+
+
+def test_a_later_version_in_the_new_slice_never_lands_before_the_old_slices_copy_in_flight_when_a_skip_is_asked(
+    warehouse: Ledger,
+):
+    """Skipping the move would let the next version of the new slice start with no move to wait for."""
+    destination: Destination = {}
+    old_slice = warehouse.seal(an_order(1001))
+    moved = warehouse.seal(an_order(1001, day=NEXT_DAY, amount="12.00"))
+    in_flight = warehouse.started(old_slice)
+    changes = warehouse.run(lambda tx: sending.block_changes(tx, in_flight, 0)).changes
+    warehouse.run(lambda tx: sending.mark_block_started(tx, in_flight, 0))
+    with suppress(OperationRefusedError):
+        warehouse.run(lambda tx: operating.skip(tx, moved, "sent by hand"))
+    later = warehouse.seal(an_order(1001, day=NEXT_DAY, amount="13.00"))
+
+    send_if_free(warehouse, destination, later)  # while version 1's block is in flight
+    land(warehouse, destination, in_flight, 0, changes)
+    warehouse.run(lambda tx: recording.finish(tx, in_flight))
+    for each in (moved, later):
+        send_if_free(warehouse, destination, each)
+
+    assert destination == {"1001": "13.00"}
+
+
+def test_a_moved_records_delivery_waiting_for_its_old_slice_is_not_skipped_saying_what_it_waits_for(warehouse: Ledger):
+    old_slice = warehouse.seal(an_order(1001))
+    moved = warehouse.seal(an_order(1001, day=NEXT_DAY, amount="12.00"))
+    warehouse.started(old_slice)
+
+    with pytest.raises(OperationRefusedError) as refused:
+        warehouse.run(lambda tx: operating.skip(tx, moved, "sent by hand"))
+
+    assert str(refused.value) == (
+        f"delivery {moved} waits for delivery {old_slice}, applying in another slice:"
+        " skip it once that one is done, so an older copy never lands last"
+    )

@@ -8,7 +8,8 @@ from other slices also waits behind every earlier one of the route in those slic
 ordering, or applying, so an older copy in flight there never lands last (several-triggers, design
 decision 5; ADR 0061 point 4); it takes those slices' locks with its own. Both ways: a delivery also
 waits behind one applying in another slice whose version moved records from its own, such as a
-replay of the old slice made while the new one sends; that one locked this slice when it started. `start` opens a
+replay of the old slice made while the new one sends; that one locked this slice when it started.
+`held_with_its_waits` gives what a delivery waits for in other slices, for an operator's skip to refuse. `start` opens a
 `running` attempt holding a lease on the database's clock (ADR 0029), refuses while another
 attempt's lease is live, and ends one whose lease passed as `crashed` (the design's adversarial
 review, point 2).
@@ -237,6 +238,21 @@ def start(
 def waits_behind(tx: Transaction, delivery: Delivery) -> WaitingBehind | None:
     """What the delivery waits behind as `start` would judge it now, taking no lock: for a page to show."""
     return _waits_behind(tx, delivery, _moved_from(tx, delivery))
+
+
+def held_with_its_waits(tx: Transaction, delivery_id: UUID) -> tuple[Delivery, WaitingBehind | None]:
+    """The delivery, its row locked after the locks `start` takes; and the first delivery of another slice it waits behind.
+
+    For an operator's skip: a skipped delivery is done for ordering, so a later one of its slice
+    would no longer wait for what this one waits for in another slice (several-triggers, decision 5).
+    """
+    found = ledger.read(tx, delivery_id)
+    moved_from = _moved_from(tx, found)
+    lock_slices(tx, [(found.route_id, partition_id) for partition_id in (found.partition_id, *moved_from)])
+    delivery = ledger.read(tx, delivery_id, held=True)
+    params = _order_params(delivery, moved_from) | {"partition_ids": moved_from}  # other slices only
+    blocker = tx.fetch_one(_Blocker, _BLOCKER, params)
+    return delivery, None if blocker is None else WaitingBehind(blocker.id, blocker.state)
 
 
 def _waits_behind(tx: Transaction, delivery: Delivery, moved_from: list[UUID]) -> WaitingBehind | None:
