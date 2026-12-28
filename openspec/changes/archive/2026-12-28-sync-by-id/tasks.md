@@ -1,9 +1,9 @@
 ## 1. Acceptance steps: one task per group of pending steps; each fails for the right reason, then passes
 
-- [ ] 1.1 record-sync: order 1001 changed, unchanged, gone and deleted, never held, waiting on a failing source (the dashboard)
-- [ ] 1.2 record-sync: 101 ids refused; a force push without a reason refused; a dataset that can't fetch by id refused
-- [ ] 1.3 record-sync: force push to the warehouse only; held for approval; waiting on a paused route
-- [ ] 1.4 record-sync: the command line and the API; a viewer refused and audited; earlier syncs listed; a sync sent again makes one
+- [x] 1.1 record-sync: order 1001 changed, unchanged, gone and deleted, never held, waiting on a failing source (the dashboard)
+- [x] 1.2 record-sync: 101 ids refused; a force push without a reason refused; a dataset that can't fetch by id refused
+- [x] 1.3 record-sync: force push to the warehouse only; held for approval; waiting on a paused route
+- [x] 1.4 record-sync: the command line and the API; a viewer refused and audited; earlier syncs listed; a sync sent again makes one
 
 ## 2. The engine: each arrives with the inner test that needs it
 
@@ -25,9 +25,9 @@
 
 ## 4. Completion
 
-- [ ] 4.1 The checks for the files touched: ruff, ruff format, pyright strict, vulture, deptry, the migrations check
-- [ ] 4.2 The independent verifier against the UI checklist on issue 208, at 1280 px
-- [ ] 4.3 The code review (Codex), its findings triaged
-- [ ] 4.4 Docs: `docs/architecture.md`, `docs/runbook.md`, `docs/requirements.md` § 7
-- [ ] 4.5 The review videos of the new scenarios
-- [ ] 4.6 The specs synced and the change archived
+- [x] 4.1 The checks for the files touched: ruff, ruff format, pyright strict, vulture, deptry, the migrations check
+- [x] 4.2 The independent verifier against the UI checklist on issue 208, at 1280 px
+- [x] 4.3 The code review (Codex), its findings triaged
+- [x] 4.4 Docs: `docs/architecture.md`, `docs/runbook.md`, `docs/requirements.md` § 7
+- [x] 4.5 The review videos of the new scenarios
+- [x] 4.6 The specs synced and the change archived
