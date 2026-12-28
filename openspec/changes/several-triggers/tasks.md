@@ -1,10 +1,10 @@
 ## 1. Acceptance steps: one task per group of pending steps; each fails for the right reason, then passes
 
-- [ ] 1.1 several-triggers: orders polled, pushed and compared, shown on the dataset's page; a comparison of a shop that can't list refused by the check
-- [ ] 1.2 several-triggers: order 1001 found by the webhook then the poll, once; a late webhook doesn't bring back an old status
-- [ ] 1.3 several-triggers: polls go on while the night's comparison reads; the comparison's schedule moved, cleared and switched off
-- [ ] 1.4 several-triggers: orders of two shops from one read; a pushed dataset's comparison lists once; order 1001 moving shop arrives newest last
-- [ ] 1.5 record-sync: orders polled and pushed can be synced
+- [x] 1.1 several-triggers: orders polled, pushed and compared, shown on the dataset's page; a comparison of a shop that can't list refused by the check
+- [x] 1.2 several-triggers: order 1001 found by the webhook then the poll, once; a late webhook doesn't bring back an old status
+- [x] 1.3 several-triggers: polls go on while the night's comparison reads; the comparison's schedule moved, cleared and switched off
+- [x] 1.4 several-triggers: orders of two shops from one read; a pushed dataset's comparison lists once; order 1001 moving shop arrives newest last
+- [x] 1.5 record-sync: orders polled and pushed can be synced
 
 ## 2. The flow library
 
