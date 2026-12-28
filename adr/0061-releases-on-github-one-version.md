@@ -1,6 +1,6 @@
 # 0061. Releases are published on GitHub alone, signed without a stored key, under one version
 
-- Status: proposed
+- Status: accepted (the owner, 28-Dec-2026)
 - Date: 2026-12-28
 - Decision-makers: the project owner
 - Decided in: issue #235 (`openspec/changes/releases`); settles the image registry of catalogue decision D-10
