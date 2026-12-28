@@ -38,12 +38,27 @@ _BLOCKS_SINCE = """
     WHERE block.tenant_id = %(tenant_id)s AND version.tenant_id = %(tenant_id)s AND version.read_id = %(read_id)s
         AND version.state = 'open' AND (block.asked IS NULL OR block.asked >= %(asked)s)
 """
-# Present in the read's slices, and settled before the list was asked for.
+# Present in the read's slices, every slice of the dataset for a read of its whole slice, and settled
+# before the list was asked for.
 _SETTLED_BEFORE = """
     SELECT key FROM fcon.record_state
-    WHERE tenant_id = %(tenant_id)s AND dataset_id = %(dataset_id)s AND partition_id = ANY(%(partition_ids)s)
+    WHERE tenant_id = %(tenant_id)s AND dataset_id = %(dataset_id)s
+        AND (%(whole)s OR partition_id = ANY(%(partition_ids)s))
         AND is_present AND (answered IS NULL OR answered < %(list_asked)s)
 """
+# Whether one of the slices is the dataset's whole slice, its values empty.
+_WHOLE = """
+    SELECT EXISTS (
+        SELECT FROM fcon.partition WHERE tenant_id = %(tenant_id)s AND id = ANY(%(partition_ids)s) AND "values" = '{}'
+    ) AS whole
+"""
+
+
+@dataclass(frozen=True)
+class _Whole:
+    """Whether a read covers the dataset's whole slice."""
+
+    whole: bool
 
 
 @dataclass
@@ -94,16 +109,21 @@ def missing_keys(tx: Transaction, dataset: Dataset, read_id: UUID, list_asked: i
 
     What the read named is in every version of it: a record that moved to a slice the read found
     for the first time is listed in that slice's changes-only version (ADR 0061 point 1). What
-    could be missing is only what its complete slices held.
+    could be missing is only what its complete slices held: for a read complete over the whole
+    slice, a read of the whole source, every slice of the dataset, one found after its slices were
+    counted too.
     """
     versions = open_versions(tx, read_id)
     named: set[str] = set()
     for block in stored_blocks(tx, [version.id for version in versions]):
         listed, deleted = _keys_of(block, dataset)
         named.update(listed, deleted)
+    complete = [each.partition_id for each in versions if each.kind == "complete"]
+    whole = tx.fetch_one(_Whole, _WHOLE, {"partition_ids": complete})
     params = {
         "dataset_id": dataset.id,
-        "partition_ids": [each.partition_id for each in versions if each.kind == "complete"],
+        "partition_ids": complete,
+        "whole": whole is not None and whole.whole,
         "list_asked": list_asked,
     }
     settled = tx.fetch_all(_Key, _SETTLED_BEFORE, params)

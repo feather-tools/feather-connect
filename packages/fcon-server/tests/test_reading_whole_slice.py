@@ -13,6 +13,7 @@ import pytest
 from fcon_sdk.core.partitions import Field, Scheme
 from fcon_server.data import snapshot
 from fcon_server.data.listing import record_now
+from fcon_server.data.missing import missing_keys
 from fcon_server.data.reading import start_read
 from fcon_server.data.versions import Dataset
 from fcon_server.store.context import Context
@@ -302,3 +303,27 @@ def test_a_delete_noted_in_the_whole_slice_while_a_poll_added_the_record_leaves_
     gone.seal()
 
     assert held_now(store, tenant, dataset, "A") == []
+
+
+# -- a comparison through the whole slice checks every slice, one found since it began too (ADR 0061 point 1) --
+
+
+def test_a_record_sealed_in_a_new_slice_before_a_comparisons_list_is_checked_when_the_list_lacks_it(
+    store: Store, tenant: Context
+):
+    """The slices were counted before a fetch sealed order 1002 in shop B; the comparison's list came after."""
+    dataset = orders()
+    held = start_read(store, tenant, dataset)
+    held.add_block([shop_a("paid")])
+    held.seal()
+    counted: list[dict[str, object]] = [{}, {"shop": "A"}]
+    fetch = start_read(store, tenant, dataset, way="fetch")
+    fetch.add_block([{"order_id": 1002, "shop": "B", "status": "paid"}], read_keys=["1002"])
+    fetch.seal()
+    comparison = start_read(store, tenant, dataset, counted, way="comparison")
+    comparison.add_block([shop_a("paid")])
+
+    with store.transaction(tenant) as tx:
+        missing = missing_keys(tx, dataset, comparison.read_id, comparison.asked or 0)
+
+    assert missing == ["1002"]
