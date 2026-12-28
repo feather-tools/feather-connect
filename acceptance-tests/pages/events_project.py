@@ -67,6 +67,7 @@ decision 5) and send their own empty dataset to a warehouse route of their own.
 Every file name, marker and dataset name the steps rely on lives here.
 """
 
+import hashlib
 import json
 import time
 from collections import Counter
@@ -120,6 +121,13 @@ SCHEDULE_OF = {
     POLLED_PUSHED: LISTED_SCHEDULE, POLLED_BY_SHOP: LISTED_SCHEDULE,
 }  # fmt: skip
 SPREAD_SLICES = 4
+SHOP_SLICE = "Shop %d"  # a slice of the orders split by shop, as the pages name it
+
+
+def bucket_of(key):
+    """The bucket of the spread a key belongs to, by the flow library's rule for `fc.ByKeyHash` (`fcon_sdk.core.partitions`): the first
+    8 bytes of the key's SHA-256, modulo the number of slices. Worked out here, apart from the product."""
+    return int.from_bytes(hashlib.sha256(str(key).encode()).digest()[:8], "big") % SPREAD_SLICES
 # The quiet time of a report waiting for the closing shop's orders: longer than any scenario waits.
 CLOSING_QUIET_S = 3600
 

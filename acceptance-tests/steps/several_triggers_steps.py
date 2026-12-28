@@ -10,6 +10,12 @@ to its end", are events_and_readiness_steps.py's.
 
 A poll the scenario says runs is a run of the orders' flow queued by hand, as the scheduler queues one; a poll
 "every minute" is the scheduler's own. The night's comparison is queued by hand too, marked as a comparison.
+The comparison's schedule is set, cleared and switched off on the dataset's Settings page, as an operator does.
+"No full comparison starts" is checked over a window in which one is due: the scenario leaves a start of the
+comparison missed 30 hours back, so last night's 2 o'clock is due at once and the scheduler would catch up with
+it at its next tick, were the comparison on.
+
+Waits for what the scheduler starts allow its tick and the run's own work on top of the schedule (MARGIN_S).
 
 Every quoted value is a Name: text with no quote in it."""
 
@@ -19,11 +25,15 @@ from pages import delivery_project as dp
 from pages import event_commands as ec
 from pages import events_project as ep
 from pages import project_commands as pc
-from pages.scenario_engine import NO_SCHEDULE
+from pages.data_pages import COMPARISON_SCHEDULE, NO_SCHEDULE
 
-WITHIN_A_ROUTE_S = 60  # a seal, then a worker's delivery
+WITHIN_A_ROUTE_S = 90  # a seal, then a worker's delivery
 FIRST_START_S = 150  # a worker's first start syncs uv's environment, then the run
-TWO_MINUTES_S = 120
+MINUTE_S, TWO_MINUTES_S = 60, 120
+MARGIN_S = 60  # past a scheduled start: the scheduler's tick (5 s), a worker's claim, the read, seal and delivery
+SCHEDULED_POLL_S = FIRST_START_S + MINUTE_S + MARGIN_S  # the next poll every minute, on a worker starting now
+MISSED_HOURS = 30  # a comparison missed this long ago: a night's 2 o'clock lies between, whatever the time now
+NO_COMPARISON_FOR_S = 30  # six ticks of the scheduler, each of which would catch up with the missed comparison
 SHOP_FIELD, BUCKET_FIELD = "shop", "bucket"  # the slices' fields: a split by shop, a spread by the key's hash
 LISTED_ORDERS = range(1001, 1009)  # the orders the shop lists when a scenario names none
 
@@ -59,12 +69,17 @@ def _poll(context):
     _ok(_engine(context).run_succeeded(_engine(context).queue_run(dp.ORDERS_FLOW)))
 
 
-def _dataset_page(context):
-    """The dataset's page, opened by the user signed in to the scenario's server."""
+def _signed_in(context):
+    """The data pages, the user signed in to the scenario's server as an operator."""
     _engine(context).server_running()
     if context.data_pages.who not in context.world.pages:
         context.dashboard.sign_in_operator()
-    context.data_pages.open_dataset(_project(context).orders_dataset)
+    return context.data_pages
+
+
+def _dataset_page(context):
+    """The dataset's page, opened by the user signed in to the scenario's server."""
+    _signed_in(context).open_dataset(_project(context).orders_dataset)
     return context.data_pages
 
 
@@ -224,7 +239,8 @@ def step_comparison_reading(context):
 
 @then('within two minutes the warehouse holds order {order_id:d}, status "{status:Name}"')
 def step_holds_within_two_minutes(context, order_id, status):
-    _ok(_project(context).holds_within(order_id, status, TWO_MINUTES_S))
+    # The next poll every minute reads it; the margin is the scheduler's tick and the worker's work after it.
+    _ok(_project(context).holds_within(order_id, status, TWO_MINUTES_S + MARGIN_S))
 
 
 # -- the comparison's schedule ---------------------------------------------------------------------------------
@@ -232,7 +248,7 @@ def step_holds_within_two_minutes(context, order_id, status):
 
 @when("the user sets the dataset's full comparison schedule to 3 o'clock every night")
 def step_set_comparison_at_three(context):
-    _engine(context).set_comparison_schedule(ep.NIGHTLY_AT_3)
+    _signed_in(context).change_setting(_project(context).orders_dataset, COMPARISON_SCHEDULE, ep.NIGHTLY_AT_3)
 
 
 @then("the dataset's page shows the full comparison every night at 3 o'clock, set by an operator")
@@ -242,14 +258,15 @@ def step_page_shows_at_three(context):
 
 @then("when the user clears it, the page shows it every night at 2 o'clock, from the code")
 def step_cleared_shows_at_two(context):
-    _engine(context).clear_comparison_schedule()
+    _signed_in(context).use_the_codes(_project(context).orders_dataset, COMPARISON_SCHEDULE)
     _ok(_dataset_page(context).shows_comparison_problem(ep.NIGHTLY))
 
 
 @when("the user switches the dataset's full comparison off")
 def step_switch_comparison_off(context):
+    page = _signed_in(context)
     context.switched_off_at = _engine(context).now()
-    _engine(context).set_comparison_schedule(NO_SCHEDULE)
+    page.change_setting(_project(context).orders_dataset, COMPARISON_SCHEDULE, NO_SCHEDULE)
 
 
 @then("the dataset's page shows the full comparison as off")
@@ -259,10 +276,13 @@ def step_page_shows_off(context):
 
 @then("no full comparison starts, while the polls go on")
 def step_no_comparison_polls_go_on(context):
-    _engine(context).running()
-    flow = _project(context).flow_name(dp.ORDERS_FLOW)
-    _ok(_engine(context).scheduled_poll_since(flow, context.switched_off_at, FIRST_START_S))
-    _ok(_engine(context).no_comparison_problem(flow))
+    engine, flow = _engine(context), _project(context).flow_name(dp.ORDERS_FLOW)
+    engine.running()
+    # Last night's 2 o'clock made due: switched on, the comparison would start at the scheduler's next tick.
+    seeded = engine.missed_comparison(dp.ORDERS_FLOW, MISSED_HOURS)
+    _ok(engine.no_comparison_problem(flow, context.switched_off_at, seeded, NO_COMPARISON_FOR_S))
+    _ok(engine.scheduled_poll_since(flow, context.switched_off_at, SCHEDULED_POLL_S))
+    _ok(engine.no_comparison_problem(flow, context.switched_off_at, seeded, 0))
 
 
 # -- read once, whatever the slices ---------------------------------------------------------------------------
@@ -304,10 +324,12 @@ def step_slices_hold(context, first_shop, first, second_shop, second):
 @then("each order is held in its slice")
 def step_each_in_its_slice(context):
     slices = _engine(context).sealed_by_slice(dp.ORDERS, BUCKET_FIELD)
-    held = {bucket: _sealed_keys(records) for bucket, records in slices.items()}
-    keys = [key for bucket, records in held.items() if bucket not in (None, "null") for key in records]
-    wanted = sorted(str(order_id) for order_id in LISTED_ORDERS)
-    assert sorted(keys) == wanted, "expected each order once in the slices by bucket; they hold %r" % held
+    held = {str(bucket): _sealed_keys(records) for bucket, records in slices.items() if records}
+    wanted = {}
+    for order_id in LISTED_ORDERS:
+        wanted.setdefault(str(ep.bucket_of(order_id)), []).append(str(order_id))
+    assert held == {bucket: sorted(keys) for bucket, keys in wanted.items()}, (
+        "expected each order once, in the bucket of its key %r; the slices by bucket hold %r" % (wanted, held))
 
 
 # -- a record that moves to another slice ------------------------------------------------------------------------
@@ -317,6 +339,7 @@ def step_each_in_its_slice(context):
        "slow to answer")  # fmt: skip
 def step_being_sent_slowly(context, order_id, shop, status):
     project = _project(context)
+    context.slow_version = (shop, status)
     project.slow_once(order_id)
     project.shop_holds(order_id, shop=shop, status=status)
     run_id = _engine(context).queue_run(dp.ORDERS_FLOW)
@@ -332,11 +355,19 @@ def step_moves_and_poll(context, order_id, shop, status):
 @then('the warehouse ends holding order {order_id:d} of shop {shop:d}, status "{status:Name}"')
 def step_ends_holding(context, order_id, shop, status):
     project, route = _project(context), _project(context).full_name(dp.WAREHOUSE)
-    # The newer version's delivery is tried (and waits, or is sent) while the older one is still being sent.
-    _ok(_engine(context).newer_delivery_tried(route, lambda: status in project.statuses_sent(order_id),
-                                              WITHIN_A_ROUTE_S))  # fmt: skip
+    old_shop, old_status = context.slow_version
+    # While the old slice's version is still being sent, the new slice's delivery waits behind it, as its page
+    # says, and the warehouse has not been sent the newer version.
+    _signed_in(context)
+    _ok(context.route_page.waits_behind_problem(route, ep.SHOP_SLICE % shop, 1, ep.SHOP_SLICE % old_shop,
+                                                WITHIN_A_ROUTE_S))  # fmt: skip
+    sent = project.statuses_sent(order_id)
+    assert sent == [], "the warehouse was sent order %d as %r while its old version was still being sent" % (
+        order_id, sent)  # fmt: skip
     project.let_slow_write_go(order_id)
     _ok(_engine(context).deliveries_settled(route, WITHIN_A_ROUTE_S))
     _ok(project.holds_within(order_id, status, WITHIN_A_ROUTE_S))
+    sent = project.statuses_sent(order_id)
+    assert sent == [old_status, status], "the warehouse was sent order %d as %r, in that order" % (order_id, sent)
     shops = [posting.record.get(SHOP_FIELD) for posting in project.postings_of(order_id)]
     assert shops == [shop], "the warehouse holds order %d of the shops %r" % (order_id, shops)

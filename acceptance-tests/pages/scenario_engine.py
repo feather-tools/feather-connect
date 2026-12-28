@@ -13,7 +13,10 @@ Runs of a flow a scenario queues by hand go through support/engine_work.py
 (`queue-run`), as the deliveries' worker scenarios do; their tasks are read
 from the scenario's database. A full comparison of a polled dataset (#207) is
 queued the same way, marked as a comparison as the scheduler marks one; whether
-one started is read from the runs' `is_comparison`.
+one started is read from the runs' `is_comparison`. A comparison the scheduler missed while
+the server was down (`past-start` of a comparison) makes one due at once: the scheduler catches
+up with it unless the comparison is switched off. Its schedule is set on the dataset's
+Settings page (pages/data_pages.py), as an operator does.
 
 Every setting name, environment and state the steps rely on lives here.
 """
@@ -28,8 +31,6 @@ from pages.scheduling import ENVIRONMENT
 # The settings as the words name them; pages/catalog_commands.py SETTING_NAMES gives their names in `fcon settings`.
 SWITCH, ON, OFF = "switch", "on", "off"
 SCHEDULE = "schedule"
-COMPARISON_SCHEDULE = "full comparison schedule"  # a polled dataset's (#207); "none" switches the comparison off
-NO_SCHEDULE = "none"
 READINESS_INTERVAL = "readiness interval"
 VALUE_OF_WORDS = {"run again": "run-again", "ignore": "ignore", "warn": "warn"}
 # The readiness interval the scenarios run with unless they set one: the catalog's 5 minutes would hold
@@ -41,6 +42,7 @@ ENDED_STATES = ("done", "failed", "cancelled")
 POLL_S = 1.0
 EVENTS_DUE_WITHIN_S = 30  # pushed events are sealed together a few seconds after the first
 CLAIMED_WITHIN_S = 120  # a worker's first start syncs uv's environment
+MISSED_WHILE_DOWN = "missed while down"  # what the seeded start of a comparison says it was skipped for
 
 _READ_TASK = """
     SELECT task.id, task.state FROM fcon.task AS task
@@ -72,24 +74,11 @@ _SCHEDULED_SINCE = """
     WHERE flow.name = %(flow)s AND run.started_by = 'schedule' AND NOT run.is_comparison
         AND run.created_at > %(since)s
 """
-_COMPARISONS = """
-    SELECT count(*) FROM fcon.run AS run
+# The flow's comparisons made since a time, but the one the scenario seeded: started, or recorded skipped.
+_COMPARISONS_SINCE = """
+    SELECT run.started_by, run.skip_reason FROM fcon.run AS run
     JOIN fcon.catalog_entry AS flow ON flow.tenant_id = run.tenant_id AND flow.id = run.flow_id
-    WHERE flow.name = %(flow)s AND run.is_comparison
-"""
-# The route's deliveries, how many, and the newest one's deliver task: its state and how often it was claimed.
-_NEWEST_DELIVERY = """
-    SELECT (SELECT count(*) FROM fcon.delivery AS delivery
-            JOIN fcon.catalog_entry AS route ON route.tenant_id = delivery.tenant_id AND route.id = delivery.route_id
-            WHERE route.name = %(route)s),
-        task.state, task.claim_count
-    FROM fcon.delivery AS delivery
-    JOIN fcon.catalog_entry AS route ON route.tenant_id = delivery.tenant_id AND route.id = delivery.route_id
-    LEFT JOIN fcon.task AS task ON task.tenant_id = delivery.tenant_id AND task.delivery_id = delivery.id
-        AND task.kind = 'deliver'
-    WHERE route.name = %(route)s
-    ORDER BY delivery.created_at DESC, delivery.id DESC, task.created_at DESC
-    LIMIT 1
+    WHERE flow.name = %(flow)s AND run.is_comparison AND run.created_at > %(since)s AND run.id <> %(seeded)s
 """
 _RUN_LOG = "SELECT message FROM fcon.task_log_line WHERE run_id = %(run_id)s ORDER BY logged_at"
 # The route's deliveries not yet settled: waiting, or being applied or reversed.
@@ -138,16 +127,6 @@ class ScenarioEngine:
     def give_schedule(self, flow, schedule):
         """The operator gives the flow a schedule, where its code gives none."""
         self.set(self.project.flow_name(flow), SCHEDULE, schedule)
-
-    def set_comparison_schedule(self, schedule):
-        """The operator's schedule of the orders' full comparison (NO_SCHEDULE: off), set as other dataset settings are."""
-        self.set(self.project.orders_dataset, COMPARISON_SCHEDULE, schedule)
-
-    def clear_comparison_schedule(self):
-        """The operator's schedule of the orders' full comparison cleared: the code's is in force again."""
-        result = self.catalog.clear(self.project.orders_dataset, COMPARISON_SCHEDULE)
-        if not result.ended_well():
-            raise AssertionError("the full comparison's schedule of the orders was not cleared: %r" % result)
 
     def switch_off(self, flow):
         self.switched_off.add(flow)
@@ -274,24 +253,26 @@ class ScenarioEngine:
             time.sleep(POLL_S)
         return None
 
-    def no_comparison_problem(self, flow):
-        """Why the flow (named in full) has a run of its full comparison, if it has."""
-        count = self._rows(_COMPARISONS, flow=flow)[0][0]
-        return None if count == 0 else "%d full comparison(s) of %s started" % (count, flow)
+    def missed_comparison(self, flow, hours_ago):
+        """A start of the flow's full comparison at the top of the hour `hours_ago` back, recorded skipped as a
+        server that was down then would have left it: every start of its schedule since is due now, and the
+        scheduler catches up with the newest at its next tick, unless the comparison is off. The run's id."""
+        asked = {"package": dp.PACKAGE, "flow": flow, "hours_ago": hours_ago, "reason": MISSED_WHILE_DOWN,
+                 "comparison": True}  # fmt: skip
+        seeded = self.workers.engine_work("past-start", asked)
+        self.world.screen.note("the full comparison of %s last started %d hours ago" % (flow, hours_ago))
+        return seeded["run_id"]
 
-    def newer_delivery_tried(self, route, tried, within_s):
-        """Why the route (named in full) did not come, within_s, to have a second delivery that was tried or waits
-        without a task, or `tried()` come true, if neither happened."""
-        deadline = time.monotonic() + within_s
-        while True:
-            rows = self._rows(_NEWEST_DELIVERY, route=route)
-            count, state, claims = rows[0] if rows else (0, None, None)
-            if tried() or (count >= 2 and (state is None or (claims >= 1 and state != CLAIMED))):
-                return None
-            if time.monotonic() > deadline:
-                return "the newer delivery to %s was not tried within %d s: %d deliveries, the newest's task %s, " \
-                       "claimed %s times" % (route, within_s, count, state, claims)  # fmt: skip
+    def no_comparison_problem(self, flow, since, seeded, for_s):
+        """Why a full comparison of the flow (named in full) was made, started or recorded skipped, after `since`
+        and in the next for_s, but the seeded one, if one was."""
+        deadline = time.monotonic() + for_s
+        while time.monotonic() < deadline:
+            made = self._rows(_COMPARISONS_SINCE, flow=flow, since=since, seeded=seeded)
+            if made:
+                return "full comparisons of %s were made, (started by, skipped because): %r" % (flow, made)
             time.sleep(POLL_S)
+        return None
 
     def sealed_by_slice(self, dataset, field):
         """{the slice's value of `field`: the records of its sealed versions} of the dataset (a local name)."""
