@@ -16,8 +16,8 @@ import server_kit
 from bs4 import BeautifulSoup
 from data_kit import DAY_18, define_also, mark, name_of, refuse, slice_id_of
 from fastapi.testclient import TestClient
-from pages_kit import Site, a_site, alert_of, fact, form_of, page, press, row, signed_in, soup, words
-from server_kit import Ledger, a_catalog, an_order
+from pages_kit import Site, a_site, alert_of, fact, form_of, page, press, row, signed_in, soup, text_of, words
+from server_kit import Ledger, a_catalog, a_pushed_catalog, an_order
 
 from fcon_sdk.core.partitions import Field, Scheme
 from fcon_server import data_views
@@ -149,6 +149,57 @@ def test_an_operator_has_the_links_to_the_flow_and_the_routes(orders: Ledger, ol
 
     assert links(shown, ".facts a") == [f"/flows/{name_of(orders)}-copy", f"/routes/{name_of(orders, orders.route_id)}"]
     assert "No slice yet." in words(shown, "main")[0]
+
+
+# -- a dataset's triggers (#207) -----------------------------------------------------------------
+
+
+def triggers(shown: BeautifulSoup) -> list[list[str]]:
+    """The rows of the Triggers table, each its cells' words."""
+    [table] = [each for each in shown.select("table") if each.caption and text_of(each.caption) == "Triggers"]
+    return [[text_of(cell) for cell in line.select(":scope > th, :scope > td")] for line in table.select("tbody tr")]
+
+
+def test_a_polled_dataset_with_webhooks_and_a_comparison_shows_its_triggers(site: Site, olive: TestClient):
+    catalog = a_pushed_catalog(site.store, site.context, polled_with="pushes and compare", schedule="every 1m")
+    [flow] = catalog.flows
+
+    shown = page(olive, f"/data/{catalog.dataset}")
+
+    assert triggers(shown) == [
+        ["Poll", "every 1m", "the flow's code", "Change Poll"],
+        ["Webhook", "when the source sends one", "the dataset's code", ""],
+        ["Full comparison", "0 2 * * *", "the dataset's code", "Change Full comparison"],
+    ]
+    assert links(shown, "tbody a") == [  # the dataset has no slice yet: its triggers are the only table
+        f"/flows/{catalog.dataset.split('.')[0]}.{flow}?edit=schedule",
+        f"/data/{catalog.dataset}/settings?edit=full-comparison-schedule",
+    ]
+
+
+def test_a_comparison_set_by_an_operator_says_so(site: Site, vera: TestClient):
+    catalog = a_pushed_catalog(site.store, site.context, polled_with="compare", schedule="every 1m")
+    operator = site.as_role(Role.OPERATOR)
+    set_setting(site.store, operator, catalog.dataset, "full-comparison-schedule", "0 3 * * *", protected=False)
+
+    assert triggers(page(vera, f"/data/{catalog.dataset}")) == [
+        ["Poll", "every 1m", "the flow's code", ""],
+        ["Full comparison", "0 3 * * *", "an operator", ""],
+    ]
+
+
+def test_a_pushed_dataset_shows_its_events_with_the_flows_schedule_as_their_comparison(site: Site, vera: TestClient):
+    catalog = a_pushed_catalog(site.store, site.context, schedule="every 1h")
+
+    assert triggers(page(vera, f"/data/{catalog.dataset}")) == [
+        ["Events", "when the source sends one; full comparison every 1h", "the flow's code", ""],
+    ]
+
+
+def test_a_dataset_no_flow_reads_shows_no_triggers(site: Site, vera: TestClient):
+    catalog = a_pushed_catalog(site.store, site.context, flows=())
+
+    assert words(page(vera, f"/data/{catalog.dataset}"), "caption") == []
 
 
 def test_the_slices_go_on_a_page_at_a_time(orders: Ledger, vera: TestClient, monkeypatch: pytest.MonkeyPatch):

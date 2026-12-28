@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from functools import partial
+from typing import TYPE_CHECKING
 from urllib.parse import quote
 from uuid import UUID
 
@@ -36,6 +37,9 @@ from fcon_server.run_views import (
 )
 from fcon_server.setting_views import Asked, SettingLine, SettingsPage, editable_line, shown_line
 from fcon_server.users.rights import Action
+
+if TYPE_CHECKING:  # the Triggers table's lines link to this module's pages
+    from fcon_server.trigger_views import TriggerLine
 
 EDITABLE = tuple(each.name for each in settings_of(Kind.DATASET))  # every setting of a dataset is changed on its page
 # Query fields: the two versions compared and the one kind of change shown; the record's key, and where its history starts.
@@ -191,10 +195,11 @@ class SliceLine:
 
 @dataclass(frozen=True)
 class DatasetView:
-    """A dataset's page: what reads and sends it, the box that follows a record, and a page of its slices."""
+    """A dataset's page: what reads and sends it, its triggers, the box that follows a record, and a page of its slices."""
 
     shell: Shell
     facts: tuple[LinkedFact, ...]
+    triggers: tuple[TriggerLine, ...]
     record_action: str
     lines: tuple[SliceLine, ...]
     first: Link | None
@@ -226,12 +231,19 @@ def _route_path(name: str) -> str:
     return f"{ROUTES_PATH}/{quote(name, safe='')}"
 
 
-def dataset_view(
-    who: Who, page: SlicesPage, after: UUID | None = None, alert: str | None = None, *, may_sync: bool = False
+def dataset_view(  # noqa: PLR0913  # who, the page read, where it starts, a refusal, and two of the page's parts
+    who: Who,
+    page: SlicesPage,
+    after: UUID | None = None,
+    alert: str | None = None,
+    *,
+    may_sync: bool = False,
+    triggers: Sequence[TriggerLine] = (),
 ) -> DatasetView:
     """A dataset's page for `who`: its slices after the slice `after`, with a refusal's text if any.
 
     `may_sync` shows the Sync by ID tab: `who` may sync records, and the dataset can be synced by id.
+    `triggers` are the lines of its Triggers table (`fcon_server.trigger_views`).
     """
     name = page.dataset.name
     path = dataset_path(name)
@@ -247,6 +259,7 @@ def dataset_view(
             tabs=dataset_tabs(name, may_sync=may_sync),
         ),
         facts=dataset_facts(who, page.dataset),
+        triggers=tuple(triggers),
         record_action=record_path(name),
         lines=tuple(
             SliceLine(

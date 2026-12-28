@@ -16,7 +16,7 @@ from urllib.parse import quote
 
 from fcon_server.catalog.flows import LastRun, ShownFlow
 from fcon_server.catalog.known_settings import NONE, Kind, setting_named
-from fcon_server.catalog.operator_settings import Layer
+from fcon_server.catalog.operator_settings import EntrySettings, Layer
 from fcon_server.overview_views import DrawnPicture
 from fcon_server.run_views import (
     FLOW_FIELD,
@@ -139,15 +139,15 @@ class FlowsView:
     empty: str = "No flow yet. Flows appear here once a package that declares one is switched on."
 
 
-def _schedule_text(flow: ShownFlow) -> str:
+def schedule_text(flow: EntrySettings) -> str:
     """The flow's schedule in force, or that each row of its table has its own."""
-    schedule = flow.setting("schedule").value
-    return schedule if all(each.value == schedule for each in flow.entry.slices) else ONE_PER_ROW
+    schedule = next(each.value for each in flow.settings if each.setting == "schedule")
+    return schedule if all(each.value == schedule for each in flow.slices) else ONE_PER_ROW
 
 
 def _flow_line(who: Who, flow: ShownFlow) -> FlowLine:
     """A flow's row for `who`."""
-    name, schedule = flow.entry.name, _schedule_text(flow)
+    name, schedule = flow.entry.name, schedule_text(flow.entry)
     time_zone = flow.setting("time-zone")
     form = _switch_form(flow, asks_reason=False, fields=((SEEN_ON_FIELD, THE_LIST),))
     may_switch = who.may(Action.CHANGE_SETTINGS)

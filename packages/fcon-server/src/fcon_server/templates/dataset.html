@@ -1,4 +1,4 @@
-{#- A dataset's page: what reads and sends it, the box that follows a record, its slices (dashboard-pages). -#}
+{#- A dataset's page: what reads and sends it, its triggers (#207), the box that follows a record, its slices (dashboard-pages). -#}
 {% extends "app.html" %}
 {% block content %}
 {% include "_alert.html" %}
@@ -7,6 +7,22 @@
 <div><dt>{{ fact.name }}</dt><dd>{% for link in fact.links %}{% if link.href %}<a href="{{ link.href }}">{{ link.text }}</a>{% else %}{{ link.text }}{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}</dd></div>
 {% endfor %}
 </dl>
+{% if view.triggers %}
+<table class="compact values">
+<caption>Triggers</caption>
+<thead><tr><th scope="col">Trigger</th><th scope="col">Schedule</th><th scope="col">Set by</th><th scope="col"><span class="visually-hidden">Change</span></th></tr></thead>
+<tbody>
+{% for line in view.triggers %}
+<tr>
+<th scope="row">{{ line.trigger }}</th>
+<td>{{ line.schedule }}</td>
+<td>{{ line.set_by }}</td>
+<td>{% if line.change %}<a href="{{ line.change.href }}">{{ line.change.text }}<span class="visually-hidden"> {{ line.trigger }}</span></a>{% endif %}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% endif %}
 <form class="filter" method="get" action="{{ view.record_action }}">
 <label for="record-key">Record’s key</label>
 <input id="record-key" name="key" type="text" required>

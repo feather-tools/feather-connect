@@ -136,8 +136,9 @@ def a_pushed_catalog(
     flows: tuple[str, ...] = ("orders-copy",),
     webhook: str | None = None,
     routes: tuple[str, ...] = (),
-    polled_with: Literal["pushes", "compare"] | None = None,
+    polled_with: Literal["pushes", "compare", "pushes and compare"] | None = None,
     partition: Sequence[Mapping[str, object]] | None = None,
+    schedule: str | None = None,
 ) -> PushedCatalog:
     """Records a package version declaring the dataset `<package>.order-events`, fed by events, and flows reading it.
 
@@ -147,7 +148,8 @@ def a_pushed_catalog(
     switched off, as the product's default is. Each of `routes`, `<package>.<name>`, delivers the
     dataset; `PushedCatalog.routes` gives their ids by local name. `polled_with` makes it a polled
     dataset, its change a cursor, taking events beside it by its `pushes` (signed as above) or by its
-    full `compare` alone (#207). `partition` replaces the split by buckets.
+    full `compare` alone, or by both (#207), its comparison's code schedule "0 2 * * *". `partition`
+    replaces the split by buckets. `schedule` is every flow's code schedule, none when None.
     """
     package = f"shop-{secrets.token_hex(3)}"
     dataset = f"{package}.order-events"
@@ -171,10 +173,11 @@ def a_pushed_catalog(
     }
     if polled_with is not None:
         definition["change"] = {"kind": "cursor", "field": "updated_at"}
-    if polled_with == "pushes":
+    if polled_with in ("pushes", "pushes and compare"):
         definition["pushes"] = {"kind": "events", "secret": None, "signature": None, **signed}
-    if polled_with == "compare":
+    if polled_with in ("compare", "pushes and compare"):
         definition["compare"] = {"schedule": "0 2 * * *"}
+        definition["settings"] = {"full-comparison-schedule": "0 2 * * *"}
     if webhook is not None:
         definition["source"] = source
     with store.transaction(context) as tx:
@@ -186,7 +189,11 @@ def a_pushed_catalog(
                 "flow",
                 f"{package}.{name}",
                 version,
-                {"name": f"{package}.{name}", "dataset": dataset, "settings": {}},
+                {
+                    "name": f"{package}.{name}",
+                    "dataset": dataset,
+                    "settings": {} if schedule is None else {"schedule": schedule},
+                },
             )
             for name in flows
         }
