@@ -680,13 +680,14 @@ class TestAHostThatBreaksTheRules:
 
         assert (ending.outcome, written(store, tenant, read)) == ("done", 1)
 
-    def test_deletes_of_a_dataset_split_in_slices_fail_the_read(
+    def test_deletes_of_a_read_of_one_slice_of_a_dataset_split_in_slices_fail_the_read(
         self, store: Store, tenant: Context, claimed: ClaimedTask, package: Package
     ) -> None:
         read = start_read(store, tenant, Dataset(id=new_id(), key_field="order_id", scheme=BY_STORE))
         host = ScriptedHost(block(deletes=1, deleted_keys=["1"]))
+        one_slice = package.request(partition=Partition({"store": 12}))
 
-        ending = run_read(host, claimed, ENGINE, read, package.request(), CHECKS, Customers())
+        ending = run_read(host, claimed, ENGINE, read, one_slice, CHECKS, Customers())
 
         assert (ending.outcome, ending.reason) == (
             "lasting",

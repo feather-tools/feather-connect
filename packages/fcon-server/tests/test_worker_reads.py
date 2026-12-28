@@ -231,14 +231,18 @@ class Stale(FetchingMemorySource):
         yield fc.Block([self.records["2"]], deletes=[fc.Deleted("1")], last=True)
 
 
-stale = fc.Dataset(
-    "stale",
-    source=Stale([{"id": 1, "at": 1}, {"id": 2, "at": 2}], key="id"),
+STALE = [{"id": 1, "shop": 1, "at": 1}, {"id": 2, "shop": 1, "at": 2}]
+stale = fc.Dataset("stale", source=Stale(STALE, key="id"), key="id", change=fc.Cursor("at"), compare=fc.Compare("0 2 * * *"))
+stale_flow = fc.Flow("stale-copy", stale, to=[MemoryDestination("stale-copy-destination")])
+parted = fc.Dataset(
+    "parted",
+    source=Stale(STALE, key="id"),
     key="id",
     change=fc.Cursor("at"),
+    partition=fc.ByValue("shop"),
     compare=fc.Compare("0 2 * * *"),
 )
-stale_flow = fc.Flow("stale-copy", stale, to=[MemoryDestination("stale-copy-destination")])
+parted_flow = fc.Flow("parted-copy", parted, to=[MemoryDestination("parted-copy-destination")])
 """
 
 
@@ -705,14 +709,19 @@ def test_a_comparison_whose_dataset_no_longer_takes_events_in_force_takes_turns_
     assert (sorted({each.way for each in found}), ended is not None and ended.state) == (["read"], "done")
 
 
-def stale_held(store: Store, tenant: Context, package: str) -> Dataset:
-    """Order 1 of the dataset "stale", held by the hub."""
+STALE_DATASETS = pytest.mark.parametrize(
+    ("name", "scheme"), [("stale", ""), ("parted", "shop")], ids=["unsplit", "split-read-whole"]
+)
+
+
+def stale_held(store: Store, tenant: Context, package: str, name: str = "stale", scheme: str = "") -> Dataset:
+    """Order 1 of the dataset `name` split by `scheme`, held by the hub."""
     with store.transaction(tenant) as tx:
-        found = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.stale"})
+        found = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.{name}"})
     assert found is not None
-    dataset = Dataset(found.id, "id", parse_scheme(""), is_pushed=True)
+    dataset = Dataset(found.id, "id", parse_scheme(scheme), is_pushed=True)
     held = start_read(store, tenant, dataset)
-    held.add([{"id": 1, "at": 1}])
+    held.add([{"id": 1, "shop": 1, "at": 1}])
     held.seal()
     with store.transaction(tenant) as tx:  # no delivery runs here
         tx.execute("DELETE FROM fcon.task WHERE tenant_id = %(tenant_id)s AND kind = 'deliver'", {})
@@ -735,27 +744,30 @@ class Present:
     is_present: bool
 
 
+@STALE_DATASETS
 def test_a_comparison_whose_list_says_a_record_was_deleted_asks_the_source_for_it_first(
-    store: Store, tenant: Context, recorded: HostedCode, host: Host
+    store: Store, tenant: Context, recorded: HostedCode, host: Host, name: str, scheme: str
 ):
-    """Its source fetches, so only its fetch's clear "not there" deletes (convention 21)."""
+    """Its source fetches, so only its fetch's clear "not there" deletes (convention 21); a split one reads it whole."""
     package = recorded.hosted.package
-    dataset = stale_held(store, tenant, package)
-    claimed = claimed_read(store, tenant, package, "stale", trigger="comparison")
+    dataset = stale_held(store, tenant, package, name, scheme)
+    claimed = claimed_read(store, tenant, package, name, scheme=scheme, trigger="comparison")
 
     run_read(store, tenant, RunningTask(claimed, default_settings()), host, recorded)
     with store.transaction(tenant) as tx:
         seal_in(tx, dataset, claimed.id)
+        ended = tx.fetch_one(Ended, _ENDED, {"id": claimed.id})
 
-    assert is_held(store, tenant, dataset, "1")
+    assert (is_held(store, tenant, dataset, "1"), ended is not None and ended.state) == (True, "done")
 
 
+@STALE_DATASETS
 def test_a_poll_whose_block_says_a_record_was_deleted_asks_the_source_for_it_again(
-    store: Store, tenant: Context, recorded: HostedCode, host: Host
+    store: Store, tenant: Context, recorded: HostedCode, host: Host, name: str, scheme: str
 ):
     package = recorded.hosted.package
-    dataset = stale_held(store, tenant, package)
-    claimed = claimed_read(store, tenant, package, "stale")
+    dataset = stale_held(store, tenant, package, name, scheme)
+    claimed = claimed_read(store, tenant, package, name, scheme=scheme)
 
     run_read(store, tenant, RunningTask(claimed, default_settings()), host, recorded)
     with store.transaction(tenant) as tx:

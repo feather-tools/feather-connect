@@ -425,12 +425,14 @@ def _check_asked(asked: frozenset[str] | None, keys: Sequence[str]) -> None:
         raise ProtocolError("a block names a key deleted, answered or read that the read did not ask about")
 
 
-def _check_reported(dataset: Dataset, read_keys: Sequence[str], deleted: Sequence[str]) -> None:
+def _check_reported(dataset: Dataset, read_keys: Sequence[str], deleted: Sequence[str], *, of_a_slice: bool) -> None:
     """Checks the deletes a plain read's block reports: `read_keys` are the keys it read.
 
-    Raises `_Lasting` for a dataset split in slices, and `ProtocolError` for a key both read and deleted.
+    Raises `_Lasting` for a read of one slice of a dataset split in slices, and `ProtocolError` for
+    a key both read and deleted. A read of a split dataset's whole slice reads the whole source
+    (ADR 0061), so its deletes are its source's word on the dataset.
     """
-    if deleted and dataset.scheme.fields:
+    if deleted and dataset.scheme.fields and of_a_slice:
         raise _Lasting(
             "the source reported deletes in a dataset split in slices, where one could remove another slice's "
             "record: read the dataset in one slice, or leave the deletes out"
@@ -467,6 +469,7 @@ class _Session:
         self.resumes = request.events is None and request.fetch is None and not request.list_all
         # A listing's cursor is its own, kept for a resumed list only: the slice's position stays the poll's (ADR 0061).
         self.moves_position = not request.list_all
+        self.of_a_slice = request.partition is not None  # one slice of the source, not the whole of it
         self.keeps_answers = request.keeps_answers
         self.position = request.position  # where a try after a wait would start: moved on by each block's cursor
         if calls is not None:
@@ -547,7 +550,7 @@ class _Session:
             read_keys = [
                 key for key in crossed + _keys(frame, "skipped") if "\x00" not in key
             ]  # skipped: by a transform
-            _check_reported(dataset, read_keys, deleted)
+            _check_reported(dataset, read_keys, deleted, of_a_slice=self.of_a_slice)
             # before the block's own transaction, which may seal part of the way and move the position past them
             self._take_reported(dataset, checks, deleted, fence)
         else:  # an answered key with no record nor delete: skipped, whatever the host's library
