@@ -2,7 +2,7 @@
 
 A route's rules are settings, each one line of text, the same from the flow and from the operator
 (design decision 5): `read_rule` reads one, `str` writes it in its one canonical spelling, with symbols
-such as `price change > 30%` and `price < 1.00` (ADR 0058). The
+such as `price change > 30%` and `price < 1.00` (ADR 0059). The
 worker and the in-memory engine judge with these same rules, on each piece as it would be sent:
 `why_held` says why a rule holds one, `why_mass_delete` why a delivery's deletes wait. A required
 rule can only be made stricter: `is_as_strict` and `limits_are_as_strict` check an operator's
@@ -53,7 +53,7 @@ _OUT_OF_BOUNDS = re.compile(
     rf"(?P<field>[^<>]+?)(?<! )(?<! change) *+(?P<sign>[<>]) *+(?P<limit>-?{_NUMBER})", re.ASCII
 )
 # The words an earlier version wrote, `price moves over 30%`, `price below 1.00` and `price above 9999`: still
-# read, so a line stored or a package built before ADR 0058 keeps its rule, but never written nor listed.
+# read, so a line stored or a package built before ADR 0059 keeps its rule, but never written nor listed.
 _MOVES_IN_WORDS = re.compile(rf"(?P<field>.+?)(?<! ) ++moves ++over ++(?P<over>{_NUMBER})(?P<percent> *%)?", re.ASCII)
 _OUT_OF_BOUNDS_IN_WORDS = re.compile(
     rf"(?P<field>.+?)(?<! ) ++(?P<side>below|above) ++(?P<limit>-?{_NUMBER})", re.ASCII

@@ -16,7 +16,7 @@ number at once, and the rest made by choosing a column, a condition and a value 
 - **Rules written with symbols:** `price < 1.00`, `price > 9999`, `price change > 30%`, `price change > 5.00`;
   the rest as today. The earlier words are still read, so stored settings and published packages keep
   working, and every page, command and error shows symbols.
-- ADR 0058, proposed: approval rules written with symbols.
+- ADR 0059: approval rules written with symbols.
 
 ## Capabilities
 
@@ -36,4 +36,4 @@ Nothing new to watch: a change of a setting is audited as before, and a refused 
 
 - Code: `fcon_sdk.core.gate` (the spelling), `fcon_server.waits_views`, `waits_pages` and its template.
 - Database: none. No migration; stored rules in words are read as they are.
-- Docs: `adr/0058`, `docs/server-commands.md`, `docs/project-commands.md`, `docs/requirements.md` § 7.
+- Docs: `adr/0059`, `docs/server-commands.md`, `docs/project-commands.md`, `docs/requirements.md` § 7.

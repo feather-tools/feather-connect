@@ -276,7 +276,7 @@ def _below_the_operator(entry: _Entry, setting: Setting) -> InForce:
 
 
 def _spelled_now(setting: str, stored: str) -> str:
-    """A stored value as it is spelled now: a rule an earlier version stored in words, with symbols (ADR 0058)."""
+    """A stored value as it is spelled now: a rule an earlier version stored in words, with symbols (ADR 0059)."""
     return str(read_rule(stored)) if setting.startswith(RULE) else stored
 
 

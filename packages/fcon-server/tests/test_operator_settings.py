@@ -765,7 +765,7 @@ def test_a_new_version_that_requires_more_is_shown_in_force_over_the_operators(c
 
 
 def stored_in_words(database_url: str, context: Context, setting: str, code: str, operators: str) -> None:
-    """Puts back the rule's code and operator's values as an earlier version stored them, in words (ADR 0058)."""
+    """Puts back the rule's code and operator's values as an earlier version stored them, in words (ADR 0059)."""
     with psycopg.connect(database_url) as connection:
         connection.execute(
             "UPDATE fcon.catalog_definition SET definition = jsonb_set(definition, ARRAY['settings', %s], to_jsonb(%s::text))"

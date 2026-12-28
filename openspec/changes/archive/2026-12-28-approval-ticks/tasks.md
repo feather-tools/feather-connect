@@ -22,7 +22,7 @@
 ## 4. Completion
 
 - [x] 4.1 The checks for the files touched: ruff, pyright strict, vulture, deptry; the full suite runs in the merge queue
-- [x] 4.2 Docs: `docs/server-commands.md`, `docs/project-commands.md`, ADR 0058 (proposed)
+- [x] 4.2 Docs: `docs/server-commands.md`, `docs/project-commands.md`, ADR 0059
 - [x] 4.3 The independent verifier at 1280 px, and one Codex review, its findings triaged
 - [x] 4.4 The review videos of the new scenarios
 - [x] 4.5 `docs/requirements.md` § 7 and the change archived

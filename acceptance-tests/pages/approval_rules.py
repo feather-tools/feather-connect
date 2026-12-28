@@ -1,7 +1,7 @@
 """The rules and settings that say what waits for approval, as the approvals scenarios' words name them.
 
 A rule is a name and one line of text in the approval-gate design's grammar (decision 5), written with symbols
-(openspec/changes/approval-ticks, ADR 0058: `price change > 30%`, `price < 1.00`), the same from
+(openspec/changes/approval-ticks, ADR 0059: `price change > 30%`, `price < 1.00`), the same from
 the flow's code (pages/price_project.py) and from the operator, in the setting `approval-rule.<name>`
 (pages/approvals.py). Each function here gives one rule as that pair, so an operator's limit and the
 flow's are always about the same rule.
