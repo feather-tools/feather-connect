@@ -151,3 +151,27 @@ def test_a_delivery_of_another_slice_is_lent_nothing(warehouse: Ledger):
     sealed(warehouse, "event", an_order(2))
 
     assert started_by(warehouse, elsewhere) == "comparison"
+
+
+def test_an_events_delivery_of_a_moved_record_lends_its_urgency_to_the_old_slices_in_front_of_it(warehouse: Ledger):
+    """It waits for those too (ADR 0061 point 4), so it lends to them as to its own slice's."""
+    old_slice = sealed(warehouse, "comparison", an_order(1))
+
+    sealed(warehouse, "event", an_order(1, day="2026-10-19", amount="99.00"))
+
+    assert started_by(warehouse, old_slice) == "event"
+
+
+def test_a_delivery_tried_again_takes_the_urgency_of_a_moved_records_delivery_waiting_behind_it(
+    warehouse: Ledger, force_task: Callable[..., None]
+):
+    old_slice = sealed(warehouse, "comparison", an_order(1))
+    warehouse.move(old_slice, "applying", "failed")
+    tasks = "SELECT id FROM fcon.task WHERE tenant_id = %(tenant_id)s AND delivery_id = %(id)s"
+    for task in warehouse.run(lambda tx: tx.fetch_all(_Id, tasks, {"id": old_slice})):
+        force_task(warehouse.tenant, task.id, state="failed")
+    sealed(warehouse, "event", an_order(1, day="2026-10-19", amount="99.00"))
+
+    warehouse.move(old_slice, "waiting")
+
+    assert started_by(warehouse, old_slice) == "event"

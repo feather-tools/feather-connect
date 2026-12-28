@@ -70,18 +70,22 @@ _STARTED_BY = """
     LIMIT 1
 """
 
-# The urgent trigger of an open deliver task of the same route and slice, its delivery after this one:
-# a delivery tried again in front of it takes it, as one waiting in front of it was lent it.
+# The urgent trigger of an open deliver task of the same route and slice, or of a slice whose version
+# moved records from this one's (it waits for this one too, ADR 0061), its delivery after this one: a
+# delivery tried again in front of it takes it, as one waiting in front of it was lent it.
 _BORROWED = """
     SELECT behind_task.trigger
     FROM fcon.delivery AS this
     JOIN fcon.delivery AS behind
         ON behind.tenant_id = this.tenant_id AND behind.route_id = this.route_id
-            AND behind.partition_id = this.partition_id
             AND (behind.commit_number, behind.id) > (this.commit_number, this.id)
+    LEFT JOIN fcon.version AS behind_version
+        ON behind_version.tenant_id = %(tenant_id)s AND behind_version.id = behind.version_id
     JOIN fcon.task AS behind_task ON behind_task.tenant_id = behind.tenant_id AND behind_task.delivery_id = behind.id
     WHERE this.tenant_id = %(tenant_id)s AND behind.tenant_id = %(tenant_id)s
         AND behind_task.tenant_id = %(tenant_id)s AND this.id = %(delivery_id)s
+        AND (behind.partition_id = this.partition_id
+            OR this.partition_id = ANY(coalesce(behind_version.moved_from_partition_ids, '{}')))
         AND behind_task.state IN ('queued', 'waiting', 'claimed') AND behind_task.trigger = ANY(%(urgent)s::text[])
     ORDER BY behind_task.trigger = 'manual' DESC
     LIMIT 1
@@ -92,8 +96,8 @@ _SET_TRIGGER = """
     WHERE tenant_id = %(tenant_id)s AND id = %(id)s
 """
 
-# The scheduled deliver tasks not yet claimed of the same route and slice, their delivery before this
-# one. One held by a claim right now is left out, not waited for: it is about to run. One parked on its
+# The scheduled deliver tasks not yet claimed of the same route and slice, or of a slice this one's
+# version moved records from (it waits for those too, ADR 0061), their delivery before this one. One held by a claim right now is left out, not waited for: it is about to run. One parked on its
 # budget's scheduled share is queued, so its next claim tries the urgent share.
 _LEND = """
     UPDATE fcon.task AS task
@@ -106,9 +110,12 @@ _LEND = """
     FROM (
         SELECT ahead_task.id
         FROM fcon.delivery AS urgent
+        LEFT JOIN fcon.version AS urgent_version
+            ON urgent_version.tenant_id = %(tenant_id)s AND urgent_version.id = urgent.version_id
         JOIN fcon.delivery AS ahead
             ON ahead.tenant_id = urgent.tenant_id AND ahead.route_id = urgent.route_id
-                AND ahead.partition_id = urgent.partition_id
+                AND (ahead.partition_id = urgent.partition_id
+                    OR ahead.partition_id = ANY(coalesce(urgent_version.moved_from_partition_ids, '{}')))
                 AND (ahead.commit_number, ahead.id) < (urgent.commit_number, urgent.id)
         JOIN fcon.task AS ahead_task ON ahead_task.tenant_id = ahead.tenant_id AND ahead_task.delivery_id = ahead.id
         WHERE urgent.tenant_id = %(tenant_id)s AND ahead.tenant_id = %(tenant_id)s
