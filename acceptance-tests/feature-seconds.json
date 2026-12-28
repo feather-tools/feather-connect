@@ -24,6 +24,7 @@
   "pos-simulator": 16,
   "postgres-connector": 465,
   "project-commands": 68,
+  "record-sync": 400,
   "route-transforms": 53,
   "run-monitoring": 168,
   "running-work": 586,

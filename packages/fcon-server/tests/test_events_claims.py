@@ -113,3 +113,19 @@ def test_a_claim_cut_to_one_frame_keeps_the_earliest_stored_events_whatever_thei
 
     assert oldest in kept and oldest not in let_go
     assert kept == in_claim_order(kept)
+
+
+def test_a_claim_cut_to_one_frame_keeps_a_syncs_events_before_earlier_ones():
+    """Sync-by-id, decision 2: manual events go first in their slice, though stored after the webhook's."""
+    record = json.dumps({"order_id": 1001, "note": "x" * (256 * 1024)})
+    webhook = [
+        ClaimedEvent(
+            UUID(int=number), TEN + timedelta(seconds=number), "trigger", f"{number}", None, None, record, False, 0
+        )
+        for number in range(1, 200)
+    ]
+    synced = ClaimedEvent(UUID(int=999), TEN + timedelta(hours=1), "trigger", "1001", None, None, None, False, 0, True)
+
+    kept, _ = cut_to_fit([*webhook, synced])
+
+    assert synced in kept

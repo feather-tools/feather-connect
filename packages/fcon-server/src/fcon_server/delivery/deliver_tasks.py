@@ -5,7 +5,8 @@ in their transaction: the engine's own work (#42 round 1 fix 2, no work without 
 names the delivery, its route's flow and the route's package version, whose code delivers it.
 The engine's unique rule (one open task per delivery) makes a second add a no-op, so a delivery
 back to waiting while its task is still queued keeps that task.
-It has the trigger of the read that made its version, so an event's change goes to the
+It has the trigger of the read that made its version (a forced delivery's is manual: an operator
+asked for it), so an event's change goes to the
 destinations as urgently as it was read; and since a route's deliveries of a slice go in order, it
 lends that trigger to the ones waiting in front of it, and to one tried again in front of it later
 (ADR 0056).
@@ -52,8 +53,11 @@ class _Started:
 
 # The task that read the delivery's version (a version keeps its read task's id): for a slice a record
 # moved out of, the version of the same commit. A delivery made from no one read (a route's first state,
-# or one of a read made by a command) has none.
+# or one of a read made by a command) has none. A forced delivery is an operator's force push: manual work.
 _STARTED_BY = """
+    SELECT 'manual' AS trigger FROM fcon.delivery
+    WHERE tenant_id = %(tenant_id)s AND id = %(delivery_id)s AND kind = 'forced'
+    UNION ALL
     SELECT task.trigger
     FROM fcon.delivery AS delivery
     JOIN fcon.version AS version

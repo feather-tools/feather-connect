@@ -235,6 +235,23 @@ every hour. Once the dataset's `retry-for` has passed (7 days by default), the r
 "it kept changing while it was read: send its event again". Only a dataset whose definition in
 force has `fetch` asks again; for any other the copy is left out and counted.
 
+**Sync by id and force push** (`fcon_server.syncing`, ADR 0060). An operator's sync is stored as a
+request in `fcon.sync_request` (audited: who asked, the ids, a force push's reason, and the routes
+ticked in `fcon.sync_route`). Each id becomes a trigger event in the inbox, in the slice
+`slice_of` gives it, linked to the request. The slice's seal task gets the trigger `manual`, a
+queued one is raised to it, and its manual events are claimed first. From there it is the event
+seal: fetch, tickets, seal. When an event is marked done, it keeps its answer (`outcome`: changed,
+unchanged, deleted, not found) from the record state its seal settled. For each id of a force push
+answered "unchanged", the seal makes a `forced` delivery per ticked route and slice. Its keys are
+in `fcon.forced_record`. When sent, it reads each record's newest copy from the version that last
+changed it, through the route's approval rules and order. The answers page, the API and
+`fcon datasets refresh` read the same answers (`fcon_server.syncing.answers`). For now this works
+only for a dataset fed by events whose source fetches by key; polled datasets come with #207.
+
+**Which slice** (`fcon_sdk.core.partitions.slice_of`). One function gives a record's slice: from the
+record's own values when it has the record, and from the key alone only when the key decides it
+(no split, or the key's hash).
+
 **Ways** (`fcon.version.way`, ADR 0054). A slice has one open read of each way: `read` (a poll or
 batch read), `comparison` (a pushed dataset's full read) and `fetch` (an event seal's fetch by key).
 So events are fetched and sealed while their slice's comparison runs; two polls or two comparisons

@@ -32,7 +32,7 @@ from psycopg.types.json import Jsonb
 from fcon_sdk.boundary.blocks import latest
 from fcon_sdk.core.fingerprints import record_fingerprint
 from fcon_sdk.core.keys import record_key
-from fcon_sdk.core.partitions import Values, business_name, slice_values, values_key
+from fcon_sdk.core.partitions import Values, business_name, slice_of, values_key
 from fcon_sdk.values import JsonValue
 from fcon_server.data import lookups, sealing
 from fcon_server.data.blocks import BlockRecord, decode_fingerprints, encode_keys, encode_records
@@ -355,11 +355,11 @@ class Read:
             states = {state.key: state for state in self._states_of(tx, keys)}
             present = [key for key in dict.fromkeys(keys) if key in states and states[key].is_present]
             held_in = {each.id: each for each in partitions(tx, list({states[key].partition_id for key in present}))}
-            slice_of = {key: held_in[states[key].partition_id].values for key in present}
+            slice_by_key = {key: held_in[states[key].partition_id].values for key in present}
             answered_before = dict.fromkeys(key for key in keys if self._dataset.is_pushed or key in self._candidates)
-            slice_of = {key: slice_values(self._dataset.scheme, {}, key) for key in answered_before} | slice_of
-            self._take_over(tx, [self._partition(tx, values) for values in slice_of.values()])
-            for key, values in slice_of.items():
+            slice_by_key = {key: slice_of(self._dataset.scheme, key) for key in answered_before} | slice_by_key
+            self._take_over(tx, [self._partition(tx, values) for values in slice_by_key.values()])
+            for key, values in slice_by_key.items():
                 part = self._version_for(tx, values, slices)
                 part.records_read += int(counted)
                 part.candidates.append(BlockRecord({self._dataset.key_field: key}, is_deleted=True))
@@ -368,8 +368,8 @@ class Read:
                 part.blocks = self._new_blocks(part, answered)
             write_blocks(tx, [block for part in slices.values() for block in part.blocks])
             self._renew(tx, slices.values(), None, None, None)
-        self._candidates |= slice_of
-        self._records_read += len(slice_of) if counted else 0
+        self._candidates |= slice_by_key
+        self._records_read += len(slice_by_key) if counted else 0
 
     def delete_missing(self) -> None:
         """Says a delete of each record the read's complete slices hold that it lacked: the read is of the whole source.
@@ -510,7 +510,7 @@ class Read:
     def _record(self, fields: Mapping[str, object]) -> _Record:
         """One record's key, fingerprint and slice values."""
         key = record_key(fields, self._dataset.key_field)
-        values = slice_values(self._dataset.scheme, fields, key)
+        values = slice_of(self._dataset.scheme, key, fields)
         return _Record(fields, key, record_fingerprint(fields, self._dataset.shape), values)
 
     def _look_up(self, tx: Transaction, rows: Sequence[_Record]) -> dict[str, _State]:
@@ -638,7 +638,7 @@ class Read:
         if home and self.home is not None:
             met.append(self.home)
         if self._dataset.is_pushed:
-            met += [slice_values(self._dataset.scheme, {}, key) for key in read_keys]
+            met += [slice_of(self._dataset.scheme, key) for key in read_keys]
         unique = {values_key(values): values for values in met}
         return [self._partition(tx, values) for values in unique.values()]
 
@@ -694,9 +694,7 @@ class Read:
             if complete is not None:
                 complete.keys.append((key, _NO_FINGERPRINT))
             elif self._dataset.is_pushed or key in self._candidates:
-                values = (
-                    self._candidates[key] if key in self._candidates else slice_values(self._dataset.scheme, {}, key)
-                )
+                values = self._candidates[key] if key in self._candidates else slice_of(self._dataset.scheme, key)
                 self._version_for(tx, values, slices).keys.append((key, _NO_FINGERPRINT))
 
     def _new_blocks(self, part: _SliceOfBlock, answered: int) -> list[NewBlock]:

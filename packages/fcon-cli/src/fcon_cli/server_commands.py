@@ -1,4 +1,4 @@
-"""The server commands `fcon status`, `runs`, `retry`, `holds`, `budgets` and the package commands.
+"""The server commands `fcon status`, `runs`, `retry`, `holds`, `budgets`, `datasets` and the package commands.
 
 Each reaches the server `--env` names (`fcon_cli.environments`) through its API
 (`fcon_cli.api_client`), and answers as the project commands do: a report, as text or `--json`
@@ -8,7 +8,8 @@ environment, an answer not of the API's shape). The rules are the server's; this
 `fcon publish` (package-registry, design decision 3) is in `fcon_cli.publishing`; `fcon install`,
 `withdraw` and `uninstall`, and `fcon publish --install` (package-install, design decision 5), in
 `fcon_cli.installing`; `fcon switch` and `fcon packages` (package-switch, design decision 7) in
-`fcon_cli.switching`; `fcon budgets` (call-budgets, design decision 2) in `fcon_cli.budgets`. Server-commands,
+`fcon_cli.switching`; `fcon budgets` (call-budgets, design decision 2) in `fcon_cli.budgets`; `fcon datasets
+refresh` (sync-by-id, design decision 6) in `fcon_cli.datasets`. Server-commands,
 design decisions 4 to 6; ADR 0032.
 """
 
@@ -24,6 +25,7 @@ from urllib.parse import quote, urlencode
 from uuid import UUID
 
 from fcon_cli import budgets as budget_command
+from fcon_cli import datasets as dataset_command
 from fcon_cli.api_client import call, unexpected_answer
 from fcon_cli.environments import Environment, environment
 from fcon_cli.installing import install, install_after_publish, uninstall, withdraw
@@ -44,6 +46,7 @@ COMMANDS = (
     "uninstall",
     "switch",
     "packages",
+    "datasets",
 )
 JSON_HELP = "answer with one JSON object (docs/server-commands.md)"
 ENV_HELP = "the environment's name: its address and token are FCON_ENV_<NAME>_URL and _TOKEN, or in fcon.local.toml"
@@ -119,6 +122,7 @@ def add_parsers(commands: Any) -> None:
     holds.add_argument("--reason", help="why (needed to reject, to approve a delete, and in a protected environment)")
     holds.add_argument("--from", dest="start", metavar="PLACE", help="show the page of the hold that starts here")
     budget_command.add_parser(commands)
+    dataset_command.add_parser(commands)
     publishing = commands.add_parser(
         "publish", help="publish a package file to an environment's registry (an operator's or a publishing token)"
     )
@@ -386,6 +390,8 @@ def _run(args: argparse.Namespace, env: Environment, report: Report, cwd: Path) 
             holds(env, report, args.decision, args.hold, asked, ShownBy(args.start, args.by))
         case "budgets":
             budget_command.budgets(env, report, args)
+        case "datasets":
+            dataset_command.refresh(env, report, args)
         case "publish":
             package, version = publish(env, report, cwd / args.file, str(args.file))
             if args.install:
@@ -406,6 +412,8 @@ def run_command(args: argparse.Namespace, *, cwd: Path, environ: Mapping[str, st
     try:
         if args.command == "budgets":
             budget_command.check(args)
+        if args.command == "datasets":
+            dataset_command.check(args)
         env = environment(args.env, cwd, environ)
         try:
             _run(args, env, report, cwd)

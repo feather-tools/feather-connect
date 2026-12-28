@@ -53,6 +53,8 @@ from fcon_server.store.errors import StoreError
 from fcon_server.store.ids import new_id
 from fcon_server.store.tables import BUDGET
 from fcon_server.store.transaction import Store, Transaction
+from fcon_server.syncing import SyncAsked, SyncStarted, sync_records
+from fcon_server.users.rights import Caller, Role
 from fcon_server.worker.definitions import dataset_of, partition_of
 from fcon_server.worker.event_seals import run_event_seal
 from fcon_server.worker.hosts import Host, HostedCode, start_host
@@ -127,7 +129,8 @@ def checked(change, ctx):
 
 orders_flow = fc.Flow("orders-copy", orders, to=[MemoryDestination("orders-copy-destination")])
 fetched = fc.Dataset("fetched", source=ShopSystem(), key="order_id", change=fc.Events())
-fetched_flow = fc.Flow("fetched-copy", fetched, to=[MemoryDestination("fetched-copy-destination")])
+fetched_flow = fc.Flow("fetched-copy", fetched, to=[MemoryDestination("fetched-copy-destination"),
+                                                   fc.Route(MemoryDestination("fetched-copy-crm"), name="crm")])
 strict = fc.Dataset("strict", source=Shop(), key="order_id", change=fc.Events(),
                     shape={"order_id": int, "status": str}, on_invalid="fail_version")
 strict_flow = fc.Flow("strict-copy", strict, to=[MemoryDestination("strict-copy-destination")])
@@ -238,6 +241,17 @@ def shop(
     database_url: str,
 ) -> Iterator[Shop]:
     """The package recorded, its two flows switched on, a host of it running."""
+    yield from running_shop(store, tenant, record_package, set_setting, database_url)
+
+
+def running_shop(
+    store: Store,
+    tenant: Context,
+    record_package: Callable[[str], HostedCode],
+    set_setting: Callable[[Context, UUID, str, str], None],
+    database_url: str,
+) -> Iterator[Shop]:
+    """The fixture `shop`'s work, for another test module's fixture of the same name."""
     code = record_package(CODE)
     host = start_host(code)
     shop = Shop(store, tenant, code, host, set_setting, database_url)
@@ -2009,3 +2023,193 @@ def test_events_left_waiting_a_retry_are_no_split(shop: Shop, monkeypatch: pytes
 @dataclass(frozen=True)
 class Message:
     message: str
+
+
+# -- a sync by id (sync-by-id, design decisions 2 and 3) ----------------------------------------------------
+
+
+def synced(shop: Shop, *ids: str) -> SyncStarted:
+    """Syncs the ids of the dataset `fetched`, as an operator, and makes its seal tasks ready to claim at once."""
+    asked = SyncAsked(f"{shop.package}.fetched", list(ids))
+    started = sync_records(shop.store, Caller(shop.tenant, Role.OPERATOR), asked)
+    shop.ready_now()
+    return started
+
+
+def seal_every_slice(shop: Shop) -> list[ClaimedTask]:
+    """Runs each seal task ready to claim, until none is left; gives them in the order run."""
+    run: list[ClaimedTask] = []
+    while True:
+        with shop.store.transaction(shop.tenant) as tx:
+            task = claim(tx, default_settings(), hosted=[(shop.package, "1.0")], kinds=["seal"])
+        if task is None:
+            return run
+        run.append(shop.sealed(task))
+
+
+@dataclass(frozen=True)
+class Answer:
+    key: str
+    outcome: str | None
+
+
+def answers(shop: Shop, event_ids: str = "fcon-sync-%") -> dict[str, str | None]:
+    with shop.store.transaction(shop.tenant) as tx:
+        found = tx.fetch_all(
+            Answer,
+            "SELECT key, outcome FROM fcon.inbox_event WHERE tenant_id = %(tenant_id)s AND dataset_id = %(dataset_id)s"
+            " AND event_id LIKE %(event_ids)s",
+            {"dataset_id": shop.entry("fetched"), "event_ids": event_ids},
+        )
+    return {each.key: each.outcome for each in found}
+
+
+def test_each_id_of_a_sync_is_answered_by_what_its_seal_found(shop: Shop):
+    held: dict[str, dict[str, object]] = {
+        key: {"order_id": int(key), "status": "paid"} for key in ("1001", "1002", "1003")
+    }
+    shop.holds(held)
+    shop.push("fetched", *[Event(f"evt-{key}", key=key) for key in held])
+    seal_every_slice(shop)
+    shop.holds({"1001": {"order_id": 1001, "status": "shipped"}, "1002": held["1002"]})  # 1003 gone, 1004 never there
+
+    synced(shop, "1001", "1002", "1003", "1004")
+    seal_every_slice(shop)
+
+    assert answers(shop) == {"1001": "changed", "1002": "unchanged", "1003": "deleted", "1004": "not_found"}
+
+
+def test_a_syncs_seal_is_manual_work(shop: Shop):
+    shop.holds({})
+
+    synced(shop, "1001")
+    [task] = seal_every_slice(shop)
+
+    assert task.trigger == "manual"
+
+
+def test_a_webhooks_event_is_answered_too(shop: Shop):
+    shop.holds({"1001": {"order_id": 1001, "status": "paid"}})
+
+    shop.push_and_seal("fetched", Event("evt-1", key="1001"))
+
+    assert answers(shop, "evt-%") == {"1001": "changed"}
+
+
+def test_an_older_event_of_a_record_held_is_answered_unchanged(shop: Shop):
+    shop.push_and_seal("orders", an_order("evt-1", "paid", sequence=10))
+
+    shop.push_and_seal("orders", an_order("evt-2", "new", sequence=9))
+
+    with shop.store.transaction(shop.tenant) as tx:
+        found = tx.fetch_all(
+            Answer,
+            "SELECT key, outcome FROM fcon.inbox_event WHERE tenant_id = %(tenant_id)s AND event_id = 'evt-2'",
+        )
+    assert found == [Answer("1001", "unchanged")]
+
+
+def test_a_claim_cut_short_takes_a_syncs_event_before_an_earlier_webhooks(shop: Shop):
+    shop.holds({})
+    shop.push("fetched", Event("evt-1", key="1001"))
+    started = synced(shop, "1001")
+    task = shop.claimed()
+
+    with shop.store.transaction(shop.tenant) as tx:
+        (taken,) = claim_events(tx, _partition(shop, task), new_id(), timedelta(minutes=5), most=1, fetches=True)
+
+    assert (taken.is_manual, task.trigger, started.keys) == (True, "manual", ("1001",))
+
+
+def test_a_sync_leaves_a_crashed_seal_waiting_out_the_engines_retry_wait(shop: Shop):
+    """Adversarial G1, as for a webhook's event: the sync raises the task to manual work, but no sooner."""
+    shop.crashes()
+    shop.push("fetched", Event("evt-1", key="1001"))
+    task = shop.sealed()
+
+    sync_records(shop.store, Caller(shop.tenant, Role.OPERATOR), SyncAsked(f"{shop.package}.fetched", ["1001"]))
+
+    with shop.store.transaction(shop.tenant) as tx:
+        found = tx.fetch_one(
+            RaisedTask,
+            "SELECT trigger, not_before - statement_timestamp() AS wait FROM fcon.task"
+            " WHERE tenant_id = %(tenant_id)s AND id = %(id)s",
+            {"id": task.id},
+        )
+    assert found is not None
+    assert (found.trigger, found.wait > timedelta(seconds=20)) == ("manual", True)
+
+
+@dataclass(frozen=True)
+class RaisedTask:
+    trigger: str
+    wait: timedelta
+
+
+# -- a force push (sync-by-id, design decision 4) -------------------------------------------------------------
+
+
+def force_pushed(shop: Shop, *ids: str, routes: tuple[str, ...] = ()) -> SyncStarted:
+    """Force pushes the ids of the dataset `fetched` to these routes, or every route, and makes its seal ready now."""
+    asked = SyncAsked(
+        f"{shop.package}.fetched", list(ids), force=True, routes=[f"{shop.package}.{each}" for each in routes]
+    )
+    started = sync_records(shop.store, Caller(replace(shop.tenant, reason="lost downstream"), Role.OPERATOR), asked)
+    shop.ready_now()
+    return started
+
+
+@dataclass(frozen=True)
+class Made:
+    route: str
+    key: str | None
+
+
+def deliveries_of(shop: Shop, kind: str) -> list[tuple[str, str | None]]:
+    """The deliveries of the dataset `fetched` of this kind: each one's route, by local name, and a forced one's keys."""
+    with shop.store.transaction(shop.tenant) as tx:
+        found = tx.fetch_all(
+            Made,
+            "SELECT e.name AS route, f.key FROM fcon.delivery d"
+            " JOIN fcon.catalog_entry e ON e.tenant_id = %(tenant_id)s AND e.id = d.route_id"
+            " LEFT JOIN fcon.forced_record f ON f.tenant_id = %(tenant_id)s AND f.delivery_id = d.id"
+            " WHERE d.tenant_id = %(tenant_id)s AND d.dataset_id = %(dataset_id)s AND d.kind = %(kind)s"
+            " ORDER BY e.name, f.key",
+            {"dataset_id": shop.entry("fetched"), "kind": kind},
+        )
+    return [(each.route.removeprefix(f"{shop.package}."), each.key) for each in found]
+
+
+def test_a_force_push_sends_a_record_found_unchanged_again_to_the_routes_ticked_only(shop: Shop):
+    held: dict[str, dict[str, object]] = {key: {"order_id": int(key), "status": "paid"} for key in ("1001", "1002")}
+    shop.holds(held)
+    shop.push("fetched", *[Event(f"evt-{key}", key=key) for key in held])
+    seal_every_slice(shop)
+
+    force_pushed(shop, "1001", routes=("crm",))
+    seal_every_slice(shop)
+
+    assert deliveries_of(shop, "forced") == [("crm", "1001")]
+
+
+def test_a_force_pushed_record_that_changed_goes_to_every_route_by_its_live_delivery(shop: Shop):
+    shop.holds({"1001": {"order_id": 1001, "status": "paid"}})
+    shop.push("fetched", Event("evt-1001", key="1001"))
+    seal_every_slice(shop)
+    shop.holds({"1001": {"order_id": 1001, "status": "shipped"}})
+
+    force_pushed(shop, "1001", routes=("crm",))
+    seal_every_slice(shop)
+
+    assert (deliveries_of(shop, "forced"), len(deliveries_of(shop, "live"))) == ([], 4)
+
+
+def test_a_sync_that_is_no_force_push_sends_no_record_found_unchanged(shop: Shop):
+    shop.holds({"1001": {"order_id": 1001, "status": "paid"}})
+    shop.push("fetched", Event("evt-1001", key="1001"))
+    seal_every_slice(shop)
+
+    synced(shop, "1001")
+    seal_every_slice(shop)
+
+    assert deliveries_of(shop, "forced") == []

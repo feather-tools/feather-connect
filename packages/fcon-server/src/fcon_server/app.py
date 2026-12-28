@@ -23,6 +23,7 @@ from fcon_server import (
     registry_pages,
     route_pages,
     run_pages,
+    sync_pages,
     token_pages,
     user_pages,
     waits_pages,
@@ -185,6 +186,7 @@ def build_app(  # noqa: PLR0913  # keyword-only settings with defaults: each cal
     app.include_router(waits_pages.router())
     app.include_router(delivery_pages.router())
     app.include_router(data_pages.router())
+    app.include_router(sync_pages.router())
     app.include_router(user_pages.router())
     app.include_router(token_pages.router())
     app.include_router(audit_pages.router())

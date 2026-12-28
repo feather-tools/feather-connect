@@ -12,7 +12,9 @@ marks done. `block_changes` gives a block's changes:
   the commit before), for the route's transforms in the host (route-transforms decision 2).
 - `state`: the slice's present records as of the delivery's commit (the snapshot, pinned since
   the delivery was made), in key order, in blocks of the size fixed at the first attempt.
-- `records`: the records released into the delivery, each read from its version's block and row.
+- `records`: the records released into the delivery, each read from its version's block and row;
+  a forced delivery's are its keys' current copies, read as it is sent (`forcing`), one block per
+  `batch-size` of its keys, a record gone meanwhile left out of its block.
 - `kept`: the changes an approver let go, each as it was kept (`kept`), in the order they would have
   gone without waiting; they are sent as they are, never through the transforms again.
 
@@ -41,9 +43,9 @@ import psycopg
 
 from fcon_sdk.core.keys import change_id, record_key
 from fcon_sdk.core.sending import is_maybe_sent
-from fcon_server.data.blocks import BlockRecord, decode_records
+from fcon_server.data.blocks import BlockRecord, decode_column, decode_records
 from fcon_server.data.snapshot import SnapshotError, slice_records_as_of
-from fcon_server.delivery import kept, ledger, verdicts
+from fcon_server.delivery import forcing, kept, ledger, verdicts
 from fcon_server.delivery.kept import KeptChange
 from fcon_server.delivery.ledger import Delivery
 from fcon_server.delivery.order import LEASE, Started
@@ -318,6 +320,8 @@ def _source_changes(tx: Transaction, delivery: Delivery, block: int, attempt: St
         changes = _version_changes(tx, delivery, block, attempt)
     elif delivery.content == "state":
         changes = _state_changes(tx, delivery, block, attempt)
+    elif delivery.kind == "forced":
+        changes = _forced_changes(tx, delivery, block, attempt.block_size)
     else:
         changes = _released_changes(tx, delivery, block, attempt.block_size)
     return _with_last_content(tx, delivery, changes)
@@ -500,7 +504,7 @@ def count_changes(tx: Transaction, attempt: Started, *, deletes_only: bool) -> i
         return sum(change.op == "delete" for change in changes) if deletes_only else len(changes)
     if delivery.content == "state":  # what the slice has, never a delete
         return 0 if deletes_only else len(state_of(tx, delivery, attempt.cache))
-    return len(_released(tx, delivery))  # each may be one: read as it is sent
+    return _record_count(tx, delivery)  # each may be one: read as it is sent
 
 
 def _block_count(tx: Transaction, delivery: Delivery, attempt: Started) -> int:
@@ -513,9 +517,16 @@ def _block_count(tx: Transaction, delivery: Delivery, attempt: Started) -> int:
         rows = len(_released_kept(tx, delivery))
     else:
         rows = (
-            len(state_of(tx, delivery, attempt.cache)) if delivery.content == "state" else len(_released(tx, delivery))
+            len(state_of(tx, delivery, attempt.cache)) if delivery.content == "state" else _record_count(tx, delivery)
         )
     return -(-rows // attempt.block_size)
+
+
+def _record_count(tx: Transaction, delivery: Delivery) -> int:
+    """How many records a records delivery lists: those released into it, or a forced one's keys."""
+    if delivery.kind == "forced":
+        return len(forcing.forced_keys(tx, delivery.id))
+    return len(_released(tx, delivery))
 
 
 @dataclass(frozen=True)
@@ -675,6 +686,55 @@ def _from_state(tx: Transaction, released: _Released, states: dict[UUID, dict[st
             f"the record {released.key} is no longer in its slice at commit {released.commit_number}"
         )
     return fields
+
+
+def _forced_changes(tx: Transaction, delivery: Delivery, block: int, size: int) -> list[Change]:
+    """The changes of the forced delivery's block `block` of `size` keys: each record's current copy, with its own commit.
+
+    A record no longer present is left out. Raises `RecordsGoneError` for one whose version is no
+    longer kept. Each version is read once for all its keys (code review, finding 2).
+    """
+    key_field = dataset_of(tx, delivery.dataset_id).key_field
+    keys = forcing.forced_keys(tx, delivery.id)[block * size : (block + 1) * size]
+    copies = forcing.current_copies(tx, delivery.dataset_id, keys)
+    for copy in copies:
+        if copy.state != "sealed":
+            raise RecordsGoneError(f"the record {copy.key} is in version {copy.number}, which is {copy.state}")
+    wanted: dict[UUID, set[str]] = {}
+    for copy in copies:
+        wanted.setdefault(copy.version_id, set()).add(copy.key)
+    rows = {
+        version_id: _rows_of(tx, version_id, version_keys, key_field) for version_id, version_keys in wanted.items()
+    }
+    changes: list[Change] = []
+    for copy in copies:
+        found = rows[copy.version_id].get(copy.key)
+        if found is None:  # pragma: no cover - record state names the version that changed the record
+            raise LookupError(f"the record {copy.key} is not in the version that last changed it")
+        number, row, record = found
+        change = _change(copy.key, record, key_field, (number, row), copy.commit_number)
+        changes.append(replace(change, origin=Origin(copy.version_id, delivery.id)))
+    return changes
+
+
+def _rows_of(
+    tx: Transaction, version_id: UUID, keys: set[str], key_field: str
+) -> dict[str, tuple[int, int, BlockRecord]]:
+    """The version's last row of each of the keys, those left out aside: by key, its block, row and record.
+
+    One pass over the version's blocks; only the key column is read of a block that holds none of them.
+    """
+    found: dict[str, tuple[int, int, BlockRecord]] = {}
+    for stored in tx.fetch_all(_RecordsBlock, _RECORDS_BLOCKS, {"version_id": version_id}):
+        left_out = set(stored.left_out_rows)
+        last: dict[str, int] = {}
+        for row, value in enumerate(decode_column(stored.data, key_field)):
+            if str(value) in keys and row not in left_out:
+                last[str(value)] = row
+        if last:
+            records = decode_records(stored.data)
+            found |= {key: (stored.number, row, records[row]) for key, row in last.items()}
+    return found
 
 
 @dataclass(frozen=True)

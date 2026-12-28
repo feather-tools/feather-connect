@@ -22,7 +22,8 @@ the version in force, takes them):
 4. one transaction, held to the seal's time limit: the run locked, the claim checked (a lost claim
    rolls it all back), the read sealed (`seal_in`, which makes the deliveries), the events marked
    (those of a record the seal was not sure of tried again, as a failed fetch's, and set aside once
-   the dataset's `retry-for` has passed: newest-version-wins, decision 4),
+   the dataset's `retry-for` has passed: newest-version-wins, decision 4), a force push's records
+   answered unchanged sent again to the routes it ticked (`syncing.forcing`; sync-by-id, decision 4),
    each sealed key's mark moved, the task ended done, and the slice's next seal task added while
    events of it wait.
 
@@ -86,6 +87,7 @@ from fcon_server.hosting import session
 from fcon_server.hosting.session import DatasetChecks, LogLine, ReadEnding, ReadRequest
 from fcon_server.store.context import Context
 from fcon_server.store.transaction import Store, Transaction
+from fcon_server.syncing.forcing import force_push
 from fcon_server.worker.checks import can_fetch
 from fcon_server.worker.dataset_settings import FetchSettings, fetch_settings
 from fcon_server.worker.definitions import PartitionDefinition, dataset_of
@@ -579,6 +581,7 @@ def _seal(
             changing=changing,
         )
         marked = mark_sealed(tx, sealed, claim.settings.tries, claim.settings.retry_for)
+        force_push(tx, partition.dataset_id, partition_id, marked.synced_unchanged)
         kept = [each for each in claim.chosen.sent if each.key not in sealed.unanswered and each.key not in invalid]
         keep_newest(tx, partition.dataset_id, kept)
         finish(tx, claimed)

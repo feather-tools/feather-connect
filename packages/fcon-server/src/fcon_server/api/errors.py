@@ -3,7 +3,7 @@
 `ApiRoute` is the route class of every API route: whatever a route or its dependencies raise
 that the services define (not allowed, no reason, not found, changed by someone else, a task that
 cannot move, a budget's limits refused, a refused publish, install, withdraw, uninstall or switch, a retry of a
-version no longer installed, the database out of reach) or FastAPI's own refusal of a parameter becomes that form,
+version no longer installed, a refused sync, the database out of reach) or FastAPI's own refusal of a parameter becomes that form,
 with its status code, in this one place. A bug stays a bug: it reaches the server's error page.
 """
 
@@ -30,6 +30,7 @@ from fcon_server.registry.install_refusals import VersionActionRefusedError
 from fcon_server.registry.refusals import PublishRefusedError
 from fcon_server.registry.retries import NotInstalledError
 from fcon_server.store.errors import ChangedBySomeoneElseError, NotFoundError, StoreError
+from fcon_server.syncing import SyncRefusedError
 from fcon_server.users.rights import GrantMissingError, MayOnlyPublishError, NotAllowedError
 
 
@@ -147,6 +148,21 @@ def _registry_refused(err: PublishRefusedError | VersionActionRefusedError | Not
     return ApiError(409, "retry-not-installed", err.problem, err.fix)
 
 
+# A refused sync's status and code by its check (sync-by-id; issue 208).
+_SYNC_REFUSAL = {
+    "dataset": (404, "not-found"),
+    "fetch": (422, "not-synced-by-id"),
+    "reason": (422, "needs-a-reason"),
+    "request": (409, "sync-of-another-dataset"),
+}
+
+
+def _sync_refused(err: SyncRefusedError) -> ApiError:
+    """The API's refusal of a sync: 422 for its ids or routes, a reason missing or a dataset it can't fetch, 404, or 409."""
+    status, code = _SYNC_REFUSAL.get(err.check, (422, "bad-request"))
+    return ApiError(status, code, err.problem, err.fix)
+
+
 def as_api_error(err: Exception) -> ApiError | None:
     """The API's refusal for an error a service or FastAPI raised; None for anything else, a bug."""
     if isinstance(err, ApiError):
@@ -161,6 +177,8 @@ def as_api_error(err: Exception) -> ApiError | None:
         return _hold_error(err)
     if isinstance(err, (NeedsAReasonError, LimitsRefusedError)):
         return _change_refused(err)
+    if isinstance(err, SyncRefusedError):
+        return _sync_refused(err)
     if isinstance(err, StateMoveError):
         return ApiError(409, "not-retryable", str(err), "See the task's run: fcon runs.")
     if isinstance(err, StoreError):

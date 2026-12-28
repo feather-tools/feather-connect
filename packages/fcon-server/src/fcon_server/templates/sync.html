@@ -1,0 +1,46 @@
+{#- A dataset's Sync by ID page: its facts, the form that syncs records by id or force pushes them, and the syncs
+    made, newest first (sync-by-id, design decision 5). No script: the form posts, and is answered with the sync's
+    answers page. -#}
+{% extends "app.html" %}
+{% block content %}
+{% include "_alert.html" %}
+<dl class="facts">
+{% for fact in view.facts %}
+<div><dt>{{ fact.name }}</dt><dd>{% for link in fact.links %}{% if link.href %}<a href="{{ link.href }}">{{ link.text }}</a>{% else %}{{ link.text }}{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}</dd></div>
+{% endfor %}
+</dl>
+<form class="sync-form" method="post" action="{{ view.action }}">
+{{ csrf_field() }}
+<input type="hidden" name="request" value="{{ view.typed.request }}">
+<label for="sync-ids">Record ids</label>
+<textarea id="sync-ids" name="ids" rows="4" aria-describedby="sync-ids-hint">{{ view.typed.ids }}</textarea>
+<span class="detail" id="sync-ids-hint">{{ view.ids_hint }}</span>
+<label class="check"><input type="checkbox" name="force" value="on"{% if view.typed.force %} checked{% endif %}> Force push</label>
+<fieldset>
+<legend>Routes to force push to</legend>
+{% for box in view.routes %}<label class="check"><input type="checkbox" name="route" value="{{ box.value }}"{% if box.is_ticked %} checked{% endif %}> {{ box.label }}</label>
+{% endfor %}
+</fieldset>
+<label for="sync-reason">Reason</label>
+<input id="sync-reason" name="reason" type="text" maxlength="500" value="{{ view.typed.reason }}" aria-describedby="sync-reason-hint">
+<span class="detail" id="sync-reason-hint">{{ view.reason_hint }}</span>
+<p class="form-actions"><button type="submit">Sync</button></p>
+</form>
+{% if view.recent %}
+<table class="compact values">
+<caption>Recent syncs</caption>
+<thead><tr><th scope="col">Asked</th><th scope="col">By</th><th scope="col">Ids</th><th scope="col">Force push</th><th scope="col">Answers</th></tr></thead>
+<tbody>
+{% for line in view.recent %}
+<tr>
+<th scope="row"><a href="{{ line.asked.href }}">{{ line.asked.text }}</a></th>
+<td>{{ line.by }}</td>
+<td>{{ line.ids }}</td>
+<td>{{ line.force }}</td>
+<td>{{ line.answers }}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% endif %}
+{% endblock %}

@@ -9,7 +9,7 @@ earlier-stored event of it waits a try, so a key's events seal in the order stor
 plain rule of what goes to the host: for full events, each key's newest event unless it is older
 than the one kept for the key (`fcon.inbox_key`, the owner's choice A, 17-Dec-2026); for trigger
 events, each key once. In the seal's transaction, `still_held` checks the claim, `mark_sealed`
-marks the answered events done with their version (none for one older than the one kept, or than its key's one sealed, or whose record did not change) and
+marks the answered events done with their answer and version (none for one older than the one kept, or than its key's one sealed, or whose record did not change) and
 the unanswered ones back to waiting for the wait of `RETRY_WAITS` their try has come to, or set
 aside: after a temporary failure once the dataset's `retry-for` has passed since they were stored,
 after a host's crash once they reach the dataset's fetch tries, and at once after a permanent
@@ -45,7 +45,7 @@ KEPT_CHANGING = "it kept changing while it was read: send its event again"  # a 
 
 @dataclass(frozen=True)
 class ClaimedEvent:
-    """An event claimed for a seal: its row, kind, key, marks, record and tries so far."""
+    """An event claimed for a seal: its row, kind, key, marks, record, tries so far, and whether a sync by id stored it."""
 
     id: UUID
     created_at: datetime
@@ -56,6 +56,7 @@ class ClaimedEvent:
     payload_text: str | None  # the record's JSON as Postgres keeps it, read by `payload` with no float on the way
     is_deleted: bool
     tries: int
+    is_manual: bool = False  # an event of a sync by id, claimed first in its slice (sync-by-id, decision 2)
 
     @property
     def payload(self) -> dict[str, object] | None:
@@ -75,7 +76,11 @@ class ClaimedEvent:
 # and none is taken while an earlier-stored one of its key waits a try, whose record would else be
 # sealed over it when its wait ends (adversarial H1). Where the dataset's definition in force
 # `fetches`, none holds back any: every event is fetched, and tickets order the answers
-# (newest-version-wins, decision 4).
+# (newest-version-wins, decision 4). A sync's events go first (sync-by-id, decision 2), then the
+# earliest stored. Only a dataset that fetches has them, so the rules above about a key's order hold
+# as they were for every other dataset; where it fetches, a webhook's event of a key left for the
+# next claim is fetched then, and its later question's ticket orders its answer. At most 100 ids a
+# sync, so the others wait at most a seal or two.
 _CLAIM = """
     WITH chosen AS (
         SELECT tenant_id, id, created_at FROM fcon.inbox_event AS event
@@ -89,7 +94,7 @@ _CLAIM = """
                     AND earlier.not_before > statement_timestamp()
                     AND (earlier.created_at, earlier.id) < (event.created_at, event.id)
             )
-        ORDER BY created_at, id
+        ORDER BY sync_request_id IS NULL, created_at, id
         LIMIT %(seal_at)s
         FOR UPDATE SKIP LOCKED
     )
@@ -100,7 +105,7 @@ _CLAIM = """
     WHERE event.tenant_id = %(tenant_id)s AND event.id = chosen.id AND event.created_at = chosen.created_at
     RETURNING event.id, event.created_at, event.kind, event.key, event.sequence, event.event_time,
         event.payload::text AS payload_text,
-        event.is_deleted, event.tries
+        event.is_deleted, event.tries, event.sync_request_id IS NOT NULL AS is_manual
 """
 
 
@@ -154,11 +159,12 @@ def has_events_left(tx: Transaction, partition_id: UUID) -> bool:
 def cut_to_fit(claimed: Sequence[ClaimedEvent]) -> tuple[list[ClaimedEvent], list[ClaimedEvent]]:
     """The events one `read` frame can hand the host, in the claim's order, and the rest to let go.
 
-    The cut keeps the earliest stored, whatever their keys: cut in key order, a key sorting late
-    could be let go by every claim, for ever (adversarial round 7). A key's events stay in the
-    order stored, so the cut still leaves a key only events stored after those taken (review F3).
+    The cut keeps a sync's events first, then the earliest stored, whatever their keys: cut in key
+    order, a key sorting late could be let go by every claim, for ever (adversarial round 7). Where
+    no sync is, a key's events stay in the order stored, so the cut still leaves a key only events
+    stored after those taken (review F3); a sync's are only of a dataset that fetches, as `_CLAIM` says.
     """
-    stored = sorted(claimed, key=lambda each: (each.created_at, each.id))
+    stored = sorted(claimed, key=lambda each: (not each.is_manual, each.created_at, each.id))
     count = fitting(stored)
     return in_claim_order(stored[:count]), stored[count:]
 
@@ -347,16 +353,23 @@ def still_held(tx: Transaction, partition_id: UUID, token: UUID, count: int) -> 
 
 @dataclass(frozen=True)
 class Marked:
-    """What a seal did to its claimed events: done, done as older than the one kept, waiting again, set aside."""
+    """What a seal did to its claimed events: done, done as older than the one kept, waiting again, set aside.
+
+    `synced_unchanged` holds each event of a sync answered unchanged, as its sync and key: a force
+    push sends those records again (sync-by-id, decision 4).
+    """
 
     done: int
     older: int
     waiting: int
     set_aside: int
+    synced_unchanged: tuple[tuple[UUID, str], ...] = ()
 
 
 # An event gets the version only when its key's record changed in it: one skipped or unchanged
-# is done without (adversarial B2).
+# is done without (adversarial B2). Each gets its answer from its record's state, just settled
+# (sync-by-id, decision 3): changed in this version, present or gone; else held unchanged, or a
+# newer copy held won; else no present copy, as for a key the source never had, noted "not there".
 _DONE = """
     UPDATE fcon.inbox_event AS e
     SET state = 'done', is_older_than_kept = id = ANY(%(older)s),
@@ -364,12 +377,21 @@ _DONE = """
             SELECT FROM fcon.record_state s WHERE s.tenant_id = %(tenant_id)s AND s.dataset_id = %(dataset_id)s
                 AND s.key = e.key AND s.changed_version_id = %(version_id)s::uuid
         ) THEN NULL ELSE %(version_id)s::uuid END,
+        outcome = coalesce((
+            SELECT CASE
+                WHEN s.changed_version_id = %(version_id)s::uuid AND NOT (id = ANY(%(older)s) OR id = ANY(%(superseded)s))
+                    THEN CASE WHEN s.is_present THEN 'changed' ELSE 'deleted' END
+                WHEN s.is_present THEN 'unchanged'
+            END
+            FROM fcon.record_state s WHERE s.tenant_id = %(tenant_id)s AND s.dataset_id = %(dataset_id)s
+                AND s.key = e.key
+        ), 'not_found'),
         event_claim_token = NULL, claim_expires_at = NULL,
         updated_at = %(now)s, updated_by = %(engine)s, row_version = row_version + 1
     WHERE tenant_id = %(tenant_id)s AND partition_id = %(partition_id)s AND state = 'waiting'
         AND event_claim_token = %(token)s AND NOT key = ANY(%(unanswered)s)
         AND (id = ANY(%(older)s) OR NOT key = ANY(%(invalid)s))
-    RETURNING is_older_than_kept AS is_older
+    RETURNING is_older_than_kept AS is_older, key, outcome, sync_request_id
 """
 
 # An answered key whose record the transforms or the shape check set aside: its events set aside,
@@ -411,10 +433,13 @@ _UNANSWERED = """
 
 
 @dataclass(frozen=True)
-class _IsOlder:
-    """Whether an event marked done was older than the one kept."""
+class _Done:
+    """An event marked done: whether it was older than the one kept, its key, its answer and its sync, if one."""
 
     is_older: bool
+    key: str
+    outcome: str
+    sync_request_id: UUID | None
 
 
 @dataclass(frozen=True)
@@ -477,7 +502,7 @@ def mark_sealed(tx: Transaction, sealed: Sealed, fetch_tries: int, retry_for: st
         "now": tx.now(),
         "engine": ENGINE,
     }
-    done = tx.fetch_all(_IsOlder, _DONE, params | {"version_id": sealed.version_id})
+    done = tx.fetch_all(_Done, _DONE, params | {"version_id": sealed.version_id})
     invalid = tx.fetch_all(_Moved, _INVALID, params)
     moved = tx.fetch_all(
         _Moved,
@@ -504,6 +529,11 @@ def mark_sealed(tx: Transaction, sealed: Sealed, fetch_tries: int, retry_for: st
         older=sum(each.is_older for each in done),
         waiting=sum(each.state == "waiting" for each in moved),
         set_aside=len(invalid) + sum(each.state == "set_aside" for each in moved),
+        synced_unchanged=tuple(
+            (each.sync_request_id, each.key)
+            for each in done
+            if each.sync_request_id is not None and each.outcome == "unchanged"
+        ),
     )
 
 

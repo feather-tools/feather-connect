@@ -835,6 +835,35 @@ def step_orders_pushed_fetching(context, route):
     _orders_given(context, ep.TRIGGER_EVENTS)
 
 
+# -- sync-by-id: the same orders, delivered to two routes (record_sync_steps.py syncs them) -------------------
+
+
+def _two_routes(route, other):
+    assert (route, other) == (dp.WAREHOUSE, dp.CRM), "the project's orders go to %r and %r, not %r and %r" % (
+        dp.WAREHOUSE, dp.CRM, route, other)  # fmt: skip
+
+
+@given('a dataset of orders pushed by the shop as events, which the shop can fetch by its key, delivered to the routes '
+       '"{route:Name}" and "{other:Name}"')  # fmt: skip
+def step_orders_pushed_fetching_two_routes(context, route, other):
+    _two_routes(route, other)
+    _project(context).routes = [dp.WAREHOUSE, dp.CRM]
+    _orders_given(context, ep.TRIGGER_EVENTS)
+
+
+@given('a dataset of orders pushed by the shop as events, which the shop can fetch by its key, delivered to the routes '
+       '"{route:Name}" and "{other:Name}", where the warehouse\'s rules hold any order for approval')  # fmt: skip
+def step_orders_pushed_fetching_two_routes_held(context, route, other):
+    step_orders_pushed_fetching_two_routes(context, route, other)
+    context.record_sync.rules_hold_any_order(dp.WAREHOUSE)
+
+
+@given('a dataset of orders read by their change time, delivered to the route "{route:Name}"')
+def step_orders_by_change_time(context, route):
+    _warehouse(route)
+    _project(context).give_orders(ep.BY_CHANGE_TIME)
+
+
 @when("the shop sends an event saying order {order_id:d} was deleted")
 def step_sends_deleted(context, order_id):
     context.asks_before = _project(context).asks_for(order_id)
