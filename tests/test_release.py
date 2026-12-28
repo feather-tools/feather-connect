@@ -1,4 +1,4 @@
-"""Tests of `scripts/release.py`: a release's version, notes, setup file and package index (#235, ADR 0061).
+"""Tests of `scripts/release.py`: a release's version, notes, setup file and package index (#235, ADR 0062).
 
 No test builds a package or reaches the network: the command runner is passed in, git runs on a
 repository of the test's own, and a published index is a folder served on 127.0.0.1.

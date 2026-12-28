@@ -1,4 +1,4 @@
-# Builds and publishes this repository's GitHub Pages site (#235, ADR 0061). Publishing replaces the
+# Builds and publishes this repository's GitHub Pages site (#235, ADR 0062). Publishing replaces the
 # whole site, so this one workflow owns all of it: today the package index under /simple/, rebuilt
 # from the wheels attached to every published release. The documentation site (#233) joins it here.
 #

@@ -1,4 +1,4 @@
-"""What a release needs from the code: its version, notes, setup file and package index (issue 235, ADR 0061).
+"""What a release needs from the code: its version, notes, setup file and package index (issue 235, ADR 0062).
 
 `.github/workflows/publish.yml` calls these commands when the owner tags a version, and
 `pages.yml` calls `index`. Nothing here talks to GitHub: what is already released comes in as a

@@ -66,7 +66,7 @@ running the index's workflow again is the repair. Nothing runs in the product, s
 - Requirements: R15.7 Done for M1; R13.16 says "released on its own" today, and becomes "one
   distribution each, released together under the product's version"; D-10's registry is settled.
 - Docs: `docs/deploy.md`, `docs/runbook.md` (An upgrade), `docs/architecture.md`, the release checklist
-  in `AGENTS.md`. ADR 0061.
+  in `AGENTS.md`. ADR 0062.
 - The owner, once, on GitHub. Before the merge: let only the owner create `v*` tags. Before the first
   release: turn on Pages with "GitHub Actions" as its source, and immutable releases. After the first
   trial: make the image public, or nobody outside can fetch it.

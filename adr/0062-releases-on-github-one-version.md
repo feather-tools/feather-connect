@@ -1,4 +1,4 @@
-# 0061. Releases are published on GitHub alone, signed without a stored key, under one version
+# 0062. Releases are published on GitHub alone, signed without a stored key, under one version
 
 - Status: accepted (the owner, 28-Dec-2026)
 - Date: 2026-12-28

@@ -75,7 +75,7 @@ One container image, `fcon`, runs every role; the command decides which (`docs/d
 
 ### Releases
 
-The owner's tag `vX.Y.Z` releases everything at that one version (ADR 0061). `publish.yml` builds the
+The owner's tag `vX.Y.Z` releases everything at that one version (ADR 0062). `publish.yml` builds the
 image for each processor, tests it, signs it, and publishes the release with the packages' wheels and
 the one-machine setup, whose `compose.yaml` names the image by its digest. `pages.yml` then rebuilds the
 GitHub Pages site: the package index, made from the wheels of every release. The steps' logic is in

@@ -4,7 +4,7 @@ Today `release.yml` keeps a draft of the next release's notes, CI builds the ima
 and `scripts/product_index.py` serves the packages on a developer's own machine. The owner agreed on
 issue 235 (28-Dec-2026): the image on GitHub's registry, signed without a stored key, its contents list
 attached; one version for all; the setup pinned to the image's digest; the packages on GitHub Pages
-first, PyPI later. ADR 0061 holds where things are published and what a version covers. This file holds
+first, PyPI later. ADR 0062 holds where things are published and what a version covers. This file holds
 the rest.
 
 ```mermaid

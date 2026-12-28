@@ -1,4 +1,4 @@
-# Publishes a release when the owner tags a version, such as v0.2.0 (#235, ADR 0061;
+# Publishes a release when the owner tags a version, such as v0.2.0 (#235, ADR 0062;
 # openspec/changes/archive/*-releases/design.md says why in this order).
 #
 #   check -> image (each processor) and wheels -> sign -> release -> index
