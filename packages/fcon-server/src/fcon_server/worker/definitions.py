@@ -7,10 +7,11 @@ reading and sealing need to know of it.
 """
 
 from dataclasses import dataclass
+from itertools import product
 from typing import Any, cast
 from uuid import UUID
 
-from fcon_sdk.core.partitions import Field, Scheme
+from fcon_sdk.core.partitions import Field, Scheme, Values, values_key
 from fcon_sdk.values import JsonValue
 from fcon_server.data.versions import Dataset
 from fcon_server.engine.claims import ClaimedTask
@@ -119,3 +120,30 @@ def flow_dataset_of(tx: Transaction, claimed: ClaimedTask) -> FlowDataset:
     found = tx.fetch_one(FlowDataset, _FLOW_DATASET, params)
     assert found is not None  # noqa: S101 - a task's flow and version are in its tenant's catalog, with its dataset
     return found
+
+
+@dataclass(frozen=True)
+class _SliceValues:
+    """A slice's values."""
+
+    values: dict[str, Any]
+
+
+_DATASET_SLICES = 'SELECT "values" FROM fcon.partition WHERE tenant_id = %(tenant_id)s AND dataset_id = %(dataset_id)s'
+
+
+def comparison_slices(tx: Transaction, dataset_id: UUID, definition: dict[str, object]) -> list[Values]:
+    """Every slice a comparison through the dataset's whole slice covers: the whole slice first, then each other.
+
+    Each slice the dataset has, and each bucket of a split by its key's hash, had or not
+    (several-triggers, decision 3). A slice found for the first time later gets a changes-only version.
+    """
+    fields = cast(list[dict[str, Any]], definition["partition"])  # Any: as the catalog wrote them
+    buckets: list[Values] = []
+    if fields and all(each.get("buckets") for each in fields):
+        names = [str(each["name"]) for each in fields]
+        counts = [range(int(each["buckets"])) for each in fields]
+        buckets = [dict(zip(names, values, strict=True)) for values in product(*counts)]
+    had = [each.values for each in tx.fetch_all(_SliceValues, _DATASET_SLICES, {"dataset_id": dataset_id})]
+    every = {values_key(values): values for values in [{}, *buckets, *had]}
+    return list(every.values())

@@ -33,6 +33,7 @@ from fcon_server.engine.operators import cancel_task, retry_task
 from fcon_server.engine.runs import NewRun, add_run, start_run
 from fcon_server.engine.settings import default_settings
 from fcon_server.engine.tasks import NewTask, add_task
+from fcon_server.engine.triggers import Trigger
 from fcon_server.store.context import Context
 from fcon_server.store.transaction import Store, Transaction
 from fcon_server.users.rights import Caller, Role
@@ -314,16 +315,20 @@ class Shop:
         set_limits(self.store, caller, Environment("test"), "shop-api", NewLimits(**limits))
 
     def claimed_read(
-        self, dataset: str = "orders", scheme: str = "", values: dict[str, object] | None = None
+        self,
+        dataset: str = "orders",
+        scheme: str = "",
+        values: dict[str, object] | None = None,
+        trigger: Trigger = "poll",
     ) -> ClaimedTask:
-        """A run of the dataset's flow with a read of the whole dataset, or its slice of `values`, claimed."""
+        """A run of the dataset's flow with a read of the whole dataset, or its slice of `values`, claimed; started by `trigger`."""
         with self.store.transaction(self.tenant) as tx:
             flow_id, dataset_id = self.entry(f"{dataset}-copy"), self.entry(dataset)
             partition = ensure_partition(tx, dataset_id, parse_scheme(scheme), values or {})
             run_id = add_run(tx, NewRun(flow_id=flow_id, started_by="backfill"))
             assert run_id is not None
             start_run(tx, run_id)
-            add_task(tx, NewTask("read", flow_id, "1.0", run_id=run_id, partition_id=partition.id))
+            add_task(tx, NewTask("read", flow_id, "1.0", run_id=run_id, partition_id=partition.id, trigger=trigger))
         return self.claim(["read"])
 
     def claim(self, kinds: list[str]) -> ClaimedTask:
@@ -539,7 +544,7 @@ class TestABudgetedRead:
     def test_a_pushed_datasets_comparison_waiting_for_its_budget_is_cleaned_up_as_it_lists_all_again(self, shop: Shop):
         shop.limits(per_day=3)
         shop.used(2)
-        claimed = shop.claimed_read("listed", scheme="bucket:1", values={"bucket": 0})
+        claimed = shop.claimed_read("listed", scheme="bucket:1", values={"bucket": 0}, trigger="comparison")
 
         shop.read(claimed)
 
@@ -548,7 +553,7 @@ class TestABudgetedRead:
     def test_a_pushed_datasets_comparison_needing_more_than_a_window_fails_as_never_fitting(self, shop: Shop):
         """Convention 19: a listing starts over after every wait, so 2 calls through 1 a day would wait for ever."""
         shop.limits(per_day=1)
-        claimed = shop.claimed_read("listed", scheme="bucket:1", values={"bucket": 0})
+        claimed = shop.claimed_read("listed", scheme="bucket:1", values={"bucket": 0}, trigger="comparison")
 
         shop.read(claimed)
 

@@ -235,7 +235,7 @@ def run_event_seal(  # noqa: PLR0913  # a hosted task's own arguments, and the s
     way: Way = "fetch" if fetches else "read"
     values = cast(Values, partition.values)
     try:  # the slice's read lock of its way, before its events are claimed
-        read = start_task_read(store, context, dataset, claimed, values, complete=False, way=way)
+        read = start_task_read(store, context, dataset, claimed, values, complete=None, way=way)
     except ReadInProgressError as err:  # another seal of the slice runs: this one waits for it, which is no failure
         with store.transaction(context) as tx:
             retry(tx, claimed, task.settings, PassingError(str(err), spends_try=False))

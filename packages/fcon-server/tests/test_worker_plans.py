@@ -78,6 +78,23 @@ unfetched = fc.Dataset("unfetched", source=OnlyListing(), key="id", change=fc.Ev
 unfetched_flow = fc.Flow(
     "unfetched-copy", unfetched, to=[MemoryDestination("unfetched-copy-destination")], schedule="0 2 * * *"
 )
+by_shop = fc.Dataset(
+    "by-shop",
+    source=Listing([], key="id"),
+    key="id",
+    change=fc.Cursor("at"),
+    partition=fc.ByValue("shop"),
+    compare=fc.Compare("0 2 * * *"),
+)
+by_shop_flow = fc.Flow("by-shop-copy", by_shop, to=[MemoryDestination("by-shop-copy-destination")])
+unlisted = fc.Dataset(
+    "unlisted",
+    source=FetchingMemorySource([], key="id"),
+    key="id",
+    change=fc.Cursor("at"),
+    compare=fc.Compare("0 2 * * *"),
+)
+unlisted_flow = fc.Flow("unlisted-copy", unlisted, to=[MemoryDestination("unlisted-copy-destination")])
 """
 
 TIME_LIMIT_S = 600.0
@@ -134,13 +151,20 @@ def package(record_package: Callable[[str], HostedCode]) -> str:
 
 
 def claimed_plan(
-    store: Store, tenant: Context, package: str, dataset: str = "orders", slice_: dict[str, str] | None = None
+    store: Store,
+    tenant: Context,
+    package: str,
+    dataset: str = "orders",
+    slice_: dict[str, str] | None = None,
+    *,
+    is_comparison: bool = False,
 ) -> ClaimedTask:
-    """A run of the dataset's flow, of one slice or none, queued, with its plan task on version 1.0, claimed (plans only)."""
+    """A run of the dataset's flow, of one slice or none, a comparison or not, queued, with its plan task on version 1.0, claimed (plans only)."""
     with store.transaction(tenant) as tx:
         flow = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.{dataset}-copy"})
         assert flow is not None
-        run_id = add_run(tx, NewRun(flow_id=flow.id, started_by="backfill", slice=slice_))
+        run = NewRun(flow_id=flow.id, started_by="backfill", slice=slice_, is_comparison=is_comparison)
+        run_id = add_run(tx, run)
         add_task(tx, NewTask("plan", flow.id, "1.0", run_id=run_id))
         claimed = claim(tx, default_settings(), kinds=["plan"])
     assert claimed is not None
@@ -216,19 +240,20 @@ def test_a_plan_of_an_event_fed_dataset_adds_no_read(store: Store, tenant: Conte
     assert run_state(store, tenant, claimed) == "succeeded"
 
 
-def test_a_plan_of_a_scheduled_pushed_dataset_whose_source_lists_all_reads_and_seals_each_bucket(
+def test_a_plan_of_a_scheduled_pushed_dataset_whose_source_lists_all_reads_and_seals_once_through_its_whole_slice(
     store: Store, tenant: Context, package: str
 ):
+    """One read lists every record, sorted into the buckets (ADR 0061, point 1)."""
     claimed = claimed_plan(store, tenant, package, "listed")
 
     planned(store, tenant, claimed)
 
-    buckets = [the_slice(store, tenant, package, "listed", "bucket:2", {"bucket": n}) for n in (0, 1)]
-    assert sorted(tasks_of(store, tenant, claimed), key=lambda task: (task.kind, str(task.partition_id))) == sorted(
-        [Task("plan", "done", None)]
-        + [Task(kind, "queued", bucket) for bucket in buckets for kind in ("read", "seal")],
-        key=lambda task: (task.kind, str(task.partition_id)),
-    )
+    whole = the_slice(store, tenant, package, "listed", "bucket:2", {})
+    assert tasks_of(store, tenant, claimed) == [
+        Task("plan", "done", None),
+        Task("read", "queued", whole),
+        Task("seal", "queued", whole),
+    ]
 
 
 def test_a_comparisons_reads_and_seals_run_last_in_their_flow(store: Store, tenant: Context, package: str):
@@ -266,7 +291,7 @@ def events_waiting(store: Store, tenant: Context, package: str, *order_ids: int)
         store_events(tx, dataset, [Event(f"evt-{each}", record={"id": each}) for each in order_ids])
 
 
-def test_a_comparison_reads_and_seals_a_bucket_whose_events_wait_for_their_seal(
+def test_a_comparison_reads_and_seals_while_a_buckets_events_wait_for_their_seal(
     store: Store, tenant: Context, package: str
 ):
     """Events are sealed beside the comparison of their slice (newest-version-wins, design decision 5)."""
@@ -275,9 +300,9 @@ def test_a_comparison_reads_and_seals_a_bucket_whose_events_wait_for_their_seal(
 
     planned(store, tenant, claimed)
 
-    busy = the_slice(store, tenant, package, "listed", "bucket:2", {"bucket": 1})
+    whole = the_slice(store, tenant, package, "listed", "bucket:2", {})
     assert tasks_of(store, tenant, claimed)[0] == Task("plan", "done", None)
-    assert [task.kind for task in tasks_of(store, tenant, claimed) if task.partition_id == busy] == ["read", "seal"]
+    assert [task.kind for task in tasks_of(store, tenant, claimed) if task.partition_id == whole] == ["read", "seal"]
 
 
 def test_a_plan_of_a_pushed_dataset_whose_flow_has_no_schedule_adds_no_read(
@@ -290,14 +315,16 @@ def test_a_plan_of_a_pushed_dataset_whose_flow_has_no_schedule_adds_no_read(
     assert tasks_of(store, tenant, claimed) == [Task("plan", "done", None)]
 
 
-def test_a_plan_of_a_dataset_split_into_slices_fails_its_run_saying_why(store: Store, tenant: Context, package: str):
+def test_a_plan_of_a_full_read_split_by_partition_fails_its_run_saying_why(store: Store, tenant: Context, package: str):
     claimed = claimed_plan(store, tenant, package, "daily")
 
     planned(store, tenant, claimed)
 
     assert attempts_of(store, tenant, claimed) == [
         Attempt(
-            "failed", "planning a dataset split by a day, a month or a value is not built yet; read it from a table"
+            "failed",
+            "a full read of a dataset split by partition= is not built yet; read it from a table, or find its"
+            " changes with a cursor",
         )
     ]
     assert run_state(store, tenant, claimed) == "failed"
@@ -432,3 +459,65 @@ def test_a_plan_comparing_pushed_data_its_source_cannot_fetch_fails_its_run_sayi
             " away.",
         )
     ]
+
+
+# -- read once, through the dataset's whole slice (several-triggers, design decision 3) ------------
+
+
+def by_shop_slice(store: Store, tenant: Context, package: str, values: dict[str, object]) -> UUID:
+    return the_slice(store, tenant, package, "by-shop", "shop=shop", values)
+
+
+def test_a_poll_of_a_dataset_split_by_a_value_reads_and_seals_once_through_its_whole_slice(
+    store: Store, tenant: Context, package: str
+):
+    claimed = claimed_plan(store, tenant, package, "by-shop")
+
+    planned(store, tenant, claimed)
+
+    whole = by_shop_slice(store, tenant, package, {})
+    assert tasks_of(store, tenant, claimed) == [
+        Task("plan", "done", None),
+        Task("read", "queued", whole),
+        Task("seal", "queued", whole),
+    ]
+    assert triggers_of(store, tenant, claimed) == {"poll"}
+
+
+def test_a_comparison_run_reads_and_seals_once_through_the_whole_slice_as_a_comparison(
+    store: Store, tenant: Context, package: str
+):
+    claimed = claimed_plan(store, tenant, package, "by-shop", is_comparison=True)
+
+    planned(store, tenant, claimed)
+
+    whole = by_shop_slice(store, tenant, package, {})
+    assert tasks_of(store, tenant, claimed)[1:] == [Task("read", "queued", whole), Task("seal", "queued", whole)]
+    assert triggers_of(store, tenant, claimed) == {"poll", "comparison"}  # its plan is a poll's: it reads nothing
+
+
+def test_a_comparison_run_beside_a_polls_open_seal_reads_and_seals(store: Store, tenant: Context, package: str):
+    """A slice has one open run seal of each kind (ADR 0061, point 3): a poll's never holds up a comparison's plan."""
+    planned(store, tenant, claimed_plan(store, tenant, package, "by-shop"))  # its seal open until its read ends
+    claimed = claimed_plan(store, tenant, package, "by-shop", is_comparison=True)
+
+    planned(store, tenant, claimed)
+
+    assert [task.kind for task in tasks_of(store, tenant, claimed)] == ["plan", "read", "seal"]
+
+
+def test_a_comparison_run_whose_source_cannot_list_fails_its_run_in_the_words_of_the_check(
+    store: Store, tenant: Context, package: str
+):
+    claimed = claimed_plan(store, tenant, package, "unlisted", is_comparison=True)
+
+    planned(store, tenant, claimed)
+
+    assert attempts_of(store, tenant, claimed) == [
+        Attempt(
+            "failed",
+            f"a comparison of {package}.unlisted needs a source that lists every record and fetches a record by its"
+            " id. Add list_all(ctx) to the source, or take compare= away.",
+        )
+    ]
+    assert run_state(store, tenant, claimed) == "failed"

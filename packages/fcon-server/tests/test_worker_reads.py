@@ -27,6 +27,7 @@ from fcon_server.engine.claims import ClaimedTask, claim
 from fcon_server.engine.runs import NewRun, add_run, start_run
 from fcon_server.engine.settings import default_settings
 from fcon_server.engine.tasks import NewTask, add_task
+from fcon_server.engine.triggers import Trigger
 from fcon_server.hosting.session import ReadEnding
 from fcon_server.store.context import Context
 from fcon_server.store.errors import StoreError
@@ -42,7 +43,7 @@ DATASETS = """
 from datetime import timedelta
 
 import fcon_sdk as fc
-from fcon_sdk.testing import MemoryDestination, MemorySource
+from fcon_sdk.testing import FetchingMemorySource, MemoryDestination, MemorySource
 
 orders = fc.Dataset(
     "orders",
@@ -197,6 +198,24 @@ fetched = fc.Dataset(
     "fetched", source=Fetching([{"id": 1}], key="id"), key="id", change=fc.Events(), partition=fc.ByKeyHash(1)
 )
 fetched_flow = fc.Flow("fetched-copy", fetched, to=[MemoryDestination("fetched-copy-destination")], schedule="0 2 * * *")
+
+
+class Shops(FetchingMemorySource):
+    # Orders of two shops, read from a cursor, listed whole and fetched by key.
+
+    def list_all(self, ctx):
+        yield fc.Block(list(self.records.values()), last=True)
+
+
+shops = fc.Dataset(
+    "shops",
+    source=Shops([{"id": 1, "shop": 1, "at": 1}, {"id": 2, "shop": 2, "at": 2}], key="id"),
+    key="id",
+    change=fc.Cursor("at"),
+    partition=fc.ByValue("shop"),
+    compare=fc.Compare("0 2 * * *"),
+)
+shops_flow = fc.Flow("shops-copy", shops, to=[MemoryDestination("shops-copy-destination")])
 """
 
 
@@ -226,10 +245,12 @@ def claimed_read(
     with_seal: bool = False,
     scheme: str = "",
     values: dict[str, object] | None = None,
+    trigger: Trigger = "poll",
 ) -> ClaimedTask:
     """A run of the dataset's flow with a read of the whole dataset, or its slice of `values`, on version 1.0, claimed.
 
-    `with_seal` adds the run's seal task too, so the run stays open once its read is done.
+    `with_seal` adds the run's seal task too, so the run stays open once its read is done; `trigger`
+    is what started the read, a comparison's lists every record.
     """
     with store.transaction(tenant) as tx:
         flow_id = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.{dataset}-copy"})
@@ -239,7 +260,7 @@ def claimed_read(
         run_id = add_run(tx, NewRun(flow_id=flow_id.id, started_by="backfill"))
         assert run_id is not None
         start_run(tx, run_id)
-        add_task(tx, NewTask("read", flow_id.id, "1.0", run_id=run_id, partition_id=partition.id))
+        add_task(tx, NewTask("read", flow_id.id, "1.0", run_id=run_id, partition_id=partition.id, trigger=trigger))
         if with_seal:
             add_task(tx, NewTask("seal", flow_id.id, "1.0", run_id=run_id, partition_id=partition.id))
         claimed = claim(tx, default_settings())
@@ -388,7 +409,9 @@ def test_a_comparison_read_cleans_up_a_read_left_open_by_a_failed_event_seal_and
     assert seal_id is not None
     force_task(tenant, seal_id, state="failed")  # its worker crashed for the third time, its read open
     start_read(store, tenant, Dataset(dataset.id, "id"), read_id=seal_id).open_changes({"bucket": 0})
-    claimed = claimed_read(store, tenant, package, "listed", scheme="bucket:1", values={"bucket": 0})
+    claimed = claimed_read(
+        store, tenant, package, "listed", scheme="bucket:1", values={"bucket": 0}, trigger="comparison"
+    )
 
     run_read(store, tenant, RunningTask(claimed, default_settings()), host, recorded)
 
@@ -401,7 +424,9 @@ def test_a_read_of_a_pushed_dataset_lists_every_record_as_a_complete_read(
     store: Store, tenant: Context, recorded: HostedCode, host: Host
 ):
     package = recorded.hosted.package
-    claimed = claimed_read(store, tenant, package, "listed", scheme="bucket:1", values={"bucket": 0})
+    claimed = claimed_read(
+        store, tenant, package, "listed", scheme="bucket:1", values={"bucket": 0}, trigger="comparison"
+    )
 
     run_read(store, tenant, RunningTask(claimed, default_settings()), host, recorded)
 
@@ -417,6 +442,110 @@ def test_a_read_of_a_pushed_dataset_lists_every_record_as_a_complete_read(
 
 
 @dataclass(frozen=True)
+class SliceVersion:
+    values: dict[str, object]
+    kind: str
+    records_read: int
+    position: object
+
+
+_SLICE_VERSIONS = """
+    SELECT partition."values", version.kind, version.records_read, version.position FROM fcon.version AS version
+    JOIN fcon.partition AS partition ON partition.tenant_id = version.tenant_id AND partition.id = version.partition_id
+    WHERE version.tenant_id = %(tenant_id)s AND partition.tenant_id = %(tenant_id)s AND version.read_id = %(id)s
+    ORDER BY partition."values" ->> 'shop' NULLS FIRST, partition."values" ->> 'bucket' NULLS FIRST
+"""
+
+
+def slice_versions(store: Store, tenant: Context, claimed: ClaimedTask) -> list[SliceVersion]:
+    """The read's versions, each with its slice's values, the whole slice first."""
+    with store.transaction(tenant) as tx:
+        return tx.fetch_all(SliceVersion, _SLICE_VERSIONS, {"id": claimed.id})
+
+
+def test_a_comparison_of_a_pushed_dataset_through_its_whole_slice_lists_once_complete_over_every_bucket(
+    store: Store, tenant: Context, recorded: HostedCode, host: Host
+):
+    """One read, not one per bucket (several-triggers, design decision 3)."""
+    package = recorded.hosted.package
+    claimed = claimed_read(store, tenant, package, "listed", scheme="bucket:1", trigger="comparison")
+
+    run_read(store, tenant, RunningTask(claimed, default_settings()), host, recorded)
+
+    assert [(each.values, each.kind, each.records_read) for each in slice_versions(store, tenant, claimed)] == [
+        ({}, "complete", 0),
+        ({"bucket": 0}, "complete", 2),
+    ]
+
+
+def seal_shops(store: Store, tenant: Context, package: str, claimed: ClaimedTask) -> None:
+    """Seals the read of the dataset "shops" in every slice it opened."""
+    with store.transaction(tenant) as tx:
+        found = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.shops"})
+        assert found is not None
+        seal_in(tx, Dataset(found.id, "id", parse_scheme("shop"), is_pushed=True), claimed.id)
+
+
+@dataclass(frozen=True)
+class Kept:
+    key: str
+    is_present: bool
+    values: dict[str, object]
+
+
+_KEPT = """
+    SELECT state.key, state.is_present, partition."values" FROM fcon.record_state AS state
+    JOIN fcon.partition AS partition ON partition.tenant_id = state.tenant_id AND partition.id = state.partition_id
+    JOIN fcon.catalog_entry AS dataset ON dataset.tenant_id = state.tenant_id AND dataset.id = state.dataset_id
+    WHERE state.tenant_id = %(tenant_id)s AND partition.tenant_id = %(tenant_id)s AND dataset.tenant_id = %(tenant_id)s
+        AND dataset.name = %(name)s
+    ORDER BY state.key
+"""
+
+
+def kept_shops(store: Store, tenant: Context, package: str) -> list[Kept]:
+    with store.transaction(tenant) as tx:
+        return tx.fetch_all(Kept, _KEPT, {"name": f"{package}.shops"})
+
+
+def test_a_poll_of_a_dataset_split_by_a_value_reads_once_into_each_shops_slice_keeping_its_position_whole(
+    store: Store, tenant: Context, recorded: HostedCode, host: Host
+):
+    package = recorded.hosted.package
+    claimed = claimed_read(store, tenant, package, "shops", scheme="shop")
+
+    run_read(store, tenant, RunningTask(claimed, default_settings()), host, recorded)
+    seal_shops(store, tenant, package, claimed)
+
+    assert kept_shops(store, tenant, package) == [Kept("1", True, {"shop": 1}), Kept("2", True, {"shop": 2})]
+    assert partition_of_task(store, tenant, claimed).position == {"offset": 2}
+
+
+def test_a_comparison_over_every_slice_deletes_a_key_the_source_says_is_gone_and_fills_a_new_shops_slice(
+    store: Store, tenant: Context, recorded: HostedCode, host: Host
+):
+    package = recorded.hosted.package
+    with store.transaction(tenant) as tx:
+        found = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.shops"})
+    assert found is not None
+    held = start_read(store, tenant, Dataset(found.id, "id", parse_scheme("shop")), [{"shop": 1}])
+    held.add([{"id": 1, "shop": 1, "at": 1}, {"id": 9, "shop": 1, "at": 1}])  # 9: gone from the source since
+    held.seal()
+    with store.transaction(tenant) as tx:  # no delivery runs here
+        tx.execute("DELETE FROM fcon.task WHERE tenant_id = %(tenant_id)s AND kind = 'deliver'", {})
+    claimed = claimed_read(store, tenant, package, "shops", scheme="shop", trigger="comparison")
+
+    run_read(store, tenant, RunningTask(claimed, default_settings()), host, recorded)
+    seal_shops(store, tenant, package, claimed)
+
+    assert kept_shops(store, tenant, package) == [
+        Kept("1", True, {"shop": 1}),
+        Kept("2", True, {"shop": 2}),
+        Kept("9", False, {"shop": 1}),
+    ]
+
+
+@dataclass(frozen=True)
 class Way:
     way: str
 
@@ -425,7 +554,10 @@ class Way:
 def test_a_comparison_takes_its_slice_by_its_own_way_only_where_its_dataset_fetches(
     store: Store, tenant: Context, recorded: HostedCode, host: Host, dataset: str, way: str
 ):
-    claimed = claimed_read(store, tenant, recorded.hosted.package, dataset, scheme="bucket:1", values={"bucket": 0})
+    package = recorded.hosted.package
+    claimed = claimed_read(
+        store, tenant, package, dataset, scheme="bucket:1", values={"bucket": 0}, trigger="comparison"
+    )
 
     run_read(store, tenant, RunningTask(claimed, default_settings()), host, recorded)
 

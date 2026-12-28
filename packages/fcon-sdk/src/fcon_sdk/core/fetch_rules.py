@@ -7,7 +7,9 @@ with the same words (`comparison_without_fetch`), while its events go on. A data
 by such a source keeps what its list no longer has, so `fcon check` warns of it
 (`full_reads_without_fetch`, decision 7). A polled dataset's webhooks need a source that fetches,
 and its full comparison one that lists every record and fetches: `fcon check` refuses either
-without them (`triggers_without_their_calls`, several-triggers decision 1).
+without them (`triggers_without_their_calls`, several-triggers decision 1); the hub's plan of a
+comparison run of one published earlier fails for good in the same words
+(`comparison_without_list_or_fetch`).
 """
 
 from collections.abc import Sequence
@@ -73,16 +75,24 @@ def triggers_without_their_calls(datasets: Sequence[Dataset]) -> list[FlowCodeEr
                     "Add fetch(ctx, keys) to the source, or take pushes= away.",
                 )
             )
-        calls = {"list_all": "list_all(ctx)", "fetch": "fetch(ctx, keys)"}
-        missing = [spelled for call, spelled in calls.items() if not implements(source, call)]
+        missing = [call for call in COMPARISON_CALLS if not implements(source, call)]
         if dataset.compare is not None and missing:
-            refused.append(
-                FlowCodeError(
-                    "comparison-without-list-or-fetch",
-                    f"dataset {dataset.name}",
-                    f"a comparison of {dataset.name} needs a source that lists every record and fetches a record by"
-                    " its id",
-                    f"Add {' and '.join(missing)} to the source, or take compare= away.",
-                )
-            )
+            refused.append(comparison_without_list_or_fetch(dataset.name, missing))
     return refused
+
+
+COMPARISON_CALLS = ("list_all", "fetch")  # what a polled dataset's full comparison asks of its source
+_SPELLED = {"list_all": "list_all(ctx)", "fetch": "fetch(ctx, keys)"}
+
+
+def comparison_without_list_or_fetch(dataset: str, missing: Sequence[str]) -> FlowCodeError:
+    """The refusal of a comparison of `dataset` whose source lacks the `missing` calls of `COMPARISON_CALLS`.
+
+    `fcon check` gives it, and the hub's plan of a comparison run fails for good in its words.
+    """
+    return FlowCodeError(
+        "comparison-without-list-or-fetch",
+        f"dataset {dataset}",
+        f"a comparison of {dataset} needs a source that lists every record and fetches a record by its id",
+        f"Add {' and '.join(_SPELLED[call] for call in missing)} to the source, or take compare= away.",
+    )
