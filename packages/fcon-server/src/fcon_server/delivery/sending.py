@@ -692,34 +692,48 @@ def _forced_changes(tx: Transaction, delivery: Delivery, block: int, size: int) 
     """The changes of the forced delivery's block `block` of `size` keys: each record's current copy, with its own commit.
 
     A record no longer present is left out. Raises `RecordsGoneError` for one whose version is no
-    longer kept.
+    longer kept. Each version is read once for all its keys (code review, finding 2).
     """
     key_field = dataset_of(tx, delivery.dataset_id).key_field
     keys = forcing.forced_keys(tx, delivery.id)[block * size : (block + 1) * size]
-    changes: list[Change] = []
-    for copy in forcing.current_copies(tx, delivery.dataset_id, keys):
+    copies = forcing.current_copies(tx, delivery.dataset_id, keys)
+    for copy in copies:
         if copy.state != "sealed":
             raise RecordsGoneError(f"the record {copy.key} is in version {copy.number}, which is {copy.state}")
-        number, row, record = _row_of(tx, copy.version_id, copy.key, key_field)
+    wanted: dict[UUID, set[str]] = {}
+    for copy in copies:
+        wanted.setdefault(copy.version_id, set()).add(copy.key)
+    rows = {
+        version_id: _rows_of(tx, version_id, version_keys, key_field) for version_id, version_keys in wanted.items()
+    }
+    changes: list[Change] = []
+    for copy in copies:
+        found = rows[copy.version_id].get(copy.key)
+        if found is None:  # pragma: no cover - record state names the version that changed the record
+            raise LookupError(f"the record {copy.key} is not in the version that last changed it")
+        number, row, record = found
         change = _change(copy.key, record, key_field, (number, row), copy.commit_number)
         changes.append(replace(change, origin=Origin(copy.version_id, delivery.id)))
     return changes
 
 
-def _row_of(tx: Transaction, version_id: UUID, key: str, key_field: str) -> tuple[int, int, BlockRecord]:
-    """The version's last row of the key, those left out aside: its block, row and record.
+def _rows_of(
+    tx: Transaction, version_id: UUID, keys: set[str], key_field: str
+) -> dict[str, tuple[int, int, BlockRecord]]:
+    """The version's last row of each of the keys, those left out aside: by key, its block, row and record.
 
-    Only the key column is read of a block that does not hold it.
+    One pass over the version's blocks; only the key column is read of a block that holds none of them.
     """
-    found: tuple[int, int, BlockRecord] | None = None
+    found: dict[str, tuple[int, int, BlockRecord]] = {}
     for stored in tx.fetch_all(_RecordsBlock, _RECORDS_BLOCKS, {"version_id": version_id}):
         left_out = set(stored.left_out_rows)
-        rows = [row for row, value in enumerate(decode_column(stored.data, key_field)) if str(value) == key]
-        rows = [row for row in rows if row not in left_out]
-        if rows:
-            found = (stored.number, rows[-1], decode_records(stored.data)[rows[-1]])
-    if found is None:  # pragma: no cover - record state names the version that changed the record
-        raise LookupError(f"the record {key} is not in the version that last changed it")
+        last: dict[str, int] = {}
+        for row, value in enumerate(decode_column(stored.data, key_field)):
+            if str(value) in keys and row not in left_out:
+                last[str(value)] = row
+        if last:
+            records = decode_records(stored.data)
+            found |= {key: (stored.number, row, records[row]) for key, row in last.items()}
     return found
 
 

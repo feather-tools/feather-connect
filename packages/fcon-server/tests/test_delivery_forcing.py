@@ -103,6 +103,14 @@ def test_a_forced_delivery_sends_each_records_copy_with_its_own_commit(warehouse
     assert sent(warehouse, forced(warehouse, "1001")) == [("1001", "10.50", 1)]
 
 
+def test_keys_of_one_version_are_each_found_in_their_own_block(warehouse: Ledger):
+    warehouse.apply(
+        warehouse.seal(an_order(1001, amount="1.00"), an_order(1002, amount="2.00"), an_order(1003), block_size=1)
+    )
+
+    assert sorted(sent(warehouse, forced(warehouse, "1003", "1001"))) == [("1001", "1.00", 1), ("1003", "10.00", 1)]
+
+
 def test_a_forced_delivery_goes_after_the_deliveries_already_made_in_its_slice(warehouse: Ledger):
     live = warehouse.seal(an_order(1001))
 
