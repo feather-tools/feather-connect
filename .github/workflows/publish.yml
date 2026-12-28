@@ -251,8 +251,10 @@ jobs:
           # A dry run's notes are those of this commit, tagged on this machine only.
           [ "$GITHUB_EVENT_NAME" = push ] || git tag --force "$TAG"
           gh api --paginate "repos/$GITHUB_REPOSITORY/issues?labels=breaking&state=closed" --jq '.[].number' > breaking.txt
+          # The notes count from the last release published: a tag whose release failed is passed over.
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.draft | not) | .tag_name' > published.txt
           uv run --no-project scripts/release.py setup "$TAG" --digest "${DIGEST:-$NO_DIGEST}" --output files
-          uv run --no-project scripts/release.py notes "$TAG" --digest "${DIGEST:-$NO_DIGEST}" --breaking breaking.txt --output notes.md
+          uv run --no-project scripts/release.py notes "$TAG" --digest "${DIGEST:-$NO_DIGEST}" --breaking breaking.txt --published published.txt --output notes.md
           cat notes.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: needs.check.outputs.publishes == 'false'
@@ -317,7 +319,7 @@ jobs:
       - name: Every wheel is there, given with no redirect, as a server needs
         run: |
           # The site's old pages may be served for some minutes after a change.
-          for attempt in $(seq 1 20); do
+          for _ in $(seq 1 20); do
             uv run --no-project scripts/release.py check-index --wheels wheels && exit 0
             sleep 30
           done
@@ -328,5 +330,7 @@ jobs:
           mkdir "$RUNNER_TEMP/shop-flows"
           uv run --no-sync --directory "$RUNNER_TEMP/shop-flows" --project "$GITHUB_WORKSPACE" fcon new flow orders-sync
           cd "$RUNNER_TEMP/shop-flows"
-          uv add --no-sync "fcon-sdk==$VERSION" "fcon-connector-postgres==$VERSION"
+          # Every one of our packages is pinned before the first lock: after a normal release, a trial's
+          # packages would otherwise not resolve together, since uv passes over a trial unless pinned.
+          uv add --frozen "fcon-sdk==$VERSION" "fcon-connector-postgres==$VERSION"
           uv add --no-sync --dev "fcon-sdk[testing]==$VERSION" "fcon-server==$VERSION" "fcon-cli==$VERSION"

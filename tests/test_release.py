@@ -182,23 +182,37 @@ def history(tmp_path: Path) -> Path:
     return tmp_path
 
 
+PUBLISHED = frozenset({"v0.1.0rc1", "v0.1.0", "v0.2.0rc1"})
+
+
 def test_the_changes_are_those_merged_between_the_last_normal_release_and_the_tag(history: Path):
-    assert release.changes(history, "v0.2.0") == [
+    assert release.changes(history, "v0.2.0", PUBLISHED) == [
         release.Change(2, "Orders can be synced by their number"),
         release.Change(3, "Merge pull request #3 from someone/change-3"),
     ]
 
 
 def test_a_trial_is_no_release_to_count_from(history: Path):
-    assert release.previous_release(history, "v0.1.0") is None
-    assert release.changes(history, "v0.1.0") is None
+    assert release.previous_release(history, "v0.1.0", PUBLISHED) is None
+    assert release.changes(history, "v0.1.0", PUBLISHED) is None
+
+
+def test_a_tag_whose_release_failed_is_passed_over(history: Path):
+    # v0.2.0 failed and was never published, so v0.2.1 counts from v0.1.0, the last one out.
+    subprocess.run(["git", "tag", "v0.2.1"], cwd=history, check=True, capture_output=True)  # noqa: S607  # git, by name
+
+    assert release.previous_release(history, "v0.2.1", PUBLISHED) == "v0.1.0"
+    assert [each.number for each in release.changes(history, "v0.2.1", PUBLISHED) or []] == [2, 3, 4]
 
 
 def test_the_notes_command_writes_the_changes_with_the_breaking_ones_first(history: Path):
     breaking = history / "breaking.txt"
     breaking.write_text("3\n77\n", encoding="utf-8")
     output = history / "notes.md"
-    arguments = ["notes", "v0.2.0", "--digest", DIGEST, "--breaking", str(breaking), "--output", str(output)]
+    published = history / "published.txt"
+    published.write_text("\n".join(PUBLISHED), encoding="utf-8")
+    arguments = ["notes", "v0.2.0", "--digest", DIGEST, "--breaking", str(breaking), "--published", str(published)]
+    arguments += ["--output", str(output)]
 
     assert release.main(["--root", str(history), *arguments]) == 0
 
@@ -221,7 +235,8 @@ def test_notes_with_no_change_say_so():
 def test_a_tag_that_does_not_exist_is_a_problem_reported(history: Path, capsys: pytest.CaptureFixture[str]):
     empty = history / "none.txt"
     empty.touch()
-    arguments = ["notes", "v9.0.0", "--digest", DIGEST, "--breaking", str(empty), "--output", str(history / "n.md")]
+    arguments = ["notes", "v9.0.0", "--digest", DIGEST, "--breaking", str(empty), "--published", str(empty)]
+    arguments += ["--output", str(history / "n.md")]
 
     assert release.main(["--root", str(history), *arguments]) == 2
 

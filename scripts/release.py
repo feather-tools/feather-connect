@@ -26,7 +26,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -149,15 +149,25 @@ def _git(root: Path, *arguments: str) -> str:
     return subprocess.run(["git", *arguments], cwd=root, check=True, capture_output=True, encoding="utf-8").stdout  # noqa: S603, S607  # git, by name, with our own arguments
 
 
-def previous_release(root: Path, tag: str) -> str | None:
-    """The tag of the last normal release that `tag`'s code holds, or None before the first one."""
+def previous_release(root: Path, tag: str, published: Collection[str]) -> str | None:
+    """The tag of the last normal release that `tag`'s code holds, or None before the first one.
+
+    Only a tag in `published` counts: a tag whose release failed, and was never published, is passed over.
+    """
     tags = _git(root, "tag", "--merged", f"{tag}^{{commit}}", "--sort=-version:refname", "v*").split()
-    return next((each for each in tags if each != tag and VERSION.fullmatch(each[1:]) and not is_trial(each[1:])), None)
+    return next(
+        (
+            each
+            for each in tags
+            if each != tag and each in published and VERSION.fullmatch(each[1:]) and not is_trial(each[1:])
+        ),
+        None,
+    )
 
 
-def changes(root: Path, tag: str) -> list[Change] | None:
+def changes(root: Path, tag: str, published: Collection[str]) -> list[Change] | None:
     """The pull requests merged after the previous normal release and in `tag`, oldest first; None for the first release."""
-    previous = previous_release(root, tag)
+    previous = previous_release(root, tag, published)
     if previous is None:
         return None
     log = _git(root, "log", "--first-parent", "--merges", "--reverse", "--format=%s%x1f%b%x1e", f"{previous}..{tag}")
@@ -313,6 +323,11 @@ def _digest(text: str) -> str:
     return text
 
 
+def _tags(path: Path) -> frozenset[str]:
+    """The tags a file lists, one a line."""
+    return frozenset(path.read_text(encoding="utf-8").split())
+
+
 def _numbers(path: Path) -> frozenset[int]:
     """The pull requests' numbers a file lists, one a line."""
     return frozenset(int(line) for line in path.read_text(encoding="utf-8").split())
@@ -331,15 +346,18 @@ def _parser() -> argparse.ArgumentParser:
     writes.add_argument("--output", type=Path, required=True, help="where the result goes")
     has_wheels = argparse.ArgumentParser(add_help=False)
     has_wheels.add_argument("--wheels", type=Path, required=True, help="the folder of wheels")
+    has_published = argparse.ArgumentParser(add_help=False)
+    has_published.add_argument(
+        "--published", type=Path, required=True, help="a file of the tags already released, one a line"
+    )
 
     one = commands.add_parser("set-version", help="give every released package a version")
     one.add_argument("version")
-    one = commands.add_parser("check", parents=[of_a_tag], help="refuse a tag that can't be released")
-    one.add_argument("--published", type=Path, required=True, help="a file of the tags already released, one a line")
+    one = commands.add_parser("check", parents=[of_a_tag, has_published], help="refuse a tag that can't be released")
     commands.add_parser("build", parents=[writes], help="build the released packages' wheels")
     one = commands.add_parser("setup", parents=[of_a_tag, of_an_image, writes], help="write the setup file")
     one.add_argument("--image", default=IMAGE, help=f"the image's name (default {IMAGE})")
-    one = commands.add_parser("notes", parents=[of_a_tag, of_an_image, writes], help="write the notes")
+    one = commands.add_parser("notes", parents=[of_a_tag, of_an_image, writes, has_published], help="write the notes")
     one.add_argument("--breaking", type=Path, required=True, help="a file of the breaking pull requests' numbers")
     commands.add_parser("index", parents=[has_wheels, writes], help="write the package index's pages")
     one = commands.add_parser("check-index", parents=[has_wheels], help="compare a published index with the wheels")
@@ -355,8 +373,7 @@ def _run(args: argparse.Namespace, run: Runner) -> str:
             set_version(root, args.version, run)
             return f"Every released package is at {args.version}."
         case "check":
-            published = args.published.read_text(encoding="utf-8").split()
-            return f"{args.tag} can be released: every package is at {check(root, args.tag, published)}."
+            return f"{args.tag} can be released: every package is at {check(root, args.tag, _tags(args.published))}."
         case "build":
             build_wheels(root, RELEASED, args.output.absolute(), run)
             return f"Built {len(RELEASED)} packages into {args.output}."
@@ -364,7 +381,8 @@ def _run(args: argparse.Namespace, run: Runner) -> str:
             image = f"{args.image}@{args.digest}"
             return f"Wrote {write_setup(root, version_of(args.tag), image, args.output)}."
         case "notes":
-            text = notes(version_of(args.tag), args.digest, changes(root, args.tag), _numbers(args.breaking))
+            merged = changes(root, args.tag, _tags(args.published))
+            text = notes(version_of(args.tag), args.digest, merged, _numbers(args.breaking))
             args.output.write_text(text, encoding="utf-8")
             return f"Wrote {args.output}."
         case "index":
