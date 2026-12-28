@@ -108,6 +108,43 @@ def test_a_delivery_31_days_old_cannot_be_reversed(shop: Shop, context: MakeCont
     assert _orders(shop) == [(1002, Decimal(60)), (1003, Decimal(70))]
 
 
+# How the emptied slice's record is gone, or not yet: a later write prunes it, the reverse's own
+# prune does, or no prune has reached it yet (more old blocks than a prune removes).
+@pytest.mark.parametrize("pruned_by", ["later write", "reverse", "none yet"])
+def test_a_slice_emptied_31_days_ago_cannot_be_reversed(
+    shop: Shop, context: MakeContext, monkeypatch: pytest.MonkeyPatch, pruned_by: str
+):
+    _ready(shop, SLICED, "CREATE TABLE other (order_id int PRIMARY KEY)")
+    clock = ControlledClock(NOW)
+    replacer = SliceReplacer("replace_slice", table=shop.table("order_copy"), key="order_id")
+    emptied = block(kind="complete", partition=NORTH)
+    replacer.write(context(shop.settings(), clock), emptied)
+    clock.advance(timedelta(days=31))
+    if pruned_by == "later write":
+        later = TableWriter("upsert", table=shop.table("other"), key="order_id")
+        later.write(context(shop.settings(), clock), block(upsert({"order_id": 1}), delivery="delivery-2"))
+    if pruned_by == "none yet":
+        monkeypatch.setattr(change_table, "PRUNED_PER_BLOCK", 0)
+
+    with pytest.raises(Fail, match="^the record of changes no longer holds delivery delivery-1$"):
+        replacer.reverse(context(shop.settings(), clock), emptied)
+
+    assert _orders(shop) == [(2001, Decimal(40))]
+
+
+def test_a_row_put_back_after_its_return_is_marked_deleted_again(shop: Shop, context: MakeContext):
+    _ready(shop, "INSERT INTO order_copy VALUES (1002, 50, 'north', '2026-12-01 09:00:00+00')")
+    writer = TableWriter("upsert", table=shop.table("order_copy"), key="order_id", deletes="soft")
+    returned = block(upsert({"order_id": 1002, "total": 60}))
+    writer.write(context(shop.settings()), returned)
+
+    writer.reverse(context(shop.settings()), returned)
+
+    assert shop.rows("SELECT total, deleted_at FROM order_copy") == [
+        {"total": Decimal(50), "deleted_at": datetime(2026, 12, 1, 9, tzinfo=UTC)}
+    ]
+
+
 def test_a_block_with_nothing_to_undo_reverses_nothing(shop: Shop, context: MakeContext):
     _ready(shop)
 
