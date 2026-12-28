@@ -420,6 +420,22 @@ def test_a_record_moved_between_two_slices_of_one_complete_read_is_not_deleted(s
     ]
 
 
+@pytest.mark.parametrize("is_pushed", [True, False], ids=["noting-every-answer", "plain"])
+def test_a_record_moved_to_a_slice_a_complete_read_found_for_the_first_time_is_not_missing(
+    store: Store, tenant: Context, is_pushed: bool
+):
+    """Its listing is in the found slice's changes-only version: the read listed it (ADR 0061 point 1)."""
+    dataset = replace(orders(), is_pushed=is_pushed)
+    three_orders(store, tenant, dataset)
+    read = start_read(store, tenant, dataset, [SHOP_12_ON_18_OCT])
+    read.add([an_order(1001), an_order(1002), an_order(1003, day="2026-10-19")])
+
+    read.delete_missing()
+    read.seal()
+
+    assert [row.is_present for row in record_states(store, tenant, dataset)] == [True, True, True]
+
+
 # -- positions -------------------------------------------------------------------------------------
 
 

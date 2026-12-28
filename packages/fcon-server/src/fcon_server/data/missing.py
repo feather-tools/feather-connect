@@ -78,25 +78,32 @@ def hash_order(keys: Iterable[str]) -> list[str]:
 
 
 def _keys_of(block: StoredBlock, dataset: Dataset) -> tuple[list[str], list[str]]:
-    """A block's keys listed (a key list's) and its keys deleted (a records block's deletes)."""
+    """A block's keys listed (a key list's, or a records block's records) and its keys deleted (a records block's deletes).
+
+    A changes-only version keeps a key list only for a dataset that notes every answer: elsewhere its
+    records name what it listed.
+    """
     if block.kind == "keys":
         return [key for key, _ in decode_keys(block.data)], []
-    deleted = [
-        str(key) for key, fingerprint in decode_fingerprints(block.data, dataset.key_field) if fingerprint is None
-    ]
-    return [], deleted
+    pairs = [(str(key), fingerprint) for key, fingerprint in decode_fingerprints(block.data, dataset.key_field)]
+    return [key for key, found in pairs if found is not None], [key for key, found in pairs if found is None]
 
 
 def missing_keys(tx: Transaction, dataset: Dataset, read_id: UUID, list_asked: int) -> list[str]:
-    """The records the complete read `read_id` lacked and has no answer for yet, in hash order."""
-    versions = [version for version in open_versions(tx, read_id) if version.kind == "complete"]
+    """The records the complete read `read_id` lacked and has no answer for yet, in hash order.
+
+    What the read named is in every version of it: a record that moved to a slice the read found
+    for the first time is listed in that slice's changes-only version (ADR 0061 point 1). What
+    could be missing is only what its complete slices held.
+    """
+    versions = open_versions(tx, read_id)
     named: set[str] = set()
     for block in stored_blocks(tx, [version.id for version in versions]):
         listed, deleted = _keys_of(block, dataset)
         named.update(listed, deleted)
     params = {
         "dataset_id": dataset.id,
-        "partition_ids": [each.partition_id for each in versions],
+        "partition_ids": [each.partition_id for each in versions if each.kind == "complete"],
         "list_asked": list_asked,
     }
     settled = tx.fetch_all(_Key, _SETTLED_BEFORE, params)
