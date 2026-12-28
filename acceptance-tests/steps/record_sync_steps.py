@@ -4,7 +4,8 @@ Sync by ID page (pages/sync_pages.py), through the API and with `fcon datasets r
 audit log hold afterwards.
 
 The dataset itself is given by events_and_readiness_steps.py (the orders delivered to the routes "warehouse"
-and "crm"); a paused route by deliveries_steps.py; what the warehouse holds by events_and_readiness_steps.py.
+and "crm"), or by several_triggers_steps.py (polled orders that also take the shop's webhook); a paused route
+by deliveries_steps.py; what the warehouse holds by events_and_readiness_steps.py.
 
 Every quoted value is a Name: text with no quote in it."""
 
@@ -143,6 +144,11 @@ def step_sync_api_viewer(context, order_id):
 @then('order {order_id:d} is answered "changed and sent", to the warehouse and the crm')
 def step_answered_changed(context, order_id):
     _ok(_page(context).changed_problem(order_id, [dp.WAREHOUSE, dp.CRM]))
+
+
+@then('order {order_id:d} is answered "changed and sent", to the warehouse')
+def step_answered_changed_warehouse(context, order_id):
+    _ok(_page(context).changed_problem(order_id, [dp.WAREHOUSE]))
 
 
 @then('order {order_id:d} is answered "changed and sent", to the crm, and waiting on the paused warehouse')

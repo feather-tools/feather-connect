@@ -7,7 +7,8 @@ The orders are the events project's (pages/events_project.py): pushed by the sho
 fetched from the fake shop system, delivered to the routes "warehouse" and "crm". "The hub holds order
 1001" is arranged as the shop would: the shop's system holds it, a trigger event names it, and both
 routes come to hold it. What the shop's system has afterwards is changed in its file only, so the hub
-learns of it from the sync alone.
+learns of it from the sync alone. The orders may instead be polled (several-triggers, #207): then the hub
+comes to hold an order from a poll, a run of their flow, and the routes are the project's.
 
 The dashboard's form and answers page are pages/sync_pages.py. The API's and the command's words come
 from the #208 contract; every path, field, code and line the steps rely on lives here.
@@ -53,7 +54,6 @@ SYNC_WORD = "sync"  # a refusal's reason names what was refused
 OPERATOR_TOKEN = "sync-operator"
 VIEWER_TOKEN = "sync-viewer"
 
-ROUTES = (dp.WAREHOUSE, dp.CRM)
 WITHIN_S = 60  # a seal, then a worker's delivery
 POLL_S = 1.0
 
@@ -99,11 +99,16 @@ class RecordSync:
         self._rules_in_force()
 
     def hub_holds(self, order_id, status):
-        """The hub holds the order with that status, as do both routes; the shop's system holds it the same."""
+        """The hub holds the order with that status, as does every route; the shop's system holds it the same. A
+        polled order comes from a poll, a pushed one from an event naming it."""
         self.project.shop_holds(order_id, status=status)
         self.engine.running()
-        self.event_commands.pushed_well([ec.trigger_event(order_id)])
-        for route in ROUTES:
+        if self.project.polled:
+            problem = self.engine.run_succeeded(self.engine.queue_run(dp.ORDERS_FLOW))
+            assert problem is None, problem
+        else:
+            self.event_commands.pushed_well([ec.trigger_event(order_id)])
+        for route in self.project.routes:
             problem = self.project.holds_within(order_id, status, WITHIN_S, route=route)
             assert problem is None, problem
         self._rules_in_force()
@@ -120,7 +125,7 @@ class RecordSync:
 
     def note_sent(self, order_id):
         """What each route was sent of the order so far, kept when a sync is sent."""
-        for route in ROUTES:
+        for route in self.project.routes:
             self.sent_before[(route, order_id)] = self.project.writes_of(order_id, route)
 
     # -- what the routes were sent since ------------------------------------------------------

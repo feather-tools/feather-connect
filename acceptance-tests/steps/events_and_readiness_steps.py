@@ -374,6 +374,7 @@ def step_event_first(context, order_id):
 
 @then("the comparison still runs to its end")
 def step_comparison_ends(context):
+    _project(context).let_list_go()  # a comparison held part way (several-triggers) is let go first
     _ok(_engine(context).run_succeeded(context.comparison_run))
 
 

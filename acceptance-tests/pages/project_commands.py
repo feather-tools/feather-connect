@@ -61,6 +61,9 @@ BUNDLE_FLAG = "--bundle"
 COMPARISON_WITHOUT_FETCH = "comparison-without-fetch"
 FULL_READ_WITHOUT_FETCH = "full-read-without-fetch"
 FETCH = "fetch"
+# several-triggers (#207): what the check's refusal of a full comparison whose source can't list every record names,
+# read in lower case.
+COMPARISON_NEEDS_LIST = ("comparison", "list")
 
 # The package file's members (design decision 1).
 PACKAGE_FILE = "%s-%s.fcon"
@@ -172,6 +175,33 @@ class ListingShop(fc.Source):
 records = fc.Dataset("orders", source=ListingShop(), key="id", change=%(change)s)
 flow = fc.Flow("orders-sync", records, to=[MemoryDestination("orders-sync-destination")]%(schedule)s)
 '''
+# several-triggers (#207): orders polled by their change time and compared in full every night, from a shop that
+# fetches an order by its key but can't list every order.
+_POLLED_COMPARED_FLOW = '''"""The flow orders-sync: the orders of a shop, polled and compared every night; the shop can't list them all."""
+
+import fcon_sdk as fc
+from fcon_sdk.testing import MemoryDestination
+
+SAMPLE = [{"id": 1, "status": "paid", "changed_at": "2026-12-01T09:00:00+00:00"},
+          {"id": 2, "status": "paid", "changed_at": "2026-12-01T10:00:00+00:00"}]
+
+
+class PolledShop(fc.Source):
+    """The shop: it gives the orders changed since a time and fetches one by its key, but can't list them all."""
+
+    def read(self, ctx, pos, partition=None):
+        """Every order, in one last block."""
+        yield fc.Block(list(SAMPLE), cursor=SAMPLE[-1]["changed_at"], last=True)
+
+    def fetch(self, ctx, keys):
+        """The orders of those keys, in one last block."""
+        yield fc.Block([record for record in SAMPLE if str(record["id"]) in keys], last=True)
+
+
+records = fc.Dataset("orders", source=PolledShop(), key="id", change=fc.Cursor("changed_at"),
+                     compare=fc.Compare(schedule="0 2 * * *"))
+flow = fc.Flow("orders-sync", records, to=[MemoryDestination("orders-sync-destination")], schedule="every 1m")
+'''
 _PUSHED = "fc.Events()"
 _POLLED = "fc.Full()"
 _NIGHTLY = ', schedule="0 3 * * *"'
@@ -272,6 +302,10 @@ class ProjectCommands:
         change, schedule = (_PUSHED, _NIGHTLY) if pushed else (_POLLED, "")
         (self.folder / FLOW_MODULE).write_text(_LISTING_FLOW % {"change": change, "schedule": schedule}, encoding="utf-8")
 
+    def orders_polled_compared_without_list(self):
+        """The flow's orders are polled and compared in full every night, from a shop that can't list every order."""
+        (self.folder / FLOW_MODULE).write_text(_POLLED_COMPARED_FLOW, encoding="utf-8")
+
     def built_with_transform(self):
         """The dataset gets a transform, and the package is built once: the catalog the check compares with."""
         self._edit(FLOW_MODULE, _IMPORTS, "from dataclasses import replace\n\n" + _IMPORTS)
@@ -316,6 +350,14 @@ class ProjectCommands:
         if missing:
             return "missing %r: %r" % (missing, self.answer)
         return None if "Traceback" not in self.answer.output else "a traceback: %r" % self.answer
+
+    def says_words(self, *words):
+        """Why the answer does not name every one of `words`, in any case, or has a traceback, if so."""
+        output = self.answer.output.lower()
+        missing = [word for word in words if word.lower() not in output]
+        if missing or "Traceback" in self.answer.output:
+            return "missing %r, or a traceback: %r" % (missing, self.answer)
+        return None
 
     def no_transform_warning(self):
         """None when the answer has no warning that a transform changed without a new version."""

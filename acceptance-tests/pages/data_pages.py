@@ -20,6 +20,9 @@ What the pages hold (openspec/changes/dashboard-pages, design decisions 1 to 4):
   Last outcome, When) and "History" (Version, Slice, Change, What changed, When). A key the dataset never had is
   answered 404 with the dataset's page, whose alert says so.
 - The settings are the table of a flow's page (pages/flow_pages.py); a viewer has no Edit in it.
+- A dataset's page has a table captioned "Triggers" (several-triggers, #207, mockup B): Trigger ("Poll",
+  "Webhook", "Full comparison"), Schedule (the schedule's text, "every 1m" or "0 2 * * *", or "Off") and Set by
+  ("the flow's code", "the dataset's code" or "an operator").
 
 Every route, caption, label, column and text the steps rely on lives here; the steps only ask questions.
 """
@@ -59,6 +62,13 @@ SETTINGS_CAPTION = "Settings"
 SETTING_COLUMNS = {"setting": "Setting", "value": "Value in force", "source": "Source"}
 SETTINGS_SHOWN = {"tries", "keep-versions"}  # two of a dataset's settings: the table is a dataset's
 TRIES = "tries"
+
+TRIGGERS_CAPTION = "Triggers"
+TRIGGER_COLUMNS = {"trigger": "Trigger", "schedule": "Schedule", "set by": "Set by"}
+POLL, WEBHOOK, COMPARISON = "Poll", "Webhook", "Full comparison"
+OFF = "Off"
+FLOWS_CODE, DATASETS_CODE, AN_OPERATOR = "the flow's code", "the dataset's code", "an operator"
+TYPOGRAPHIC_APOSTROPHE = "’"  # the page may write "the flow’s code": read as "the flow's code"
 
 
 def dataset_path(name):
@@ -194,6 +204,35 @@ class DataPages(DashboardScreen):
     def no_record_problem(self, dataset, key):
         """Why the answer is not a 404 whose alert says the dataset has no record of the key, if it is not."""
         return self._refused_saying(404, (dataset.lower(), "no record %s" % key))
+
+    # -- a dataset's triggers (#207) ----------------------------------------------------------------------
+
+    def _trigger_problem(self, trigger, schedule, set_by):
+        """Why the Triggers table has no row of the trigger with that schedule (None: any) and source, if it has not."""
+        rows = self._rows(TRIGGERS_CAPTION, TRIGGER_COLUMNS)
+        found = [row for row in rows or [] if row["trigger"] == trigger]
+        source = found[0]["set by"].replace(TYPOGRAPHIC_APOSTROPHE, "'") if len(found) == 1 else None
+        if source == set_by and schedule in (None, found[0]["schedule"]):
+            return None
+        return "expected the trigger %r, schedule %r, set by %r; the table %r shows %r at %s" % (
+            trigger, schedule, set_by, TRIGGERS_CAPTION, rows, self.where())  # fmt: skip
+
+    def shows_poll_problem(self, schedule):
+        """Why the page does not show the poll on that schedule, from the flow's code, if it does not."""
+        return self._trigger_problem(POLL, schedule, FLOWS_CODE)
+
+    def shows_webhook_problem(self):
+        """Why the page does not show the webhook, from the dataset's code, if it does not."""
+        return self._trigger_problem(WEBHOOK, None, DATASETS_CODE)
+
+    def shows_comparison_problem(self, schedule, by_operator=False):
+        """Why the page does not show the full comparison on that schedule, from the dataset's code or an operator,
+        if it does not."""
+        return self._trigger_problem(COMPARISON, schedule, AN_OPERATOR if by_operator else DATASETS_CODE)
+
+    def shows_comparison_off_problem(self):
+        """Why the page does not show the full comparison as off, set by an operator, if it does not."""
+        return self._trigger_problem(COMPARISON, OFF, AN_OPERATOR)
 
     # -- a dataset's settings ------------------------------------------------------------------------
 

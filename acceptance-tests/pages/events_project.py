@@ -41,6 +41,15 @@ The newest-version-wins change adds five more ways:
   scenario's stub shop (support/shop_api.py), however many orders it asks for;
 - read in full from a source that can only list.
 
+The several-triggers change (#207) adds polled orders that take more triggers: read by
+their change time (`fc.Cursor`) from the shop's system, which also fetches an order by its
+key and lists every order (`list_all()`, held by the marker `list-held` as above); with
+the shop's webhook (`pushes=fc.Events(...)`, its secret on the connection "shop-orders"),
+with a full comparison every night (`compare=fc.Compare(schedule=...)`), or both; or split
+by the shop the order belongs to. It also adds pushed orders the shop can list and fetch,
+spread over four slices by their keys. Each read and each list of the shop's system is a
+line of `calls.txt`, so a scenario can tell how often the system was asked.
+
 The shop system is a JSON file in the scenario's folder (the warehouse's
 folder), `shop-system.json`, by order number; the marker `shop-down` makes it
 unreachable, and `asks.json` counts how many times each order was asked for.
@@ -61,6 +70,7 @@ Every file name, marker and dataset name the steps rely on lives here.
 import json
 import time
 from collections import Counter
+from datetime import UTC, datetime
 from dataclasses import dataclass, field
 
 from pages import delivery_project as dp
@@ -74,8 +84,14 @@ LISTED_UNSCHEDULED = "events the shop can list in full, on no schedule"
 READ_FETCHING = "a full read of a shop that can fetch"
 READ_BUDGETED = "a full read of a shop that can fetch, through a budget"
 READ_LISTING = "a full read of a source that can only list"
+# several-triggers (#207): polled orders that take more triggers, and pushed orders spread over four slices.
+POLLED_PUSHED_COMPARED = "orders polled every minute, pushed by the shop's webhook and compared every night"
+POLLED_PUSHED = "orders polled, pushed by the shop's webhook"
+POLLED_COMPARED = "orders polled every minute and compared every night"
+POLLED_BY_SHOP = "orders polled, split by shop"
+LISTED_SPREAD = "trigger events the shop can list in full and fetch, spread over four slices"
+POLLED = (POLLED_PUSHED_COMPARED, POLLED_PUSHED, POLLED_COMPARED, POLLED_BY_SHOP)  # read by their change time
 SENT_WHOLE = (FULL_EVENTS, WEBHOOK, LISTED, LISTED_UNSCHEDULED)  # the kinds whose events carry the whole record
-SCHEDULED = (LISTED, LISTED_FETCHING)  # the kinds whose flow the code puts on a schedule
 READ_IN_FULL = (READ_FETCHING, READ_BUDGETED, READ_LISTING)  # the kinds a run reads in full
 BUDGET = "shop-api"  # the budget a budgeted read's fetches go through
 # What a comparison of pushed data refused for want of `fetch` says (design decision 6, the check's own words).
@@ -93,6 +109,17 @@ WEBHOOK_SECRET = "shop_webhook"
 WEBHOOK_SIGNATURE = "hmac-sha256"
 # The listed orders' schedule: daily at 03:00, so it never fires in a scenario; the scenario queues the run itself.
 LISTED_SCHEDULE = "0 3 * * *"
+# The polled orders' schedules (#207), as the code writes them and the dataset's page shows them.
+EVERY_MINUTE = "every 1m"
+NIGHTLY = "0 2 * * *"  # the full comparison, every night at 2 o'clock
+NIGHTLY_AT_3 = "0 3 * * *"  # the operator's: every night at 3 o'clock
+# The flow's schedule of each kind the code puts on one.
+SCHEDULE_OF = {
+    LISTED: LISTED_SCHEDULE, LISTED_FETCHING: LISTED_SCHEDULE, LISTED_SPREAD: LISTED_SCHEDULE,
+    POLLED_PUSHED_COMPARED: EVERY_MINUTE, POLLED_COMPARED: EVERY_MINUTE,
+    POLLED_PUSHED: LISTED_SCHEDULE, POLLED_BY_SHOP: LISTED_SCHEDULE,
+}  # fmt: skip
+SPREAD_SLICES = 4
 # The quiet time of a report waiting for the closing shop's orders: longer than any scenario waits.
 CLOSING_QUIET_S = 3600
 
@@ -126,6 +153,8 @@ SHOP_FAILS = "shop-fails-"  # with an order's number: the shop's system fails fo
 SHOP_FAILURE = "the shop's system failed on the order"
 LEFT_OUT = "list-leaves-out.json"  # the orders the shop's list leaves out, which it still has
 CLOSED_THROUGH = "closed-through.txt"  # the time, ISO 8601, through which the closing shop says it is closed
+CALLS = "calls.txt"  # one line per read ("read") or list ("list") of the shop's system
+READ_CALL, LIST_CALL = "read", "list"
 SLOW_PRODUCT_BLOCKS = 300  # a block a second: five minutes, unless the scenario lets it end
 POLL_S = 1.0
 
@@ -194,8 +223,9 @@ class ListingShop(fc.Source):
     """The shop, pushing its orders as events; its system can also list every order it holds."""
 
     def list_all(self, ctx):
-        """Every order the shop's system holds now, in one last block."""
+        """Every order the shop's system holds now, in one last block; each list is a line of %(calls)s."""
         ctx.log.info("listing every order of the shop's system")
+        _append("%(calls)s", "%(list_call)s")
         yield fc.Block(list(_shop_records().values()), last=True)
 
 
@@ -281,6 +311,37 @@ class ChangedOrders(MemorySource):
         self.put(*_shop_records().values())
         ctx.log.info("reading the shop system's orders by their change time")
         yield from super().read(ctx, pos, partition)
+
+
+class PolledShop(ChangedOrders):
+    """The shop's system polled by change time, each read a line of %(calls)s; it fetches an order as ShopSystem
+    does, and lists every order it holds, each list a line of %(calls)s, held once read by the marker %(list_held)s."""
+
+    def read(self, ctx, pos, partition=None):
+        """The orders changed at or after the position, as ChangedOrders reads them."""
+        _append("%(calls)s", "%(read_call)s")
+        yield from super().read(ctx, pos, partition)
+
+    def fetch(self, ctx, keys):
+        """The current order of each key, or Deleted(key), as ShopSystem fetches them."""
+        yield from ShopSystem.fetch(self, ctx, keys)
+
+    def list_all(self, ctx):
+        """Every order the shop's system holds when asked, in one last block; held, once read, until let go."""
+        ctx.log.info("listing every order of the shop's system")
+        _append("%(calls)s", "%(list_call)s")
+        records = list(_shop_records().values())
+        if _marker("%(list_held)s").exists():
+            _marker("%(list_given)s").write_text("", encoding="utf-8")
+            while _marker("%(list_held)s").exists():
+                time.sleep(0.2)
+        yield fc.Block(records, last=True)
+
+
+class PushingPolledShop(PolledShop):
+    """The polled shop, which also sends the hub a notice through its webhook, on the connection %(webhook_connection)s."""
+
+    connection = "%(webhook_connection)s"
 '''
 
 _ORDERS_BY_KIND = {
@@ -312,7 +373,24 @@ _ORDERS_BY_KIND = {
         ' budget="%(budget)s")'
     ),
     READ_LISTING: 'orders = fc.Dataset("%(orders)s", source=ListingSource(), key="order_id", change=fc.Full(), allow_empty=True)',
+    LISTED_SPREAD: (
+        'orders = fc.Dataset("%(orders)s", source=FetchingListingShop(), key="order_id", change=fc.Events(),'
+        " partition=fc.ByKeyHash(%(spread_slices)d), allow_empty=True)"
+    ),
 }
+
+# The polled orders (#207): read by their change time, with what each kind adds after the cursor.
+_POLLED_ORDERS = (
+    'orders = fc.Dataset("%(orders)s", source=%(polled_source)s(key="order_id", cursor="%(change_field)s"),'
+    ' key="order_id", change=fc.Cursor("%(change_field)s", overlap=timedelta(hours=%(look_back_hours)d))%(adds)s)'
+)
+_PUSHES = ', pushes=fc.Events(secret=fc.Secret("%(webhook_secret)s"), signature="%(webhook_signature)s")'
+_COMPARE = ', compare=fc.Compare(schedule="%(nightly)s")'
+_BY_SHOP = ', partition=fc.ByValue("shop")'
+_POLLED_ADDS = {
+    POLLED_PUSHED_COMPARED: _PUSHES + _COMPARE, POLLED_PUSHED: _PUSHES, POLLED_COMPARED: _COMPARE,
+    POLLED_BY_SHOP: _BY_SHOP,
+}  # fmt: skip
 
 _ORDERS_FLOW = '\norders_flow = fc.Flow("%(orders_flow)s", orders, to=[%(routes)s]%(schedule)s)\n'
 
@@ -410,7 +488,11 @@ class EventsProject(dp.DeliveryProject):
             "products_flow": PRODUCTS_FLOW, "products_route": PRODUCTS_ROUTE, "products_done": PRODUCTS_DONE,
             "slow_blocks": SLOW_PRODUCT_BLOCKS, "webhook_connection": WEBHOOK_CONNECTION,
             "webhook_secret": WEBHOOK_SECRET, "webhook_signature": WEBHOOK_SIGNATURE, "closed_through": CLOSED_THROUGH,
-            "schedule": ', schedule="%s"' % LISTED_SCHEDULE if self.orders_kind in SCHEDULED else "",
+            "schedule": ', schedule="%s"' % SCHEDULE_OF[self.orders_kind] if self.orders_kind in SCHEDULE_OF else "",
+            "calls": CALLS, "read_call": READ_CALL, "list_call": LIST_CALL, "nightly": NIGHTLY,
+            "spread_slices": SPREAD_SLICES,
+            "polled_source": "PushingPolledShop" if self.orders_kind in (POLLED_PUSHED, POLLED_PUSHED_COMPARED)
+            else "PolledShop",
             "list_held": LIST_HELD, "list_given": LIST_GIVEN, "fetch_held": FETCH_HELD, "fetch_waiting": FETCH_WAITING,
             "shop_fails": SHOP_FAILS, "shop_failure": SHOP_FAILURE, "left_out": LEFT_OUT, "budget": BUDGET,
             "shop_api": self.shop_api.address() if self.orders_kind == READ_BUDGETED else "",
@@ -429,7 +511,7 @@ class EventsProject(dp.DeliveryProject):
         else:
             if self.orders_kind == READ_BUDGETED:
                 names = {**names, "routes": _ROUTE_ABOVE_ITS_DELETES % {"name": dp.WAREHOUSE}}
-            module += "\n\n" + _ORDERS_BY_KIND[self.orders_kind] % names + "\n" + _ORDERS_FLOW % names
+            module += "\n\n" + self._orders_code(names) + "\n" + _ORDERS_FLOW % names
         if self.readiness_lines:
             module += _LINES_CODE % names
         if self.products:
@@ -437,6 +519,12 @@ class EventsProject(dp.DeliveryProject):
         for report in self.reports.values():
             module += report.code()
         return module
+
+    def _orders_code(self, names):
+        """The orders' dataset, as its kind says."""
+        if self.orders_kind in POLLED:
+            return _POLLED_ORDERS % {**names, "adds": _POLLED_ADDS[self.orders_kind] % names}
+        return _ORDERS_BY_KIND[self.orders_kind] % names
 
     # -- what the scenario declares ------------------------------------------------------
 
@@ -488,7 +576,9 @@ class EventsProject(dp.DeliveryProject):
         return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
     def shop_holds(self, order_id, **fields):
-        """The shop's system holds the order with those fields from now on."""
+        """The shop's system holds the order with those fields from now on; a polled order changed now."""
+        if self.orders_kind in POLLED:
+            fields = {**fields, CHANGE_FIELD: datetime.now(UTC).isoformat()}
         records = self._shop_records()
         records[str(order_id)] = {"order_id": order_id, **fields}
         self._shop_path().write_text(json.dumps(records), encoding="utf-8")
@@ -533,6 +623,17 @@ class EventsProject(dp.DeliveryProject):
     def shop_back(self):
         self._take(SHOP_DOWN)
         self.world.screen.note("the shop's system is back")
+
+    def calls_of(self, kind):
+        """How many times the shop's system was read (READ_CALL) or listed (LIST_CALL)."""
+        path = self.warehouse / CALLS
+        lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+        return sum(1 for line in lines if line.strip() == kind)
+
+    @property
+    def polled(self):
+        """Whether the orders are read by their change time, the poll being a run of their flow."""
+        return self.orders_kind in POLLED
 
     def asks_for(self, order_id):
         """How many times the shop's system was asked for the order."""
