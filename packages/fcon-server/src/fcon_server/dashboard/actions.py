@@ -71,11 +71,12 @@ class _Found:
     found: int
 
 
-# A run of the flow and slice still queued or running; a day's run waits for its close, so never counts.
+# A run of the flow and slice still queued or running; a day's run waits for its close, so never
+# counts, and a comparison's neither: a run by hand is a poll, counted apart (several-triggers, decision 2).
 _GOING = """
     SELECT 1 AS found FROM fcon.run
     WHERE tenant_id = %(tenant_id)s AND flow_id = %(flow_id)s AND state IN ('queued', 'running')
-        AND started_by <> 'day' AND coalesce(slice, '{}'::jsonb) = %(slice)s
+        AND started_by <> 'day' AND NOT is_comparison AND coalesce(slice, '{}'::jsonb) = %(slice)s
     LIMIT 1
 """
 

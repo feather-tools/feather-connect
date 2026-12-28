@@ -47,11 +47,13 @@ _FINISH = """
     FROM ended
     WHERE run.tenant_id = %(tenant_id)s AND run.id = %(id)s AND run.state IN ('queued', 'running')
         AND run.started_by <> 'day' AND ended.open = 0
-    RETURNING run.tenant_id, run.id, run.flow_id, run.state, old.state = 'running' AS was_running, run.slice
+    RETURNING run.tenant_id, run.id, run.flow_id, run.state, old.state = 'running' AS was_running, run.slice,
+        run.is_comparison
 """
 
-# The plan task, waiting for its predecessor, of the oldest run of the flow and slice queued behind
-# the one that finished (#42 round 3, the overlap queue; a slice's runs queue apart, #94). The subquery picks it once, before its row is
+# The plan task, waiting for its predecessor, of the oldest run of the flow, slice and kind queued behind
+# the one that finished (#42 round 3, the overlap queue; a slice's runs queue apart, #94; a
+# comparison's apart from the poll's, several-triggers decision 2). The subquery picks it once, before its row is
 # locked, so the update checks again that it still waits: one cancelled or claimed meanwhile stays.
 _WAKE_NEXT_RUN = """
     UPDATE fcon.task AS task
@@ -63,7 +65,7 @@ _WAKE_NEXT_RUN = """
         FROM fcon.task AS plan
         JOIN fcon.run AS run ON run.tenant_id = plan.tenant_id AND run.id = plan.run_id
         WHERE plan.tenant_id = %(tenant_id)s AND run.tenant_id = %(tenant_id)s AND run.flow_id = %(flow_id)s
-            AND run.slice IS NOT DISTINCT FROM %(slice)s
+            AND run.slice IS NOT DISTINCT FROM %(slice)s AND run.is_comparison = %(is_comparison)s
             AND run.state = 'queued' AND plan.kind = 'plan' AND plan.state = 'waiting'
             AND plan.waiting_reason = 'predecessor'
         ORDER BY run.created_at, run.id
@@ -75,7 +77,7 @@ _NEVER_CANCELLED_BY_OVERLAP = frozenset({"readiness", "hand"})  # #42 rounds 1 t
 
 # The run, locked first (design decision 5), as cancelling reads it.
 _LOCKED_RUN = """
-    SELECT started_by, state, flow_id, slice, row_version FROM fcon.run
+    SELECT started_by, state, flow_id, slice, is_comparison, row_version FROM fcon.run
     WHERE tenant_id = %(tenant_id)s AND id = %(id)s
     FOR UPDATE
 """
@@ -186,16 +188,18 @@ class _Ended(_Finished):
 
     was_running: bool
     slice: dict[str, str] | None
+    is_comparison: bool
 
 
 @dataclass(frozen=True)
 class _LockedRun:
-    """A run as cancelling reads it: how it started, its state, its flow and slice, and its row version."""
+    """A run as cancelling reads it: how it started, its state, its flow, slice and kind, and its row version."""
 
     started_by: str
     state: str
     flow_id: UUID
     slice: dict[str, str] | None
+    is_comparison: bool
     row_version: int
 
 
@@ -237,7 +241,7 @@ def finish_run(tx: Transaction, run_id: UUID) -> None:
         return
     _log_finished(finished)
     if finished.was_running:
-        _wake_next_run(tx, finished.flow_id, finished.slice)
+        _wake_next_run(tx, finished.flow_id, finished.slice, is_comparison=finished.is_comparison)
 
 
 def _log_finished(run: _Finished) -> None:
@@ -245,9 +249,15 @@ def _log_finished(run: _Finished) -> None:
     logger.info("tenant %s: run %s of flow %s %s", run.tenant_id, run.id, run.flow_id, run.state)
 
 
-def _wake_next_run(tx: Transaction, flow_id: UUID, slice_: dict[str, str] | None) -> None:
-    """Wakes the plan task of the oldest run of the flow and slice queued behind one that ended (the overlap queue)."""
-    params = {"flow_id": flow_id, "slice": None if slice_ is None else Jsonb(slice_), "now": tx.now(), "engine": ENGINE}
+def _wake_next_run(tx: Transaction, flow_id: UUID, slice_: dict[str, str] | None, *, is_comparison: bool) -> None:
+    """Wakes the plan task of the oldest run of the flow, slice and kind queued behind one that ended (the overlap queue)."""
+    params = {
+        "flow_id": flow_id,
+        "slice": None if slice_ is None else Jsonb(slice_),
+        "is_comparison": is_comparison,
+        "now": tx.now(),
+        "engine": ENGINE,
+    }
     tx.execute(_WAKE_NEXT_RUN, params)
 
 
@@ -302,7 +312,7 @@ def cancel_run(tx: Transaction, run_id: UUID, row_version: int, *, by_overlap: b
         )
         tx.update(TASK, {"id": task.id}, values, task.row_version)
     if run.state == "running":
-        _wake_next_run(tx, run.flow_id, run.slice)
+        _wake_next_run(tx, run.flow_id, run.slice, is_comparison=run.is_comparison)
 
 
 def close_day_run(tx: Transaction, run_id: UUID) -> None:

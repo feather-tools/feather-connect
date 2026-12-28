@@ -25,7 +25,7 @@ from fcon_server.engine.tasks import NewTask, add_task
 from fcon_server.store.clock import FixedClock
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
-from fcon_server.store.tables import CATALOG_DEFINITION, OPERATOR_SETTING
+from fcon_server.store.tables import CATALOG_DEFINITION, CATALOG_ENTRY, OPERATOR_SETTING
 from fcon_server.store.transaction import ConnectionSource, Store
 
 pytestmark = pytest.mark.database
@@ -954,3 +954,208 @@ def test_an_operators_schedule_for_the_flow_overrides_each_rows_own(
     (entry,) = entries_of(timed_store, scheduler, tenant)
 
     assert entry.setting("schedule") == "0 6 * * *"
+
+
+# -- a dataset's full comparison (several-triggers, design decision 2) ----------------------------
+
+
+def with_comparison(
+    store: Store,
+    tenant: Context,
+    flow_id: UUID,
+    code: str | None = "0 2 * * *",
+    *,
+    operator: str | None = None,
+    compares: bool = True,
+) -> None:
+    """Gives the flow a dataset in its package version, declaring a comparison on `code`'s schedule when it `compares`.
+
+    `operator`, when given, is the operator's value of the dataset's comparison schedule.
+    """
+    with store.transaction(tenant) as tx:
+        version = tx.fetch_one(
+            VersionId,
+            "SELECT package_version_id FROM fcon.catalog_entry WHERE tenant_id = %(tenant_id)s AND id = %(id)s",
+            {"id": flow_id},
+        )
+        assert version is not None
+        name = f"orders-{flow_id.hex[:8]}"
+        dataset = tx.insert(
+            CATALOG_ENTRY,
+            {
+                "kind": "dataset",
+                "name": name,
+                "package": "flows",
+                "package_version_id": version.package_version_id,
+                "is_in_code": True,
+            },
+        )
+        settings = {} if code is None else {"full-comparison-schedule": code}
+        compare = {"compare": {"schedule": code or "0 2 * * *"}} if compares else {}
+        for entry_id, entry_name, definition in (
+            (flow_id, "flows.daily", {"dataset": name}),
+            (dataset["id"], name, {"change": {"kind": "cursor"}, "settings": settings} | compare),
+        ):
+            tx.insert(
+                CATALOG_DEFINITION,
+                {
+                    "package_version_id": version.package_version_id,
+                    "entry_id": entry_id,
+                    "name": entry_name,
+                    "definition": Jsonb(definition),
+                },
+            )
+        if operator is not None:
+            tx.insert(
+                OPERATOR_SETTING,
+                {"entry_id": dataset["id"], "setting": "full-comparison-schedule", "value": operator},
+            )
+
+
+def comparisons_of(entries: list[ScheduleEntry]) -> list[tuple[bool, str]]:
+    return [(entry.is_comparison, entry.setting("schedule")) for entry in entries]
+
+
+def test_a_dataset_that_declares_a_comparison_gives_its_flow_a_comparison_entry_on_the_codes_schedule(
+    store: Store, timed_store: Store, scheduler: Context, tenant: Context, scheduled_flow: ScheduledFlow
+):
+    flow_id = scheduled_flow("every 15m", overlap="queue")
+    with_comparison(store, tenant, flow_id)
+
+    entries = entries_of(timed_store, scheduler, tenant)
+
+    assert comparisons_of(entries) == [(False, "every 15m"), (True, "0 2 * * *")]
+    assert entries[1].setting("overlap") == "queue"
+
+
+def test_the_operators_comparison_schedule_is_the_one_in_force(
+    store: Store, timed_store: Store, scheduler: Context, tenant: Context, scheduled_flow: ScheduledFlow
+):
+    flow_id = scheduled_flow("every 15m")
+    with_comparison(store, tenant, flow_id, operator="0 3 * * *")
+
+    assert comparisons_of(entries_of(timed_store, scheduler, tenant)) == [(False, "every 15m"), (True, "0 3 * * *")]
+
+
+def test_a_comparison_switched_off_by_the_operator_is_no_entry(
+    store: Store, timed_store: Store, scheduler: Context, tenant: Context, scheduled_flow: ScheduledFlow
+):
+    flow_id = scheduled_flow("every 15m")
+    with_comparison(store, tenant, flow_id, operator="none")
+
+    assert comparisons_of(entries_of(timed_store, scheduler, tenant)) == [(False, "every 15m")]
+
+
+def test_a_comparison_entry_exists_when_the_flows_own_schedule_is_none(
+    store: Store, timed_store: Store, scheduler: Context, tenant: Context, scheduled_flow: ScheduledFlow
+):
+    flow_id = scheduled_flow("none")
+    with_comparison(store, tenant, flow_id)
+
+    assert comparisons_of(entries_of(timed_store, scheduler, tenant)) == [(True, "0 2 * * *")]
+
+
+def test_a_dataset_that_declares_no_comparison_gives_none_whatever_its_setting(
+    store: Store, timed_store: Store, scheduler: Context, tenant: Context, scheduled_flow: ScheduledFlow
+):
+    flow_id = scheduled_flow("every 15m")
+    with_comparison(store, tenant, flow_id, operator="0 3 * * *", compares=False)
+
+    assert comparisons_of(entries_of(timed_store, scheduler, tenant)) == [(False, "every 15m")]
+
+
+@dataclass(frozen=True)
+class KindOfRun:
+    at: str
+    is_comparison: bool
+    state: str
+
+
+def kinds_of_runs(database_url: str, flow_id: UUID) -> list[KindOfRun]:
+    with psycopg.connect(database_url) as connection:
+        rows = connection.execute(
+            "SELECT scheduled_at, is_comparison, state FROM fcon.run"
+            " WHERE flow_id = %s AND started_by = 'schedule' ORDER BY scheduled_at, is_comparison",
+            [flow_id],
+        ).fetchall()
+    return [KindOfRun(f"{when:%H:%M}", is_comparison, state) for when, is_comparison, state in rows]
+
+
+def test_a_comparison_and_a_poll_due_at_one_minute_each_get_a_run(
+    store: Store,
+    timed_store: Store,
+    scheduler: Context,
+    tenant: Context,
+    term: int,
+    scheduled_flow: ScheduledFlow,
+    database_url: str,
+):
+    flow_id = scheduled_flow()
+    with_comparison(store, tenant, flow_id, "* * * * *")
+
+    tick(timed_store, scheduler, term)
+
+    assert kinds_of_runs(database_url, flow_id) == [
+        KindOfRun("12:00", False, "queued"),
+        KindOfRun("12:00", True, "queued"),
+    ]
+
+
+def test_a_poll_still_going_never_makes_a_comparison_skip(
+    store: Store,
+    timed_store: Store,
+    scheduler: Context,
+    tenant: Context,
+    term: int,
+    scheduled_flow: ScheduledFlow,
+    database_url: str,
+):
+    flow_id = scheduled_flow("none", overlap="skip")
+    with_comparison(store, tenant, flow_id, "* * * * *")
+    with store.transaction(tenant) as tx:
+        add_run(tx, NewRun(flow_id, "schedule", scheduled_at=at("11:59")))  # a poll's, still queued
+
+    tick(timed_store, scheduler, term)
+
+    assert kinds_of_runs(database_url, flow_id) == [
+        KindOfRun("11:59", False, "queued"),
+        KindOfRun("12:00", True, "queued"),
+    ]
+
+
+def test_a_comparisons_timetable_resumes_after_its_own_latest_run(
+    store: Store,
+    timed_store: Store,
+    scheduler: Context,
+    tenant: Context,
+    term: int,
+    scheduled_flow: ScheduledFlow,
+    database_url: str,
+):
+    flow_id = scheduled_flow("none")
+    with_comparison(store, tenant, flow_id, "* * * * *")
+    with store.transaction(tenant) as tx:
+        add_run(tx, NewRun(flow_id, "schedule", scheduled_at=at("11:58"), skip_reason="paused", is_comparison=True))
+        add_run(tx, NewRun(flow_id, "schedule", scheduled_at=at("12:00"), skip_reason="paused"))  # a poll's
+
+    tick(timed_store, scheduler, term)
+
+    assert [run.at for run in kinds_of_runs(database_url, flow_id) if run.is_comparison] == ["11:58", "11:59", "12:00"]
+
+
+def test_a_comparisons_start_is_logged_so(
+    store: Store,
+    timed_store: Store,
+    scheduler: Context,
+    tenant: Context,
+    term: int,
+    scheduled_flow: ScheduledFlow,
+    caplog: pytest.LogCaptureFixture,
+):
+    flow_id = scheduled_flow("none")
+    with_comparison(store, tenant, flow_id, "* * * * *")
+
+    with caplog.at_level(logging.INFO, logger="fcon.scheduler"):
+        tick(timed_store, scheduler, term)
+
+    assert f"flow {flow_id}: comparison: start at 2026-12-08T12:00:00+00:00 queued" in caplog.text
