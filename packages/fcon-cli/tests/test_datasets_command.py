@@ -173,8 +173,14 @@ def test_the_wait_asks_each_second_for_two_minutes_at_most(
 
 
 def test_a_sync_whose_ids_are_all_answered_ends_with_no_waiting_line(monkeypatch: pytest.MonkeyPatch):
-    answered = {"answers": [{"id": "1001", "answer": "unchanged", "version": None, "why": None, "routes": []}]}
-    monkeypatch.setattr(datasets, "call", lambda *_: answered)
+    answered: dict[str, object] = {
+        "answers": [{"id": "1001", "answer": "unchanged", "version": None, "why": None, "routes": []}]
+    }
+
+    def answer(*_: object) -> dict[str, object]:
+        return answered
+
+    monkeypatch.setattr(datasets, "call", answer)
     env = Environment("staging", "http://127.0.0.1:1", "a-token")
 
     assert wait_for_answers(env, "shop.orders", "a-sync") == ["1001: no change"]
