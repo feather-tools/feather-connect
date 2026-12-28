@@ -44,6 +44,14 @@ def test_a_secret_is_needed_whether_or_not_its_field_has_a_default():
     ) == [Needed("crm", "crm-token", is_secret=True)]
 
 
+def test_a_secret_that_may_be_left_unset_is_not_needed():
+    schema: dict[str, object] = {"properties": {"token": {"type": ["string", "null"], "x-fcon-secret": "crm-token"}}}
+
+    assert (
+        needed_values([("shop-flows.to-crm", {"destination": {"connection": "crm", "settings_schema": schema}})]) == []
+    )
+
+
 def test_a_connector_without_a_connection_needs_nothing():
     assert needed_values([("shop-flows.orders", {"source": {"settings_schema": SCHEMA}})]) == []
 

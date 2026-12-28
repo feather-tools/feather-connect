@@ -288,7 +288,7 @@ def _priced(project: Path, rule: str, shape: str = _PRICE_SHAPE, more: str = "")
     _flows(project, deletes="apply", more=text)
 
 
-@pytest.mark.parametrize("rule", ["unit moves over 30%", "is_on_sale below 1", "unit above 5, hold delivery"])
+@pytest.mark.parametrize("rule", ["unit change > 30%", "is_on_sale < 1", "unit > 5, hold delivery"])
 def test_a_rule_about_a_number_on_a_field_that_is_none_is_an_error(project: Path, fcon: Fcon, rule: str) -> None:
     _priced(project, rule)
 
@@ -296,16 +296,14 @@ def test_a_rule_about_a_number_on_a_field_that_is_none_is_an_error(project: Path
 
 
 def test_the_error_names_the_rule_with_its_field_and_what_it_is(project: Path, fcon: Fcon) -> None:
-    _priced(project, "unit moves over 30%")
+    _priced(project, "unit change > 30%")
 
     _, output = fcon("check")
 
-    assert (
-        'error: route tills: the rule unusual, "unit moves over 30%", is about a number, and unit is a text' in output
-    )
+    assert 'error: route tills: the rule unusual, "unit change > 30%", is about a number, and unit is a text' in output
 
 
-@pytest.mark.parametrize("rule", ["price moves over 30%", "stock below 1", "unit changes", "any new", "colour above 5"])
+@pytest.mark.parametrize("rule", ["price change > 30%", "stock < 1", "unit changes", "any new", "colour > 5"])
 def test_a_rule_that_fits_its_field_or_whose_field_the_shape_lacks_passes(project: Path, fcon: Fcon, rule: str) -> None:
     _priced(project, rule)
 
@@ -313,7 +311,7 @@ def test_a_rule_that_fits_its_field_or_whose_field_the_shape_lacks_passes(projec
 
 
 def test_a_rule_about_a_number_passes_where_the_dataset_says_no_shape(project: Path, fcon: Fcon) -> None:
-    _priced(project, "unit moves over 30%", shape="")
+    _priced(project, "unit change > 30%", shape="")
 
     assert _codes(fcon) == []
 
@@ -321,7 +319,7 @@ def test_a_rule_about_a_number_passes_where_the_dataset_says_no_shape(project: P
 @pytest.mark.parametrize("decorator", ["transform", "transform_table"])
 def test_a_rule_about_a_field_the_route_may_have_changed_passes(project: Path, fcon: Fcon, decorator: str) -> None:
     changing = f"\n@tills.{decorator}\ndef to_number(change, ctx):\n    return change\n"
-    _priced(project, "unit moves over 30%", more=changing)
+    _priced(project, "unit change > 30%", more=changing)
 
     assert _codes(fcon) == []
 

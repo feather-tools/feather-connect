@@ -47,20 +47,20 @@ def test_a_route_nobody_said_anything_about_holds_a_mass_delete_only(tills: Till
 
 def test_the_operators_values_go_over_the_flows_in_the_policy(tills: Tills):
     policy = tills(
-        {"approval": "watch", FREE: "price below 0.50"}, settings={"approval": "never", FREE: "price below 1.00"}
+        {"approval": "watch", FREE: "price < 0.50"}, settings={"approval": "never", FREE: "price < 1.00"}
     ).policy
 
-    assert (policy.mode, str(policy.rules["no-free-items"].rule)) == ("watch", "price below 0.50")
+    assert (policy.mode, str(policy.rules["no-free-items"].rule)) == ("watch", "price < 0.50")
 
 
 def test_the_stricter_applies_where_the_flow_requires_its_own(tills: Tills):
     policy = tills(
-        {FREE: "price below 0.50", "mass-delete-number": "500"},
-        settings={FREE: "price below 1.00"},
+        {FREE: "price < 0.50", "mass-delete-number": "500"},
+        settings={FREE: "price < 1.00"},
         approval_required={"rules": ["no-free-items"], "mass_delete": True},
     ).policy
 
-    assert (str(policy.rules["no-free-items"].rule), policy.limits.number) == ("price below 1.00", 100)
+    assert (str(policy.rules["no-free-items"].rule), policy.limits.number) == ("price < 1.00", 100)
     assert (policy.rules["no-free-items"].is_required, policy.limits_required) == (True, True)
 
 

@@ -6,7 +6,8 @@ A `Settings` subclass declares fields with annotations and defaults (`batch_size
 refused at import. `resolve` gives each field its value from the environment, else the project
 (`fcon.toml`), else the code's default, with the layer that set it; an environment's value is
 text and is converted to the field's type. A secret is a name: its value comes only from the
-environment's secrets, never from the code or the project, and it always prints masked.
+environment's secrets, never from the code or the project, and it always prints masked. One
+declared `Secret | None` may be left unset, and is then None; any other without a value is refused.
 `schema` describes the fields as JSON Schema, for the catalog. Design decision 4.
 """
 
@@ -246,7 +247,7 @@ def _schema_of(each: SettingField) -> dict[str, Any]:
     """One field's JSON Schema: its type or options, None allowed when optional, its default."""
     if each.kind == "secret":
         name = each.default.name if isinstance(each.default, Secret) else each.name
-        return {"type": "string", "writeOnly": True, "x-fcon-secret": name}
+        return {"type": ["string", "null"] if each.optional else "string", "writeOnly": True, "x-fcon-secret": name}
     if each.kind == "choice":
         schema: dict[str, Any] = {"enum": [*each.options, None] if each.optional else list(each.options)}
     else:
@@ -360,13 +361,18 @@ class Settings:
 
 def _secret_value(
     cls: type[Settings], each: SettingField, given: Mapping[Layer, Mapping[str, object]], secrets: Mapping[str, str]
-) -> Secret:
-    """A secret field's secret, holding its value from `secrets`; refused when a layer sets it as a setting."""
+) -> Secret | None:
+    """A secret field's secret, holding its value from `secrets`; None for a `Secret | None` field without one.
+
+    Refused when a layer sets it as a setting, or when a field that needs a value has none.
+    """
     for layer, values in given.items():
         if each.name in values:
             _checked(cls.__name__, each, values[each.name], layer)
     secret = each.default
     assert isinstance(secret, Secret)  # noqa: S101  # read with the class: a secret field always names one
+    if secret.name not in secrets and each.optional:
+        return None
     if secret.name not in secrets:
         raise FlowCodeError(
             "secret-without-value",
@@ -381,7 +387,8 @@ def _field_of_schema(name: str, property_schema: Mapping[str, Any]) -> SettingFi
     """The field one property of `Settings.schema()` describes: the inverse of `_schema_of`."""
     default = property_schema.get("default", _NO_DEFAULT)
     if "x-fcon-secret" in property_schema:
-        return SettingField(name, "secret", default=Secret(str(property_schema["x-fcon-secret"])))
+        optional = "null" in cast(list[str] | str, property_schema.get("type", ""))
+        return SettingField(name, "secret", (), optional, Secret(str(property_schema["x-fcon-secret"])))
     if "enum" in property_schema:
         options = cast(list[str | int | None], property_schema["enum"])
         chosen = tuple(option for option in options if option is not None)

@@ -116,7 +116,7 @@ def a_started(route: Ledger, *order_ids: int) -> Started:
 
 
 def held(change: Change, rule: str = "price-moves", group: str | None = None, **values: object) -> ToHold:
-    return ToHold(kept_of(change, rule=rule, line="amount moves over 30%", **values), group, (rule,))
+    return ToHold(kept_of(change, rule=rule, line="amount change > 30%", **values), group, (rule,))
 
 
 def held_out(route: Ledger, *order_ids: int) -> UUID:

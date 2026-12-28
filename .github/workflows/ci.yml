@@ -61,6 +61,7 @@ jobs:
       - run: uv run --directory packages/fcon-sdk deptry .
       - run: uv run --directory packages/fcon-server deptry .
       - run: uv run --directory packages/fcon-cli deptry .
+      - run: uv run --directory packages/connectors/fcon-connector-duckdb deptry .
       - run: uv run --directory packages/connectors/fcon-connector-http deptry .
       - run: uv run --directory packages/connectors/fcon-connector-postgres deptry .
       - run: uv run --directory packages/connectors/fcon-connector-sap-s4-cpi deptry .

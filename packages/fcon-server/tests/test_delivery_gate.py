@@ -120,7 +120,7 @@ def test_what_waits_is_kept_with_what_the_destination_has_and_why(route: NewRout
         "destination",
         "price-moves",
     )
-    assert (change.line, change.why) == ("amount moves over 30%", "amount moves from 5.00 to 10.00, more than 30%")
+    assert (change.line, change.why) == ("amount change > 30%", "amount moves from 5.00 to 10.00, more than 30%")
 
 
 def test_a_destination_that_cannot_be_read_is_compared_with_what_was_last_sent(route: NewRoute):
@@ -163,7 +163,7 @@ def test_a_failed_read_before_judging_sends_nothing(route: NewRoute):
 
 
 def test_a_failed_read_after_judging_keeps_what_was_last_sent(route: NewRoute):
-    shop, prices_out = Shop(), route({"approval-rule.low": "amount below 6.00"})
+    shop, prices_out = Shop(), route({"approval-rule.low": "amount < 6.00"})
     deliver(prices_out, shop, *prices(o1001="9.00"))
     shop.cannot_read = True
 
@@ -200,7 +200,7 @@ def test_each_group_waits_under_a_hold_of_its_own(route: NewRoute):
 
 
 def test_a_rule_that_holds_its_group_holds_the_changes_of_other_blocks_too(route: NewRoute):
-    settings = {"approval-group": "note", "approval-rule.low": "amount below 2.00, hold group", "batch-size": "1"}
+    settings = {"approval-group": "note", "approval-rule.low": "amount < 2.00, hold group", "batch-size": "1"}
     shop, by_note = Shop(), route(settings)
     records = [
         {**an_order(1001, amount="5.00"), "note": "dairy"},
@@ -227,7 +227,7 @@ def test_a_watched_rule_counts_what_it_matches_and_holds_nothing(route: NewRoute
 
 def test_a_block_recorded_already_counts_its_matches_once(route: NewRoute):
     shop = Shop()
-    watched = route({"approval-rule.low": "amount below 6.00", "approval": "watch"})
+    watched = route({"approval-rule.low": "amount < 6.00", "approval": "watch"})
     attempt = watched.started(watched.seal(*prices(o1001="5.00")))
     answer = judged(watched, shop, attempt)
 
@@ -300,7 +300,7 @@ def test_the_routes_own_precondition_holds_what_it_says_yes_to(route: NewRoute):
 
 
 def test_a_change_an_earlier_attempt_took_out_is_neither_sent_nor_held_again(route: NewRoute):
-    shop, prices_out = Shop(), route({"approval-rule.low": "amount below 6.00"})
+    shop, prices_out = Shop(), route({"approval-rule.low": "amount < 6.00"})
     delivery_id = prices_out.seal(*prices(o1001="5.00", o1002="9.00"))
     first = prices_out.started(delivery_id)
     answer = judged(prices_out, replace_write(shop, OSError("the line dropped")), first)
@@ -452,7 +452,7 @@ def test_a_resumed_attempt_keeps_the_verdict_of_the_first(route: NewRoute):
 
 
 def test_a_delete_the_destination_skips_is_recorded_as_skipped(route: NewRoute):
-    shop, prices_out = Shop(skips_deletes=True), route({**OVER_TWO, "approval-rule.low": "amount below 1.00"})
+    shop, prices_out = Shop(skips_deletes=True), route({**OVER_TWO, "approval-rule.low": "amount < 1.00"})
     deliver(prices_out, shop, *(an_order(each) for each in range(1001, 1005)))
 
     delivery_id = deliver(prices_out, shop, an_order(1001), slices=DAY)
@@ -503,7 +503,7 @@ def test_what_ends_the_task_commits_with_the_hold(route: NewRoute):
 
 
 def test_a_rule_that_holds_the_delivery_sends_nothing_of_it(route: NewRoute):
-    settings = {"approval-rule.low": "amount below 1.00, hold delivery", "batch-size": "1"}
+    settings = {"approval-rule.low": "amount < 1.00, hold delivery", "batch-size": "1"}
     shop, prices_out = Shop(), route(settings)
 
     delivery_id = deliver(prices_out, shop, *prices(o1001="5.00", o1002="0.50"))
@@ -565,7 +565,7 @@ def replacing(route: NewRoute, settings: Mapping[str, str]) -> Ledger:
 
 
 def test_a_match_on_a_route_that_replaces_slices_holds_the_whole_delivery(route: NewRoute):
-    shop, price_list = Shop(), replacing(route, {"approval-rule.low": "amount below 1.00", **NO_LIMITS})
+    shop, price_list = Shop(), replacing(route, {"approval-rule.low": "amount < 1.00", **NO_LIMITS})
 
     delivery_id = deliver(price_list, shop, *prices(o1001="5.00", o1002="0.50"))
 
@@ -573,7 +573,7 @@ def test_a_match_on_a_route_that_replaces_slices_holds_the_whole_delivery(route:
 
 
 def test_a_slice_nothing_matches_is_replaced(route: NewRoute):
-    shop, price_list = Shop(), replacing(route, {"approval-rule.low": "amount below 1.00", **NO_LIMITS})
+    shop, price_list = Shop(), replacing(route, {"approval-rule.low": "amount < 1.00", **NO_LIMITS})
 
     deliver(price_list, shop, *prices(o1001="5.00", o1002="6.00"))
 
@@ -601,7 +601,7 @@ def test_a_replacement_shaped_otherwise_when_sent_than_when_judged_fails_and_sen
         return [replace(change, record={**(change.record or {}), "amount": amount})]
 
     shop = Shop(shape_of=cheaper_the_second_time)
-    price_list = replacing(route, {"approval-rule.low": "amount below 1.00", **NO_LIMITS})
+    price_list = replacing(route, {"approval-rule.low": "amount < 1.00", **NO_LIMITS})
 
     with pytest.raises(ShapedOtherwiseError, match="answered otherwise when sending than when judging"):
         deliver(price_list, shop, an_order(1001))
@@ -629,7 +629,7 @@ def test_a_replacement_sent_to_another_key_than_it_was_judged_for_fails(route: N
         return [replace(change, key="A" if len(passes) == 1 else "B")]
 
     shop = Shop(shape_of=elsewhere_the_second_time)
-    price_list = replacing(route, {"approval-rule.low": "amount below 1.00", **NO_LIMITS})
+    price_list = replacing(route, {"approval-rule.low": "amount < 1.00", **NO_LIMITS})
 
     with pytest.raises(ShapedOtherwiseError):
         deliver(price_list, shop, an_order(1001))
@@ -650,7 +650,7 @@ def test_what_was_judged_is_told_by_the_pieces_that_go_whatever_was_taken_out_of
 
 def test_a_resumed_attempt_compares_its_blocks_with_what_the_first_one_judged(route: NewRoute):
     shop, _ = otherwise_from(2)
-    price_list = replacing(route, {"approval-rule.low": "amount below 1.00", **NO_LIMITS})
+    price_list = replacing(route, {"approval-rule.low": "amount < 1.00", **NO_LIMITS})
     delivery_id = price_list.seal(an_order(1001))
     first = price_list.started(delivery_id)
     judged(price_list, shop, first)  # judged whole, then cut short before its block is sent
@@ -810,7 +810,7 @@ def test_a_secret_the_destination_has_is_masked_before_it_is_kept(route: NewRout
 
 def test_one_line_says_how_many_waited_by_rule_and_never_which(route: NewRoute, caplog: pytest.LogCaptureFixture):
     caplog.set_level(logging.INFO, "fcon.approvals")
-    shop, prices_out = Shop(), route({"approval-rule.low": "amount below 6.00"})
+    shop, prices_out = Shop(), route({"approval-rule.low": "amount < 6.00"})
 
     delivery_id = deliver(prices_out, shop, *prices(o1001="5.00", o1002="9.00"))
 
@@ -856,7 +856,7 @@ def test_no_value_of_what_waits_is_logged_or_audited(
 
 
 def test_a_delivery_judged_whole_counts_a_child_without_its_parent_once(store: Store, tenant: Context):
-    settings = {"approval-rule.low": "amount below 1.00, hold delivery"}
+    settings = {"approval-rule.low": "amount < 1.00, hold delivery"}
     dataset_id, routes = a_catalog(store, tenant, {"heads": {}, "lines": {"settings": settings}})
     lines = Ledger(store, tenant, dataset_id, routes["lines"])
     lines.run(lambda tx: _with_parent(tx, lines, routes["heads"]))

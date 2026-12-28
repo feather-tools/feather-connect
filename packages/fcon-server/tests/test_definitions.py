@@ -333,7 +333,7 @@ def test_a_code_decided_name_among_the_settings_is_refused():
 
 
 def a_route(**item: object) -> dict[str, Any]:
-    settings = {"approval-rule.no-free-items": "price below 1.00"}
+    settings = {"approval-rule.no-free-items": "price < 1.00"}
     return {
         "package": "shop-flows",
         "version": "1.0",

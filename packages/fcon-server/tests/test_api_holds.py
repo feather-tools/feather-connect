@@ -180,7 +180,7 @@ def price_held(store: Store) -> Ledger:
         current={"amount": Decimal("100.00")},
         known_from="destination",
         rule="price-moves",
-        line="amount moves over 30%",
+        line="amount change > 30%",
         why="amount moves from 100.00 to 200.00, more than 30%",
     )
     route.take_out(attempt, ToHold(moved))
@@ -234,7 +234,7 @@ def test_an_approver_who_may_not_sees_the_key_and_the_rule_only(
     hold = shown(api, make_token(Role.OPERATOR, may_decide_holds=True), hold_of(price_held))
 
     [change] = hold["changes"]
-    assert (change["key"], change["why"]) == ("1001", "amount moves over 30%")
+    assert (change["key"], change["why"]) == ("1001", "amount change > 30%")
     assert (change["record"], change["current"], change["current_is"]) == (None, None, None)
     assert "200.00" not in str(hold)
 
@@ -338,7 +338,7 @@ def mixed(store: Store) -> Ledger:
     attempt = route.started(route.seal(an_order(1001), an_order(1002)))
     dairy, gone = route.run(lambda tx: sending.block_changes(tx, attempt, 0)).changes
     changes = (
-        kept_of(dairy, record={"department": "dairy"}, rule="price-moves", line="amount moves over 30%"),
+        kept_of(dairy, record={"department": "dairy"}, rule="price-moves", line="amount change > 30%"),
         kept_of(gone, op="delete", record=None, current={"department": "bakery"}, known_from="last sent", rule="gone"),
     )
     route.take_out(attempt, *(ToHold(change) for change in changes))

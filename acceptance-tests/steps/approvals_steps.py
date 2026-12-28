@@ -285,6 +285,12 @@ def step_item_waits(context, item, route, reason):
     _ok(context.approvals.only_change_waits(route, str(item), reason))
 
 
+@then('two changes wait for approval on "{route:QText}": item {first:d}, because its "{first_reason:QText}", and item '
+      '{second:d}, because it "{second_reason:QText}"')  # fmt: skip
+def step_two_changes_wait(context, route, first, first_reason, second, second_reason):
+    _ok(context.approvals.changes_wait(route, [(str(first), first_reason), (str(second), second_reason)]))
+
+
 @then('both changes wait for approval on "{route:QText}"')
 def step_both_changes_wait(context, route):
     _ok(context.approvals.whole_delivery_of(route, [str(item) for item in context.changed_items]))

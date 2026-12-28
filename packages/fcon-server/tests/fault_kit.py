@@ -245,7 +245,7 @@ def usable(change, ctx):
     return change
 
 
-prices = fc.Approval(rules={"price-moves": "amount moves over 30%"})
+prices = fc.Approval(rules={"price-moves": "amount change > 30%"})
 orders_flow = fc.Flow("orders-copy", orders, to=[fc.Route(Till("till"), approval=prices)], schedule="0 2 * * *")
 stock = fc.Dataset("stock", source=login.stream("orders", connection="shop-login"), key="id", change=fc.Events(), partition=fc.ByKeyHash(1),
                    budget="shop-api")

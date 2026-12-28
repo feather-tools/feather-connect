@@ -95,6 +95,15 @@ def step_installed_needing_secret(context, package, connection, secret, environm
     _switching(context).installed(environment, package)
 
 
+@given(
+    'the operator has installed "{package:Said}", whose connection "{connection:Said}" can do without the secret '
+    '"{secret:Said}", on "{environment:Said}"'
+)
+def step_installed_without_needing_secret(context, package, connection, secret, environment):
+    _switching(context).with_secret(package, connection, secret, needed=False)
+    _switching(context).installed(environment, package)
+
+
 @given('the connection "{connection:Said}" has no value for "{secret:Said}" on "{environment:Said}"')
 def step_no_secret(context, connection, secret, environment):
     """Nothing to do: no scenario's step sets one."""

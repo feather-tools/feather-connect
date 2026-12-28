@@ -170,7 +170,7 @@ def test_a_hold_is_shown_in_groups_only_when_asked(route: NewRoute):
     [hold_id] = waiting_holds(orders)
 
     assert holds.show_hold(orders.store, approver(orders), hold_id).groups is None
-    assert groups(orders, "reason") == [ChangeGroup("price-moves", None, "amount moves over 30%", 5, 0)]
+    assert groups(orders, "reason") == [ChangeGroup("price-moves", None, "amount change > 30%", 5, 0)]
 
 
 def test_a_value_is_given_with_its_group_only_to_one_who_may_see_it(route: NewRoute):

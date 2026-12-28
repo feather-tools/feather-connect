@@ -21,6 +21,11 @@ queries of a Postgres database outside Feather Connect, with the read side's use
 rows with the write side's, keeping a record of its changes, `fcon_change`, in that database so a
 delivery can be reversed (ADR 0042). That database is the operator's, never the product's.
 
+The connector for DuckDB and MotherDuck (`packages/connectors/fcon-connector-duckdb`, #213) does the
+same for tables kept for reports and analysis: in a DuckDB file on the worker's machine, which the
+host running the flow opens only while it writes a block or takes a read's rows out (ADR 0058), or in
+a MotherDuck database, reached over https with an access token. The file is the operator's too.
+
 The SAP S4 CPI connector (`packages/connectors/fcon-connector-sap-s4-cpi`, #124) reads SAP
 S/4HANA's products and selling prices through one pass-through integration flow (iFlow) in the
 customer's SAP Integration Suite (CPI), which passes calls on its allow-list to SAP's standard
@@ -718,7 +723,7 @@ bounded number of stored blocks and versions, then offers to look further or say
 | Pages | Who | What they read and change |
 |---|---|---|
 | **Routes** (`/routes`, `/deliveries/<id>`; `route_pages`, `delivery_pages`) | operator | Each route's state, open work and last delivery; its deliveries, the failed ones grouped by their last attempt's error; its set-aside records, sent again or dismissed with a reason (`delivery.acting`); pause for 1 hour, 4 hours, 1 day or 7 days, resume, switch, settings. A delivery's counts, attempts, answers and what was sent; **Retry** on a failed one requeues its last task, as `fcon retry` does |
-| **What waits** (`/routes/<name>/what-waits`; `waits_pages`) | operator | The approval settings, which of them the flow requires, and how many of the last 7 days' changes each rule or limit would have held, a value typed and not saved included (`delivery.trying`: 20,000 changes at most, each rule counted alone whatever the mode; no count of a rule with a limit for someone without the personal-data right, where the dataset has personal fields) |
+| **What waits** (`/routes/<name>/what-waits`; `waits_pages`) | operator | The approval settings, which of them the flow requires, and how many of the last 7 days' changes each rule or limit would have held, a value tried and not saved included; every delete, new record, update and flow precondition as a tick box (`waits_choices`: the fewest setting changes), and a rule made by choosing its column, condition and value (`rule_maker`), written with symbols (ADR 0059) (`delivery.trying`: 20,000 changes at most, each rule counted alone whatever the mode; no count of a rule with a limit for someone without the personal-data right, where the dataset has personal fields) |
 | **Holds** (`/holds`; `hold_pages`) | approver, an operator or above | The holds, waiting ones first, oldest on top; one by reason, by the route's group field or by record; a confirmation that says what a decision will do, then the decision |
 | **Data** (`/data`; `data_pages`) | anyone signed in; settings changed by an operator | The datasets, their slices and versions; two versions compared, at most 200 versions and 20,000 changes apart; one record by its key, through its versions and on each route |
 | **Overview** (`/`, `/flow-picture`, `/record-counts`, `/readiness`, `/budgets`, `/search`; `overview_pages`) | anyone signed in | Today's record counts and what needs a look; the flow picture, an SVG placed and drawn on the server (200 boxes at most) with a table of the same links under it; record counts for today (UTC), the last 24 hours or a day; the periods flows wait for; the budgets; the header's search, for part of a name or exactly a record's key |

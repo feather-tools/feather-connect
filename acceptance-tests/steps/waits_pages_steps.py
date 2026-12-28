@@ -1,4 +1,5 @@
-"""Steps of what waits on a route, tried and saved, and of what a delivery sent (pages/waits_pages.py), on the
+"""Steps of what waits on a route: its choices ticked and unticked, its rules made, tried and saved; and of what a
+delivery sent (pages/waits_pages.py), on the
 environment `fcon data deliver` calls, whose prices go to the tills (pages/price_project.py).
 
 What the tills hold, and "item ... has changed to ... and the prices were delivered", are the steps of
@@ -9,6 +10,7 @@ from behave import given, register_type, then, when
 from parse import with_pattern
 
 from pages.connection_pages import OPERATOR
+from pages.waits_pages import CHOICES
 
 
 @with_pattern(r"\d+(?:\.\d+)?%")
@@ -17,7 +19,13 @@ def _percent(text):
     return text
 
 
-register_type(WPercent=_percent)
+@with_pattern("|".join(CHOICES))
+def _choice(text):
+    """A choice an operator ticks, in the spec's words: 'every delete'."""
+    return text
+
+
+register_type(WPercent=_percent, WChoice=_choice)
 
 
 def _ok(problem):
@@ -29,6 +37,51 @@ def _ok(problem):
 def step_operator_who_may_see_signed_in(context):
     context.dashboard.sign_in_operator()
     context.server_commands.may_see_personal_data(OPERATOR[0])
+
+
+# -- the choices ticked ----------------------------------------------------------------------------
+
+
+@given('the operator has ticked {choice:WChoice} on the page of "{route:QText}"')
+@when('the operator ticks {choice:WChoice} on the page of "{route:QText}"')
+def step_operator_ticks(context, choice, route):
+    context.waits_route = context.price_project.full_name(route)
+    context.what_waits_page.tick(context.waits_route, choice)
+
+
+@when("the operator unticks {choice:WChoice} there")
+def step_operator_unticks(context, choice):
+    context.what_waits_page.untick(choice)
+
+
+@when('the operator opens what waits on "{route:QText}"')
+def step_operator_opens_what_waits(context, route):
+    context.waits_route = context.price_project.full_name(route)
+    context.what_waits_page.open(context.waits_route)
+
+
+@then("the page shows {choice:WChoice} unticked, as the flow's own")
+def step_page_shows_unticked(context, choice):
+    _ok(context.what_waits_page.unticked_as_flows_problem(choice))
+
+
+@then("the page shows every choice unticked but {choice:WChoice}")
+def step_page_shows_only_ticked(context, choice):
+    _ok(context.what_waits_page.only_ticked_problem(choice))
+
+
+@then("the page says {choice:WChoice} can't be unticked, because the flow requires it")
+def step_page_says_required(context, choice):
+    _ok(context.what_waits_page.required_problem(choice))
+
+
+# -- a rule made with the rule maker ----------------------------------------------------------------
+
+
+@when("the operator makes a rule there for a price that changes by more than {limit:WPercent}")
+def step_operator_makes_price_rule(context, limit):
+    context.what_waits_page.try_price_limit(context.waits_route, limit)
+    context.what_waits_page.save()
 
 
 # -- a limit tried, then saved ----------------------------------------------------------------------

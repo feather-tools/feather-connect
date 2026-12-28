@@ -105,7 +105,7 @@ def test_the_biggest_is_by_the_field_the_flow_names_which_titles_the_record_too(
 def test_the_changes_are_grouped_by_reason(route: NewRoute):
     page = reviewed(three_moves(route))
 
-    assert page.groups == (ChangeGroup("price-moves", None, "amount moves over 30%", 3, 0),)
+    assert page.groups == (ChangeGroup("price-moves", None, "amount change > 30%", 3, 0),)
     assert page.grouped_by == "department"
 
 
@@ -266,7 +266,7 @@ def test_an_approver_who_may_not_see_personal_data_sees_no_value(route: NewRoute
     assert (keys(page), page.order, page.sees_values) == (["1001", "1002", "1003"], "as kept", False)
     assert [(group.says, group.changes) for group in page.groups] == [(None, 2), (None, 1)]
     assert all((change.is_hidden, change.title, change.fields) == (True, None, ()) for change in page.changes)
-    assert {change.why for change in page.changes} == {"amount moves over 30%"}
+    assert {change.why for change in page.changes} == {"amount change > 30%"}
 
 
 # Paging, and holds too big to read whole.

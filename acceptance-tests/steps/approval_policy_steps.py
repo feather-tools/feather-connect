@@ -79,6 +79,13 @@ def step_flow_requires_price_below(context, route, limit):
     context.price_project.give_prices_with_rule(rules.price_below(limit), required=True)
 
 
+@given('a dataset of prices, split by store, delivered to the route "{route:QText}", whose flow requires approval for '
+       "every delete")  # fmt: skip
+def step_flow_requires_every_delete(context, route):
+    _tills(route)
+    context.price_project.give_prices_with_rule(rules.RULES_IN_WORDS["any delete"], required=True)
+
+
 @given('a dataset of prices, split by store, delivered to the route "{route:QText}", whose flow says clearance items '
        "need approval")  # fmt: skip
 def step_flow_says_clearance_items(context, route):
@@ -171,6 +178,18 @@ def step_loosening_refused(context, limit):
 def step_settings_show_both(context, route, operators, flows):
     name, line = rules.price_moves(operators)
     _ok(context.approvals.shows_rule(route, name, line, rules.price_moves(flows)[1]))
+
+
+@given('the operator has set the rule "{line:QText}" on "{route:QText}" at the command line')
+def step_rule_set_at_command_line(context, line, route):
+    """The line as the words write it, in symbols or the earlier words, under the name of a rule of how far a price
+    moves."""
+    context.approvals.set_rule(route, rules.PRICE_MOVES, line)
+
+
+@then('the settings of "{route:QText}" show that rule as "{line:QText}"')
+def step_settings_show_rule_as(context, route, line):
+    _ok(context.approvals.shows_rule_as(route, rules.PRICE_MOVES, line))
 
 
 @given('the operator has set "{route:QText}" to no approval')

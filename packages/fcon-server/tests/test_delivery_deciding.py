@@ -52,8 +52,8 @@ from fcon_server.store.transaction import Store
 pytestmark = pytest.mark.database
 
 RULES = {
-    "approval-rule.low": "amount below 1.00",
-    "approval-rule.high": "amount above 100.00",
+    "approval-rule.low": "amount < 1.00",
+    "approval-rule.high": "amount > 100.00",
     "approval-rule.gone": "any delete",
     **NO_LIMITS,
 }

@@ -25,7 +25,7 @@ from fcon_server.store.transaction import Store, Transaction
 from fcon_server.users.rights import Caller, Role
 
 DAY = [{"day": "2026-10-18"}]
-PRICE_MOVES = {"approval-rule.price-moves": "amount moves over 30%"}
+PRICE_MOVES = {"approval-rule.price-moves": "amount change > 30%"}
 NO_LIMITS = {"mass-delete-number": "none", "mass-delete-share": "none"}
 OVER_TWO = {"mass-delete-number": "2", "mass-delete-share": "none", "mass-delete-least": "1"}
 

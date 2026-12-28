@@ -25,13 +25,12 @@ from psycopg.rows import DictRow, dict_row
 from fcon_connector_postgres.connecting import connected, identifier, side_settings
 from fcon_connector_postgres.current import rows_by_key
 from fcon_connector_postgres.errors import Where
-from fcon_connector_postgres.values import kept, position_of, resumed_at
+from fcon_connector_postgres.values import kept
 from fcon_sdk.changes import Block
 from fcon_sdk.connectors import Context, Source
 from fcon_sdk.errors import FlowCodeError
+from fcon_sdk.kit.tables import BLOCK_SIZE, DELETE_CAP, position_of, resumed_at
 from fcon_sdk.values import Deleted, Partition, Position, is_count
-
-BLOCK_SIZE = 500  # rows per block unless the flow sets it (design decision 5)
 
 
 class _RowSource(Source, ABC):
@@ -43,7 +42,7 @@ class _RowSource(Source, ABC):
         key: str,
         cursor: str | None = None,
         overlap: timedelta | None = None,
-        delete_cap: float = 0.2,
+        delete_cap: float = DELETE_CAP,
         block_size: int = BLOCK_SIZE,
     ) -> None:
         if not is_count(block_size, least=1):
@@ -140,7 +139,7 @@ class TableSource(_RowSource):
         key: str,
         cursor: str | None = None,
         overlap: timedelta | None = None,
-        delete_cap: float = 0.2,
+        delete_cap: float = DELETE_CAP,
         block_size: int = BLOCK_SIZE,
     ) -> None:
         super().__init__(key=key, cursor=cursor, overlap=overlap, delete_cap=delete_cap, block_size=block_size)
@@ -165,7 +164,7 @@ class QuerySource(_RowSource):
         key: str,
         cursor: str | None = None,
         overlap: timedelta | None = None,
-        delete_cap: float = 0.2,
+        delete_cap: float = DELETE_CAP,
         block_size: int = BLOCK_SIZE,
     ) -> None:
         super().__init__(key=key, cursor=cursor, overlap=overlap, delete_cap=delete_cap, block_size=block_size)
