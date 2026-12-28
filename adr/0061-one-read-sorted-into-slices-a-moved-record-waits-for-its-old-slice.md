@@ -40,7 +40,8 @@ Chosen option: "the whole slice as home, and a wait behind the old slices". In s
    route in those slices that is not done for ordering, as it waits in its own slice. Both ways for one
    applying: a delivery in the old slice, a replay included, waits while such a delivery is applying; of two
    applying at once only the later waits. A delivery that waits for another slice is not skipped until that
-   one is done.
+   one is done. A replay and a delivery of any other slice of the route wait for each other while one is
+   applying. Where a record moved from is the seal's word, written into its block, not the read's.
    A delete noted in the whole slice for a record held in another slice moves the record there, so its
    version names that slice as moved from, and the same wait orders the delete after the record it deletes.
 

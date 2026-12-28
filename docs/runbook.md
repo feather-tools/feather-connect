@@ -1066,7 +1066,8 @@ it. So while the old slice is stuck behind a failed or held delivery, the new sl
   cause is fixed, skip it with a reason if it should never go, or decide its hold. The new slice's
   delivery then goes by itself, and it carries the newer copy. The waiting delivery itself can't be
   skipped meanwhile ("waits for delivery <id> ... in another slice"): settle the one it waits for
-  first.
+  first. A replay waits the same way for a delivery applying in any other slice of its route, and
+  they for it.
 
 ### Changes wait for approval
 

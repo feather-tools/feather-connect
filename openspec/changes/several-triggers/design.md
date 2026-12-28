@@ -110,7 +110,14 @@ not done for ordering. The wait goes both ways for one applying: a delivery in t
 its last version included, waits while a delivery of the new slice that moved records from it is applying;
 of two applying at once only the later waits, so two never wait for each other. An operator's skip of a
 delivery that waits for one of another slice is refused until that one is done: skipped, it would no longer
-hold back the later deliveries of its slice. Its page names the delivery it waits behind.
+hold back the later deliveries of its slice. A replay, rare, and a delivery of any other slice of the route
+wait for each other while one is applying (of two applying, the later waits): a replay of an old version
+names no move, nor does a later version once the move between was skipped. Its page names the delivery it
+waits behind.
+
+The seal, not the read, says where a record moved from: a read notes the slice it found the record held in,
+but another read sealed meanwhile may have moved it, and a delete noted in the whole slice did not know its
+slice. The seal writes its own word into the block's row, and a slice's snapshot follows that.
 
 *Rejected:* a wait per key (each delivery would have to list its keys for others to look up); one delivery
 line per route for the whole dataset (one stuck slice would hold up all of them, always, against #164 point 3).
@@ -123,6 +130,10 @@ waits too; the runbook says what to do.
 The dataset marked as taking events by key (decision 1) is offered sync by id as a pushed one is. Its reads
 note the tickets of every answer and its seals ask again when unsure (#208 decision 1), because its polls,
 fetches and comparisons overlap. A plain polled dataset still can't be synced.
+
+Where the source fetches by key, a delete a read's own blocks report is only a candidate (convention 21): a
+complete read leaves it to its check of what its list lacked, which fetches each record; a poll of a dataset
+that takes events by key asks for it again through the inbox, so only the fetch's clear "not there" deletes.
 
 ## How it is undone
 
