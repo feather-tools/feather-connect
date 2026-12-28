@@ -183,16 +183,25 @@ def test_a_comparison_set_by_an_operator_says_so(site: Site, vera: TestClient):
     set_setting(site.store, operator, catalog.dataset, "full-comparison-schedule", "0 3 * * *", protected=False)
 
     assert triggers(page(vera, f"/data/{catalog.dataset}")) == [
-        ["Poll", "every 1m", "the flow's code", ""],
-        ["Full comparison", "0 3 * * *", "an operator", ""],
+        ["Poll", "every 1m", "the flow's code"],
+        ["Full comparison", "0 3 * * *", "an operator"],
     ]
+
+
+def test_a_viewers_triggers_table_has_no_column_of_changes(site: Site, vera: TestClient):
+    catalog = a_pushed_catalog(site.store, site.context, polled_with="compare", schedule="every 1m")
+
+    shown = page(vera, f"/data/{catalog.dataset}")
+
+    [table] = [each for each in shown.select("table") if each.caption and text_of(each.caption) == "Triggers"]
+    assert [text_of(cell) for cell in table.select("thead th")] == ["Trigger", "Schedule", "Set by"]
 
 
 def test_a_pushed_dataset_shows_its_events_with_the_flows_schedule_as_their_comparison(site: Site, vera: TestClient):
     catalog = a_pushed_catalog(site.store, site.context, schedule="every 1h")
 
     assert triggers(page(vera, f"/data/{catalog.dataset}")) == [
-        ["Events", "when the source sends one; full comparison every 1h", "the flow's code", ""],
+        ["Events", "when the source sends one; full comparison every 1h", "the flow's code"],
     ]
 
 

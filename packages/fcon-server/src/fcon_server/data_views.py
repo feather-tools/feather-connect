@@ -207,6 +207,11 @@ class DatasetView:
     alert: str | None
     empty: str = "No slice yet. Slices appear here once the dataset has been read."
 
+    @property
+    def triggers_change(self) -> bool:
+        """Whether the Triggers table has a column of links to change them: only when one of its lines has one."""
+        return any(line.change is not None for line in self.triggers)
+
 
 def dataset_facts(who: Who, head: DatasetHead) -> tuple[LinkedFact, ...]:
     """What a dataset's header says, each thing with its page for a role that may open it."""
