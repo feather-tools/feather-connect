@@ -12,7 +12,7 @@ from uuid import UUID
 import pytest
 from server_kit import Ledger, an_order
 
-from fcon_server.delivery import recording, sending
+from fcon_server.delivery import ledger, operating, order, recording, sending
 from fcon_server.delivery.order import Started, WaitingBehind
 from fcon_server.delivery.sending import Change
 from fcon_server.store.transaction import Transaction
@@ -32,21 +32,37 @@ def land(warehouse: Ledger, destination: Destination, attempt: Started, block: i
     warehouse.run(lambda tx: recording.block_done(tx, attempt, block, answers))
 
 
-def send_if_free(warehouse: Ledger, destination: Destination, delivery_id: UUID) -> None:
-    """A sender's pass: sends the delivery whole and finishes it, unless it is done or must wait."""
+type Taken = tuple[Started, list[tuple[int, list[Change]]]]
+
+
+def take(warehouse: Ledger, delivery_id: UUID) -> Taken | None:
+    """A sender starts the delivery and reads its blocks' changes, checked against what the route holds; None if it must wait."""
     if warehouse.read(delivery_id).state != "waiting":
-        return
+        return None
     attempt = warehouse.start(delivery_id)
     if not isinstance(attempt, Started):
-        return
+        return None
 
     def changes_of(tx: Transaction) -> list[tuple[int, list[Change]]]:
         blocks = sending.blocks_to_send(tx, attempt)
         return [(block.number, sending.block_changes(tx, attempt, block.number).changes) for block in blocks]
 
-    for number, changes in warehouse.run(changes_of):
+    return attempt, warehouse.run(changes_of)
+
+
+def land_all(warehouse: Ledger, destination: Destination, taken: Taken | None) -> None:
+    """The destination takes every block the sender read, then the sender finishes the delivery."""
+    if taken is None:
+        return
+    attempt, blocks = taken
+    for number, changes in blocks:
         land(warehouse, destination, attempt, number, changes)
     warehouse.run(lambda tx: recording.finish(tx, attempt))
+
+
+def send_if_free(warehouse: Ledger, destination: Destination, delivery_id: UUID) -> None:
+    """A sender's pass: sends the delivery whole and finishes it, unless it is done or must wait."""
+    land_all(warehouse, destination, take(warehouse, delivery_id))
 
 
 def test_a_moved_records_older_version_in_flight_from_its_old_slice_never_lands_last(warehouse: Ledger):
@@ -97,3 +113,48 @@ def test_a_record_that_did_not_move_waits_for_no_other_slice(warehouse: Ledger):
     other_slice = warehouse.seal(an_order(1002, day=NEXT_DAY))
 
     assert isinstance(warehouse.start(other_slice), Started)
+
+
+def test_a_replay_of_the_old_slice_never_lands_after_the_moved_records_newer_version_in_flight(warehouse: Ledger):
+    """The wait works both ways: a replay of the old slice made while the new slice sends waits for it."""
+    destination: Destination = {}
+    old_slice = warehouse.seal(an_order(1001))
+    new_slice = warehouse.seal(an_order(1001, day=NEXT_DAY, amount="12.00"))
+    send_if_free(warehouse, destination, old_slice)
+    in_flight = warehouse.started(new_slice)
+    changes = warehouse.run(lambda tx: sending.block_changes(tx, in_flight, 0)).changes
+    warehouse.run(lambda tx: sending.mark_block_started(tx, in_flight, 0))
+    replayed = warehouse.run(lambda tx: operating.replay(tx, old_slice, "the warehouse lost it"))
+
+    replay = take(warehouse, replayed)  # while version 2's block is in flight
+    land(warehouse, destination, in_flight, 0, changes)
+    warehouse.run(lambda tx: recording.finish(tx, in_flight))
+    land_all(warehouse, destination, replay)
+    send_if_free(warehouse, destination, replayed)
+
+    assert destination == {"1001": "12.00"}
+
+
+def test_a_replay_of_the_old_slice_waits_behind_the_moved_records_delivery_applying(warehouse: Ledger):
+    old_slice = warehouse.seal(an_order(1001))
+    new_slice = warehouse.seal(an_order(1001, day=NEXT_DAY, amount="12.00"))
+    warehouse.apply(old_slice)
+    warehouse.started(new_slice)
+    replayed = warehouse.run(lambda tx: operating.replay(tx, old_slice, "the warehouse lost it"))
+
+    assert warehouse.start(replayed) == WaitingBehind(new_slice, "applying")
+
+
+def test_of_two_applying_at_once_in_a_slice_and_the_slice_its_records_moved_from_only_the_later_waits(
+    warehouse: Ledger,
+):
+    """As two could be once started side by side before the wait went both ways: never each behind the other."""
+    old_slice = warehouse.seal(an_order(1001))
+    new_slice = warehouse.seal(an_order(1001, day=NEXT_DAY, amount="12.00"))
+    warehouse.move(old_slice, "applying")
+    warehouse.move(new_slice, "applying")
+
+    def waits(delivery_id: UUID) -> WaitingBehind | None:
+        return warehouse.run(lambda tx: order.waits_behind(tx, ledger.read(tx, delivery_id)))
+
+    assert (waits(old_slice), waits(new_slice)) == (None, WaitingBehind(old_slice, "applying"))

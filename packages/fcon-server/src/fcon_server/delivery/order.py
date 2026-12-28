@@ -6,7 +6,9 @@ own; a seal takes them after its progress row, and `start` before it reads a sli
 (`fcon_sdk.core.order`) and none other is applying. A delivery of a version whose records moved
 from other slices also waits behind every earlier one of the route in those slices not done for
 ordering, or applying, so an older copy in flight there never lands last (several-triggers, design
-decision 5; ADR 0061 point 4); it takes those slices' locks with its own. `start` opens a
+decision 5; ADR 0061 point 4); it takes those slices' locks with its own. Both ways: a delivery also
+waits behind one applying in another slice whose version moved records from its own, such as a
+replay of the old slice made while the new one sends; that one locked this slice when it started. `start` opens a
 `running` attempt holding a lease on the database's clock (ADR 0029), refuses while another
 attempt's lease is live, and ends one whose lease passed as `crashed` (the design's adversarial
 review, point 2).
@@ -98,8 +100,11 @@ class _Blocker:
 # applying already passed the first test when it started, so it resumes behind none but another applying:
 # a release made since at an earlier commit waits for it, crashed or not, never the two for each other.
 # In a slice the records moved from, only an earlier one counts, applying too, so two never wait for each other.
+# The wait goes the other way too: a delivery waits behind one applying in another slice whose version moved
+# records from its own (a replay of the old slice, made at its old commit while the new slice sends). Of two
+# applying at once only the later waits, so again never the two for each other.
 _BLOCKER = """
-    SELECT id, state FROM fcon.delivery
+    SELECT id, state FROM ((SELECT id, state, commit_number FROM fcon.delivery
     WHERE tenant_id = %(tenant_id)s AND route_id = %(route_id)s AND partition_id = ANY(%(partition_ids)s::uuid[])
         AND id <> %(id)s
         AND (
@@ -107,6 +112,15 @@ _BLOCKER = """
             OR (state = 'applying'
                 AND (partition_id = %(partition_id)s OR (commit_number, id) < (%(commit_number)s, %(id)s)))
         )
+    ORDER BY commit_number, id LIMIT 1)
+    UNION ALL
+    (SELECT d.id, d.state, d.commit_number FROM fcon.delivery d
+    JOIN fcon.version v ON v.tenant_id = d.tenant_id AND v.id = d.version_id
+    WHERE d.tenant_id = %(tenant_id)s AND v.tenant_id = %(tenant_id)s AND d.route_id = %(route_id)s
+        AND d.state = 'applying' AND d.partition_id <> %(partition_id)s
+        AND %(partition_id)s = ANY(v.moved_from_partition_ids)
+        AND (%(is_applying)s IS FALSE OR (d.commit_number, d.id) < (%(commit_number)s, %(id)s))
+    ORDER BY d.commit_number, d.id LIMIT 1)) AS found
     ORDER BY commit_number, id LIMIT 1
 """
 
