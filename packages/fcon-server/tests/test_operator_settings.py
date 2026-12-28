@@ -18,6 +18,7 @@ from fcon_server.catalog.approval_settings import LooserThanRequiredError
 from fcon_server.catalog.definitions import PackageDefinitions, read_definitions
 from fcon_server.catalog.known_settings import BadValueError, DecidedByCodeError, Kind, UnknownSettingError
 from fcon_server.catalog.operator_settings import (
+    DeclaresNoComparisonError,
     InForce,
     Layer,
     NeedsAReasonError,
@@ -599,6 +600,56 @@ def test_switching_a_flow_off_is_never_refused_for_what_it_waits_for(clocked: St
     record(clocked, Caller(tenant, Role.OPERATOR), shop(flows=[WAITING]))
 
     assert set_setting(clocked, operator(tenant), "shop-flows.orders-sync", "on", "off", protected=False).value == "off"
+
+
+# -- a full comparison's schedule (several-triggers, design decision 2) -------
+
+COMPARISON = "full-comparison-schedule"
+COMPARED = {
+    "name": ORDERS,
+    "change": {"kind": "cursor"},
+    "compare": {"schedule": "0 2 * * *"},
+    "settings": {COMPARISON: "0 2 * * *"},
+}
+
+
+def test_a_comparisons_schedule_is_set_on_a_dataset_that_declares_one(clocked: Store, tenant: Context):
+    record(clocked, Caller(tenant, Role.OPERATOR), shop(datasets=[COMPARED]))
+
+    assert set_setting(clocked, operator(tenant), ORDERS, COMPARISON, "0 3 * * *", protected=False).value == "0 3 * * *"
+
+
+def test_a_comparisons_schedule_on_a_dataset_that_declares_none_is_refused_and_audited(
+    clocked: Store, recorded: Context, database_url: str
+):
+    refused = f"the dataset {ORDERS} declares no full comparison: its code gives compare=Compare(schedule=...)"
+    with pytest.raises(DeclaresNoComparisonError, match=r"compare=Compare\(schedule=\.\.\.\)"):
+        set_setting(clocked, operator(recorded), ORDERS, COMPARISON, "0 3 * * *", protected=False)
+
+    assert audit(database_url, recorded, "refused") == [
+        (f"{ORDERS}/{COMPARISON}", "system:test", f"{refused}.", None, None)
+    ]
+
+
+def test_a_comparisons_schedule_on_a_pushed_dataset_is_refused_naming_its_flows_schedule(
+    clocked: Store, tenant: Context
+):
+    record(clocked, Caller(tenant, Role.OPERATOR), shop(datasets=[{"name": ORDERS, "change": {"kind": "events"}}]))
+
+    with pytest.raises(DeclaresNoComparisonError) as refused:
+        set_setting(clocked, operator(tenant), ORDERS, COMPARISON, "0 3 * * *", protected=False)
+
+    assert str(refused.value) == (
+        f"the dataset {ORDERS} declares no full comparison: a pushed dataset is compared on its flow's schedule"
+    )
+
+
+def test_a_comparisons_schedule_is_cleared_on_a_dataset_that_declares_none(clocked: Store, tenant: Context):
+    record(clocked, Caller(tenant, Role.OPERATOR), shop(datasets=[COMPARED]))
+    set_setting(clocked, operator(tenant), ORDERS, COMPARISON, "0 3 * * *", protected=False)
+    record(clocked, Caller(tenant, Role.OPERATOR), shop("1.1"))
+
+    assert clear_setting(clocked, operator(tenant), ORDERS, COMPARISON, protected=False).had_value
 
 
 # -- a route's approval (approval-gate, design decision 5) -------------------

@@ -515,6 +515,17 @@ def test_a_value_that_is_not_one_is_refused_and_typed_again(orders: Ledger, oliv
     assert field["value"] == "lots"
 
 
+def test_a_comparisons_schedule_on_a_dataset_that_declares_none_is_refused_saying_so(orders: Ledger, olive: TestClient):
+    shown = page(olive, f"{path_of(orders)}/settings?edit=full-comparison-schedule")
+
+    refused = press(olive, shown, "Save", value="0 3 * * *")
+
+    assert alert_of(refused) == (
+        409,
+        f"The dataset {name_of(orders)} declares no full comparison: its code gives compare=Compare(schedule=...).",
+    )
+
+
 def test_a_protected_environment_asks_for_a_reason(site: Site, orders: Ledger):
     path = f"{path_of(orders)}/settings"
     with signed_in(site, protected=True) as olive:

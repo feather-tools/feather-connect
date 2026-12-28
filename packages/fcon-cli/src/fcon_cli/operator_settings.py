@@ -19,6 +19,7 @@ from fcon_sdk.core.gate_policy import MODE
 from fcon_server.catalog.approval_settings import LooserThanRequiredError
 from fcon_server.catalog.known_settings import BadValueError, DecidedByCodeError, UnknownSettingError
 from fcon_server.catalog.operator_settings import (
+    DeclaresNoComparisonError,
     EntrySettings,
     InForce,
     Layer,
@@ -59,6 +60,8 @@ def _refusals(name: str) -> Generator[None]:
         raise ProblemError(problems.needs_a_reason(str(err))) from None
     except WaitsForAnOffFlowError as err:
         raise ProblemError(problems.waits_for_off_flows(str(err))) from None
+    except DeclaresNoComparisonError as err:
+        raise ProblemError(problems.declares_no_comparison(str(err))) from None
 
 
 def _title(shown: EntrySettings) -> str:

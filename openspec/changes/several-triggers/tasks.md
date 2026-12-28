@@ -22,7 +22,7 @@
 - [ ] 3.6 The plan reads once: a poll through the whole slice; a comparison complete over every slice, a pushed dataset's too
 - [x] 3.7 A complete read refused as empty only when all its slices together kept nothing
 - [x] 3.8 Fault test first: version 1 still being sent from slice A while version 2 is sent from slice B; then the wait behind the old slice
-- [ ] 3.9 The comparison schedule setting refused on a dataset that declares no comparison
+- [x] 3.9 The comparison schedule setting refused on a dataset that declares no comparison
 
 ## 4. Where operators see it
 

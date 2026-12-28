@@ -822,6 +822,12 @@ def waits_for_off_flows(reason: str) -> Problem:
     return Problem(Level.ERROR, f"{reason}.", ("Switch on the flow it waits for first, or leave this flow off.",))
 
 
+def declares_no_comparison(reason: str) -> Problem:
+    """The problem when a full comparison's schedule is set on a dataset that declares no comparison; `reason` says why."""
+    fix = "Give the dataset compare=Compare(schedule=...) in its code; a pushed dataset takes its flow's schedule."
+    return Problem(Level.ERROR, f"{reason}.", (fix,))
+
+
 def needs_a_reason(reason: str) -> Problem:
     """The problem when a protected environment refuses a change without a reason; `reason` says which."""
     return Problem(Level.ERROR, f"{reason}.", ("Say why with --reason.",))

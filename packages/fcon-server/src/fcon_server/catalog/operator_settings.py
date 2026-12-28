@@ -18,6 +18,8 @@ and setting: set to a value of the setting's type, cleared to null, never delete
   current state in the same transaction (`fcon_server.delivery.starting`, ADR 0034).
 - A flow is switched on only while every flow of another package producing data it waits for
   has one on (R2.20; `fcon_server.catalog.waiting`), the refusal naming both.
+- A dataset's full comparison's schedule is set only where its definition in force declares a
+  comparison (`compare=`); a pushed dataset is compared on its flow's schedule (#207 decision 2).
 - A page's form names the version of the operator's value it read; a change someone else made
   since refuses it (packages-flows-workers-pages, design decision 2).
 
@@ -41,6 +43,8 @@ from fcon_server.store.errors import ChangedBySomeoneElseError
 from fcon_server.store.tables import OPERATOR_SETTING
 from fcon_server.store.transaction import Store, Transaction
 from fcon_server.users.rights import Action, Caller, require
+
+COMPARISON_SCHEDULE = "full-comparison-schedule"  # a dataset's, set only where its code declares a comparison
 
 
 class Layer(StrEnum):
@@ -153,6 +157,19 @@ class WaitsForAnOffFlowError(Exception):
         self.problems = problems
 
 
+class DeclaresNoComparisonError(Exception):
+    """A full comparison's schedule set on a dataset whose definition in force declares no comparison (#207 decision 2)."""
+
+    def __init__(self, name: str, *, is_pushed: bool) -> None:
+        why = (
+            "a pushed dataset is compared on its flow's schedule"
+            if is_pushed
+            else "its code gives compare=Compare(schedule=...)"
+        )
+        super().__init__(f"the dataset {name} declares no full comparison: {why}")
+        self.name = name
+
+
 class NeedsAReasonError(Exception):
     """A protected environment refused a change that gave no reason."""
 
@@ -175,6 +192,8 @@ class _Entry:
     slices: list[dict[str, Any]] | None
     required: dict[str, Any] | None
     write_mode: str | None
+    compares: bool
+    change_kind: str | None
 
 
 @dataclass(frozen=True)
@@ -210,7 +229,8 @@ class _Listed:
 _ENTRIES: LiteralString = """
     SELECT e.id, e.kind, e.name, e.package, v.version, e.is_in_code,
         COALESCE(d.definition -> 'settings', '{}'::jsonb) AS code, d.definition -> 'slices' AS slices,
-        d.definition -> 'approval_required' AS required, d.definition ->> 'write_mode' AS write_mode
+        d.definition -> 'approval_required' AS required, d.definition ->> 'write_mode' AS write_mode,
+        d.definition -> 'compare' IS NOT NULL AS compares, d.definition -> 'change' ->> 'kind' AS change_kind
     FROM fcon.catalog_entry e
     JOIN fcon.package_version v ON v.tenant_id = e.tenant_id AND v.id = e.package_version_id
     JOIN fcon.catalog_definition d
@@ -426,8 +446,22 @@ def _refuse_without_a_reason(change: _Change) -> None:
         raise NeedsAReasonError(change.name)
 
 
-type _Refusal = NoSuchEntryError | NotInCodeError | NeedsAReasonError | SettingRefusedError | WaitsForAnOffFlowError
-_REFUSALS = (NoSuchEntryError, NotInCodeError, NeedsAReasonError, SettingRefusedError, WaitsForAnOffFlowError)
+type _Refusal = (
+    NoSuchEntryError
+    | NotInCodeError
+    | NeedsAReasonError
+    | SettingRefusedError
+    | WaitsForAnOffFlowError
+    | DeclaresNoComparisonError
+)
+_REFUSALS = (
+    NoSuchEntryError,
+    NotInCodeError,
+    NeedsAReasonError,
+    SettingRefusedError,
+    WaitsForAnOffFlowError,
+    DeclaresNoComparisonError,
+)
 
 
 def _audit_refusals[T](store: Store, change: _Change, work: Callable[[Transaction], T]) -> T:
@@ -473,6 +507,8 @@ def _set(tx: Transaction, change: _Change, typed: str) -> Changed:
     value = check(Kind(entry.kind), setting, typed)
     if not entry.is_in_code:
         raise NotInCodeError(name)
+    if entry.kind == Kind.DATASET and setting == COMPARISON_SCHEDULE and not entry.compares:
+        raise DeclaresNoComparisonError(name, is_pushed=entry.change_kind == "events")
     if entry.kind == Kind.ROUTE:
         refuse_what_cannot_apply(_approval(entry, _operators_values(tx, entry)), setting, value)
     row = _held_value(tx, entry, setting)
@@ -511,7 +547,9 @@ def set_setting(  # noqa: PLR0913  # who, which entry, which setting, the value,
     `NoSuchEntryError`, a `SettingRefusedError` for a setting or value that cannot be taken,
     `NotInCodeError` for an entry no longer in the code, when `protected` and the caller's
     context gives no reason, `NeedsAReasonError`, and `WaitsForAnOffFlowError` for a flow switched
-    on while another package's flow producing data it waits for is off (R2.20); each once the
+    on while another package's flow producing data it waits for is off (R2.20), and
+    `DeclaresNoComparisonError` for a full comparison's schedule on a dataset that declares no
+    comparison; each once the
     refusal is audited. Raises `ChangedBySomeoneElseError` when the operator's value is no longer
     at `read_version`, the version a page read (`InForce.read_version`). With `kind`, an entry of
     another kind is no such entry.
