@@ -26,8 +26,8 @@
 
 ## 4. Where operators see it
 
-- [ ] 4.1 The dataset's page: its triggers and both schedules, with where each comes from (UI checklist on issue 207)
-- [ ] 4.2 A comparison run marked as such on the flow's runs; the delivery's page names what it waits behind in another slice
+- [x] 4.1 The dataset's page: its triggers and both schedules, with where each comes from (UI checklist on issue 207)
+- [x] 4.2 A comparison run marked as such on the flow's runs; the delivery's page names what it waits behind in another slice
 
 ## 5. Completion
 

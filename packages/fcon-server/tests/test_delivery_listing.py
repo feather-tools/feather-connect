@@ -80,6 +80,27 @@ def test_a_waiting_delivery_shows_the_version_it_waits_behind(warehouse: Ledger)
     assert [delivery.waits_behind for delivery in shown] == [None, 1]
 
 
+def test_a_moved_records_delivery_names_the_slice_of_the_one_it_waits_behind(warehouse: Ledger):
+    """Order 1001 moved from 18 to 19 October: its delivery waits behind the failed one of its old slice (#207)."""
+    old_slice = warehouse.seal(an_order(1001))
+    warehouse.move(old_slice, "applying", "failed")
+    warehouse.seal(an_order(1001, day="2026-10-19", amount="12.00"))
+
+    shown = warehouse.run(lambda tx: listing.deliveries(tx, name_of(warehouse))).deliveries
+
+    assert [(each.waits_behind, each.waits_behind_slice) for each in shown] == [(None, None), (1, "18 Oct 2026")]
+
+
+def test_a_delivery_waiting_in_its_own_slice_names_no_other(warehouse: Ledger):
+    first = warehouse.seal(an_order(1001))
+    warehouse.move(first, "applying", "failed")
+    warehouse.seal(an_order(1001, amount="12.00"))
+
+    shown = warehouse.run(lambda tx: listing.deliveries(tx, name_of(warehouse))).deliveries
+
+    assert shown[1].waits_behind_slice is None
+
+
 def test_a_superseded_delivery_shows_the_version_that_superseded_it(
     warehouse: Ledger, set_setting: Callable[..., None]
 ):

@@ -11,6 +11,7 @@ from fcon_server.run_views import (
     Who,
     address,
     lasted,
+    run_facts,
     run_line,
     sentence,
     shell,
@@ -53,6 +54,25 @@ def test_a_running_run_s_duration_says_it_is_not_over() -> None:
     now = started + timedelta(minutes=3)
     assert run_line(row("running"), now).took == "3 min 0 s so far"
     assert run_line(row("succeeded"), now).took == "1 min 0 s"
+
+
+def a_comparison(started_by: str = "schedule") -> RunRow:
+    started = datetime(2026, 12, 28, 2, 0, tzinfo=UTC)
+    return RunRow(uuid4(), "orders", started, started, started_by, "running", None, 0, 0, 1, is_comparison=True)
+
+
+def test_a_comparison_run_is_marked_so_in_the_runs_list() -> None:
+    assert run_line(a_comparison(), a_comparison().started_at).started_by == "the schedule, a full comparison"
+
+
+def test_a_comparison_queued_by_hand_is_marked_so_too() -> None:
+    assert run_line(a_comparison("hand"), a_comparison().started_at).started_by == "hand, a full comparison"
+
+
+def test_a_comparison_run_says_so_on_its_page() -> None:
+    facts = {fact.name: fact.value for fact in run_facts(a_comparison(), a_comparison().started_at)}
+
+    assert facts["Started by"] == "the schedule, a full comparison"
 
 
 def a_task(state: str, budget: str | None = None, until: datetime | None = None) -> TaskRow:

@@ -407,13 +407,19 @@ class RunsView:
     empty: str = "No run matches."
 
 
+def started_by_text(run: RunRow) -> str:
+    """What started the run, in words; a full comparison says so (#207)."""
+    said = STARTED_BY.get(run.started_by, run.started_by)
+    return f"{said}, a full comparison" if run.is_comparison else said
+
+
 def run_line(run: RunRow, now: datetime) -> RunLine:
     """A run's row."""
     return RunLine(
         flow=run.flow,
         href=run_path(run.id),
         started_at=when(run.started_at),
-        started_by=STARTED_BY.get(run.started_by, run.started_by),
+        started_by=started_by_text(run),
         state=run.state,
         took=lasted(run.took(now)) if run.has_ended else f"{lasted(run.took(now))} so far",
         tasks_done=run.tasks_done,
@@ -516,7 +522,7 @@ def run_facts(run: RunRow, now: datetime) -> tuple[Fact, ...]:
     """What a run's header says besides its state."""
     return (
         Fact("Started", when(run.started_at)),
-        Fact("Started by", STARTED_BY.get(run.started_by, run.started_by)),
+        Fact("Started by", started_by_text(run)),
         Fact("Took" if run.has_ended else "Running for", lasted(run.took(now))),
         Fact("Code version", run.code_version or "–"),
     )
