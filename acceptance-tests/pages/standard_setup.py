@@ -15,6 +15,10 @@ own, with two files it writes in reports/ (design, decision 3):
   free ones of 127.0.0.1; every container carries the run's label, so
   docker.stop_all() finds what a scenario left behind.
 
+A release's setup file is run the same way, but unpacked in a folder of its own, away from the
+checkout, and with the image it names, never the suite's: that image is the run's own, pushed to an
+image registry the scenario starts. `scripts/release.py` writes the file, as a release does.
+
 The suite trusts Caddy's root certificate, copied out of the proxy, and no
 other: an encrypted answer is one verified against it, for the site's name.
 """
@@ -25,10 +29,14 @@ import json
 import re
 import socket
 import ssl
+import tempfile
 import time
+import zipfile
 from datetime import UTC, datetime
+from pathlib import Path
 
 from pages.audit_log import AuditLog
+from pages.release_rehearsal import release_step
 from support import docker, stack
 from support.auth import SIGN_IN_PATH
 
@@ -55,6 +63,12 @@ READINESS_PATH = "/readyz"
 READY = {"status": "ready", "checks": {"database": "ok"}}
 UPGRADED = "the database is up to date: "  # then "N upgrades applied."
 REDIRECTS = (301, 302, 307, 308)
+
+# The registry a release's image is fetched from, in the scenarios that run a release's setup file.
+REGISTRY_IMAGE, REGISTRY_PORT = "registry:3", 5000
+REGISTRY_ANSWERS_S = 30
+PUSHED_DIGEST = re.compile(r"digest: (sha256:[0-9a-f]{64})")
+OTHER_IMAGE = "fcon.acceptance.other"  # the label of the image put in the registry later
 
 UP_TIMEOUT_S = docker.BUILD_TIMEOUT_S  # `up --build` may build the image
 PROXY_ANSWERS_S = 60  # Caddy makes its authority and the site's certificate as it starts
@@ -106,12 +120,16 @@ class StandardSetup:
         self.encrypted_port = None
         self.started = False
         self.plain_answer = None
+        self.compose_file = COMPOSE_FILE
+        self.released_image = None  # "<registry>/fcon@sha256:..." when a release's setup file is run
+        self.registry = None  # the registry's address, "127.0.0.1:<port>"
+        self._unpacked = None
 
     # --- docker compose -------------------------------------------------------
 
     def _compose(self, *arguments, timeout=docker.COMMAND_TIMEOUT_S, check=True, typed=None):
         return docker.docker(
-            "compose", "-p", self.project, "-f", str(COMPOSE_FILE), "-f", str(self.override_file),
+            "compose", "-p", self.project, "-f", str(self.compose_file), "-f", str(self.override_file),
             "--env-file", str(self.env_file), *arguments, timeout=timeout, check=check, typed=typed,
         )  # fmt: skip
 
@@ -157,13 +175,73 @@ class StandardSetup:
         self.override_file.write_text(self._override(), encoding="utf-8")
         self.world.screen.note("the standard setup, for the site %s, on a new, empty database" % SITE_NAME)
 
+    def prepare_from_release(self, version):
+        """A machine with only the setup file of release `version`, unpacked in an empty folder: its image is
+        the run's own, pushed to a registry of the scenario's as `version`."""
+        self._start_registry()
+        name = "%s/fcon" % self.registry
+        docker.docker("tag", docker.image(), "%s:%s" % (name, version))
+        _code, out, _err = docker.docker("push", "%s:%s" % (name, version))
+        digest = PUSHED_DIGEST.search(out).group(1)
+        docker.docker("image", "rm", "%s:%s" % (name, version))
+        self.released_image = "%s@%s" % (name, digest)
+        self._unpacked = tempfile.TemporaryDirectory(prefix="fcon-setup-")
+        folder = Path(self._unpacked.name)
+        release_step(stack.REPO_ROOT, "setup", "v%s" % version, "--image", name, "--digest", digest,
+                     "--output", str(folder))  # fmt: skip
+        (setup_file,) = folder.glob("*.zip")
+        with zipfile.ZipFile(setup_file) as archive:
+            archive.extractall(folder)
+        self.compose_file = setup_file.with_suffix("") / "compose.yaml"
+        self.world.screen.note("a machine with only %s, unpacked" % setup_file.name)
+        self.prepare()
+
+    def _start_registry(self):
+        """An image registry of the scenario's own, on a free port of 127.0.0.1."""
+        container = self.host.start_container("registry", REGISTRY_IMAGE, publish=(REGISTRY_PORT,))
+        self.registry = "%s:%d" % container.published(REGISTRY_PORT)
+
+        def answers():
+            connection = http.client.HTTPConnection(self.registry, timeout=REQUEST_TIMEOUT_S)
+            try:
+                connection.request("GET", "/v2/")
+                return connection.getresponse().status == 200
+            except (OSError, http.client.HTTPException):
+                return False
+            finally:
+                connection.close()
+
+        assert docker.wait_until(answers, REGISTRY_ANSWERS_S), "the image registry did not start:\n%s" % container.logs()
+
+    def put_another_image(self, version):
+        """Another image is pushed to the registry as `version`, in place of the released one."""
+        name = "%s/fcon:%s" % (self.registry, version)
+        docker.docker("build", "--tag", name, "-", typed="FROM %s\nLABEL %s=yes\n" % (docker.IMAGE, OTHER_IMAGE))
+        docker.docker("push", name)
+        docker.docker("image", "rm", name)
+        self.world.screen.note("another image was pushed as %s" % name)
+
+    def released_image_problems(self):
+        """Why a service of ours does not run the released image: another is named, or it is the other one."""
+        problems = []
+        for service in (UPGRADE_SERVICE, PRODUCT_SERVICE, WORKER_SERVICE):
+            _code, out, _err = docker.docker("inspect", "--format", "{{json .Config}}", self._container(service))
+            config = json.loads(out)
+            if config["Image"] != self.released_image:
+                problems.append("`%s` runs %s, not %s" % (service, config["Image"], self.released_image))
+            if OTHER_IMAGE in (config.get("Labels") or {}):
+                problems.append("`%s` runs the image put in later" % service)
+        return problems
+
     def _override(self):
         label = '      %s: "%s"\n' % (docker.LABEL, docker.RUN_NAME)
         joined = "    networks:\n      - default\n      - outside\n"
+        # A release's setup file names its own image, which the suite must not hide.
+        image = "" if self.released_image else "    image: %s\n" % docker.IMAGE
         # Only a service the setup has: an override naming another would make one of its own.
         worker = (
-            "  %s:\n    image: %s\n%s    labels:\n%s" % (WORKER_SERVICE, docker.IMAGE, joined, label)
-            if re.search(r"^  %s:" % WORKER_SERVICE, COMPOSE_FILE.read_text(encoding="utf-8"), re.MULTILINE)
+            "  %s:\n%s%s    labels:\n%s" % (WORKER_SERVICE, image, joined, label)
+            if re.search(r"^  %s:" % WORKER_SERVICE, self.compose_file.read_text(encoding="utf-8"), re.MULTILINE)
             else ""
         )
         return (
@@ -174,10 +252,10 @@ class StandardSetup:
             "    external: true\n"
             "services:\n"
             "  %(upgrade)s:\n"
-            "    image: %(image)s\n%(joined)s"
+            "%(image)s%(joined)s"
             "    labels:\n%(label)s"
             "  %(product)s:\n"
-            "    image: %(image)s\n%(joined)s"
+            "%(image)s%(joined)s"
             "    labels:\n%(label)s"
             "  %(proxy)s:\n"
             "    ports: !override\n"
@@ -186,7 +264,7 @@ class StandardSetup:
             "    labels:\n%(label)s"
         ) % {
             "network": self.host.network(),
-            "image": docker.IMAGE,
+            "image": image,
             "joined": joined,
             "label": label,
             "upgrade": UPGRADE_SERVICE,
@@ -204,12 +282,15 @@ class StandardSetup:
         if self.project is None:
             raise RuntimeError("the setup was not prepared: its first Given prepares it")
         docker.image()  # built once per run, under the run's tag the override names
-        self.world.screen.note("$ docker compose -f deploy/compose.yaml up -d --build")
+        # A release's setup has nothing to build: `--build` would do nothing, so it is not given.
+        build = () if self.released_image else ("--build",)
+        file = "" if self.released_image else "-f deploy/compose.yaml "
+        self.world.screen.note("$ docker compose %s" % " ".join([file + "up", "-d", *build]))
         self.started = True
-        code, out, err = self._compose("up", "--detach", "--build", timeout=UP_TIMEOUT_S, check=False)
+        code, out, err = self._compose("up", "--detach", *build, timeout=UP_TIMEOUT_S, check=False)
         if code != 0:
             raise AssertionError(
-                "`docker compose up -d --build` failed (exit %d):\n%s\nthe setup's log:\n%s"
+                "`docker compose up` failed (exit %d):\n%s\nthe setup's log:\n%s"
                 % (code, (out + err).strip(), self._logs())
             )
         self.root_certificate = self._copy_root_certificate()
@@ -292,6 +373,13 @@ class StandardSetup:
         return target
 
     def close(self):
+        self._remove_setup()
+        if self.released_image is not None:
+            docker.docker("image", "rm", self.released_image, check=False)
+        if self._unpacked is not None:
+            self._unpacked.cleanup()
+
+    def _remove_setup(self):
         """`docker compose down -v`: the setup's containers, networks and
         volumes go; its log stays in reports/logs/ (environment.py, after the
         scenario, before the Postgres server and its network go)."""

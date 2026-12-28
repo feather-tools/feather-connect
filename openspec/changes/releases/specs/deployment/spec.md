@@ -10,7 +10,7 @@ The standard setup SHALL start from the one file a release offers for it, with n
 ```gherkin
 Given a machine with only the setup file of version "0.1.0", and a new, empty Postgres 18 database
 When the operator fills in the settings and starts the setup
-Then the product answers that it is ready to take work
+Then the product answers that it is ready to take work, with no upgrade run by hand
 ```
 
 ### Requirement: A release's setup runs only its own image
