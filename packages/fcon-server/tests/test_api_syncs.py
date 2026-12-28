@@ -1,10 +1,12 @@
-"""Syncs by id through the API: an operator starts one, once for its id; refusals in the API's form (issue 208).
+"""Syncs by id through the API: an operator starts one, once for its id, and reads its answers; refusals in the API's
+form (issue 208).
 
 The API's requests work in the tenant `default`, which every API test shares, so each test makes
 a dataset of its own there.
 """
 
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -13,8 +15,10 @@ import pytest
 from fastapi.testclient import TestClient
 from server_kit import PushedCatalog, a_pushed_catalog
 
+from fcon_server.api.routes import sync_answers_body
 from fcon_server.store.context import Context
 from fcon_server.store.transaction import Store
+from fcon_server.syncing.answers import FLOW_OFF, IdAnswer, RouteAnswer, SyncAnswers
 from fcon_server.users.rights import Role
 from fcon_server.users.tenant import request_tenant
 
@@ -150,3 +154,84 @@ def test_a_sync_id_of_another_dataset_is_refused_409(
     answer = api.post(syncs_of(shop), json={"ids": ["1001"], "id": sync_id}, headers=operator)
 
     assert answer.status_code == 409
+
+
+# -- a sync's answers --------------------------------------------------------------------------
+
+
+def started(api: TestClient, catalog: PushedCatalog, headers: dict[str, str], **asked: object) -> str:
+    return str(api.post(syncs_of(catalog), json={"ids": ["1001"]} | asked, headers=headers).json()["id"])
+
+
+def test_a_syncs_answers_are_read(api: TestClient, shop: PushedCatalog, operator: dict[str, str]):
+    sync_id = started(api, shop, operator)
+
+    answer = api.get(f"{syncs_of(shop)}/{sync_id}", headers=operator)
+
+    assert (answer.status_code, answer.json()) == (
+        200,
+        {
+            "id": sync_id,
+            "dataset": shop.dataset,
+            "force": False,
+            "routes": [],
+            "reason": None,
+            "answered": 0,
+            "of": 1,
+            "answers": [
+                {"id": "1001", "answer": "waiting", "version": None, "why": FLOW_OFF, "routes": []},
+            ],
+        },
+    )
+
+
+def test_a_force_pushs_answers_name_its_routes_and_reason(
+    api: TestClient, shop: PushedCatalog, operator: dict[str, str]
+):
+    sync_id = started(api, shop, operator, force=True, routes=["warehouse"], reason=REASON)
+
+    body = api.get(f"{syncs_of(shop)}/{sync_id}", headers=operator).json()
+
+    assert (body["force"], body["routes"], body["reason"]) == (True, ["warehouse"], REASON)
+
+
+def test_a_route_answer_says_until_when_a_paused_route_waits():
+    until = datetime(2099, 1, 1, tzinfo=UTC)
+    sync = SyncAnswers(
+        uuid4(), "shop.orders", until, "olive", False, (), None,
+        (IdAnswer("1001", "changed", 45, None, False, (RouteAnswer("crm", "sent"), RouteAnswer("erp", "paused", until))),),
+    )  # fmt: skip
+
+    [answer] = sync_answers_body(sync)["answers"]  # type: ignore[misc]
+
+    assert answer == {
+        "id": "1001",
+        "answer": "changed",
+        "version": 45,
+        "why": None,
+        "routes": [
+            {"route": "crm", "state": "sent", "until": None},
+            {"route": "erp", "state": "paused", "until": "2099-01-01T00:00:00+00:00"},
+        ],
+    }
+
+
+def test_an_unknown_sync_is_not_found(api: TestClient, shop: PushedCatalog, operator: dict[str, str]):
+    assert error_of(api.get(f"{syncs_of(shop)}/{uuid4()}", headers=operator)) == (404, "not-found")
+
+
+def test_a_sync_of_another_dataset_is_not_found(
+    api: TestClient, store: Store, shop: PushedCatalog, operator: dict[str, str]
+):
+    sync_id = started(api, in_default(store), operator)
+
+    assert error_of(api.get(f"{syncs_of(shop)}/{sync_id}", headers=operator)) == (404, "not-found")
+
+
+def test_a_viewer_may_not_read_a_syncs_answers(
+    api: TestClient, shop: PushedCatalog, operator: dict[str, str], make_token: MakeToken
+):
+    sync_id = started(api, shop, operator)
+    viewer = {"Authorization": f"Bearer {make_token(Role.VIEWER)}"}
+
+    assert error_of(api.get(f"{syncs_of(shop)}/{sync_id}", headers=viewer)) == (403, "not-allowed")

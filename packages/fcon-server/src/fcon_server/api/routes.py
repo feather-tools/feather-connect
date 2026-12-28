@@ -45,6 +45,7 @@ from fcon_server.registry.switching import PackageShown, cancel_switch, list_pac
 from fcon_server.store.tables import HOLD, PACKAGE_STATE, PUBLISHED_VERSION
 from fcon_server.store.transaction import Store
 from fcon_server.syncing import SyncAsked, sync_records
+from fcon_server.syncing.answers import IdAnswer, SyncAnswers, sync_answers
 from fcon_server.users.rights import Action, Caller, require, require_hold_approver
 
 logger = logging.getLogger("fcon.api")
@@ -456,8 +457,36 @@ def _sync_asked(name: str, body: dict[str, object]) -> SyncAsked:
     return SyncAsked(name, _texts(body, "ids"), _flag(body, "force"), _texts(body, "routes"), sync_id)
 
 
+def _id_answer_body(answer: IdAnswer) -> dict[str, object]:
+    """An id's answer as the API gives it: what it came to, its version, why, and each route's state."""
+    return {
+        "id": answer.id,
+        "answer": answer.answer,
+        "version": answer.version,
+        "why": answer.why,
+        "routes": [
+            {"route": each.route, "state": each.state, "until": None if each.until is None else each.until.isoformat()}
+            for each in answer.routes
+        ],
+    }
+
+
+def sync_answers_body(sync: SyncAnswers) -> dict[str, object]:
+    """A sync's answers as the API gives them: how it was asked, how many ids are answered of all, and each answer."""
+    return {
+        "id": str(sync.id),
+        "dataset": sync.dataset,
+        "force": sync.is_force,
+        "routes": list(sync.routes),
+        "reason": sync.reason,
+        "answered": sync.answered,
+        "of": len(sync.answers),
+        "answers": [_id_answer_body(each) for each in sync.answers],
+    }
+
+
 def _add_syncs(routes: APIRouter) -> None:
-    """Adds the route that starts a sync by id or a force push (sync-by-id; issue 208); its answers' GET comes next."""
+    """Adds the routes that start a sync by id or a force push, and read its answers (sync-by-id; issue 208)."""
 
     @routes.post("/datasets/{name}/syncs", status_code=201)
     def start_sync(
@@ -474,6 +503,17 @@ def _add_syncs(routes: APIRouter) -> None:
         if not started.is_new:
             response.status_code = 200
         return {"id": str(started.id), "url": sync_answers_path(name, started.id)}
+
+    @routes.get("/datasets/{name}/syncs/{sync_id}")
+    def sync_answers_of(request: Request, caller: Calling, name: str, sync_id: UUID) -> dict[str, object]:
+        """The sync's answers; 404 for a sync that is not the dataset's, 403 for a viewer."""
+        try:
+            found = sync_answers(_store(request), caller, name, sync_id)
+        except LookupError:
+            raise ApiError(
+                404, "not-found", f"{name} has no sync {sync_id}", "Check the dataset and the sync's id."
+            ) from None
+        return sync_answers_body(found)
 
 
 def router(environment: Environment) -> APIRouter:
