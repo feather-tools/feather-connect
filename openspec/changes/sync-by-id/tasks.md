@@ -19,9 +19,9 @@
 ## 3. Where operators use it
 
 - [x] 3.1 The right to sync, for operators and administrators
-- [ ] 3.2 The "Sync by ID" tab, its form, recent syncs, and the answers page that reloads while ids wait
-- [ ] 3.3 The API: start a sync, read its answers
-- [ ] 3.4 `fcon datasets refresh`, waiting two minutes at most
+- [x] 3.2 The "Sync by ID" tab, its form, recent syncs, and the answers page that reloads while ids wait
+- [x] 3.3 The API: start a sync, read its answers
+- [x] 3.4 `fcon datasets refresh`, waiting two minutes at most
 
 ## 4. Completion
 
