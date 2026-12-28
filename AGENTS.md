@@ -123,6 +123,19 @@ weekly as a report, the Windows and macOS tests do not block, Dependabot propose
 § Releases: the restore drill has run since the last release, its timings recorded
 (`docs/runbook.md`, The restore drill).
 
+**Making a release** (owner, 28-Dec-2026, #235; ADR 0062). Only the owner tags.
+
+1. In a pull request, `uv run scripts/release.py set-version 0.2.0rc1` for a trial, or `0.2.0`. The
+   simulator, the SAP connector and its template keep their own versions: they are not released.
+2. After its merge, the owner tags the merge commit on `main` and pushes the tag:
+   `git tag v0.2.0rc1 && git push origin v0.2.0rc1`. "Publish a release" (`publish.yml`) does the rest.
+   Started by hand on `main` instead, it is a dry run: it builds and tests, and publishes nothing.
+3. A trial comes first when `publish.yml`, `pages.yml`, the Dockerfile or `scripts/release.py` changed
+   since the last release. A project tries it by pinning `fcon-sdk`, `fcon-server` and `fcon-cli` to it.
+4. When a run fails: after a passing fault, run its failed jobs again. A fault in the code or the
+   workflow needs a new version, since a tag is never moved. When only "Package index" failed, the
+   release is out: run "Pages site" (`pages.yml`) again.
+
 **Conventions** (one line each; the reasons are in [`adr/`](adr/)):
 
 1. Settings come only from `FCON_*` environment variables, and from `.env` in development.

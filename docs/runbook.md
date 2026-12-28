@@ -22,9 +22,9 @@ not build the feature. A change that adds an alert adds its entry here (`change-
 
 Six step-by-step procedures (R15.12). Each says what you see, why it happens, what to do, and how
 to check it worked, and links to the entries below for the details. The commands are written for
-one machine with `deploy/compose.yaml`. A `fcon` command with `--env <name>` runs from your own
+one machine, in the folder of the release's setup (docs/deploy.md). A `fcon` command with `--env <name>` runs from your own
 machine, with an operator's token; one without runs in the server's container, as
-`docker compose -f deploy/compose.yaml exec server fcon ...`.
+`docker compose exec server fcon ...`.
 
 ### Failed deliveries
 
@@ -46,9 +46,9 @@ machine, with an operator's token; one without runs in the server's container, a
   many, a loop does it:
 
   ```sh
-  docker compose -f deploy/compose.yaml exec -T server fcon data deliveries <route> --json \
+  docker compose exec -T server fcon data deliveries <route> --json \
     | python3 -c 'import json, sys; [print(d["id"]) for d in json.load(sys.stdin)["deliveries"] if d["state"] == "failed"]' \
-    | while read -r id; do docker compose -f deploy/compose.yaml exec -T server fcon data retry "$id"; done
+    | while read -r id; do docker compose exec -T server fcon data retry "$id"; done
   ```
 
   Each retry prints `delivery <id> waits again`.
@@ -150,21 +150,19 @@ machine, with an operator's token; one without runs in the server's container, a
   1. Read the release notes, and the release's own steps if it has any.
   2. Check the backups work ([Backing up](#backing-up)): with your own, `pg_stat_archiver` shows WAL being
      archived; note the time in UTC, in case you need to go back to before the upgrade.
-  3. Fetch the release: `git fetch --tags`, then `git checkout v1.2.0` in the checkout.
-  4. Build it: `docker compose -f deploy/compose.yaml build`.
+  3. Download the release's setup file, unpack it beside the one you run, and copy your `.env` into it
+     ([A new version](deploy.md#a-new-version)). Run the next steps in its folder.
+  4. Fetch its image: `docker compose pull`.
   5. See which upgrades wait, with the new image:
-     `docker compose -f deploy/compose.yaml run --rm migrate db status`. It changes nothing.
+     `docker compose run --rm migrate db status`. It changes nothing.
   6. Upgrade and start: if the list shows `20261226T1800Z_newest_version_wins` waiting, follow
      [The upgrade that stops the workers first](deploy.md#the-upgrade-that-stops-the-workers-first);
-     otherwise [A new version](deploy.md#a-new-version), from its third command:
-     `docker compose -f deploy/compose.yaml run --rm migrate`, then
-     `docker compose -f deploy/compose.yaml up -d`. The old version serves until the last one.
+     otherwise upgrade with `docker compose run --rm migrate`, then start it with
+     `docker compose up -d`. The old version serves until the last one.
 - **Check it worked:** the upgrade printed `the database is up to date: N upgrades applied.`
   (or `the database was already up to date.`); `fcon db status` ends with `0 waiting.`;
   `https://connect.example.com/readyz` answers `ready`; `fcon workers` shows the workers live.
-- **Going back:** check out the previous release, build and start it:
-  `git checkout v1.1.0`, `docker compose -f deploy/compose.yaml build`,
-  `docker compose -f deploy/compose.yaml up -d`. The database is not changed back: `fcon db
+- **Going back:** start the previous release again: `docker compose up -d` in its folder. The database is not changed back: `fcon db
   status` lists the new upgrades as `newer`, and the old version ignores what they added. A few
   changes need a step of their own when going back; the release notes say so, and this runbook
   has them: after the newest-version upgrade (the deploy guide's section above), and after the
@@ -290,22 +288,22 @@ machine, with an operator's token; one without runs in the server's container, a
 - **When:** `FCON_ENCRYPTION_KEY` leaked, or a person who knew it left. Connection secrets, OAuth2
   tokens and package indexes' passwords are encrypted with it. When the key leaked together with
   a copy of the database, the secrets themselves are known: change each at its own system too.
-- **What to do**, on one machine with `deploy/compose.yaml`; elsewhere the same, on every server
+- **What to do**, on one machine, in the setup's folder; elsewhere the same, on every server
   and worker:
   1. Make a new key: `python -c "import base64, os; print(base64.urlsafe_b64encode(os.urandom(32)).decode())"`.
      Keep a copy where the old one is kept, apart from the database's backups.
-  2. In `deploy/.env`, set `FCON_ENCRYPTION_KEY_PREVIOUS` to the old key and `FCON_ENCRYPTION_KEY`
+  2. In `.env`, set `FCON_ENCRYPTION_KEY_PREVIOUS` to the old key and `FCON_ENCRYPTION_KEY`
      to the new one.
-  3. Restart the server and every worker: `docker compose -f deploy/compose.yaml up -d`. Everything
+  3. Restart the server and every worker: `docker compose up -d`. Everything
      keeps working: both keys open. One left on the old key alone can't open what is encrypted
      under the new one.
   4. Encrypt the stored secrets again, in the server's container so it has the server's keys, giving
      your own user name, an administrator's, and why:
-     `docker compose -f deploy/compose.yaml exec server fcon secrets reseal --by <you> --reason "..."`.
+     `docker compose exec server fcon secrets reseal --by <you> --reason "..."`.
      It is safe while everything runs, and to stop and run again.
   5. Check: run it once more. It must say "no secret was left to seal again" and that
      `FCON_ENCRYPTION_KEY_PREVIOUS` can be removed.
-  6. Remove `FCON_ENCRYPTION_KEY_PREVIOUS` from `deploy/.env` and restart as in step 3. Keep the old
+  6. Remove `FCON_ENCRYPTION_KEY_PREVIOUS` from `.env` and restart as in step 3. Keep the old
      key as long as a backup made before step 4 may be restored: that backup's secrets need it.
 - **"Keep FCON_ENCRYPTION_KEY_PREVIOUS":** something was encrypted under another key while it ran,
   so a server or worker still runs with the old one. Restart it with the new settings; run it again.
@@ -507,7 +505,7 @@ the sign-in".
   at a time may write a DuckDB file, and none may write while another reads it. The connector waits
   10 seconds for the file, then the task is tried again, 6 times over about half an hour.
 - **First checks:** a program inside the worker's container is named with its process number there:
-  `docker compose -f deploy/compose.yaml exec worker cat /proc/<number>/cmdline` shows it. "Another
+  `docker compose exec worker cat /proc/<number>/cmdline` shows it. "Another
   program" is one outside it, on the machine itself or in another container: on the machine,
   `sudo fuser -v <the file's path there>` lists who has the file open.
 - **What to do:** close it there: often a DuckDB command line or a report tool left open. The next
@@ -521,7 +519,7 @@ the sign-in".
   may not open <path>": the package hosts' users have no right to the file or its folder. The
   connector never makes a file.
 - **First checks:** `fcon connections show <name>` gives the path; look for it on the machine named
-  (under Docker Compose that name is the worker's container id), inside the worker's container (`docker compose -f deploy/compose.yaml exec worker ls -l <path>`).
+  (under Docker Compose that name is the worker's container id), inside the worker's container (`docker compose exec worker ls -l <path>`).
 - **What to do:** correct the path, the volume or the rights as `docs/deploy.md`, "A DuckDB file",
   says; test the connection, then retry.
 
@@ -807,7 +805,7 @@ the sign-in".
 
 ### Work waits, and no worker runs it
 
-Open the dashboard's Workers page, or run `fcon workers` (with `docker compose -f deploy/compose.yaml exec worker` before it on one
+Open the dashboard's Workers page, or run `fcon workers` (with `docker compose exec worker` before it on one
 machine). A worker shown as gone has been silent for 30 s: look at its logs, and restart it. A
 version listed as one no worker hosts needs a worker started with that package's folder; until
 installed versions are hosted (#68), the setup's worker hosts none, though it installs them. A read that ends with "its
@@ -923,7 +921,7 @@ A flow runs an event's work before its scheduled reads, and those before its ful
   so it runs each package host as one of them, and a step it needs for that failed. It names the
   step, what it found and what to do. Nothing was written: it never reached the database.
 - **First checks:** run the same steps by hand and read them, one per line, `ok` or `no`:
-  `docker compose -f deploy/compose.yaml run --rm --no-deps worker worker --check-isolation`
+  `docker compose run --rm --no-deps worker worker --check-isolation`
   (docs/deploy.md, "Package hosts kept apart"). `root` or `rights`: the worker's container lost
   `user: "0:0"` or its `cap_add`. `tasks at once`: `FCON_WORKER_TASKS` is above the pool's size.
   `folders`: `/var/lib/fcon/hosts` is not root's, or others can write to it. `test host`: the
@@ -1394,7 +1392,7 @@ server: the old one stays untouched until the restored one is checked, so you ca
    dates every change the product made; a change made by hand in SQL is only in Postgres's own log,
    if it logs statements. When unsure, choose earlier. Every change after the point is lost.
 2. **Stop the product writing to the damaged database**, so nothing more is read or sent from it:
-   `docker compose -f deploy/compose.yaml stop worker server` (on a cloud host, stop its service).
+   `docker compose stop worker server` (on a cloud host, stop its service).
    The site answers with an error until step 6.
 3. **Restore into a new server.**
    - With the host's backups: restore to that time, as a new Postgres 18 server. Note its address.
@@ -1423,7 +1421,7 @@ server: the old one stays untouched until the restored one is checked, so you ca
    - `fcon db status`: nothing waiting. A point from before an upgrade ran shows it waiting:
      `fcon db upgrade`.
    - Start one server on it that only you reach, such as `docker run --rm --env-file restored.env
-     -p 127.0.0.1:8081:8080 fcon:local` on the machine, and check that
+     -p 127.0.0.1:8081:8080 <the image compose.yaml names>` on the machine, and check that
      `http://127.0.0.1:8081/readyz` answers `ready`. Stop it afterwards.
    - Check what came back and what is gone: what the mistake changed is back (`fcon users list`,
      `fcon data deliveries <route>`, as fits the mistake); every change after the point is gone.
@@ -1433,8 +1431,8 @@ server: the old one stays untouched until the restored one is checked, so you ca
      stay.
 5. **Deal with what was sent after the point** (next section) before the workers start.
 6. **Switch the site over.** Set `FCON_DATABASE_URL` and `FCON_MIGRATION_DATABASE_URL` in
-   `deploy/.env` (or the host's settings) to the new server, then
-   `docker compose -f deploy/compose.yaml up -d`. `https://connect.example.com/readyz` answers
+   `.env` (or the host's settings) to the new server, then
+   `docker compose up -d`. `https://connect.example.com/readyz` answers
    `ready`. Keep the old server, stopped, until you are sure; then remove it.
 7. **Back up the new server.** Switch archiving on for it as before and take a base backup at
    once; with a host, check that backups are on for the new server, which may start without them.

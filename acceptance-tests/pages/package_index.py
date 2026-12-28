@@ -18,10 +18,10 @@ times and order), so two indexes serving "tidy-dates 2.1" serve one file:
 - "tidy-dates 2.1", a pure library (`py3-none-any`): one module.
 - "fast-sums 1.0", a library with a ready-made build for Linux on x86-64
   only (`cp314-cp314-manylinux_2_17_x86_64`), none for ARM processors.
-- the flow library "fcon-sdk" and the command line "fcon-cli", as
-  placeholders of version 0.0.0 with no dependencies. They are not on any
-  public index; a developer's project names them, so uv must find them to
-  lock it. Only the lock needs them: `fcon build` checks and imports the
+- the flow library "fcon-sdk", the command line "fcon-cli" and the server
+  "fcon-server", as placeholders of version 0.0.0 with no dependencies. A
+  new project names them, so uv must find them to lock it, and a scenario
+  never asks the published index. Only the lock needs them: `fcon build` checks and imports the
   project with the workspace's own flow library, and the package file's lock
   leaves the flow library out (the contract version covers it).
 
@@ -49,7 +49,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 # The libraries of the scenarios, as "name version".
 TIDY_DATES, TIDY_DATES_VERSION = "tidy-dates", "2.1"
 FAST_SUMS, FAST_SUMS_VERSION = "fast-sums", "1.0"
-FLOW_LIBRARY, COMMAND_LINE, PLACEHOLDER_VERSION = "fcon-sdk", "fcon-cli", "0.0.0"
+FLOW_LIBRARY, COMMAND_LINE, SERVER, PLACEHOLDER_VERSION = "fcon-sdk", "fcon-cli", "fcon-server", "0.0.0"
 
 PURE = "py3-none-any"
 X86_64_ONLY = "cp314-cp314-manylinux_2_17_x86_64"
@@ -122,8 +122,12 @@ def fast_sums():
 
 
 def placeholders():
-    """The flow library's and the command line's placeholders: [(file name, bytes)]."""
-    return [wheel(FLOW_LIBRARY, PLACEHOLDER_VERSION, extras=("testing",)), wheel(COMMAND_LINE, PLACEHOLDER_VERSION)]
+    """The product's packages a new project names, as placeholders: [(name, (file name, bytes))]."""
+    return [
+        (FLOW_LIBRARY, wheel(FLOW_LIBRARY, PLACEHOLDER_VERSION, extras=("testing",))),
+        (COMMAND_LINE, wheel(COMMAND_LINE, PLACEHOLDER_VERSION)),
+        (SERVER, wheel(SERVER, PLACEHOLDER_VERSION)),
+    ]
 
 
 def sha256(data):
@@ -270,12 +274,15 @@ explicit = true
 %(sources)s
 """
 _INDEX_NAME = "developers-index"
+# The part of a new project's pyproject.toml that names the published index (fcon new writes it): from
+# its comment to the next table after its sources. The developer's index takes its place.
+_PUBLISHED_INDEX = re.compile(r"# Feather Connect's own packages come from.*?\n(?=\[build-system\])", re.DOTALL)
 _DEPENDENCIES = re.compile(r"^dependencies = \[(.*)\]$", re.MULTILINE)
 
 
 class DevelopersIndex:
-    """The package index a developer's projects lock their libraries from: the flow library's and the
-    command line's placeholders, "tidy-dates 2.1" and "fast-sums 1.0"; started when first needed."""
+    """The package index a developer's projects lock their libraries from: the placeholders of the
+    product's packages, "tidy-dates 2.1" and "fast-sums 1.0"; started when first needed."""
 
     def __init__(self):
         self.index = None
@@ -283,9 +290,8 @@ class DevelopersIndex:
     def started(self):
         if self.index is None:
             self.index = PackageIndex("the developer's package index")
-            flow_library, command_line = placeholders()
-            self.index.serve_wheels(FLOW_LIBRARY, [flow_library])
-            self.index.serve_wheels(COMMAND_LINE, [command_line])
+            for name, placeholder in placeholders():
+                self.index.serve_wheels(name, [placeholder])
             self.index.serve_wheels(TIDY_DATES, [tidy_dates()])
             self.index.serve_wheels(FAST_SUMS, [fast_sums()])
         return self.index
@@ -302,9 +308,10 @@ class DevelopersIndex:
         named += ['"%s"' % each for each in uses if '"%s"' % each not in named]
         text = text[: found.start()] + "dependencies = [%s]" % ", ".join(named) + text[found.end() :]
         if _INDEX_NAME not in text:
+            text = _PUBLISHED_INDEX.sub("", text)
             sources = "".join(
                 '%s = { index = "%s" }\n' % (name, _INDEX_NAME)
-                for name in (FLOW_LIBRARY, COMMAND_LINE, TIDY_DATES, FAST_SUMS)
+                for name in (FLOW_LIBRARY, COMMAND_LINE, SERVER, TIDY_DATES, FAST_SUMS)
             )
             text += _UV_CONFIG % {"name": _INDEX_NAME, "url": index.url, "sources": sources}
         path.write_text(text, encoding="utf-8")

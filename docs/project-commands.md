@@ -6,7 +6,7 @@ its database, but for `fcon check --env`, which asks the server's API. Design: i
 
 | Command | What it does |
 |---|---|
-| `fcon new flow <name>` | Adds a flow and its test; in a folder with no project, makes the project first (named after the folder, or `--package <name>`) |
+| `fcon new flow <name>` | Adds a flow and its test; in a folder with no project, makes the project first (named after the folder, or `--package <name>`). The new project takes Feather Connect's own packages from its package index, `https://feather-tools.github.io/feather-connect/simple/`, and every other library from PyPI; to use a built-in connector, `uv add fcon-connector-postgres` |
 | `fcon new connector <name>` | Adds a connector (its settings, a source and a destination) and the connector kit's checks |
 | `fcon new --template <name>` | Copies a template installed beside `fcon` (a package naming its module under the entry point group `fcon.templates`) into a folder with no project, as a project of its own: named after the folder, or `--package <name>`. Takes no kind or name. Refused, writing nothing: a template not installed (the answer names those that are), a folder that holds a project, a file that exists |
 | `fcon check` | Imports the package's declarations, runs no flow, and lists every finding |

@@ -70,6 +70,7 @@ from pages.sign_in_card import SignInCard
 from pages.sign_in_page import SignInPage
 from pages.simulator_control_api import SimulatorControlApi
 from pages.simulator_control_page import SimulatorControlPage
+from pages.release_rehearsal import ReleaseRehearsal
 from pages.standard_setup import StandardSetup
 from pages.template_project import TemplateProject
 from pages.terminal import Terminal
@@ -244,6 +245,7 @@ def before_scenario(context, scenario):
     context.run_actions = RunActions(context.world, context.catalog, context.audit_log)
     context.container_host = ContainerHost(context.world)
     context.standard_setup = StandardSetup(context.world, context.container_host)
+    context.release_rehearsal = ReleaseRehearsal(context.world, context.project_commands)
     context.simulator = Simulator(context.world)
     context.simulator_page = SimulatorControlPage(context.world, context.simulator, context.accessibility)
     context.simulator_api = SimulatorControlApi(context.simulator)
@@ -338,6 +340,9 @@ def after_scenario(context, scenario):
     project_commands = getattr(context, "project_commands", None)
     if project_commands is not None:
         project_commands.close()  # the scenario's project folder
+    release_rehearsal = getattr(context, "release_rehearsal", None)
+    if release_rehearsal is not None:
+        release_rehearsal.close()  # the release's package index and folders
     simulator = getattr(context, "simulator", None)
     if simulator is not None:
         simulator.close()  # its HTTP client; the World stops it after the pages close
