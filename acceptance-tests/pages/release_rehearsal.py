@@ -212,7 +212,7 @@ class ReleaseRehearsal:
         release_step(self.checkout, "build", "--output", str(made))
         release_step(self.checkout, "setup", tag, "--digest", self.digest(tag), "--output", str(made))
         release_step(self.checkout, "notes", tag, "--digest", self.digest(tag), "--breaking", str(breaking),
-                     "--output", str(made / "notes.md"))  # fmt: skip
+                     "--published", str(published), "--output", str(made / "notes.md"))  # fmt: skip
         made.rename(self.releases / tag)
         self.last_tag = tag
         self._first_wheels[tag] = self._wheels(self.releases / tag)
