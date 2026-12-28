@@ -114,6 +114,26 @@ def test_a_delete_marks_the_row_with_the_time_of_the_delivery_when_the_flow_chos
     assert shop.rows("SELECT order_id, gone_at FROM order_copy") == [{"order_id": 1002, "gone_at": NOW}]
 
 
+def test_a_row_marked_deleted_that_comes_back_is_no_longer_marked(shop: Shop, context: MakeContext):
+    _ready(shop, "INSERT INTO order_copy VALUES (1002, 50, '2026-12-01 09:00:00+00')")
+    writer = TableWriter("upsert", table=shop.table("order_copy"), key="order_id", deletes="soft")
+
+    outcomes = writer.write(context(shop.settings()), block(upsert({"order_id": 1002, "total": 60})))
+
+    assert outcomes == Outcomes({"1002#0": Outcome("applied")})
+    assert shop.rows("SELECT total, deleted_at FROM order_copy") == [{"total": Decimal(60), "deleted_at": None}]
+
+
+def test_a_record_that_sets_the_mark_itself_keeps_it(shop: Shop, context: MakeContext):
+    _ready(shop, "INSERT INTO order_copy VALUES (1002, 50, NULL)")
+    writer = TableWriter("upsert", table=shop.table("order_copy"), key="order_id", deletes="soft")
+    marked = {"order_id": 1002, "total": 60, "deleted_at": NOW}
+
+    writer.write(context(shop.settings()), block(upsert(marked)))
+
+    assert shop.rows("SELECT total, deleted_at FROM order_copy") == [{"total": Decimal(60), "deleted_at": NOW}]
+
+
 def test_a_delete_leaves_the_row_when_the_flow_chose_to_skip_deletes(shop: Shop, context: MakeContext):
     # The hub sends a destination that skips deletes none (issue #146); the writer answers one all the same.
     _ready(shop, "INSERT INTO order_copy VALUES (1001, 20), (1002, 50)")

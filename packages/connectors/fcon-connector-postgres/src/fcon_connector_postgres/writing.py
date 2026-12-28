@@ -149,10 +149,17 @@ class TableWriter(Destination):
         return None if found is None else cast(Row, found[0])
 
     def _upsert(self, writing: Writing, record: Record) -> None:
-        """Adds the record's row, or changes the row of its key."""
-        updates = sql.SQL(", ").join(sql.SQL("{0} = EXCLUDED.{0}").format(sql.Identifier(name)) for name in record)
+        """Adds the record's row, or changes the row of its key; a row marked deleted is marked no longer.
+
+        Where deletes mark rows, a record that comes back (re-created at the source) clears
+        `soft_column`, unless it sets that column itself. Its reverse puts the mark back, as it
+        puts back the whole row as it was.
+        """
+        updates = [sql.SQL("{0} = EXCLUDED.{0}").format(sql.Identifier(name)) for name in record]
+        if self.deletes == "soft" and self.soft_column not in record:
+            updates.append(sql.SQL("{} = NULL").format(sql.Identifier(self.soft_column)))
         statement = sql.SQL("{} ON CONFLICT ({}) DO UPDATE SET {}").format(
-            _insert(self.table, record), sql.Identifier(self.key), updates
+            _insert(self.table, record), sql.Identifier(self.key), sql.SQL(", ").join(updates)
         )
         writing.connection.execute(statement, [written(value) for value in record.values()])
 
