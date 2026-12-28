@@ -544,10 +544,40 @@ def test_a_dataset_no_longer_in_the_code_shows_its_settings_and_changes_none(
     assert press(olive, read_before, "Save", value="8").status_code == 404
 
 
-def test_every_setting_of_a_dataset_can_be_changed(orders: Ledger, olive: TestClient):
-    shown = page(olive, f"{path_of(orders)}/settings")
+def test_every_setting_of_a_dataset_that_declares_a_comparison_can_be_changed(site: Site, olive: TestClient):
+    catalog = a_pushed_catalog(site.store, site.context, polled_with="compare", schedule="every 1m")
+
+    shown = page(olive, f"/data/{catalog.dataset}/settings")
 
     assert len(links(shown, "td.changes a")) == len(shown.select("tbody tr")) == len(data_views.EDITABLE)
+
+
+def test_a_dataset_that_declares_no_comparison_offers_no_edit_of_its_schedule(orders: Ledger, olive: TestClient):
+    shown = page(olive, f"{path_of(orders)}/settings?edit=full-comparison-schedule")
+
+    assert (row(shown, "full-comparison-schedule"), shown.select("#edit-value")) == (
+        ["full-comparison-schedule", "none", "default", ""],
+        [],
+    )
+
+
+def test_a_comparisons_schedule_left_by_an_operator_on_a_dataset_that_no_longer_declares_one_is_cleared(
+    site: Site, olive: TestClient
+):
+    catalog = a_pushed_catalog(site.store, site.context, polled_with="compare", schedule="every 1m")
+    operator = site.as_role(Role.OPERATOR)
+    set_setting(site.store, operator, catalog.dataset, "full-comparison-schedule", "0 3 * * *", protected=False)
+    with psycopg.connect(site.url) as connection:  # as a later version of its code without compare= says
+        connection.execute(
+            "UPDATE fcon.catalog_definition SET definition = definition - 'compare' #- '{settings,full-comparison-schedule}'"
+            " WHERE entry_id = (SELECT id FROM fcon.catalog_entry WHERE name = %s)",
+            [catalog.dataset],
+        )
+    path = f"/data/{catalog.dataset}/settings"
+
+    cleared = press(olive, page(olive, path), "Use the default for full-comparison-schedule")
+
+    assert (cleared.status_code, row(page(olive, path), "full-comparison-schedule")[1:3]) == (303, ["none", "default"])
 
 
 def test_a_change_from_a_page_read_before_anothers_is_refused(site: Site, orders: Ledger, olive: TestClient):

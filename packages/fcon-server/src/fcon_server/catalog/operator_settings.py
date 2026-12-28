@@ -91,6 +91,7 @@ class EntrySettings:
     route makes its whole delivery wait, since it replaces whole slices (approval-gate, decision 4).
     For an entry no longer in the code, `version` is the last that declared it. A flow over a
     table of slices gives each row's schedule in force too, as `schedule (<row>)` (#94).
+    `compares` says a dataset's code declares a full comparison of its own (`compare=`, #207).
     """
 
     name: str
@@ -101,6 +102,7 @@ class EntrySettings:
     settings: tuple[InForce, ...]
     slices: tuple[InForce, ...] = ()
     waits_whole: bool = False
+    compares: bool = False
 
 
 @dataclass(frozen=True)
@@ -388,6 +390,7 @@ def _settings_in_force(entry: _Entry, found: Sequence[_Value]) -> EntrySettings:
         settings,
         slices,
         waits_whole=entry.write_mode == "replace_slice",
+        compares=entry.compares,
     )
 
 

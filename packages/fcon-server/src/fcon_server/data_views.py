@@ -7,7 +7,7 @@ is linked only for a role that may open it. Personal values come here hidden alr
 """
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import partial
 from typing import TYPE_CHECKING
@@ -15,7 +15,7 @@ from urllib.parse import quote
 from uuid import UUID
 
 from fcon_server.catalog.known_settings import Kind, setting_named, settings_of
-from fcon_server.catalog.operator_settings import EntrySettings
+from fcon_server.catalog.operator_settings import COMPARISON_SCHEDULE, EntrySettings, InForce
 from fcon_server.connection_views import connection_path
 from fcon_server.data.browsing import DatasetHead, DatasetRow, DatasetsPage, SlicesPage, VersionLine, VersionsPage
 from fcon_server.data.comparing import Change, Comparison, FieldDiff, RecordDiff
@@ -297,10 +297,21 @@ def _hint(setting: str) -> str:
     return f"{expected[:1].upper()}{expected[1:]}."
 
 
+def _setting_line(page: SettingsPage, entry: EntrySettings, value: InForce, asked: Asked) -> SettingLine:
+    """A setting changed on the dataset's page; a comparison's schedule on one that declares none is only cleared back."""
+    line = editable_line(page, value, asked)
+    if value.setting == COMPARISON_SCHEDULE and not entry.compares:
+        return replace(line, edit_href=None, editing=None)
+    return line
+
+
 def dataset_settings_view(
     who: Who, entry: EntrySettings, asked: Asked, alert: str | None = None, *, may_sync: bool = False
 ) -> DatasetSettingsView:
     """The settings of a dataset for `who`, the form opened as `asked`; changed only by who may, and only while in the code.
+
+    A full comparison's schedule is offered only where the code declares a comparison (`compare=`);
+    elsewhere an operator's value left over is only cleared back.
 
     `may_sync` shows the Sync by ID tab, as on the dataset's page.
     """
@@ -317,7 +328,9 @@ def dataset_settings_view(
             crumbs=dataset_crumbs(name, Link("Settings", path)),
             tabs=dataset_tabs(name, may_sync=may_sync),
         ),
-        settings=tuple(editable_line(page, each, asked) if may_change else shown_line(each) for each in entry.settings),
+        settings=tuple(
+            _setting_line(page, entry, each, asked) if may_change else shown_line(each) for each in entry.settings
+        ),
         asks_reason=who.protected,
         notice=f"Saved the change to {asked.changed}." if asked.changed in EDITABLE else None,
         alert=alert,
