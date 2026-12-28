@@ -241,6 +241,17 @@ def shop(
     database_url: str,
 ) -> Iterator[Shop]:
     """The package recorded, its two flows switched on, a host of it running."""
+    yield from running_shop(store, tenant, record_package, set_setting, database_url)
+
+
+def running_shop(
+    store: Store,
+    tenant: Context,
+    record_package: Callable[[str], HostedCode],
+    set_setting: Callable[[Context, UUID, str, str], None],
+    database_url: str,
+) -> Iterator[Shop]:
+    """The fixture `shop`'s work, for another test module's fixture of the same name."""
     code = record_package(CODE)
     host = start_host(code)
     shop = Shop(store, tenant, code, host, set_setting, database_url)
