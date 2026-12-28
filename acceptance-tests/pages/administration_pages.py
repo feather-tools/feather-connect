@@ -3,7 +3,7 @@ tokens, the audit log and the package registry.
 
 What the pages hold (openspec/changes/dashboard-pages, design decisions 5, 8, 10, 13 and 14):
 
-- The sidebar's item "Administration" leads to the users; tabs lead to the four pages. Anyone but an
+- The sidebar's group "Administration" has an item for each of the four pages, and so do their tabs. Anyone but an
   administrator is answered 403.
 - /users is a table captioned "Users": User (a link to their page), Role, State, ... "Add a user" opens a form
   (`?add=yes`): Name, Role, First password, First password again. It is answered with the user's page.

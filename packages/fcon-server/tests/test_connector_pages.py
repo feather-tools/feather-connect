@@ -17,7 +17,6 @@ from fastapi.testclient import TestClient
 
 from fcon_server.app import create_app
 from fcon_server.catalog.recording import record
-from fcon_server.run_views import MENU
 from fcon_server.signing import SecretKeys
 from fcon_server.store.clock import SystemClock
 from fcon_server.store.context import Context
@@ -117,7 +116,8 @@ def test_the_sidebar_shows_connectors_after_connections_marked_on_both_pages(sit
 
     for path in ("/connectors", PAGE):
         shown = page(operator, path)
-        assert words(shown, ".sidebar a") == [text for text, _path in MENU]
+        items = words(shown, ".sidebar a")
+        assert items[items.index("Connections") + 1] == "Connectors"
         assert words(shown, ".sidebar [aria-current=page]") == ["Connectors"]
 
 

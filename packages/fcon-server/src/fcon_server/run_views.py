@@ -42,21 +42,27 @@ COUNTS_PATH = "/record-counts"
 READINESS_PATH = "/readiness"
 BUDGETS_PATH = "/budgets"
 SEARCH_PATH = "/search"  # the box in every page's header
-# The sidebar's items, in order: the one plain menu every role sees until #108 narrows it by role.
+# The sidebar's items, in order, each with its group, its address and the action its page needs. An
+# item shows only to a person who may do its action, as the server's own check decides (menu-by-role,
+# design decision 1). The groups come in the order of their first item. Connectors goes with
+# Connections, though its page also answers a viewer: a viewer's menu is Monitor only (#114).
 MENU = (
-    ("Overview", OVERVIEW_PATH),
-    ("Runs", RUNS_PATH),
-    ("Flows", FLOWS_PATH),
-    ("Routes", ROUTES_PATH),
-    ("Data", DATA_PATH),
-    ("Holds", HOLDS_PATH),
-    ("Packages", PACKAGES_PATH),
-    ("Connections", CONNECTIONS_PATH),
-    ("Connectors", CONNECTORS_PATH),
-    ("Workers", WORKERS_PATH),
-    ("Administration", USERS_PATH),
+    ("Monitor", "Overview", OVERVIEW_PATH, Action.SEE_OVERVIEW),
+    ("Monitor", "Runs", RUNS_PATH, Action.SEE_RUNS),
+    ("Monitor", "Data", DATA_PATH, Action.SEE_STORED_DATA),
+    ("Monitor", "Workers", WORKERS_PATH, Action.SEE_OVERVIEW),
+    ("Approvals", "Holds", HOLDS_PATH, Action.DECIDE_HOLDS),
+    ("Configure", "Flows", FLOWS_PATH, Action.SEE_FLOWS),
+    ("Configure", "Routes", ROUTES_PATH, Action.SEE_DELIVERIES),
+    ("Configure", "Packages", PACKAGES_PATH, Action.SEE_PACKAGE_VERSIONS),
+    ("Configure", "Connections", CONNECTIONS_PATH, Action.SEE_CONNECTIONS),
+    ("Configure", "Connectors", CONNECTORS_PATH, Action.SEE_CONNECTIONS),
+    ("Administration", "Users", USERS_PATH, Action.MANAGE_USERS),
+    ("Administration", "API tokens", TOKENS_PATH, Action.MANAGE_TOKENS),
+    ("Administration", "Audit log", AUDIT_PATH, Action.SEE_AUDIT_LOG),
+    ("Administration", "Registry", REGISTRY_PATH, Action.MANAGE_REGISTRY),
 )
-# The pages under one item of the menu, as tabs over each of them (dashboard-pages).
+# The pages shown as tabs over each of them (dashboard-pages): those under Overview, and the Administration group's.
 OVERVIEW_TABS = (
     ("Overview", OVERVIEW_PATH),
     ("Flow picture", PICTURE_PATH),
@@ -108,10 +114,18 @@ class MenuItem:
 
 
 @dataclass(frozen=True)
+class MenuGroup:
+    """A heading of the sidebar and the items under it that the person may use."""
+
+    heading: str
+    items: tuple[MenuItem, ...]
+
+
+@dataclass(frozen=True)
 class Shell:
     """What every dashboard page shows around its content (design decision 4, the scope cut of 14-Dec-2026).
 
-    The header (product, environment, who is signed in, Sign out), one plain sidebar, the
+    The header (product, environment, who is signed in, Sign out), the sidebar's groups, the
     breadcrumbs, the heading, and Reload: a `GET` form to the page's own address, its query
     kept as hidden fields. `warning` is a line above the heading, for an operator or above while
     a live worker runs its package hosts unisolated (host-isolation, decision 8). `tabs` are the pages
@@ -122,7 +136,7 @@ class Shell:
     heading: str
     environment: str
     who: str
-    menu: tuple[MenuItem, ...]
+    groups: tuple[MenuGroup, ...]
     crumbs: tuple[Link, ...]
     reload_path: str
     reload_fields: Fields
@@ -151,7 +165,9 @@ class Who:
     may_see_personal_data: bool = False
 
     def may(self, action: Action) -> bool:
-        """Whether the signed-in role may do `action`, so its page shows the form."""
+        """Whether the signed-in role may do `action`, so its page shows the form; deciding holds also needs the grant."""
+        if action is Action.DECIDE_HOLDS and not self.may_decide_holds:
+            return False
         return Role(self.role).rank >= RIGHTS[action].rank
 
     def text(self) -> str:
@@ -181,13 +197,14 @@ def shell(  # noqa: PLR0913  # the page's place: who, where in the menu, its hea
 
     `tabs` are the pages beside it, by text and address; the one at `path` is marked.
     """
-    menu = tuple(MenuItem(text, href, href == current) for text, href in MENU)
+    shown = [(group, MenuItem(text, href, href == current)) for group, text, href, action in MENU if who.may(action)]
+    headings = dict.fromkeys(group for group, _ in shown)  # each group once, in the order of its first item
     return Shell(
         title=page_title(heading),
         heading=heading,
         environment=who.environment,
         who=who.text(),
-        menu=menu,
+        groups=tuple(MenuGroup(name, tuple(item for group, item in shown if group == name)) for name in headings),
         crumbs=tuple(crumbs),
         reload_path=path,
         reload_fields=fields,

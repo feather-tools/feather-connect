@@ -111,6 +111,14 @@ def test_a_record_shows_each_field_before_and_after(client: TestClient):
     ]
 
 
+def test_the_menu_marks_the_audit_log_on_the_log_and_on_a_record(client: TestClient):
+    log = page(client, "/audit?by=everyone&kind=user")
+    record = page(client, str(log.select("tbody a")[0]["href"]))
+
+    for shown in (log, record):
+        assert words(shown, ".sidebar [aria-current=page]") == ["Audit log"]
+
+
 def test_a_new_item_shows_no_before(client: TestClient):
     [link] = page(client, "/audit?by=everyone&kind=user&item=vera&action=added").select("tbody a")
 
