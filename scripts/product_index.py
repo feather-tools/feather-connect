@@ -1,14 +1,14 @@
-"""Serve the product's libraries as a local package index, until releases publish them (#125, design 4).
+"""Serve the checkout's libraries as a local package index, for the SAP template (#125, design 4).
 
     uv run scripts/product_index.py                 # build, then serve on http://127.0.0.1:8140/
     uv run scripts/product_index.py --port 8150 --folder some/where
 
-A copy of a template depends on fcon-sdk and the connector packages, none of them on a public
-index yet. This builds a wheel of fcon-sdk, fcon-cli, fcon-server and every package under
+A copy of the template depends on the SAP connector, which no release publishes (#243 moves both to
+a private repository). Everything else is on the published index (scripts/release.py). This builds a wheel of fcon-sdk, fcon-cli, fcon-server and every package under
 packages/connectors/ from this checkout, into dist/product-index/ (their old wheels cleared first), and
 serves that folder on 127.0.0.1 only. The folder's listing is a flat index: a template's
-pyproject.toml names it with `format = "flat"` and `explicit = true`. Issue #170 replaces this
-with PyPI and removes the script.
+pyproject.toml names it with `format = "flat"` and `explicit = true`. It goes when #243 moves
+the template. scripts/release.py builds a release's wheels with `build_wheels`.
 """
 
 import argparse

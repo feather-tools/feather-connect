@@ -61,8 +61,9 @@ running the index's workflow again is the repair. Nothing runs in the product, s
 
 - Code: `scripts/release.py` (versions, the index's pages, the notes, the setup file); the skeleton of
   `fcon new`; the packages' versions and how they name each other. Nothing in the server.
-- Workflows: `release.yml` gains the release on a tag; a new `pages.yml` builds the Pages site.
-- Requirements: R15.7 Done for M1; R13.16 and R13.18 say "released on its own" today, and become "one
+- Workflows: a new `publish.yml` makes the release on a tag; a new `pages.yml` builds the Pages site.
+  `release.yml` goes on keeping the draft, as a preview.
+- Requirements: R15.7 Done for M1; R13.16 says "released on its own" today, and becomes "one
   distribution each, released together under the product's version"; D-10's registry is settled.
 - Docs: `docs/deploy.md`, `docs/runbook.md` (An upgrade), `docs/architecture.md`, the release checklist
   in `AGENTS.md`. ADR 0061.

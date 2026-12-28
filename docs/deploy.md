@@ -9,8 +9,10 @@ In the examples, the site is `connect.example.com` and the Postgres server is
 
 ## What you need, both ways
 
-- **The image `fcon`.** Until releases publish it, it is built from this repository: the
-  `Dockerfile` at the root. The same image runs the upgrade (`fcon db upgrade`) and the product
+- **The image `fcon`**, from a release: `ghcr.io/feather-tools/fcon`, for amd64 and arm64
+  processors. Name it by its digest (`@sha256:...`), the fingerprint of its exact contents, so Docker
+  refuses any other image. A release's notes and its setup file give the digest. The same image
+  runs the upgrade (`fcon db upgrade`) and the product
   (`fcon server`, its default command).
 - **A Postgres 18 server.** Feather Connect needs Postgres 18 or later
   ([ADR 0004](../adr/0004-postgres-18-only.md)). A host's one-click Postgres may default to an
@@ -43,7 +45,7 @@ CREATE DATABASE fcon OWNER fcon;
 
 Passwords: long and random. Hex is suggested, for example `openssl rand -hex 32`, because it can
 go into a database address as it is. Any other password must be percent-escaped in an address
-(`@` becomes `%40`, `/` becomes `%2F`, and so on). In `deploy/.env`, Docker Compose also reads `$`
+(`@` becomes `%40`, `/` becomes `%2F`, and so on). In `.env`, Docker Compose also reads `$`
 as the start of a variable: write a `$` in a password as `$$`.
 
 The two database addresses are then:
@@ -53,9 +55,35 @@ postgresql://fcon:<owner-password>@pg.example.internal:5432/fcon
 postgresql://fcon_app:<app-password>@pg.example.internal:5432/fcon
 ```
 
+### Checking the signature (optional)
+
+Pinning the digest already makes sure you run the image the release names. The signature proves one
+thing more: that this repository's own release workflow built it. With
+[cosign](https://docs.sigstore.dev/cosign/system_config/installation/) installed, for version 0.2.0:
+
+```sh
+cosign verify ghcr.io/feather-tools/fcon@sha256:<digest> \
+  --certificate-identity https://github.com/feather-tools/feather-connect/.github/workflows/publish.yml@refs/tags/v0.2.0 \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+It prints the signature's claims, or fails with `no matching signatures`: then don't run the image.
+Take the digest from the setup file, not from the notes, whose text can be edited later. What the
+image contains is listed inside it, in SPDX:
+
+```sh
+docker buildx imagetools inspect ghcr.io/feather-tools/fcon@sha256:<digest> \
+  --format '{{json (index .SBOM "linux/amd64")}}'
+```
+
 ## One machine
 
-`deploy/compose.yaml` runs four containers:
+A release's setup file holds `compose.yaml`, `Caddyfile` and `.env.example`. From a checkout, for
+development, `deploy/compose.yaml` is the same setup with an image built on the spot. This guide
+writes the commands for a release's setup, run in its folder. In a checkout, add
+`-f deploy/compose.yaml` after `docker compose`, and `--build` to `up`.
+
+`compose.yaml` runs four containers:
 
 - `migrate` runs `fcon db upgrade` once, as the owner user, and stops.
 - `server` runs `fcon server`, as the app user. It starts only when `migrate` succeeded.
@@ -77,23 +105,26 @@ Postgres is not part of the setup, and the setup holds no data.
 
 ### Start it
 
+Download `feather-connect-<version>-setup.zip` from
+[the release](https://github.com/feather-tools/feather-connect/releases), then:
+
 ```sh
-git clone https://github.com/feather-tools/feather-connect.git
-cd feather-connect
-cp deploy/.env.example deploy/.env
+unzip feather-connect-0.2.0-setup.zip
+cd feather-connect-0.2.0-setup
+cp .env.example .env
 ```
 
-Fill in `deploy/.env`: the site's name, the two database addresses and the secret key
-(`openssl rand -hex 32` makes one). It holds passwords: never put it in git (git ignores it
-already). Then, from the checkout's root:
+Fill in `.env`: the site's name, the two database addresses and the secret key
+(`openssl rand -hex 32` makes one). It holds passwords: let nobody else read it, and never put it in
+git. Then:
 
 ```sh
-docker compose -f deploy/compose.yaml up -d --build
+docker compose up -d
 ```
 
 What happens, in order. Each step waits for the one before it:
 
-1. Docker builds the image `fcon` from the checkout.
+1. Docker fetches the release's image.
 2. `migrate` upgrades the database. If it fails, nothing more starts.
 3. `server` starts and becomes healthy.
 4. `caddy` starts, gets the certificate and serves the site.
@@ -124,7 +155,7 @@ security module such as AppArmor or SELinux, a rootless runtime, some cloud serv
 relying on it, run on the machine itself:
 
 ```sh
-docker compose -f deploy/compose.yaml run --rm --no-deps worker worker --check-isolation
+docker compose run --rm --no-deps worker worker --check-isolation
 ```
 
 It runs each step a worker needs (Linux, root, the four rights, the pool's users, at most one
@@ -149,15 +180,15 @@ Nobody can sign in until there is a user. Make the first administrator one of tw
   user keeps the password typed, and is always an administrator:
 
   ```sh
-  docker compose -f deploy/compose.yaml exec server fcon users add admin@example.com
+  docker compose exec server fcon users add admin@example.com
   ```
 
-  The same works on a setup that is not running: `docker compose -f deploy/compose.yaml run
+  The same works on a setup that is not running: `docker compose run
   --rm server users add admin@example.com` (the image's command is `fcon` already).
-- **From the settings:** set `FCON_FIRST_ADMIN=admin@example.com` in `deploy/.env` before the
+- **From the settings:** set `FCON_FIRST_ADMIN=admin@example.com` in `.env` before the
   first start. When the server starts with no users, it makes that user an administrator with a
   one-time password and writes the password in its log, once:
-  `docker compose -f deploy/compose.yaml logs server`. Sign in with it and choose your own.
+  `docker compose logs server`. Sign in with it and choose your own.
   Once there is a user, the setting does nothing; remove it.
 
 Then add the others, on the dashboard's **Administration**, **Users**, or from the command line:
@@ -173,11 +204,11 @@ Caddy, the address the server sees is Caddy's; the visitor's own is in the `X-Fo
 header Caddy adds. The server believes that header only from the proxies `FCON_TRUSTED_PROXIES`
 names.
 
-`deploy/compose.yaml` sets it to Docker's private ranges, `172.16.0.0/12,192.168.0.0/16,10.0.0.0/8`,
+`compose.yaml` sets it to Docker's private ranges, `172.16.0.0/12,192.168.0.0/16,10.0.0.0/8`,
 because Caddy's address on the setup's network is not fixed. That is safe in this setup: the
 server opens no port on the machine, so only the setup's containers and the machine itself reach
 it, and Caddy replaces any `X-Forwarded-For` a visitor sends with the one address it saw. If you
-give Docker other address pools, set `FCON_TRUSTED_PROXIES` in `deploy/.env` to cover them.
+give Docker other address pools, set `FCON_TRUSTED_PROXIES` in `.env` to cover them.
 
 Where Docker hides the visitor's address from Caddy (Docker Desktop, or IPv6 without
 `ip6tables`), every visitor arrives from one address, so the slowing by address slows everyone
@@ -187,7 +218,7 @@ at once. A Linux machine taking visitors over IPv4 is fine.
 
 A package file published on the dashboard, up to 500 MB unless an administrator raises the limit, is
 written to disk while it arrives and removed when the request ends; the registry keeps its own copy
-in Postgres. The server's disk is read-only and its `/tmp` is memory, so `deploy/compose.yaml` gives
+in Postgres. The server's disk is read-only and its `/tmp` is memory, so `compose.yaml` gives
 it the volume `server_uploads` and names it in `TMPDIR`. Leave twice the largest file free there: a
 server receives two at a time. On a host with a writable disk, nothing is needed; where `/tmp` is
 memory, set `TMPDIR` to a folder on disk.
@@ -195,10 +226,10 @@ memory, set `TMPDIR` to a folder on disk.
 ### Logs
 
 ```sh
-docker compose -f deploy/compose.yaml ps -a
-docker compose -f deploy/compose.yaml logs migrate
-docker compose -f deploy/compose.yaml logs server
-docker compose -f deploy/compose.yaml logs caddy
+docker compose ps -a
+docker compose logs migrate
+docker compose logs server
+docker compose logs caddy
 ```
 
 - `migrate` prints `applied <file>` for each upgrade and ends with
@@ -209,20 +240,28 @@ docker compose -f deploy/compose.yaml logs caddy
 
 ### A new version
 
+Read the release's notes first. Download its setup file and unpack it beside the one you run, then
+bring your settings along, and any compose file of your own:
+
 ```sh
-git pull
-docker compose -f deploy/compose.yaml build
-docker compose -f deploy/compose.yaml run --rm migrate
-docker compose -f deploy/compose.yaml up -d
+unzip feather-connect-0.3.0-setup.zip
+cp feather-connect-0.2.0-setup/.env feather-connect-0.3.0-setup/
+cd feather-connect-0.3.0-setup
+docker compose pull
+docker compose run --rm migrate
+docker compose up -d
 ```
 
-The third command upgrades the database while the old server keeps serving: upgrades only add,
+Both folders run the same setup, named `fcon`, so the new one takes the old one's place and keeps its
+volumes. Keep the old folder: going back is `docker compose up -d` in it.
+
+`docker compose run --rm migrate` upgrades the database while the old server keeps serving: upgrades only add,
 so the old version keeps working on the upgraded database. If it fails, it says why, and nothing
 else has changed: fix the cause, often the database's address or its server, and run it again. An
 upgrade that failed leaves the upgrades before it in place, and the next run carries on from
-there. The last command then replaces the server; its own upgrade step finds nothing left to do.
+there. `docker compose up -d` then replaces the server; its own upgrade step finds nothing left to do.
 
-Running only `up -d --build` also upgrades first, but Compose stops the old server before the
+Running only `docker compose up -d` also upgrades first, but Compose stops the old server before the
 upgrade runs: if the upgrade then fails (`service "migrate" didn't complete successfully`), the
 new server does not start, and the site answers with an error until the upgrade succeeds.
 
@@ -230,14 +269,15 @@ new server does not start, and the site answers with an error until the upgrade 
 
 One upgrade needs the workers stopped while it runs: `20261226T1800Z_newest_version_wins` (the
 newest version of a record wins, #206). `fcon db status` lists it among the upgrades waiting. If it
-is there, stop the workers before the upgrade, and start them again only with the new version:
+is there, stop the workers before the upgrade, and start them again only with the new version. Every
+release holds this upgrade, so it concerns only a setup built from a checkout before the first one.
+In the new release's folder:
 
 ```sh
-git pull
-docker compose -f deploy/compose.yaml build
-docker compose -f deploy/compose.yaml stop worker
-docker compose -f deploy/compose.yaml run --rm migrate
-docker compose -f deploy/compose.yaml up -d
+docker compose pull
+docker compose stop worker
+docker compose run --rm migrate
+docker compose up -d
 ```
 
 Why: from this version on, a seal compares every copy with the kept record by its tickets, so an
@@ -278,8 +318,8 @@ Then reload Postgres.
 
 A flow can write to, and read from, a DuckDB file on the worker's machine
 (`packages/connectors/fcon-connector-duckdb`). Give the file a folder of its own, outside the setup,
-and hand that folder to the `worker` container in a file beside `deploy/compose.yaml`, such as
-`deploy/compose.duckdb.yaml`:
+and hand that folder to the `worker` container in a file beside `compose.yaml`, such as
+`compose.duckdb.yaml`:
 
 ```yaml
 services:
@@ -288,7 +328,7 @@ services:
       - /srv/analytics:/data/analytics
 ```
 
-Name both files in every command: `docker compose -f deploy/compose.yaml -f deploy/compose.duckdb.yaml ...`.
+Name both files in every command: `docker compose -f compose.yaml -f compose.duckdb.yaml ...`.
 Then, on the machine:
 
 1. Make the file with its tables and its record of changes (the package's README has the SQL), in
@@ -311,7 +351,7 @@ open stops deliveries until it closes it (`docs/runbook.md`).
 
 For a MotherDuck database, DuckDB downloads its MotherDuck extension, a signed program library, into the
 package host's own folder on first use. Docker lets no program run from that folder, so change its
-line under `tmpfs:` of the `worker` in `deploy/compose.yaml`:
+line under `tmpfs:` of the `worker` in `compose.yaml`:
 
 ```yaml
       - /var/lib/fcon/hosts:mode=0755,exec
@@ -325,8 +365,9 @@ https. This has not been tried in the production setup yet.
 
 The same image runs twice per deploy: once for the upgrade, then as the product.
 
-- **The image.** Let the host build it from this repository's `Dockerfile`, or build it yourself
-  (`docker build -t fcon .`) and push it to the host's registry.
+- **The image.** `ghcr.io/feather-tools/fcon@sha256:<digest>`, with the digest from the release's setup
+  file or notes. A host that can't name an image by digest can name its version,
+  `ghcr.io/feather-tools/fcon:0.2.0`. Only that name could one day lead to another image; a digest can't.
 - **The database.** A Postgres 18 server, with the administrator's one-time SQL run on it. If the
   host offers its own Postgres, choose version 18.
 - **The settings.** `FCON_DATABASE_URL`, the app user's address. `FCON_MIGRATION_DATABASE_URL`,
@@ -364,7 +405,7 @@ The same image runs twice per deploy: once for the upgrade, then as the product.
 
 | Name | Where | What |
 |---|---|---|
-| `FCON_DOMAIN` | One machine (`deploy/.env`) | The site's name, such as `connect.example.com`. Caddy gets its certificate. |
+| `FCON_DOMAIN` | One machine (`.env`) | The site's name, such as `connect.example.com`. Caddy gets its certificate. |
 | `FCON_DATABASE_URL` | Both | The app user's database address. Required. |
 | `FCON_MIGRATION_DATABASE_URL` | Both, for the upgrade only | The owner user's database address. Unset: the upgrade uses `FCON_DATABASE_URL`. |
 | `PORT` | A cloud host | The port to listen on, given by the host. Default 8080. |
@@ -373,7 +414,7 @@ The same image runs twice per deploy: once for the upgrade, then as the product.
 | `FCON_LOG_FORMAT` | Either | `text` or `json`. Unset: text on a terminal, one JSON object per line elsewhere. |
 | `FCON_SECRET_KEY` | Both | At least 32 random characters, signing the sign-in form. Required. Make one with `openssl rand -hex 32`. |
 | `FCON_ENCRYPTION_KEY` | Both, server and worker | A Fernet key (32 random bytes in URL-safe base64, 44 characters), another than `FCON_SECRET_KEY`, encrypting connection secrets in the database (ADR 0036). Unset: secrets can't be set, and tasks get none. Keep a copy apart from the database's backups; losing it means setting every secret again. |
-| `FCON_SIGN_IN_ALLOW_HTTP` | Server and worker, and `fcon` commands that change or test connections or run flows | `true` lets a connection's side sign in over plain http, with OAuth2, an API key or a user and password: only for simulated systems in development. Default `false`: a sign-in at an http address fails (#88), and the server refuses to save such an address for a side whose operator chooses its sign-in (#210). A side with no sign-in may use http either way. Set it the same for the server and the workers. Never set it in production. `deploy/compose.yaml` gives it to the worker only. |
+| `FCON_SIGN_IN_ALLOW_HTTP` | Server and worker, and `fcon` commands that change or test connections or run flows | `true` lets a connection's side sign in over plain http, with OAuth2, an API key or a user and password: only for simulated systems in development. Default `false`: a sign-in at an http address fails (#88), and the server refuses to save such an address for a side whose operator chooses its sign-in (#210). A side with no sign-in may use http either way. Set it the same for the server and the workers. Never set it in production. `compose.yaml` gives it to the worker only. |
 | `FCON_ENCRYPTION_KEY_PREVIOUS` | Both, while changing the key | The old encryption key, so secrets sealed under it still open. Remove it once `fcon secrets reseal` says so. |
 | `FCON_SECRET_KEY_PREVIOUS` | Both, while changing the key | The old key, so sign-in forms already open still work. Remove it a day later. |
 | `FCON_FIRST_ADMIN` | Either | A user name: on a start with no users, made an administrator with a one-time password, written in the log once. |
@@ -399,6 +440,20 @@ signed in: sessions are kept in the database, not signed with the key.
 `fcon secrets reseal` in the server's container, which encrypts every stored secret again under
 the new key; and remove the old one once it says so. The steps are in the runbook,
 [Changing the key secrets are encrypted with](runbook.md#changing-the-key-secrets-are-encrypted-with).
+
+## The connectors your flows use
+
+The image holds no connector. A flow package's lock names the connectors it uses, and the server
+fetches them when the package is published, from its own list of package indexes. The built-in
+connectors are on Feather Connect's index, so an administrator adds it once, and PyPI beside it, which
+is asked only while the list is empty:
+
+```sh
+fcon registry indexes add https://feather-tools.github.io/feather-connect/simple/
+fcon registry indexes add https://pypi.org/simple/
+```
+
+A server that reaches no index takes a package built with its libraries inside (`fcon build --bundle`).
 
 ## Backups
 

@@ -73,6 +73,20 @@ flowchart LR
 
 One container image, `fcon`, runs every role; the command decides which (`docs/deploy.md`).
 
+### Releases
+
+The owner's tag `vX.Y.Z` releases everything at that one version (ADR 0061). `publish.yml` builds the
+image for each processor, tests it, signs it, and publishes the release with the packages' wheels and
+the one-machine setup, whose `compose.yaml` names the image by its digest. `pages.yml` then rebuilds the
+GitHub Pages site: the package index, made from the wheels of every release. The steps' logic is in
+`scripts/release.py`, which knows nothing of GitHub.
+
+| Where | What | Who reads it |
+|---|---|---|
+| `ghcr.io/feather-tools/fcon` | The image, its signature and its contents list | Operators' machines |
+| The repository's GitHub releases | Notes, wheels, the setup file; the record the index is made from | Operators; `pages.yml` |
+| `https://feather-tools.github.io/feather-connect/simple/` | The package index | uv in a developer's project; a server's registry |
+
 ## Stored data
 
 A read of a dataset's slice (a *partition*) is kept as a *version* of it, open until it is
