@@ -27,22 +27,25 @@ class _Task:
     delivery_id: UUID | None
     partition_id: UUID | None
     is_hosted: bool
+    trigger: str
     row_version: int
 
 
 _TASK = """
-    SELECT state, kind, run_id, delivery_id, partition_id, is_hosted, row_version FROM fcon.task
+    SELECT state, kind, run_id, delivery_id, partition_id, is_hosted, trigger, row_version FROM fcon.task
     WHERE tenant_id = %(tenant_id)s AND id = %(id)s
 """
 _OPEN_OF_DELIVERY = """
     SELECT 1 AS found FROM fcon.task
     WHERE tenant_id = %(tenant_id)s AND delivery_id = %(delivery_id)s AND state IN ('queued', 'claimed', 'waiting')
 """
-# A slice has one seal task of each kind queued or waiting at a time (index `task_seal_open_per_kind`).
+# A slice has one seal task of each kind queued or waiting at a time: a poll run's, a comparison run's
+# and an event seal (index `task_seal_open_per_kind_way`, ADR 0061 point 3).
 _NEXT_SEAL_OF_SLICE = """
     SELECT 1 AS found FROM fcon.task
     WHERE tenant_id = %(tenant_id)s AND kind = 'seal' AND partition_id = %(partition_id)s
-        AND is_hosted = %(is_hosted)s AND state IN ('queued', 'waiting')
+        AND is_hosted = %(is_hosted)s AND (trigger = 'comparison') = %(is_comparison)s
+        AND state IN ('queued', 'waiting')
 """
 
 
@@ -112,7 +115,11 @@ def retry_task(tx: Transaction, task_id: UUID, row_version: int) -> None:
         )
     if task.delivery_id is not None and tx.fetch_one(_Found, _OPEN_OF_DELIVERY, {"delivery_id": task.delivery_id}):
         raise StateMoveError("the delivery has an open task already")  # `fcon data retry <delivery>` added one
-    next_seal = {"partition_id": task.partition_id, "is_hosted": task.is_hosted}
+    next_seal = {
+        "partition_id": task.partition_id,
+        "is_hosted": task.is_hosted,
+        "is_comparison": task.trigger == "comparison",
+    }
     if task.kind == "seal" and tx.fetch_one(_Found, _NEXT_SEAL_OF_SLICE, next_seal):
         raise StateMoveError("the slice has its next seal task queued already")  # it takes the slice's events
     tx.update(

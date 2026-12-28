@@ -129,7 +129,9 @@ class NewRun:
     A scheduled run takes `scheduled_at`; a day's run `day` and the flow's `time_zone`; a
     readiness firing or a run by hand its `start_key`; a backfill none. A start the scheduler
     skips (overlap, a pause, a flow switched off, catch-up) is recorded with its `skip_reason`.
-    A run of one row of the flow's table of slices names it in `slice`, by its values (#94).
+    A run of one row of the flow's table of slices names it in `slice`, by its values (#94). A
+    run the dataset's comparison schedule starts `is_comparison`, keyed apart from the poll's
+    scheduled runs (several-triggers, design decision 2).
     """
 
     flow_id: UUID
@@ -140,6 +142,7 @@ class NewRun:
     time_zone: str | None = None
     skip_reason: str | None = None
     slice: dict[str, str] | None = None
+    is_comparison: bool = False
 
 
 def add_run(tx: Transaction, run: NewRun) -> UUID | None:
@@ -161,6 +164,7 @@ def add_run(tx: Transaction, run: NewRun) -> UUID | None:
         "day": run.day,
         "time_zone": run.time_zone,
         "slice": None if run.slice is None else Jsonb(run.slice),
+        "is_comparison": run.is_comparison,
     }
     key = tx.insert_if_absent(RUN, values) if run.started_by == "hand" else tx.insert_engine_work(RUN, values)
     return None if key is None else UUID(str(key["id"]))
