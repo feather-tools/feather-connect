@@ -2181,7 +2181,7 @@ def deliveries_of(shop: Shop, kind: str) -> list[tuple[str, str | None]]:
 
 
 def test_a_force_push_sends_a_record_found_unchanged_again_to_the_routes_ticked_only(shop: Shop):
-    held = {key: {"order_id": int(key), "status": "paid"} for key in ("1001", "1002")}
+    held: dict[str, dict[str, object]] = {key: {"order_id": int(key), "status": "paid"} for key in ("1001", "1002")}
     shop.holds(held)
     shop.push("fetched", *[Event(f"evt-{key}", key=key) for key in held])
     seal_every_slice(shop)
