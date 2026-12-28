@@ -338,13 +338,14 @@ def _refuse_empty(sealing: _Sealing) -> None:
     """Refuses a complete read that kept nothing in all its slices together, unless the dataset allows it (R3.9).
 
     The rule is the read's, not each slice's: one source read once may rightly leave a slice
-    empty (ADR 0061). The refusal names the read's first complete slice, and says so when the read
-    refused records, other stores of the dataset's table holding every key it read (#94).
+    empty (ADR 0061). Records count in every version of the read, also the changes-only versions of
+    slices it found for the first time. The refusal names the read's first complete slice, and says
+    so when the read refused records, other stores of the dataset's table holding every key it read (#94).
     """
     complete = [version for version in sealing.versions if version.kind == "complete"]
-    if sealing.dataset.allows_empty or not complete or any(version.records_read for version in complete):
+    if sealing.dataset.allows_empty or not complete or any(version.records_read for version in sealing.versions):
         return
-    refused = any(version.records_refused for version in complete)
+    refused = any(version.records_refused for version in sealing.versions)
     raise EmptySliceError(sealing.name(complete[0]), held_elsewhere=refused)
 
 
