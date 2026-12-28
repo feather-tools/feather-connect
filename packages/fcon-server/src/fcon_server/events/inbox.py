@@ -421,22 +421,27 @@ _ASK_AGAIN = """
 """
 
 
-def ask_again(tx: Transaction, dataset_name: str, unsure: Sequence[tuple[UUID, str]]) -> PushedDataset | None:
-    """Stores a trigger event for each record a seal was not sure of, by slice and key, in the seal's transaction.
+def ask_again(tx: Transaction, dataset_name: str, unsure: Sequence[str]) -> tuple[PushedDataset, list[UUID]] | None:
+    """Stores a trigger event for each key a seal was not sure of, in the seal's transaction; gives the slices they wait in.
 
-    Only a pushed dataset whose definition in force fetches by key asks again: gives it then, for
-    its seal tasks to be added in the next transaction (an event seal locks its run before its
-    slice, so adding them here, under the slice's lock, could lock both out). None, storing
-    nothing, for any other dataset, or when nothing was unsure: the copies are left out.
+    Each waits in its key's slice, or the dataset's whole slice when the key alone can't say it,
+    wherever its record was held: the inbox's one rule (#207 decision 4). Only a dataset whose
+    definition in force fetches by key asks again: gives it then, with those slices, for their seal
+    tasks to be added in the next transaction (an event seal locks its run before its slice, so
+    adding them here, under the slice's lock, could lock both out). None, storing nothing, for any
+    other dataset, or when nothing was unsure: the copies are left out.
     """
     found = tx.fetch_one(_Definition, _DATASET, {"name": dataset_name})
     if not unsure or found is None or found.definition.get("event_kind") != "trigger":
         return None
-    ids = [new_id() for _ in unsure]
-    params = {"ids": ids, "partition_ids": [each[0] for each in unsure], "keys": [each[1] for each in unsure]}
+    dataset = pushed_dataset(tx, dataset_name)
+    distinct = {values_key(values): values for values in (slice_of_key(dataset.scheme, key) for key in unsure)}
+    slices = {spelt: ensure_partition(tx, dataset.id, dataset.scheme, distinct[spelt]).id for spelt in sorted(distinct)}
+    partition_ids = [slices[values_key(slice_of_key(dataset.scheme, key))] for key in unsure]
+    params = {"ids": [new_id() for _ in unsure], "partition_ids": partition_ids, "keys": list(unsure)}
     tx.execute(_ASK_AGAIN, {"dataset_id": found.id, **params, **tx.stamp()})
     logger.info("dataset %s of tenant %s: %d records asked for again", found.id, tx.tenant_id, len(unsure))
-    return pushed_dataset(tx, dataset_name)
+    return dataset, sorted(set(partition_ids))
 
 
 # -- the seal tasks ---------------------------------------------------------------------------------------

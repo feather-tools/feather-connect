@@ -18,6 +18,7 @@ import pytest
 from server_kit import PushedCatalog, a_catalog, a_pushed_catalog
 
 from fcon_sdk.core.partitions import Field, Scheme, slice_values
+from fcon_server.data.partitions import ensure_partition
 from fcon_server.events.inbox import (
     SEAL_AT,
     Event,
@@ -25,6 +26,7 @@ from fcon_server.events.inbox import (
     NotPushedError,
     PushedDataset,
     StoredCounts,
+    ask_again,
     pushed_dataset,
     store_events,
 )
@@ -149,6 +151,28 @@ def test_an_event_whose_key_cannot_say_its_slice_waits_in_the_whole_slice(store:
 
     [row] = inbox(store, tenant, by_shop)
     assert (row.key, row.partition_values) == ("1001", {})
+
+
+def test_a_record_asked_for_again_whose_key_cannot_say_its_slice_waits_in_the_whole_slice(
+    store: Store, tenant: Context
+):
+    """The hub asking again follows the inbox's one rule (#207 decision 4)."""
+    by_shop = a_pushed_catalog(store, tenant, event_kind="trigger", polled_with="pushes", partition=BY_SHOP)
+    with store.transaction(tenant) as tx:
+        ask_again(tx, by_shop.dataset, ["1001"])
+
+    [row] = inbox(store, tenant, by_shop)
+    assert (row.key, row.partition_values) == ("1001", {})
+
+
+def test_a_record_asked_for_again_gives_the_slice_it_waits_in_for_its_seal(store: Store, tenant: Context):
+    by_shop = a_pushed_catalog(store, tenant, event_kind="trigger", polled_with="pushes", partition=BY_SHOP)
+    scheme = Scheme((Field("shop", "value", "shop"),))
+    with store.transaction(tenant) as tx:
+        asking = ask_again(tx, by_shop.dataset, ["1001"])
+        whole = ensure_partition(tx, by_shop.dataset_id, scheme, {})
+
+    assert asking is not None and asking[1] == [whole.id]
 
 
 # -- keeping an event ----------------------------------------------------------------------------------

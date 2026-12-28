@@ -439,10 +439,12 @@ _NOT_THERE = """
         c.asked, c.answered, %(stamped_at)s, %(stamped_by)s, %(stamped_at)s, %(stamped_by)s, 1
     FROM pg_temp.seal_candidate c WHERE c.tenant_id = %(tenant_id)s AND c.outcome = 'noted'
 """
-# The deletes the source said, each in the version of the slice its record was in.
+# The deletes the source said, each in the version of the slice its record was in, or of the whole
+# slice where the read had only the key to go by (#207 decision 4): the record moves there with its
+# delete, so a copy found again in its value's slice waits behind the delete's delivery (ADR 0061).
 _SAID_DELETES = """
     UPDATE fcon.record_state s SET is_present = false, changed_version_id = c.version_id,
-        asked = c.asked, answered = c.answered,
+        partition_id = c.partition_id, asked = c.asked, answered = c.answered,
         updated_at = %(stamped_at)s, updated_by = %(stamped_by)s, row_version = s.row_version + 1
     FROM pg_temp.seal_candidate c
     WHERE c.tenant_id = %(tenant_id)s AND c.outcome = 'deleted'
@@ -461,14 +463,16 @@ _LEFT_OUT = """
         FROM pg_temp.seal_candidate WHERE tenant_id = %(tenant_id)s AND has_copy GROUP BY block_id, block_created_at) l
     WHERE b.tenant_id = %(tenant_id)s AND b.id = l.block_id AND b.created_at = l.block_created_at
 """
-# A key a read found unchanged was counted so when read; the rest are counted here.
+# A key a read found unchanged was counted so when read; the rest are counted here. A version moves
+# records from each other slice that last held one of its keys, a delete's or a key added back's too,
+# so its delivery waits behind that slice's earlier ones (ADR 0061 point 4).
 _TALLY = """
     SELECT version_id, count(*) FILTER (WHERE outcome = 'added') AS added,
         count(*) FILTER (WHERE outcome = 'changed') AS changed,
         count(*) FILTER (WHERE outcome IN ('unchanged', 'noted') AND has_copy) AS unchanged,
         count(*) FILTER (WHERE outcome = 'older') AS older,
-        array_agg(DISTINCT old_partition_id) FILTER (WHERE outcome = 'changed' AND old_partition_id <> partition_id)
-            AS moved_from,
+        array_agg(DISTINCT old_partition_id)
+            FILTER (WHERE outcome IN ('added', 'changed', 'deleted') AND old_partition_id <> partition_id) AS moved_from,
         array_agg(key ORDER BY key) FILTER (WHERE outcome = 'not_sure') AS unsure
     FROM pg_temp.seal_candidate WHERE tenant_id = %(tenant_id)s GROUP BY version_id
 """

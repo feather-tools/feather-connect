@@ -44,9 +44,9 @@ class Dataset:
     fingerprint covers; `allows_empty`, whether a complete read may empty a slice (R3.9);
     `package_version_id`, the package version whose code reads it, or None. `row_field`, for a
     dataset read from a table of slices, is the table's field, and `row_names` its rows: a key stays
-    the row's that holds it while that row is in the table (#94). `is_pushed`: the dataset is fed by
-    events, so its reads may overlap and its seals note the tickets of every answer
-    (newest-version-wins, design decision 3).
+    the row's that holds it while that row is in the table (#94). `is_pushed`: its reads may overlap,
+    as a pushed dataset's do, and a polled one's that takes events by key beside its cursor, so its
+    seals note the tickets of every answer (newest-version-wins, design decision 3; #207 decision 6).
     """
 
     id: UUID

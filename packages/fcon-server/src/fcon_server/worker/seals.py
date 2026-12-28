@@ -80,12 +80,12 @@ def _seal(tx: Transaction, claimed: ClaimedTask) -> tuple[PushedDataset, list[UU
     lock_run(tx, _run_of(claimed))
     partition = partition_of(tx, claimed)
     dataset = dataset_of(partition.dataset_id, partition.definition, partition.package_version_id)
-    unsure: list[tuple[UUID, str]] = []
+    unsure: list[str] = []
     for read_id in reads_to_seal(tx, claimed).done:
-        unsure += [(each.partition_id, key) for each in seal_in(tx, dataset, read_id) for key in each.unsure]
+        unsure += [key for each in seal_in(tx, dataset, read_id) for key in each.unsure]
     asking = ask_again(tx, partition.dataset_name, unsure)
     finish(tx, claimed)
-    return None if asking is None else (asking, sorted({partition_id for partition_id, _ in unsure}))
+    return asking
 
 
 def _dataset_name(store: Store, context: Context, claimed: ClaimedTask) -> str:
