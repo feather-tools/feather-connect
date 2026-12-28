@@ -2,7 +2,9 @@
 the flow package "shop-flows" through the Postgres connector package and written back into, by key,
 by slice or appended, its deliveries reversed, and its connection "shop-db" tested
 (pages/postgres_project.py). Testing a connection is a step shared with the connections
-scenarios (connections_steps.py), which hands "shop-db" to the same page object.
+scenarios (connections_steps.py), which hands "shop-db" to the same page object. The steps that say what
+a dataset holds, that an event names an order, and that a record of changes was not created serve the
+duckdb-connector scenarios too.
 
 Four step texts are shared with the http-connector scenarios, whose own dataset "orders" is read from a
 web API: they go to pages/http_project.py when the scenario is about it (`_reads_orders`).
@@ -67,8 +69,11 @@ def _is(given, expected, what):
 
 
 def _reads_orders(context):
-    """The page object whose dataset "orders" the scenario is about: the web API's, or the shop database's."""
-    return context.http_project if context.http_project.in_use else context.postgres_project
+    """The page object whose dataset "orders" the scenario is about: the web API's, the shop file's, or the shop database's."""
+    for project in (context.http_project, context.duckdb_project):
+        if project.in_use:
+            return project
+    return context.postgres_project
 
 
 def _table(name):
@@ -125,8 +130,9 @@ def step_committed_late(context, order, clock):
 
 @then('the new version of "{dataset:DbText}" adds order {order:d}')
 def step_new_version_adds(context, dataset, order):
-    _is(dataset, context.postgres_project.latest_dataset, "dataset")
-    added = context.postgres_project.order_ids_added()
+    project = _reads_orders(context)
+    _is(dataset, project.latest_dataset, "dataset")
+    added = project.order_ids_added()
     assert order in added, "the new version of %s adds the orders %r" % (dataset, added)
 
 
@@ -216,13 +222,13 @@ def step_event_names(context, order):
 @then('the dataset "{dataset:DbText}" comes to hold order {order:d} with the total {total:d}')
 def step_comes_to_hold_total(context, dataset, order, total):
     _is(dataset, pg.ORDERS, "dataset")
-    _ok(context.postgres_project.comes_to_hold_total(order, total))
+    _ok(_reads_orders(context).comes_to_hold_total(order, total))
 
 
 @then('order {order:d} comes to be deleted from the dataset "{dataset:DbText}"')
 def step_comes_to_be_deleted(context, order, dataset):
     _is(dataset, pg.ORDERS, "dataset")
-    _ok(context.postgres_project.comes_to_delete_one())  # the dataset only ever held this one
+    _ok(_reads_orders(context).comes_to_delete_one())  # the dataset only ever held this one
 
 
 # -- writing by key, deletes, slices, appends ----------------------------------------------
@@ -408,8 +414,9 @@ def step_reverse_fails(context):
 
 @given('the record of changes of "{connection:DbText}" has not been created')
 def step_change_table_not_created(context, connection):
-    _is(connection, pg.CONNECTION, "connection")
-    context.postgres_project.shop.make(with_change_table=False)
+    project = next((each for each in (context.postgres_project, context.duckdb_project) if each.is_connection(connection)), None)
+    assert project is not None, "the suite has no connection %s with a record of changes" % connection
+    project.shop.make(with_change_table=False)
 
 
 @when('a delivery of "{route:DbText}" sends order {order:d}')
@@ -469,7 +476,7 @@ def step_change_table_empty(context):
       "how to create it")  # fmt: skip
 def step_operation_line_missing(context, operation):
     commands = context.connections
-    _ok(commands.line_says(commands.operation_part(operation), cc.FAILED, "%s: %s" % pg.MISSING))
+    _ok(commands.line_says(commands.operation_part(operation), cc.FAILED, "%s: %s" % _reads_orders(context).missing))
 
 
 # -- TLS, and a right the read side lacks --------------------------------------------------

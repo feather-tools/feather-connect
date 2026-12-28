@@ -178,15 +178,16 @@ class FlowCode:
     def without_key(self):
         self.dataset["key"] = None
 
-    def crm_settings(self, batch_size=None, region=None, secret=None):
+    def crm_settings(self, batch_size=None, region=None, secret=None, secret_optional=False):
         """The settings of the destination "crm": a batch size's default, a
-        region's (options, default), a secret's name."""
+        region's (options, default), a secret's name and whether "crm" can do without it."""
         if batch_size is not None:
             self.crm["batch_size"] = batch_size
         if region is not None:
             self.crm["region"] = region
         if secret is not None:
             self.crm["secret"] = secret
+            self.crm["secret_optional"] = secret_optional
 
     def declares_shape(self, fields, fails_read=False):
         self.shape = fields
@@ -206,7 +207,8 @@ class FlowCode:
             options, default = self.crm["region"]
             lines.append("region: Literal[%s] = %r" % (", ".join(repr(o) for o in options), default))
         if "secret" in self.crm:
-            lines.append('token: fc.Secret = fc.Secret("%s")' % self.crm["secret"])
+            kind = "fc.Secret | None" if self.crm["secret_optional"] else "fc.Secret"
+            lines.append('token: %s = fc.Secret("%s")' % (kind, self.crm["secret"]))
         if not lines:
             return "", ""
         body = "\n".join("    " + line for line in lines)
@@ -330,6 +332,13 @@ class FlowCode:
         got = (self.result.answer["values"].get(name), self.result.answer["layers"].get(name))
         expected = (repr(value), layer)
         return None if got == expected else "expected %r, got %r" % (expected, got)
+
+    def has_no_secret(self, secret):
+        """Why the settings were not read without that secret, the only one "crm" names, if they were not."""
+        if not self.result.ended_well():
+            return "the settings were not read: %r" % self.result
+        held = self.result.answer["values"].get("token")
+        return None if held == "None" else "the settings hold %s for the secret %s" % (held, secret)
 
     def shows_secret_masked(self, secret):
         if not self.result.ended_well():

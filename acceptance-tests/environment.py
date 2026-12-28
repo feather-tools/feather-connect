@@ -54,6 +54,7 @@ from pages.sap_project import SapProject
 from pages.route_pages import DeliveryPage, RoutePage, RoutesPage
 from pages.run_actions import RunActions
 from pages.run_monitoring import RunMonitoring
+from pages.duckdb_project import DuckDBProject
 from pages.erp_control_api import ErpControlApi
 from pages.erp_control_page import ErpControlPage
 from pages.erp_program import ErpProgram
@@ -101,6 +102,7 @@ SCREEN_FEATURES = (
     "Events and Readiness",
     "Connector Packages",
     "Postgres Connector",
+    "DuckDB Connector",
     "Call Budgets",
     "SAP S4 CPI Connector",
     "http-connector",
@@ -206,6 +208,7 @@ def before_scenario(context, scenario):
                                        context.connections, context.event_commands, context.server_log)  # fmt: skip
     context.connector_project = ConnectorProject(context.world, context.catalog, context.workers, context.connections)
     context.postgres_project = PostgresProject(context.world, context.catalog, context.workers, context.connections)
+    context.duckdb_project = DuckDBProject(context.world, context.catalog, context.workers, context.connections)
     context.http_project = HttpProject(context.world, context.catalog, context.workers, context.connections)
     context.dashboard = Dashboard(context.world, context.user_commands)
     context.connections_list = ConnectionsListPage(context.world)
@@ -312,6 +315,9 @@ def after_scenario(context, scenario):
     postgres_project = getattr(context, "postgres_project", None)
     if postgres_project is not None:
         postgres_project.close()  # the scenario's flow package, and its shop database with its users
+    duckdb_project = getattr(context, "duckdb_project", None)
+    if duckdb_project is not None:
+        duckdb_project.close()  # the scenario's flow package, its shop file and the report program that has it open
     http_project = getattr(context, "http_project", None)
     if http_project is not None:
         http_project.close()  # the scenario's flow package, its shops and their accounts server

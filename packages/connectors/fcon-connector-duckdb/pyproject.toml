@@ -1,0 +1,27 @@
+[project]
+name = "fcon-connector-duckdb"
+version = "0.1.0"
+description = "Feather Connect's connector for DuckDB and MotherDuck: writes rows into tables, reads tables and queries."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.14"
+dependencies = [
+    "fcon-sdk",
+    "duckdb>=2.0.1,<2.1",  # MotherDuck refuses clients newer than it supports: 2.0.1 on 26-Dec-2026 (ADR 0058)
+]
+
+# How a flow package's host finds the package object (ADR 0041).
+[project.entry-points."fcon.connectors"]
+duckdb = "fcon_connector_duckdb:package"
+
+[tool.uv.sources]
+fcon-sdk = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.13.8,<0.14"]
+build-backend = "uv_build"
+
+[tool.deptry]
+# Run from this directory: uv run --directory packages/connectors/fcon-connector-duckdb deptry .
+known_first_party = ["fcon_connector_duckdb"]
+extend_exclude = ["tests"]

@@ -21,6 +21,11 @@ queries of a Postgres database outside Feather Connect, with the read side's use
 rows with the write side's, keeping a record of its changes, `fcon_change`, in that database so a
 delivery can be reversed (ADR 0042). That database is the operator's, never the product's.
 
+The connector for DuckDB and MotherDuck (`packages/connectors/fcon-connector-duckdb`, #213) does the
+same for tables kept for reports and analysis: in a DuckDB file on the worker's machine, which the
+host running the flow opens only while it writes a block or takes a read's rows out (ADR 0058), or in
+a MotherDuck database, reached over https with an access token. The file is the operator's too.
+
 The SAP S4 CPI connector (`packages/connectors/fcon-connector-sap-s4-cpi`, #124) reads SAP
 S/4HANA's products and selling prices through one pass-through integration flow (iFlow) in the
 customer's SAP Integration Suite (CPI), which passes calls on its allow-list to SAP's standard

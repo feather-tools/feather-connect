@@ -60,6 +60,13 @@ def step_secret(context, flow, secret):
     context.flow_code.crm_settings(secret=secret)
 
 
+@given('the developer has written the flow "{flow:Code}", whose destination "crm" can do without the secret '
+       '"{secret:Code}"')  # fmt: skip
+def step_optional_secret(context, flow, secret):
+    context.flow_code.written_flow(flow)
+    context.flow_code.crm_settings(secret=secret, secret_optional=True)
+
+
 @given('the developer has written the flow "{flow:Code}", its dataset "{dataset:Code}" declared without a key')
 def step_without_key(context, flow, dataset):
     context.flow_code.written_flow(flow, dataset)
@@ -122,6 +129,11 @@ def step_read_with_secret(context, route, secret):
     context.flow_code.read_settings_with_secret(route, secret)
 
 
+@when('the settings of "{route:Code}" are read with no value of "{secret:Code}" anywhere')
+def step_read_without_secret(context, route, secret):
+    context.flow_code.read_settings(route)
+
+
 @when("orders {first:d} and {second:d} are checked against that shape, order {without:d} without its total")
 def step_check_shape(context, first, second, without):
     context.flow_code.check_shape([first, second], [without])
@@ -177,6 +189,11 @@ def step_say_give_a_number(context, example):
 @then('the settings show the secret "{secret:Code}" masked, without its value')
 def step_secret_masked(context, secret):
     _ok(context.flow_code.shows_secret_masked(secret))
+
+
+@then('the settings are in force, with no secret "{secret:Code}"')
+def step_no_secret(context, secret):
+    _ok(context.flow_code.has_no_secret(secret))
 
 
 @then('it is refused, saying the dataset "{dataset:Code}" has no key')

@@ -174,6 +174,37 @@ def test_a_secret_without_its_value_prints_its_name_and_has_none_to_reveal():
     assert refused("secret-without-value", token.reveal).where == "crm_token"
 
 
+class DoesWithout(fc.Settings):
+    """A connection that needs its token only sometimes."""
+
+    token: fc.Secret | None = fc.Secret("crm_token")
+
+
+def test_a_secret_that_may_be_left_unset_is_none_without_a_value():
+    assert DoesWithout.resolve().values.token is None
+
+
+def test_a_secret_that_may_be_left_unset_holds_the_value_it_is_given():
+    token = DoesWithout.resolve(secrets=SECRETS).values.token
+
+    assert token is not None and token.reveal() == "value-of-the-token"
+
+
+def test_a_secret_that_may_be_left_unset_is_still_never_given_as_a_setting():
+    refused("secret-set-as-setting", DoesWithout.resolve, environment={"token": "value-of-the-token"})
+    described = DoesWithout.schema()["properties"]["token"]
+
+    refused("secret-set-as-setting", environment_value, "token", described, "value-of-the-token")
+
+
+def test_the_schema_says_a_secret_may_be_left_unset():
+    assert DoesWithout.schema()["properties"]["token"] == {
+        "type": ["string", "null"],
+        "writeOnly": True,
+        "x-fcon-secret": "crm_token",
+    }
+
+
 def test_two_secrets_of_one_name_are_equal_whatever_their_values():
     assert fc.Secret("crm_token").with_value("a") == fc.Secret("crm_token")
 
