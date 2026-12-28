@@ -920,6 +920,23 @@ when the event was stored).
 - **When to escalate:** events waiting while a hosting worker is alive and its log shows no seal,
   or seals that fail with an error naming the product.
 
+### A sync by id waits
+
+An operator's sync by id (the dataset's Sync by ID tab, `fcon datasets refresh`, or the API) shows
+an answer for each id. An id that stays "Waiting" is an inbox event like any webhook's, sealed by
+its slice's seal task with the trigger `manual`, ahead of scheduled work.
+
+- **First checks:** the answers page says why it waits: "the flow reading it is switched off", "the
+  source failed, tried again at …", or "the source is being asked". A route answered "paused until
+  …" or "waits for approval" is not stuck: what was synced waits there, as any change does. The
+  server's log has one line per sync (`fcon.syncing`), with the request id, the dataset and the number
+  of ids, never an id.
+- **What to do:** switch the flow on, or fix the source, as for "Events pile up in the inbox". An
+  id still failing once the dataset's `retry-for` has passed is answered "Set aside", with the
+  reason. Resume or approve on the route to let a waiting record go.
+- **When to escalate:** an id waiting while the flow is on, a worker hosts its package and the log
+  shows no seal of its slice.
+
 ### A record is set aside: "it kept changing while it was read"
 
 Two reads of one record can overlap: a comparison and an event's fetch, say. When they disagree
