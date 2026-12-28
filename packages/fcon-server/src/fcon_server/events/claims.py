@@ -353,12 +353,17 @@ def still_held(tx: Transaction, partition_id: UUID, token: UUID, count: int) -> 
 
 @dataclass(frozen=True)
 class Marked:
-    """What a seal did to its claimed events: done, done as older than the one kept, waiting again, set aside."""
+    """What a seal did to its claimed events: done, done as older than the one kept, waiting again, set aside.
+
+    `synced_unchanged` holds each event of a sync answered unchanged, as its sync and key: a force
+    push sends those records again (sync-by-id, decision 4).
+    """
 
     done: int
     older: int
     waiting: int
     set_aside: int
+    synced_unchanged: tuple[tuple[UUID, str], ...] = ()
 
 
 # An event gets the version only when its key's record changed in it: one skipped or unchanged
@@ -386,7 +391,7 @@ _DONE = """
     WHERE tenant_id = %(tenant_id)s AND partition_id = %(partition_id)s AND state = 'waiting'
         AND event_claim_token = %(token)s AND NOT key = ANY(%(unanswered)s)
         AND (id = ANY(%(older)s) OR NOT key = ANY(%(invalid)s))
-    RETURNING is_older_than_kept AS is_older
+    RETURNING is_older_than_kept AS is_older, key, outcome, sync_request_id
 """
 
 # An answered key whose record the transforms or the shape check set aside: its events set aside,
@@ -428,10 +433,13 @@ _UNANSWERED = """
 
 
 @dataclass(frozen=True)
-class _IsOlder:
-    """Whether an event marked done was older than the one kept."""
+class _Done:
+    """An event marked done: whether it was older than the one kept, its key, its answer and its sync, if one."""
 
     is_older: bool
+    key: str
+    outcome: str
+    sync_request_id: UUID | None
 
 
 @dataclass(frozen=True)
@@ -494,7 +502,7 @@ def mark_sealed(tx: Transaction, sealed: Sealed, fetch_tries: int, retry_for: st
         "now": tx.now(),
         "engine": ENGINE,
     }
-    done = tx.fetch_all(_IsOlder, _DONE, params | {"version_id": sealed.version_id})
+    done = tx.fetch_all(_Done, _DONE, params | {"version_id": sealed.version_id})
     invalid = tx.fetch_all(_Moved, _INVALID, params)
     moved = tx.fetch_all(
         _Moved,
@@ -521,6 +529,11 @@ def mark_sealed(tx: Transaction, sealed: Sealed, fetch_tries: int, retry_for: st
         older=sum(each.is_older for each in done),
         waiting=sum(each.state == "waiting" for each in moved),
         set_aside=len(invalid) + sum(each.state == "set_aside" for each in moved),
+        synced_unchanged=tuple(
+            (each.sync_request_id, each.key)
+            for each in done
+            if each.sync_request_id is not None and each.outcome == "unchanged"
+        ),
     )
 
 

@@ -129,7 +129,8 @@ def checked(change, ctx):
 
 orders_flow = fc.Flow("orders-copy", orders, to=[MemoryDestination("orders-copy-destination")])
 fetched = fc.Dataset("fetched", source=ShopSystem(), key="order_id", change=fc.Events())
-fetched_flow = fc.Flow("fetched-copy", fetched, to=[MemoryDestination("fetched-copy-destination")])
+fetched_flow = fc.Flow("fetched-copy", fetched, to=[MemoryDestination("fetched-copy-destination"),
+                                                   fc.Route(MemoryDestination("fetched-copy-crm"), name="crm")])
 strict = fc.Dataset("strict", source=Shop(), key="order_id", change=fc.Events(),
                     shape={"order_id": int, "status": str}, on_invalid="fail_version")
 strict_flow = fc.Flow("strict-copy", strict, to=[MemoryDestination("strict-copy-destination")])
@@ -2132,3 +2133,72 @@ def test_a_sync_leaves_a_crashed_seal_waiting_out_the_engines_retry_wait(shop: S
 class RaisedTask:
     trigger: str
     wait: timedelta
+
+
+# -- a force push (sync-by-id, design decision 4) -------------------------------------------------------------
+
+
+def force_pushed(shop: Shop, *ids: str, routes: tuple[str, ...] = ()) -> SyncStarted:
+    """Force pushes the ids of the dataset `fetched` to these routes, or every route, and makes its seal ready now."""
+    asked = SyncAsked(
+        f"{shop.package}.fetched", list(ids), force=True, routes=[f"{shop.package}.{each}" for each in routes]
+    )
+    started = sync_records(shop.store, Caller(replace(shop.tenant, reason="lost downstream"), Role.OPERATOR), asked)
+    shop.ready_now()
+    return started
+
+
+@dataclass(frozen=True)
+class Made:
+    route: str
+    key: str | None
+
+
+def deliveries_of(shop: Shop, kind: str) -> list[tuple[str, str | None]]:
+    """The deliveries of the dataset `fetched` of this kind: each one's route, by local name, and a forced one's keys."""
+    with shop.store.transaction(shop.tenant) as tx:
+        found = tx.fetch_all(
+            Made,
+            "SELECT e.name AS route, f.key FROM fcon.delivery d"
+            " JOIN fcon.catalog_entry e ON e.tenant_id = %(tenant_id)s AND e.id = d.route_id"
+            " LEFT JOIN fcon.forced_record f ON f.tenant_id = %(tenant_id)s AND f.delivery_id = d.id"
+            " WHERE d.tenant_id = %(tenant_id)s AND d.dataset_id = %(dataset_id)s AND d.kind = %(kind)s"
+            " ORDER BY e.name, f.key",
+            {"dataset_id": shop.entry("fetched"), "kind": kind},
+        )
+    return [(each.route.removeprefix(f"{shop.package}."), each.key) for each in found]
+
+
+def test_a_force_push_sends_a_record_found_unchanged_again_to_the_routes_ticked_only(shop: Shop):
+    held = {key: {"order_id": int(key), "status": "paid"} for key in ("1001", "1002")}
+    shop.holds(held)
+    shop.push("fetched", *[Event(f"evt-{key}", key=key) for key in held])
+    seal_every_slice(shop)
+
+    force_pushed(shop, "1001", routes=("crm",))
+    seal_every_slice(shop)
+
+    assert deliveries_of(shop, "forced") == [("crm", "1001")]
+
+
+def test_a_force_pushed_record_that_changed_goes_to_every_route_by_its_live_delivery(shop: Shop):
+    shop.holds({"1001": {"order_id": 1001, "status": "paid"}})
+    shop.push("fetched", Event("evt-1001", key="1001"))
+    seal_every_slice(shop)
+    shop.holds({"1001": {"order_id": 1001, "status": "shipped"}})
+
+    force_pushed(shop, "1001", routes=("crm",))
+    seal_every_slice(shop)
+
+    assert (deliveries_of(shop, "forced"), len(deliveries_of(shop, "live"))) == ([], 4)
+
+
+def test_a_sync_that_is_no_force_push_sends_no_record_found_unchanged(shop: Shop):
+    shop.holds({"1001": {"order_id": 1001, "status": "paid"}})
+    shop.push("fetched", Event("evt-1001", key="1001"))
+    seal_every_slice(shop)
+
+    synced(shop, "1001")
+    seal_every_slice(shop)
+
+    assert deliveries_of(shop, "forced") == []
