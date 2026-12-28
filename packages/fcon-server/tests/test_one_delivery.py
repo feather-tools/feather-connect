@@ -57,6 +57,17 @@ def test_a_waiting_delivery_names_the_one_it_waits_behind(warehouse: Ledger):
     assert (shown.waits_behind.id, shown.waits_behind.version) == (first, 1)
 
 
+def test_a_moved_records_waiting_delivery_names_the_one_of_its_old_slice_with_that_slice(warehouse: Ledger):
+    """several-triggers, design decision 5: the one waited behind is in the slice the record moved from."""
+    first = warehouse.seal(an_order(1001))
+    fail(warehouse, first)
+    moved = warehouse.seal(an_order(1001, day="2026-10-19", amount="12.00"))
+
+    shown = one_delivery.show_delivery(warehouse.store, operator(warehouse), moved)
+
+    assert shown.waits_behind == one_delivery.Other(first, 1, "18 Oct 2026")
+
+
 def test_a_superseded_delivery_names_the_one_that_superseded_it(warehouse: Ledger):
     first = warehouse.seal(an_order(1001))
     fail(warehouse, first)

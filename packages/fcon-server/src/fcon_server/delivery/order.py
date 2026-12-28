@@ -200,9 +200,9 @@ def start(
     live = next((attempt for attempt in running if attempt.is_live), None)
     if live is not None:
         return BeingDelivered(delivery.id, live.number)
-    blocker = tx.fetch_one(_Blocker, _BLOCKER, _order_params(delivery, moved_from))
+    blocker = _waits_behind(tx, delivery, moved_from)
     if blocker is not None:
-        return WaitingBehind(blocker.id, blocker.state)
+        return blocker
     for attempt in running:
         tx.update(DELIVERY_ATTEMPT, {"id": attempt.id}, {"state": "crashed", "ended_at": tx.now()}, attempt.row_version)
     planned = int(settings.setting("batch-size"))
@@ -218,6 +218,17 @@ def start(
             values["block_count"] = max(blocks, 1) if settings.replaces_slices else blocks
         ledger.move(tx, delivery, "applying", values)
     return Started(delivery.id, _new_attempt(tx, delivery.id, lease), block_size, is_cut_to_fit, cache)
+
+
+def waits_behind(tx: Transaction, delivery: Delivery) -> WaitingBehind | None:
+    """What the delivery waits behind as `start` would judge it now, taking no lock: for a page to show."""
+    return _waits_behind(tx, delivery, _moved_from(tx, delivery))
+
+
+def _waits_behind(tx: Transaction, delivery: Delivery, moved_from: list[UUID]) -> WaitingBehind | None:
+    """The first delivery of its slice, or of those its records moved from, the delivery waits behind; None for none."""
+    blocker = tx.fetch_one(_Blocker, _BLOCKER, _order_params(delivery, moved_from))
+    return None if blocker is None else WaitingBehind(blocker.id, blocker.state)
 
 
 def _moved_from(tx: Transaction, delivery: Delivery) -> list[UUID]:
