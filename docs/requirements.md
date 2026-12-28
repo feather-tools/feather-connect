@@ -409,7 +409,7 @@ The change that closes an issue updates the Issues and Status of its requirement
 | R15.9 | A deployment chart for a cluster manager. | MX | — | None |
 | R15.10 | Each kind of stored data has its own default keeping time, which can be changed: read data until every route has taken it and some days more, delivery history for months, the audit log for years. | M1.1 | #34, #126 | Partial: keeping times per dataset, route and flow, 180 days by default (#37); nothing expires yet (#126) |
 | R15.11 | Capacity grows by adding worker processes. A worker asked to stop finishes what it is doing first. | M1 | #45 | Done |
-| R15.12 | Written procedures for the common troubles: failed deliveries, a budget used up, database growth, a restore, an upgrade, changing a secret. | M1 | #45, #234 | Partial: the runbook covers a few troubles; the rest is #234 |
+| R15.12 | Written procedures for the common troubles: failed deliveries, a budget used up, database growth, a restore, an upgrade, changing a secret. | M1 | #45, #234 | Done: `docs/runbook.md` § Procedures for the common troubles covers all six (#234) |
 | R15.13 | A sizing guide: what volume each deployment size carries. | M2 | — | None |
 | R15.15 | The server listens only on its own machine unless told otherwise, and warns when it is. It is reached through a proxy that encrypts traffic. Images hold no secret, and the setup refuses to start without its secret key. | M1 | #4, #16, #17 | Done |
 | R15.16 | When the database is missing, out of date or unreachable, or a port is taken, every command says what is wrong and what to do, never a stack trace. | M1 | #4, #12 | Done |

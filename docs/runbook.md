@@ -18,6 +18,187 @@ not build the feature. A change that adds an alert adds its entry here (`change-
 - **On the dashboard:** the overview's "Needs a look" counts failed deliveries, records set aside,
   holds and flows that wait. Routes, Holds and Data show each; Administration has the audit log.
 
+## Procedures for the common troubles
+
+Six step-by-step procedures (R15.12). Each says what you see, why it happens, what to do, and how
+to check it worked, and links to the entries below for the details. The commands are written for
+one machine with `deploy/compose.yaml`. A `fcon` command with `--env <name>` runs from your own
+machine, with an operator's token; one without runs in the server's container, as
+`docker compose -f deploy/compose.yaml exec server fcon ...`.
+
+### Failed deliveries
+
+- **What you see:** the overview's "Needs a look" counts failed deliveries. A route's page shows
+  them under "Failed deliveries by error": one line per error, with how many deliveries and the
+  newest. Many deliveries with one error, often a timeout or a refused connection, mean the
+  destination itself is down.
+- **Why:** a delivery that meets an error that may pass (a timeout, too many requests, a 5xx) is
+  tried again: 6 tries over about 30 minutes, with waits of about 1, 2, 4, 8 and 15 minutes, or
+  longer when the destination asks (up to 15 minutes). After the last try, or at once for a lasting
+  error, it fails. A failed delivery stops its slice on that route: the later deliveries of that
+  slice wait behind it. Other slices and other routes go on.
+- **What to do, for one:** open the delivery from the route's page; its attempts say what went
+  wrong. Fix the cause (a password, a missing field at the destination), then press Retry. More
+  ways, and when to skip or supersede instead, are in
+  [A route is stuck behind a failed delivery](#a-route-is-stuck-behind-a-failed-delivery).
+- **What to do, for many with the same error:** fix the cause once, then retry each failed
+  delivery. Only the failed ones need it: those waiting behind them follow by themselves. With
+  many, a loop does it:
+
+  ```sh
+  docker compose -f deploy/compose.yaml exec -T server fcon data deliveries <route> --json \
+    | python3 -c 'import json, sys; [print(d["id"]) for d in json.load(sys.stdin)["deliveries"] if d["state"] == "failed"]' \
+    | while read -r id; do docker compose -f deploy/compose.yaml exec -T server fcon data retry "$id"; done
+  ```
+
+  Each retry prints `delivery <id> waits again`.
+- **What to do, for a destination down for hours:** pause the route on its page ("Pause for": 1
+  hour, 4 hours, 1 day or 7 days). While it is paused its deliveries wait and spend no tries, and
+  reads go on, so nothing is lost. When the destination is back, press Resume (or let the pause
+  end), then retry the deliveries that failed before the pause, as above.
+- **Check it worked:** the route's page no longer shows the error under "Failed deliveries by
+  error", and `fcon data deliveries <route>` lists the retried deliveries as `applying`, then
+  `applied`. A delivery that fails again after a retry, with an error that names the product
+  rather than the destination, goes to the developers with its attempts.
+
+### A budget used up
+
+- **What you see:** reads, deliveries or fetches stop without failing. The run's page and
+  `fcon runs --env <name>` say "waiting for budget shop-api until 2026-12-22 00:00:00 UTC" (the
+  end of the full window, in UTC). The dashboard's Budgets page, and `fcon budgets --env <name>`,
+  show the calls used in each window beside its limit.
+- **Why:** a budget limits how many calls work makes to another system, so that system never
+  refuses or blocks it. When a window of the budget is full, the work that names it waits for the
+  window to end. It spends none of its tries while it waits. What waits: every read, delivery and
+  fetch of a dataset or route that names the budget. Other work goes on.
+- **What to do:** usually nothing: it carries on by itself when the window ends (a day's limit at
+  00:00 UTC, a minute's within seconds). To release it now, raise the limit, but only to what the
+  other system allows:
+  `fcon budgets set shop-api --per-day 200 --reason "the shop raised our plan" --env <name>`, or
+  remove the limits with `fcon budgets clear shop-api --env <name>`. Waiting work is queued at once.
+  When urgent work is starved by other work, give the budget a reserved share and the urgent flow
+  or route high priority: [Work waits for a budget](#work-waits-for-a-budget).
+- **Work that fails instead of waiting:** work that could never fit the budget fails, saying so;
+  [Work fails as never fitting its budget](#work-fails-as-never-fitting-its-budget) says what each
+  message means and what to raise.
+- **Check it worked:** `fcon budgets --env <name>` shows the new limit and the calls in use; the
+  run's page no longer says "waiting for budget", and its tasks go on.
+
+### Database growth
+
+- **What you see:** the database's disk fills up, or the host warns about its size. Its size, in
+  `psql`: `SELECT pg_size_pretty(pg_database_size(current_database()));`.
+- **Why:** nothing is deleted by age yet. The keeping times are settings already (`keep-records`,
+  `keep-versions` and `keep-events` on a dataset; `keep-deliveries` and `keep-answers` on a route;
+  `keep-logs` on a flow; 180 days each by default), but no data expires until retention is built
+  (#126, R15.4). Until then the database only grows. What grows fastest:
+  - `record_block`: the records each read stores. It is split by UTC day (`record_block_20261228`,
+    and so on); each upgrade makes the days through 90 ahead, so 91 small empty tables are normal.
+  - `delivery_answer`: what destinations answered, also split by day.
+  - `inbox_event`: pushed events and webhooks, also split by day.
+  - `task_log_line`: the tasks' log lines.
+  - `delivery` and `delivery_attempt`: the delivery history.
+  - `audit`: the audit log, split by month (`audit_2026_12`).
+- **Find the big tables**, in `psql` on the product's database (the day and month tables are added
+  up under their table's name):
+
+  ```sql
+  SELECT coalesce(parent.relname, c.relname) AS table_name,
+         pg_size_pretty(sum(pg_total_relation_size(c.oid))) AS size
+  FROM pg_class c
+  JOIN pg_namespace n ON n.oid = c.relnamespace
+  LEFT JOIN pg_inherits i ON i.inhrelid = c.oid
+  LEFT JOIN pg_class parent ON parent.oid = i.inhparent
+  WHERE n.nspname = 'fcon' AND c.relkind = 'r'
+  GROUP BY 1
+  ORDER BY sum(pg_total_relation_size(c.oid)) DESC
+  LIMIT 10;
+  ```
+
+- **What to do:**
+  1. Give the database more disk. Note the size each week, so you see the trend before it is
+     full.
+  2. Look for a flow that stores more than it needs: a schedule much more frequent than its data
+     changes, a flow whose task logs are very chatty, or a webhook sending far more events than
+     expected. Ask its developer to change it; meanwhile its flow can be switched off with
+     `fcon settings set <flow> on off --reason "..."`.
+  3. Never delete rows by hand. Waiting deliveries, holds, replays and reverses read the old data,
+     and the audit log only takes additions. A table emptied by hand breaks them in ways that are
+     hard to see.
+- **Check it worked:** the size, run again a week later, grows more slowly; the host's warning is
+  gone.
+
+### A restore
+
+- **When:** a mistake changed or deleted data, or the database server is lost.
+- **What to do:** follow [Backups and a restore to a point in time](#backups-and-a-restore-to-a-point-in-time):
+  [Restoring to a point in time](#restoring-to-a-point-in-time) gives the steps, from finding the
+  time just before the mistake to switching the site over, and
+  [Deliveries sent after the restore point](#deliveries-sent-after-the-restore-point) what to do
+  about the destinations. The restored database needs the same `FCON_ENCRYPTION_KEY` as before.
+- **Check it worked:** step 4 of that guide (`fcon db status`, `/readyz`, the data the mistake
+  changed is back); [the restore drill](#the-restore-drill) rehearses it all.
+
+### An upgrade
+
+- **What you see:** a new release on the project's GitHub releases page, tagged like `v1.2.0`.
+  Its notes say what is new, and what you must do, if anything.
+- **Why it is safe:** an upgrade of the database only adds (tables, optional columns). So the old
+  version keeps working on the upgraded database, both while the upgrade runs and after going
+  back.
+- **What to do:**
+  1. Read the release notes, and the release's own steps if it has any.
+  2. Check the backups work ([Backing up](#backing-up)): with your own, `pg_stat_archiver` shows WAL being
+     archived; note the time in UTC, in case you need to go back to before the upgrade.
+  3. Fetch the release: `git fetch --tags`, then `git checkout v1.2.0` in the checkout.
+  4. Build it: `docker compose -f deploy/compose.yaml build`.
+  5. See which upgrades wait, with the new image:
+     `docker compose -f deploy/compose.yaml run --rm migrate db status`. It changes nothing.
+  6. Upgrade and start: if the list shows `20261226T1800Z_newest_version_wins` waiting, follow
+     [The upgrade that stops the workers first](deploy.md#the-upgrade-that-stops-the-workers-first);
+     otherwise [A new version](deploy.md#a-new-version), from its third command:
+     `docker compose -f deploy/compose.yaml run --rm migrate`, then
+     `docker compose -f deploy/compose.yaml up -d`. The old version serves until the last one.
+- **Check it worked:** the upgrade printed `the database is up to date: N upgrades applied.`
+  (or `the database was already up to date.`); `fcon db status` ends with `0 waiting.`;
+  `https://connect.example.com/readyz` answers `ready`; `fcon workers` shows the workers live.
+- **Going back:** check out the previous release, build and start it:
+  `git checkout v1.1.0`, `docker compose -f deploy/compose.yaml build`,
+  `docker compose -f deploy/compose.yaml up -d`. The database is not changed back: `fcon db
+  status` lists the new upgrades as `newer`, and the old version ignores what they added. A few
+  changes need a step of their own when going back; the release notes say so, and this runbook
+  has them: after the newest-version upgrade (the deploy guide's section above), and after the
+  approval gate's rules ([Changes wait for approval](#changes-wait-for-approval)). When a
+  release damaged data, going back is a restore to before the upgrade (A restore, above).
+
+### Changing a secret
+
+- **When:** a connection's password, API key or client secret was changed at its system, it
+  leaked, or a person who knew it left.
+- **What you see**, when a secret is wrong or old: tasks fail with "sign-in failed" or a refused
+  API key, and a connection test fails
+  ([A connection test fails](#a-connection-test-fails)).
+- **What to do:**
+  1. Get the new value from the other system. When it allows two at once, make the new one
+     first, so nothing fails between the steps.
+  2. Set it: on the connection's page (Connections, then the connection), press Replace beside the
+     secret, type the new value and a reason, and Save. Or, in the server's container:
+     `fcon connections set-secret <name> <secret> --reason "the old key leaked"`; it asks for the
+     value on a terminal, or reads one line of standard input, and never shows it. The next task
+     uses the new value.
+  3. Test it: Test connection on the connection's page, or
+     `fcon connections test <name> --package <folder>`.
+  4. Remove the old value at the other system.
+  5. Retry any task that failed meanwhile: `fcon retry <task id> --env <name>`, or Retry on its
+     page.
+- **Check it worked:** the test passes; `fcon connections show <name>` shows the secret set, by
+  you, now; the audit log records the change with your reason, never the value.
+- **The key the secrets are encrypted with** (`FCON_ENCRYPTION_KEY`): changing it, when it leaked
+  or a person who knew it left, is its own procedure:
+  [Changing the key secrets are encrypted with](#changing-the-key-secrets-are-encrypted-with).
+  A secret that must be set again after its address changed:
+  [A secret must be set again after an address changed](#a-secret-must-be-set-again-after-an-address-changed).
+
 ## Common situations
 
 ### The server is up but not ready
