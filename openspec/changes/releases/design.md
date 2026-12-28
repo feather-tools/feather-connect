@@ -39,7 +39,7 @@ and publishes the draft. If a step fails, no release appears. After a passing fa
 started again; a fault in the code or the workflow needs a new version, since a tag is never moved.
 
 The notes are made in this run from the merged pull requests between the last normal release's tag and
-this one. Today's kept draft stays as a preview only: it goes on collecting merges made after the tag,
+this one; only a published release counts, so a tag whose release failed is passed over. Today's kept draft stays as a preview only: it goes on collecting merges made after the tag,
 and takes its number from labels, not from the tag. Rejected: publishing that draft; the owner
 publishing first and the workflow filling it in, which shows an empty release while it builds, and
 after a failure.
