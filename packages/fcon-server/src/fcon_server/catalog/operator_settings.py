@@ -158,13 +158,18 @@ class WaitsForAnOffFlowError(Exception):
 
 
 class DeclaresNoComparisonError(Exception):
-    """A full comparison's schedule set on a dataset whose definition in force declares no comparison (#207 decision 2)."""
+    """A full comparison's schedule set on a dataset whose definition in force declares no comparison (#207 decision 2).
+
+    `fix` says what to do, as the command line says it.
+    """
+
+    fix = "Give the dataset compare=Compare(schedule=...) in its code; a pushed dataset takes its flow's schedule."
 
     def __init__(self, name: str, *, is_pushed: bool) -> None:
         why = (
             "a pushed dataset is compared on its flow's schedule"
             if is_pushed
-            else "its code gives compare=Compare(schedule=...)"
+            else "its code gives no compare=Compare(schedule=...)"
         )
         super().__init__(f"the dataset {name} declares no full comparison: {why}")
         self.name = name

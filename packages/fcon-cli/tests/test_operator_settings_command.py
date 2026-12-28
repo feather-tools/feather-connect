@@ -338,7 +338,9 @@ def test_a_comparisons_schedule_on_a_dataset_that_declares_none_says_where_it_co
     """Several triggers, design decision 2."""
     code, _, err = run(capsys, "set", ORDERS, "full-comparison-schedule", "0 3 * * *")
 
-    refused = "the dataset shop-flows.orders declares no full comparison: its code gives compare=Compare(schedule=...)"
+    refused = (
+        "the dataset shop-flows.orders declares no full comparison: its code gives no compare=Compare(schedule=...)"
+    )
     fix = "Give the dataset compare=Compare(schedule=...) in its code; a pushed dataset takes its flow's schedule."
     assert (code, err.splitlines()) == (2, [f"error: {refused}.", f"  {fix}"])
 

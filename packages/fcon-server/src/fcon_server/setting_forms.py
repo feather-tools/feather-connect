@@ -4,7 +4,7 @@ Each goes through the settings service (`fcon_server.catalog.operator_settings`)
 does, which decides who may, takes the reason typed and audits each change and refusal. A change
 that works is answered with a redirect (303); a refused one with a page and the refusal's text: 409
 when someone else changed the value since it was read, a flow waits for another that is off, or a
-dataset that declares no full comparison is given its schedule; 400
+dataset that declares no full comparison is given its schedule (saying what to do); 400
 for a value or a reason; 403 for a role that may not; 404 for an entry the code does not declare.
 """
 
@@ -81,8 +81,10 @@ def answer_change(  # the change, what it is of, and the three pages that may an
             work()
         except ChangedBySomeoneElseError:
             return refused(CHANGED_SINCE_READ.format(what), 409)
-        except (WaitsForAnOffFlowError, DeclaresNoComparisonError) as refusal:
+        except WaitsForAnOffFlowError as refusal:
             return refused(as_sentence(refusal), 409)
+        except DeclaresNoComparisonError as refusal:
+            return refused(f"{as_sentence(refusal)} {refusal.fix}", 409)
         except (NeedsAReasonError, SettingRefusedError) as refusal:
             return reopened(refusal_text(refusal), 400)
         return RedirectResponse(done, status_code=303)

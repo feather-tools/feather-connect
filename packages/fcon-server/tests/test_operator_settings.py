@@ -622,7 +622,7 @@ def test_a_comparisons_schedule_is_set_on_a_dataset_that_declares_one(clocked: S
 def test_a_comparisons_schedule_on_a_dataset_that_declares_none_is_refused_and_audited(
     clocked: Store, recorded: Context, database_url: str
 ):
-    refused = f"the dataset {ORDERS} declares no full comparison: its code gives compare=Compare(schedule=...)"
+    refused = f"the dataset {ORDERS} declares no full comparison: its code gives no compare=Compare(schedule=...)"
     with pytest.raises(DeclaresNoComparisonError, match=r"compare=Compare\(schedule=\.\.\.\)"):
         set_setting(clocked, operator(recorded), ORDERS, COMPARISON, "0 3 * * *", protected=False)
 
