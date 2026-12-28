@@ -216,6 +216,12 @@ def test_a_force_push_goes_to_the_routes_named(store: Store, tenant: Context, sh
     assert ticked(database_url, started) == {shop.routes["warehouse"]}
 
 
+def test_a_force_push_takes_a_routes_local_name(store: Store, tenant: Context, shop: PushedCatalog, database_url: str):
+    started = sync(store, tenant, shop, "1001", force=True, reason=REASON, routes=["warehouse"])
+
+    assert ticked(database_url, started) == {shop.routes["warehouse"]}
+
+
 def test_a_route_not_the_datasets_is_refused(store: Store, tenant: Context, shop: PushedCatalog):
     with pytest.raises(SyncRefusedError, match="shop.elsewhere is not a route of"):
         sync(store, tenant, shop, "1001", force=True, reason=REASON, routes=["shop.elsewhere"])

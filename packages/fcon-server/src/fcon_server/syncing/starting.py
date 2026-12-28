@@ -9,6 +9,7 @@ twice stores one sync. Its log line names counts and the request, never an id.
 
 import logging
 import re
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
@@ -156,16 +157,28 @@ def _check_reason(reason: str | None, *, is_force: bool) -> None:
 
 
 def _route_ids(tx: Transaction, dataset: PushedDataset, names: Sequence[str]) -> tuple[UUID, ...]:
-    """The routes a force push goes to: those named, or every route of the dataset; refuses a name not its own."""
-    own = {each.name: each.id for each in routes_of(tx, dataset.id)}
+    """The routes a force push goes to: those named, or every route of the dataset; refuses a name not its own.
+
+    A route is named by its full name (`shop-orders.warehouse`) or by its local name (`warehouse`)
+    when no other route of the dataset has that local name.
+    """
+    routes = routes_of(tx, dataset.id)
     if not names:
-        return tuple(own.values())
+        return tuple(each.id for each in routes)
+    locals_ = Counter(_local(each.name) for each in routes)
+    own = {_local(each.name): each.id for each in routes if locals_[_local(each.name)] == 1}
+    own |= {each.name: each.id for each in routes}
     for name in names:
         if name not in own:
             raise SyncRefusedError(
                 "routes", f"{name} is not a route of {dataset.name}", "Name routes of the dataset, or none for all."
             )
     return tuple(dict.fromkeys(own[name] for name in names))
+
+
+def _local(name: str) -> str:
+    """A route's local name, its full name without the package: `warehouse` for `shop-orders.warehouse`."""
+    return name.partition(".")[2]
 
 
 @dataclass(frozen=True)
