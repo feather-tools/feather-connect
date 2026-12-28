@@ -292,6 +292,7 @@ jobs:
     permissions:
       contents: read
       actions: write
+      checks: read # gh run watch reads the run's check annotations
     env:
       GH_TOKEN: ${{ github.token }}
       VERSION: ${{ needs.check.outputs.version }}
