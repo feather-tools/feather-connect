@@ -23,8 +23,8 @@ from fcon_server.run_pages import caller_of, id_in, id_or_none, only_plain_names
 from fcon_server.run_views import sentence
 from fcon_server.setting_forms import shown
 from fcon_server.store.ids import new_id
-from fcon_server.syncing import SyncAsked, SyncRefusedError, ids_from_text, sync_records
-from fcon_server.syncing.form import asked_sync, sync_form
+from fcon_server.syncing import SyncAsked, SyncRefusedError, answers, ids_from_text, sync_records
+from fcon_server.syncing.form import sync_form
 
 SYNC_PATH = DATASET_PATH + "/sync"
 ANSWERS_PATH = DATASET_PATH + "/syncs/{sync_id}"
@@ -41,9 +41,9 @@ def _form_page(
 
 
 def recent_syncs(request: Request, name: str) -> tuple[views.RecentSyncLine, ...]:
-    """The dataset's latest syncs for "Recent syncs": none yet, until `fcon_server.syncing.answers` reads them."""
-    del request, name
-    return ()
+    """The dataset's latest syncs, newest first, for "Recent syncs"."""
+    found = answers.recent_syncs(store_of(request), caller_of(request), name)
+    return tuple(views.recent_sync_line(name, each) for each in found)
 
 
 def _sent(request: Request, name: str, typed: views.Typed) -> Response:
@@ -63,9 +63,12 @@ def _sent(request: Request, name: str, typed: views.Typed) -> Response:
 
 
 def _answers_page(request: Request, name: str, sync_id: UUID) -> Response:
-    """The sync's answers page: its heading for now; the answers come with `fcon_server.syncing.answers`."""
-    asked = asked_sync(store_of(request), caller_of(request), name, sync_id)
-    return render("sync_answers.html", views.sync_answers_view(who_of(request), name, asked), request=request)
+    """The sync's answers page; 404 for a sync that is not the dataset's."""
+    try:
+        sync = answers.sync_answers(store_of(request), caller_of(request), name, sync_id)
+    except LookupError:
+        raise HTTPException(404) from None
+    return render("sync_answers.html", views.sync_answers_view(who_of(request), name, sync), request=request)
 
 
 def router() -> APIRouter:

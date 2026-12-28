@@ -15,7 +15,7 @@ import pytest
 from bs4 import BeautifulSoup, Tag
 from fastapi.testclient import TestClient
 from httpx2 import Response
-from pages_kit import Site, a_site, alert_of, page, signed_in, soup, text_of, words
+from pages_kit import Site, a_site, alert_of, fact, page, row, signed_in, soup, text_of, words
 from server_kit import PushedCatalog, a_pushed_catalog
 
 from fcon_server.catalog.operator_settings import set_setting
@@ -311,7 +311,84 @@ def test_a_form_without_its_token_is_refused(site: Site, shop: PushedCatalog, ol
     assert syncs(site, shop) == []
 
 
+# -- the recent syncs --------------------------------------------------------------------------
+
+
+def test_the_recent_syncs_list_a_sync_made(shop: PushedCatalog, olive: TestClient):
+    answers = send(olive, page(olive, sync_path(shop)), ids="1001").headers["location"]
+
+    shown = page(olive, sync_path(shop))
+
+    assert words(shown, "table caption") == ["Recent syncs"]
+    asked, *rest = row(shown, words(shown, "tbody th")[0])
+    assert (asked.endswith("UTC"), rest) == (True, ["olive", "1001", "no", "1 waiting"])
+    assert [str(link["href"]) for link in shown.select("tbody a")] == [answers]
+
+
 # -- the answers page --------------------------------------------------------------------------
+
+
+def answered(site: Site, answers: str, outcome: str) -> None:
+    """Every id of the sync at `answers` answered `outcome`, as a seal leaves its event."""
+    with psycopg.connect(site.url) as connection:
+        connection.execute(
+            "UPDATE fcon.inbox_event SET state = 'done', outcome = %s WHERE sync_request_id = %s",
+            (outcome, answers.rsplit("/", 1)[1]),
+        )
+
+
+def test_the_answers_page_names_who_asked(shop: PushedCatalog, olive: TestClient):
+    answers = send(olive, page(olive, sync_path(shop)), ids="1001").headers["location"]
+
+    assert fact(page(olive, answers), "Asked by") == "olive"
+
+
+def test_the_answers_page_names_a_force_push_and_its_reason(shop: PushedCatalog, olive: TestClient):
+    shown = page(olive, sync_path(shop))
+    answers = send(olive, shown, routes=[route(shop, "warehouse")], ids="1001", force="on", reason=REASON)
+
+    found = page(olive, answers.headers["location"])
+
+    assert (fact(found, "Force push"), fact(found, "Reason")) == ("yes, to warehouse", REASON)
+
+
+def test_the_answers_page_answers_each_id_in_the_order_given(shop: PushedCatalog, olive: TestClient):
+    answers = send(olive, page(olive, sync_path(shop)), ids="1002 1001").headers["location"]
+
+    shown = page(olive, answers)
+
+    assert words(shown, "table caption") == ["Answers"]
+    assert words(shown, "thead th") == ["Id", "Answer", "Sent to"]
+    assert [row(shown, key) for key in ("1002", "1001")] == [
+        ["1002", "Waiting: the flow reading it is switched off", ""],
+        ["1001", "Waiting: the flow reading it is switched off", ""],
+    ]
+
+
+def test_the_answers_page_refreshes_while_an_id_waits(shop: PushedCatalog, olive: TestClient):
+    answers = send(olive, page(olive, sync_path(shop)), ids="1001").headers["location"]
+
+    refresh = page(olive, answers).select_one("head meta[http-equiv=refresh]")
+
+    assert refresh is not None and refresh["content"] == "2"
+
+
+def test_the_answers_page_stays_once_every_id_is_answered(site: Site, shop: PushedCatalog, olive: TestClient):
+    answers = send(olive, page(olive, sync_path(shop)), ids="1001").headers["location"]
+    answered(site, answers, "not_found")
+
+    shown = page(olive, answers)
+
+    assert (shown.select("meta[http-equiv=refresh]"), fact(shown, "Answered")) == ([], "1 of 1 id")
+
+
+def test_an_id_the_hub_holds_links_to_its_record(site: Site, shop: PushedCatalog, olive: TestClient):
+    answers = send(olive, page(olive, sync_path(shop)), ids="1001").headers["location"]
+    answered(site, answers, "unchanged")
+
+    links = page(olive, answers).select("tbody th a")
+
+    assert [str(link["href"]) for link in links] == [f"{dataset_path(shop)}/record?key=1001"]
 
 
 def test_the_answers_page_names_the_syncs_time(shop: PushedCatalog, olive: TestClient):

@@ -100,12 +100,12 @@ class SyncAnswers:
 
 @dataclass(frozen=True)
 class RecentSync:
-    """A dataset's sync as "Recent syncs" lists it: when, by whom, how many ids, its force push, and its answers counted."""
+    """A dataset's sync as "Recent syncs" lists it: when, by whom, its ids, its force push, and its answers counted."""
 
     id: UUID
     asked_at: datetime
     asked_by: str
-    ids: int
+    ids: tuple[str, ...]
     is_force: bool
     routes: tuple[str, ...]
     counts: tuple[tuple[AnswerKind, int], ...]  # each answer some id came to, with how many, in `ANSWER_KINDS` order
@@ -257,7 +257,7 @@ def recent_syncs(store: Store, caller: Caller, dataset_name: str, limit: int = 2
             each.id,
             each.created_at,
             names[each.created_by],
-            len(each.keys),
+            tuple(each.keys),
             each.is_force,
             tuple(sorted(_local(routes[route_id]) for route_id in each.route_ids if route_id in routes)),
             counts[each.id],

@@ -91,7 +91,7 @@ def _compared(name: str, slice_id: UUID, first: int, second: int) -> str:
     return address(compare_path(name, slice_id), ((FROM_FIELD, str(first)), (TO_FIELD, str(second))))
 
 
-def _record_address(name: str, key: str) -> str:
+def record_address(name: str, key: str) -> str:
     """The address of the dataset's record of this key."""
     return address(record_path(name), ((KEY_FIELD, key),))
 
@@ -455,7 +455,7 @@ def _record_shown(name: str, record: RecordDiff, hidden: Sequence[str]) -> Recor
         _field_shown(record.change, each, is_hidden=each.name in hidden and record.change == "changed")
         for each in record.fields
     )
-    return RecordShown(record.key, _record_address(name, record.key), record.change, fields)
+    return RecordShown(record.key, record_address(name, record.key), record.change, fields)
 
 
 def compare_view(who: Who, found: Comparison) -> CompareView:

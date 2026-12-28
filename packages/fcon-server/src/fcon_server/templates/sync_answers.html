@@ -1,4 +1,22 @@
-{#- A sync's answers page: what each id came to and where it was sent (sync-by-id; issue 208). -#}
+{#- A sync's answers page: who asked and how, what each id came to and where it was sent (sync-by-id; issue 208).
+    While an id waits the page refreshes itself, without a script. -#}
 {% extends "app.html" %}
+{% block head %}{% if view.refresh %}<meta http-equiv="refresh" content="{{ view.refresh }}">{% endif %}{% endblock %}
 {% block content %}
+<dl class="facts">
+{% for fact in view.facts %}<div><dt>{{ fact.name }}</dt><dd>{{ fact.value }}</dd></div>{% endfor %}
+</dl>
+<table class="compact values">
+<caption>Answers</caption>
+<thead><tr><th scope="col">Id</th><th scope="col">Answer</th><th scope="col">Sent to</th></tr></thead>
+<tbody>
+{% for line in view.rows %}
+<tr>
+<th scope="row">{% if line.id.href %}<a href="{{ line.id.href }}">{{ line.id.text }}</a>{% else %}{{ line.id.text }}{% endif %}</th>
+<td>{{ line.answer }}</td>
+<td>{{ line.sent_to }}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
 {% endblock %}

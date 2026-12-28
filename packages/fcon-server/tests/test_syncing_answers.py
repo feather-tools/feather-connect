@@ -279,8 +279,8 @@ def test_recent_syncs_are_newest_first_their_answers_counted(store: Store, tenan
     found = recent_syncs(store, operator(tenant), orders.dataset)
 
     assert [(each.id, each.ids, each.is_force, each.routes, each.counts) for each in found] == [
-        (second, 2, True, ("crm", "warehouse"), (("waiting", 2),)),
-        (first, 1, False, (), (("waiting", 1),)),
+        (second, ("1002", "1003"), True, ("crm", "warehouse"), (("waiting", 2),)),
+        (first, ("1001",), False, (), (("waiting", 1),)),
     ]
 
 
