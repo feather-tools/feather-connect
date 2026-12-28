@@ -23,7 +23,7 @@ Stored-versions design decision 4 and ADR 0023. Reading and sealing write a bloc
 # pyright: reportUnknownArgumentType=false
 
 import io
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
@@ -127,6 +127,23 @@ def decode_records(data: bytes) -> list[BlockRecord]:
         )
         for row in table.to_pylist()
     ]
+
+
+def with_moved_from(data: bytes, moved: Mapping[int, UUID]) -> bytes:
+    """The records block with the partition each row of `moved` left set to its value; every other column as it was.
+
+    The seal's word on where a record moved from, which may differ from what its read saw (ADR 0061).
+    Raises `BlockFormatError` for a block it cannot read.
+    """
+    table = read_columns(data)
+    index = table.schema.get_field_index(MOVED_FROM)
+    values = table.column(MOVED_FROM).to_pylist()
+    for row, partition_id in moved.items():
+        values[row] = str(partition_id)
+    table = table.set_column(index, table.schema.field(index), pa.array(values, pa.string()))
+    sink = io.BytesIO()
+    pq.write_table(table, sink, compression=_COMPRESSION)
+    return sink.getvalue()
 
 
 def decode_fingerprints(data: bytes, key_field: str) -> list[tuple[Any, bytes | None]]:

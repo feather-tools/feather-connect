@@ -6,10 +6,12 @@ the whole slice, its values empty; a record found goes to its own value's slice.
 """
 
 from dataclasses import dataclass
+from uuid import UUID
 
 import pytest
 
 from fcon_sdk.core.partitions import Field, Scheme
+from fcon_server.data import snapshot
 from fcon_server.data.listing import record_now
 from fcon_server.data.reading import start_read
 from fcon_server.data.versions import Dataset
@@ -224,3 +226,79 @@ def test_a_record_found_again_in_a_values_slice_after_a_delete_in_the_whole_slic
     again.seal()
 
     assert sealed_versions(store, tenant, dataset)[-1] == Version(values={"shop": "A"}, moved_from=[{}])
+
+
+# -- a slice's snapshot follows the seal's own word on where a record moved from (ADR 0061) --------------------
+
+
+@dataclass(frozen=True)
+class Slice:
+    id: UUID
+    values: dict[str, object]
+
+
+def slice_ids(store: Store, tenant: Context, dataset: Dataset) -> dict[str, UUID]:
+    """Each slice of the dataset by its shop, the whole slice as "All"."""
+    with store.transaction(tenant) as tx:
+        found = tx.fetch_all(
+            Slice,
+            'SELECT id, "values" FROM fcon.partition WHERE tenant_id = %(tenant_id)s AND dataset_id = %(dataset_id)s',
+            {"dataset_id": dataset.id},
+        )
+    return {str(each.values.get("shop", "All")): each.id for each in found}
+
+
+def held_now(store: Store, tenant: Context, dataset: Dataset, shop: str) -> list[str]:
+    """The keys the shop's slice holds as of the dataset's last commit."""
+    with store.transaction(tenant) as tx:
+        last = tx.fetch_one(
+            Commit,
+            "SELECT last_commit_number FROM fcon.dataset_progress WHERE tenant_id = %(tenant_id)s"
+            " AND dataset_id = %(dataset_id)s",
+            {"dataset_id": dataset.id},
+        )
+    assert last is not None
+    return sorted(
+        snapshot.slice_as_of(store, tenant, dataset, slice_ids(store, tenant, dataset)[shop], last.last_commit_number)
+    )
+
+
+@dataclass(frozen=True)
+class Commit:
+    last_commit_number: int
+
+
+def in_shop(shop_name: str) -> dict[str, object]:
+    return {"order_id": 1001, "shop": shop_name, "status": "paid"}
+
+
+def test_a_record_moved_twice_while_two_reads_were_open_leaves_the_middle_slice(store: Store, tenant: Context):
+    """The later read found it held in A when it read; by its seal the earlier one had moved it to B."""
+    dataset = orders()
+    first = start_read(store, tenant, dataset)
+    first.add_block([in_shop("A")])
+    first.seal()
+    to_b = start_read(store, tenant, dataset)
+    to_b.add_block([in_shop("B")])
+    to_c = start_read(store, tenant, dataset, way="fetch")
+    to_c.add_block([in_shop("C")])
+    to_b.seal()
+
+    to_c.seal()
+
+    assert held_now(store, tenant, dataset, "B") == []
+
+
+def test_a_delete_noted_in_the_whole_slice_while_a_poll_added_the_record_leaves_its_shops_slice(
+    store: Store, tenant: Context
+):
+    dataset = orders()
+    poll = start_read(store, tenant, dataset)
+    poll.add_block([shop_a("paid")])
+    gone = start_read(store, tenant, dataset, way="fetch")
+    gone.add_deletes(["1001"])
+    poll.seal()
+
+    gone.seal()
+
+    assert held_now(store, tenant, dataset, "A") == []

@@ -36,7 +36,7 @@ from psycopg.types.json import Jsonb
 
 from fcon_sdk.core.partitions import business_name
 from fcon_server.data import lookups
-from fcon_server.data.blocks import decode_fingerprints, decode_keys
+from fcon_server.data.blocks import MOVED_FROM, decode_column, decode_fingerprints, decode_keys, with_moved_from
 from fcon_server.data.partitions import Partition
 from fcon_server.data.versions import (
     VERSION_COLUMNS,
@@ -481,6 +481,49 @@ _TALLY = """
 """
 
 
+# Each row written that moved its record from another slice, with the slice it moved from by record
+# state under the sealing lock: what the read saw may be stale, another read having moved it since.
+_MOVED_ROWS = """
+    SELECT block_id, row_index, old_partition_id FROM pg_temp.seal_candidate
+    WHERE tenant_id = %(tenant_id)s AND has_copy AND outcome IN ('added', 'changed', 'deleted')
+        AND old_partition_id <> partition_id
+"""
+_BLOCK_DATA = """
+    UPDATE fcon.record_block SET data = %(data)s
+    WHERE tenant_id = %(tenant_id)s AND id = %(id)s AND created_at = %(created_at)s
+"""
+
+
+@dataclass(frozen=True)
+class _MovedRow:
+    """A records block's row whose record the seal moves from another slice."""
+
+    block_id: UUID
+    row_index: int
+    old_partition_id: UUID
+
+
+def _fix_moves(tx: Transaction, blocks: Sequence[StoredBlock]) -> None:
+    """Writes the seal's word on where each record moved from into its block, where the read saw another (ADR 0061).
+
+    A read notes the slice it found a record held in; a read sealed meanwhile may have moved it, or a
+    delete noted in the whole slice may not have known its slice. A slice's snapshot removes a record
+    another slice's version moved from it by that row's word, so it must be the seal's.
+    """
+    moved: dict[UUID, dict[int, UUID]] = {}
+    for row in tx.fetch_all(_MovedRow, _MOVED_ROWS, {}):
+        moved.setdefault(row.block_id, {})[row.row_index] = row.old_partition_id
+    for block in blocks:
+        rows = moved.get(block.id)
+        if not rows:
+            continue
+        seen = decode_column(block.data, MOVED_FROM)
+        stale = {index: partition_id for index, partition_id in rows.items() if seen[index] != str(partition_id)}
+        if stale:
+            params = {"id": block.id, "created_at": block.created_at, "data": with_moved_from(block.data, stale)}
+            tx.execute(_BLOCK_DATA, params)
+
+
 def _candidate_rows(sealing: _Sealing, blocks: Sequence[StoredBlock]) -> list[tuple[object, ...]]:
     """A row for each record of the read's records blocks, and the key list entries that are a key's last answer.
 
@@ -532,6 +575,7 @@ def _compare(tx: Transaction, sealing: _Sealing, blocks: Sequence[StoredBlock]) 
     for deleted in tx.fetch_all(_Deleted, _SAID_DELETES, stamped):
         sealing.deleted.setdefault(deleted.version_id, []).append(deleted.key)
     tx.execute(_LEFT_OUT)
+    _fix_moves(tx, blocks)
     sealing.tallies = {tally.version_id: tally for tally in tx.fetch_all(_Tally, _TALLY)}
 
 
