@@ -110,6 +110,15 @@ def as_sentence(refused: Exception) -> str:
     return views.sentence(str(refused))
 
 
+async def form_fields(request: Request) -> dict[str, str]:
+    """Every field of a posted form by its name, for one whose fields' names are not fixed; 400 for a file or a NUL, which no field sends."""
+    form = await request.form()
+    fields = {name: value for name, value in form.items() if isinstance(value, str) and "\0" not in value}
+    if len(fields) != len(form):
+        raise HTTPException(400)
+    return fields
+
+
 def only_plain_names(request: Request) -> None:
     """A dependency of pages whose addresses name something: one with a NUL, which no name in the database has, is not found."""
     if any("\0" in str(each) for each in request.path_params.values()):

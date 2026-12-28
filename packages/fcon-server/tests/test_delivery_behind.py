@@ -138,7 +138,7 @@ def test_a_route_that_needs_no_approval_any_more_keeps_what_is_behind_a_waiting_
 
 
 def test_a_mass_delete_leaves_out_of_its_count_what_waits_behind(route: NewRoute):
-    shop, prices_out = Shop(), route({**OVER_TWO, "approval-rule.low": "amount below 1.00"})
+    shop, prices_out = Shop(), route({**OVER_TWO, "approval-rule.low": "amount < 1.00"})
     deliver(prices_out, shop, *(an_order(each) for each in range(1001, 1005)))
     deliver(prices_out, shop, *prices(o1002="0.50"))
 

@@ -503,7 +503,7 @@ def test_the_second_of_two_operators_changes_is_refused(shop: Shop, client: Test
 
 
 def test_the_settings_of_approval_are_shown_and_not_changed_here(shop: Shop, client: TestClient):
-    shop.set("approval-rule.price", "amount moves over 30%")
+    shop.set("approval-rule.price", "amount change > 30%")
     shown = page(client, f"{shop.path}/settings")
 
     names = words(shown, "tbody th")

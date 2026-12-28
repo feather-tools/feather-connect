@@ -465,7 +465,7 @@ def a_skipped_delete_sends_nothing(make: EngineFactory) -> None:
 
 # -- the approval gate ---------------------------------------------------------------------------------
 
-_MOVES = Approval(rules={"total-moves": "total moves over 30%"})
+_MOVES = Approval(rules={"total-moves": "total change > 30%"})
 
 
 def _gated(source: Source, approval: Approval | None = None, *, route: Route | None = None) -> Flow:
@@ -565,7 +565,7 @@ def a_route_that_replaces_slices_waits_whole(make: EngineFactory) -> None:
 def a_rule_may_hold_the_whole_delivery(make: EngineFactory) -> None:
     """One free order holds all of its delivery, under a rule that says so."""
     source = _source(_order(1001), _order(1002, total="0.00"))
-    flow = _gated(source, Approval(rules={"no-free-orders": "total below 1.00, hold delivery"}))
+    flow = _gated(source, Approval(rules={"no-free-orders": "total < 1.00, hold delivery"}))
     result = make(ControlledClock()).run(flow, destinations={"dw": MemoryDestination("dw")})
     _expect("what dw took", _sent(result), [])
     _expect("the keys that wait", [hold.key for hold in result.holds("dw")], ["1001", "1002"])
@@ -574,7 +574,7 @@ def a_rule_may_hold_the_whole_delivery(make: EngineFactory) -> None:
 def a_group_waits_together(make: EngineFactory) -> None:
     """One free order holds the orders of its shop, under a rule that holds its group; another shop's goes."""
     source = _source(_order(1001), _order(1002, total="0.00"), _order(1003, shop=2))
-    flow = _gated(source, Approval(group="shop", rules={"no-free-orders": "total below 1.00, hold group"}))
+    flow = _gated(source, Approval(group="shop", rules={"no-free-orders": "total < 1.00, hold group"}))
     result = make(ControlledClock()).run(flow, destinations={"dw": MemoryDestination("dw")})
     _expect("what dw took", _sent(result), [("upsert", "1003")])
     _expect("the keys that wait", [hold.key for hold in result.holds("dw")], ["1001", "1002"])
@@ -673,7 +673,7 @@ def what_waited_behind_is_judged_after_a_rejection(make: EngineFactory) -> None:
 def a_required_rule_holds_with_no_approval(make: EngineFactory) -> None:
     """On a route that needs no approval, only what a required rule matches waits."""
     source = _source(_order(1001, total="0.00"), _order(1002))
-    rules = {"no-free-orders": Rule("total below 1.00", required=True), "total-high": "total above 5.00"}
+    rules = {"no-free-orders": Rule("total < 1.00", required=True), "total-high": "total > 5.00"}
     flow = _gated(source, Approval(mode="never", rules=rules))
     result = make(ControlledClock()).run(flow, destinations={"dw": MemoryDestination("dw")})
     _expect("what dw took", _sent(result), [("upsert", "1002")])
@@ -683,7 +683,7 @@ def a_required_rule_holds_with_no_approval(make: EngineFactory) -> None:
 def watching_counts_what_would_have_waited(make: EngineFactory) -> None:
     """A route that only watches sends every order, and its delivery counts what each rule matched."""
     source = _source(_order(1001, total="0.00"), _order(1002))
-    flow = _gated(source, Approval(mode="watch", rules={"no-free-orders": "total below 1.00"}))
+    flow = _gated(source, Approval(mode="watch", rules={"no-free-orders": "total < 1.00"}))
     result = make(ControlledClock()).run(flow, destinations={"dw": MemoryDestination("dw")})
     _expect("what dw took", _sent(result), [("upsert", "1001"), ("upsert", "1002")])
     _expect("what would have waited", dict(result.deliveries("dw")[0].matched), {"no-free-orders": 1})

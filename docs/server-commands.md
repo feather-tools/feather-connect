@@ -328,7 +328,7 @@ fcon holds reject <hold> --env <name> [<part>] [--as-shown <row version>] --reas
   and how that is known (`current_is`: `read` from the destination, `last sent` by this route, or
   `not known`), what would be sent (`WOULD BE`), how many later changes wait behind it, the rule
   that holds it and why. A token or user without the personal-data right sees keys and rules only:
-  no values, and `why` is the rule's own text, such as `price moves over 30%`.
+  no values, and `why` is the rule's own text, such as `price change > 30%`.
 - `show` gives 200 changes a page. A longer hold ends with the command for its next page,
   `--from <place>`; with `--json`, the place is `hold.next`, null on the last page.
 - Every page says how much the whole hold holds: its changes in all, how many are new, updates and
@@ -366,7 +366,7 @@ The route's settings decide what waits (`fcon settings set <route> <setting> <va
 | `mass-delete-number`, `mass-delete-share` | a count, a share such as `10%`, or `none` | 100, 10% |
 | `mass-delete-when` | `either` limit, or `both` | `either` |
 | `mass-delete-least` | fewer deletes than this never count | 10 |
-| `approval-rule.<name>` | one rule: `price moves over 30%`, `price moves over 5.00`, `price below 1.00`, `price above 9999`, `unit changes`, `any new`, `any update`, `any delete`, `flow code` (the flow's own precondition), or `off`; each may end `, hold group` or `, hold delivery` | none |
+| `approval-rule.<name>` | one rule: `price change > 30%`, `price change > 5.00`, `price < 1.00`, `price > 9999`, `unit changes`, `any new`, `any update`, `any delete`, `flow code` (the flow's own precondition), or `off`; each may end `, hold group` or `, hold delivery` | none |
 | `hold-alert-after` | how long a hold waits before it is marked waiting too long | `1d` |
 
 A setting's value has at most 300 characters.

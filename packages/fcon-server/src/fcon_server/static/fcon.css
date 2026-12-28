@@ -1016,6 +1016,25 @@ table + .opens {
   padding: 0.5rem 1rem;
 }
 
+.add-rule select {
+  width: auto;
+  margin: 0;
+}
+
+.add-rule input[name="value"] {
+  width: 8rem;
+}
+
+/* The boxes of what needs approval (approval-ticks, #198): each a `.tick`, its checkbox beside its label; Save below. */
+
+.needs-approval .tick label {
+  display: inline;
+}
+
+.needs-approval > button {
+  margin-top: 0.75rem;
+}
+
 .tried-value {
   max-width: 44rem;
   margin: 0.75rem 0;

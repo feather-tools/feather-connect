@@ -29,7 +29,7 @@ PRICED = KeptChange(
     current={"item": 1001, "price": Decimal("100.00"), "unit": "pc"},
     known_from="destination",
     rule="price-moves",
-    line="price moves over 30%",
+    line="price change > 30%",
     why="price moves from 100.00 to 200.00, more than 30%",
 )
 

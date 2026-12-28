@@ -66,7 +66,7 @@ def _route(approval: fc.Approval | None = None, tills: MemoryDestination | None 
     return fc.Route(tills or MemoryDestination("tills"), approval=approval)
 
 
-MOVES = fc.Approval(rules={"price-moves": "price moves over 30%"})
+MOVES = fc.Approval(rules={"price-moves": "price change > 30%"})
 
 
 def _sent(result: RunResult) -> list[tuple[str, str]]:
@@ -226,7 +226,7 @@ def test_no_approval_lets_a_mass_delete_go() -> None:
 
 
 def test_watching_holds_nothing_and_counts_what_would_have_waited() -> None:
-    shop = Shop(_route(fc.Approval(mode="watch", rules={"price-moves": "price moves over 30%"})))
+    shop = Shop(_route(fc.Approval(mode="watch", rules={"price-moves": "price change > 30%"})))
     shop.run()
     shop.change(1001, "200.00")
     result = shop.run()
@@ -235,7 +235,7 @@ def test_watching_holds_nothing_and_counts_what_would_have_waited() -> None:
 
 
 def test_a_rule_that_holds_the_delivery_sends_nothing_of_it() -> None:
-    shop = Shop(_route(fc.Approval(rules={"no-free-items": "price below 1.00, hold delivery"})), block_size=1)
+    shop = Shop(_route(fc.Approval(rules={"no-free-items": "price < 1.00, hold delivery"})), block_size=1)
     shop.run()
     shop.change(1001, "110.00")
     shop.change(1002, "0.00")
@@ -248,7 +248,7 @@ def test_a_rule_that_holds_the_delivery_sends_nothing_of_it() -> None:
 
 
 def test_a_rule_that_holds_a_group_holds_the_others_of_it_too() -> None:
-    approval = fc.Approval(group="department", rules={"no-free-items": "price below 1.00, hold group"})
+    approval = fc.Approval(group="department", rules={"no-free-items": "price < 1.00, hold group"})
     items = _item(1001, department="dairy"), _item(1002, "0.00", department="dairy"), _item(1003, department="bakery")
     result = Shop(_route(approval), *items).run()
     assert _sent(result) == [("upsert", "1003")]
@@ -414,7 +414,7 @@ def test_a_later_change_of_a_waiting_record_waits_behind_it_and_others_go() -> N
 
 def test_a_later_change_of_a_waiting_group_waits_behind_it() -> None:
     items = _item(1001, department="dairy"), _item(1002, department="dairy"), _item(1003, department="bakery")
-    approval = fc.Approval(group="department", rules={"price-moves": "price moves over 30%, hold group"})
+    approval = fc.Approval(group="department", rules={"price-moves": "price change > 30%, hold group"})
     shop = Shop(_route(approval), *items)
     shop.run()
     shop.change(1001, "200.00", department="dairy")
@@ -427,7 +427,7 @@ def test_a_later_change_of_a_waiting_group_waits_behind_it() -> None:
 
 
 def test_a_change_behind_another_is_kept_when_the_rest_of_its_delivery_waits_whole() -> None:
-    rules = {"price-moves": "price moves over 30%", "no-free-items": "price below 1.00, hold delivery"}
+    rules = {"price-moves": "price change > 30%", "no-free-items": "price < 1.00, hold delivery"}
     shop = Shop(_route(fc.Approval(rules=rules)))
     shop.run()
     shop.change(1001, "200.00")
@@ -451,7 +451,7 @@ def test_a_group_of_another_slice_does_not_wait_behind() -> None:
 
 
 def test_a_change_that_waits_behind_another_is_no_part_of_a_later_mass_delete() -> None:
-    approval = fc.Approval(rules={"price-moves": "price moves over 30%"})
+    approval = fc.Approval(rules={"price-moves": "price change > 30%"})
     shop = _full_shop(_route(approval))
     shop.change(1001, "200.00")
     shop.run()
@@ -462,7 +462,7 @@ def test_a_change_that_waits_behind_another_is_no_part_of_a_later_mass_delete() 
 
 
 def test_a_split_record_waits_in_the_pieces_that_match() -> None:
-    shop = Shop(_route(fc.Approval(rules={"no-free-items": "price below 1.00"})), _item(1001))
+    shop = Shop(_route(fc.Approval(rules={"no-free-items": "price < 1.00"})), _item(1001))
 
     @shop.route.transform
     def per_size(change: fc.Change, ctx: fc.Context) -> object:
@@ -476,7 +476,7 @@ def test_a_split_record_waits_in_the_pieces_that_match() -> None:
 
 @pytest.mark.parametrize("mode", ["never", "watch"])
 def test_a_required_rule_holds_in_every_mode(mode: str) -> None:
-    rules = {"no-free-items": fc.Rule("price below 1.00", required=True)}
+    rules = {"no-free-items": fc.Rule("price < 1.00", required=True)}
     approval = fc.Approval(mode="never" if mode == "never" else "watch", rules=rules)
     result = Shop(_route(approval), _item(1001, "0.00"), _item(1002)).run()
     assert (_sent(result), len(result.holds("tills"))) == ([("upsert", "1002")], 1)

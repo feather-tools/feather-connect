@@ -1,6 +1,7 @@
 """The rules and settings that say what waits for approval, as the approvals scenarios' words name them.
 
-A rule is a name and one line of text in the approval-gate design's grammar (decision 5), the same from
+A rule is a name and one line of text in the approval-gate design's grammar (decision 5), written with symbols
+(openspec/changes/approval-ticks, ADR 0059: `price change > 30%`, `price < 1.00`), the same from
 the flow's code (pages/price_project.py) and from the operator, in the setting `approval-rule.<name>`
 (pages/approvals.py). Each function here gives one rule as that pair, so an operator's limit and the
 flow's are always about the same rule.
@@ -34,9 +35,9 @@ CHANGED_AT_DESTINATION = "changed at the destination since it was approved"
 
 def price_moves(percent):
     """The rule for a price that moves more than that share of its earlier value."""
-    return PRICE_MOVES, "price moves over %d%%" % percent
+    return PRICE_MOVES, "price change > %d%%" % percent
 
 
 def price_below(limit, whole_delivery=False):
     """The rule for a price below the limit, that change alone, or its whole delivery."""
-    return PRICE_BELOW, "price below %s%s" % (limit, ", hold delivery" if whole_delivery else "")
+    return PRICE_BELOW, "price < %s%s" % (limit, ", hold delivery" if whole_delivery else "")

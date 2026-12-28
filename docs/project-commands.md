@@ -50,7 +50,7 @@ A route says what waits for a person (issue #171; the operator's side is in
 from fcon_sdk import Approval, MassDelete, Review, Rule
 
 prices = Route(Tills(), approval=Approval(
-    rules={"price-moves": "price moves over 30%", "no-free-items": Rule("price below 1.00", required=True)},
+    rules={"price-moves": "price change > 30%", "no-free-items": Rule("price < 1.00", required=True)},
     mass_delete=MassDelete(number=50, required=True),
 ))
 
@@ -60,7 +60,7 @@ def clearance_items(change):
 ```
 
 Each becomes a route setting an operator can change; one marked `required` can only be made
-stricter. `fcon check` refuses a rule about a number (`moves over`, `below`, `above`) on a field the
+stricter. `fcon check` refuses a rule about a number (`change >`, `<`, `>`) on a field the
 dataset's shape says is not a number (`rule-not-on-a-number`), and a rule it can't read (`bad-rule`,
 `bad-approval-mode`, `bad-mass-delete`).
 
