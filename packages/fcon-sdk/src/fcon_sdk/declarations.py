@@ -247,7 +247,10 @@ class Dataset:
             self.shape = binding.shape
 
     def _check_fetched_key(self, where: str) -> None:
-        """Refuses a pushed dataset's own key, or one with webhooks, over a stream that fetches by its own: a key looked up by another is "not there"."""
+        """Refuses a pushed dataset's own key, or one with webhooks or a comparison, over a stream that fetches by its own.
+
+        Such a dataset asks its source by key, and a key looked up by another is "not there" (convention 21).
+        """
         source = self.source
         if not isinstance(source, Source) or source.binding is None:
             return
@@ -262,8 +265,8 @@ class Dataset:
 
     @property
     def _takes_events(self) -> bool:
-        """Whether the dataset takes events by key: it is pushed, or polled with webhooks too."""
-        return isinstance(self.change, Events) or self.pushes is not None
+        """Whether the dataset takes events by key: it is pushed, or polled with webhooks or a comparison too."""
+        return isinstance(self.change, Events) or self.pushes is not None or self.compare is not None
 
     def _check_triggers(self, where: str) -> None:
         """Refuses webhooks or a comparison of the wrong kind, beside a change that is not a cursor, or over a table."""
