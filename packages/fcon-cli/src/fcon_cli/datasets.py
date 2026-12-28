@@ -3,12 +3,15 @@
 `fcon datasets refresh <dataset> <id...>` asks the server `--env` names, through its API, to bring
 those records over now; `--force` with `--reason`, and `--route` once per route (every route when
 none is named), sends them again even when nothing changed. It then waits for the answers
-(`wait_for_answers`) and gives the address of the sync's answers page. The rules are the server's,
-at the operator role.
+(`wait_for_answers`), a line per id (`answer_line`), and gives the address of the sync's answers
+page. The rules are the server's, at the operator role.
 """
 
 import argparse
-from typing import Any, cast
+import time
+from collections.abc import Callable
+from datetime import UTC, datetime
+from typing import Any, TypedDict, cast
 from urllib.parse import quote
 
 from fcon_cli.api_client import call
@@ -45,13 +48,101 @@ def check(args: argparse.Namespace) -> None:
         )
 
 
-def wait_for_answers(env: Environment, dataset: str, sync_id: str) -> list[str]:
+ASK_EVERY_S = 1.0
+WAIT_AT_MOST_S = 120  # nothing waits forever: then the ids still waiting are named
+DELETED = "not found; it was here before, so it's now deleted"
+
+
+class RouteBody(TypedDict):
+    """How far an id got on a route, as the API answers: its name, state, and when a paused route starts again."""
+
+    route: str
+    state: str
+    until: str | None
+
+
+class AnswerBody(TypedDict):
+    """An id's answer as the API gives it."""
+
+    id: str
+    answer: str
+    why: str | None
+    routes: list[RouteBody]
+
+
+def _waiting_on(route: RouteBody) -> str:
+    """A route the id has not reached: `waiting on crm (paused until <time>)`, or `failed on crm`."""
+    name = route["route"]
+    if route["state"] == "failed":
+        return f"failed on {name}"
+    if route["state"] == "held":
+        return f"waiting on {name} (waits for approval)"
+    if route["until"] is not None:
+        until = datetime.fromisoformat(route["until"]).astimezone(UTC)
+        return f"waiting on {name} (paused until {until:%Y-%m-%d %H:%M:%S} UTC)"
+    return f"waiting on {name}"
+
+
+def _routes(routes: list[RouteBody], sent_to: str) -> list[str]:
+    """Where the id went: `<sent_to> warehouse, crm`, then each route it has not reached yet."""
+    sent = [each["route"] for each in routes if each["state"] == "sent"]
+    reached = [f"{sent_to} {', '.join(sent)}"] if sent else []
+    return reached + [_waiting_on(each) for each in routes if each["state"] != "sent"]
+
+
+def _with_routes(head: str, joiner: str, routes: list[str]) -> str:
+    """The answer's words, then where the id went after `joiner`, if anywhere."""
+    return f"{head}{joiner}{', '.join(routes)}" if routes else head
+
+
+def answer_line(answer: dict[str, object]) -> str:
+    """An id's answer as one line: `1001: changed and sent to warehouse, crm`."""
+    found = cast(AnswerBody, answer)
+    kind = found["answer"]
+    if kind == "changed":
+        said = _with_routes("changed", " and ", _routes(found["routes"], "sent to"))
+    elif kind == "unchanged":
+        said = _with_routes("no change", ", ", _routes(found["routes"], "sent again to"))
+    elif kind == "set_aside":
+        said = f"set aside: {found['why']}"
+    else:
+        said = {"deleted": DELETED, "not_found": "not found"}.get(kind, kind)
+    return f"{found['id']}: {said}"
+
+
+def _still_waiting(sync: dict[str, object]) -> list[str]:
+    """The ids with no answer yet, or on a route that has not taken them yet."""
+    answers = cast(list[AnswerBody], sync["answers"])
+    return [
+        each["id"]
+        for each in answers
+        if each["answer"] == "waiting" or any(route["state"] == "waiting" for route in each["routes"])
+    ]
+
+
+def wait_for_answers(
+    env: Environment,
+    dataset: str,
+    sync_id: str,
+    *,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> list[str]:
     """The lines of the sync's answers, one per id; asking each second, two minutes at most (design decision 6).
 
-    None yet: the answers' API comes with `fcon_server.syncing.answers`, and this asks it then.
+    Past the two minutes, a last line names the ids still waiting.
     """
-    del env, dataset, sync_id
-    return []
+    path = f"/api/v1/datasets/{quote(dataset, safe='')}/syncs/{quote(sync_id, safe='')}"
+    deadline = clock() + WAIT_AT_MOST_S
+    sync = call(env, "GET", path)
+    while _still_waiting(sync) and clock() < deadline:
+        sleep(ASK_EVERY_S)
+        sync = call(env, "GET", path)
+    lines = [answer_line(each) for each in cast(list[dict[str, object]], sync["answers"])]
+    waiting = _still_waiting(sync)
+    if waiting:
+        lines.append(f"Still waiting after {WAIT_AT_MOST_S} s: {', '.join(waiting)}")
+    return lines
 
 
 def refresh(env: Environment, report: Report, args: argparse.Namespace) -> None:

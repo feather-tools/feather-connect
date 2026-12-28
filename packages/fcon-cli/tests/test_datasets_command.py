@@ -2,7 +2,8 @@
 
 Each test starts the whole server on this machine (`serve`), on the session's database, where the
 API works in the tenant `default`; each makes a dataset of its own there. The command answers as
-text, or `--json`; 0 when fine, 2 for a problem a person fixes.
+text, or `--json`; 0 when fine, 2 for a problem a person fixes. The lines it gives each id's answer
+are tested on the API's answers as the contract writes them.
 """
 
 import json
@@ -13,6 +14,10 @@ import psycopg
 import pytest
 from server_kit import PushedCatalog, a_pushed_catalog
 
+from fcon_cli import datasets
+from fcon_cli.api_client import call
+from fcon_cli.datasets import answer_line, wait_for_answers
+from fcon_cli.environments import Environment
 from fcon_server.store.context import Context
 from fcon_server.store.transaction import Store
 from fcon_server.users.rights import Role
@@ -24,6 +29,12 @@ type Fcon = Callable[..., tuple[int, str]]
 type Serve = Callable[..., str]
 
 REASON = "the warehouse lost it"
+
+
+@pytest.fixture(autouse=True)
+def no_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The command asks for the answers once: no worker seals the syncs here, so its ids keep waiting."""
+    monkeypatch.setattr(datasets, "WAIT_AT_MOST_S", 0)
 
 
 @pytest.fixture
@@ -123,3 +134,88 @@ def test_a_route_without_force_is_refused_before_any_call(fcon: Fcon):
             "fix": "Run: fcon datasets refresh shop.orders 1001 --force --route warehouse --reason <why> --env staging",
         },
     )
+
+
+def test_a_refresh_gives_each_ids_answer(fcon: Fcon, staging: Callable[[Role], str], shop: PushedCatalog):
+    staging(Role.OPERATOR)
+
+    _, output = fcon("datasets", "refresh", shop.dataset, "1001", "--env", "staging")
+
+    assert output.splitlines()[:2] == ["1001: waiting", "Still waiting after 0 s: 1001"]
+
+
+class Clock:
+    """A clock that moves on only when slept on, and counts the sleeps."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.sleeps = 0
+
+    def __call__(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+        self.sleeps += 1
+
+
+def test_the_wait_asks_each_second_for_two_minutes_at_most(
+    staging: Callable[[Role], str], shop: PushedCatalog, monkeypatch: pytest.MonkeyPatch, make_token: Callable[..., str]
+):
+    monkeypatch.setattr(datasets, "WAIT_AT_MOST_S", 120)
+    env = Environment("staging", staging(Role.OPERATOR), make_token(Role.OPERATOR))
+    sync_id = call(env, "POST", f"/api/v1/datasets/{shop.dataset}/syncs", {"ids": ["1001"]})["id"]
+    clock = Clock()
+
+    lines = wait_for_answers(env, shop.dataset, str(sync_id), clock=clock, sleep=clock.sleep)
+
+    assert (clock.sleeps, lines) == (120, ["1001: waiting", "Still waiting after 120 s: 1001"])
+
+
+def an_answer(answer: str, *routes: tuple[str, str, str | None], why: str | None = None) -> dict[str, object]:
+    return {
+        "id": "1001",
+        "answer": answer,
+        "version": 45,
+        "why": why,
+        "routes": [{"route": route, "state": state, "until": until} for route, state, until in routes],
+    }
+
+
+SENT_TO_BOTH = (("warehouse", "sent", None), ("crm", "sent", None))
+PAUSED = ("warehouse", "paused", "2099-01-01T00:00:00+00:00")
+
+
+@pytest.mark.parametrize(
+    ("answer", "line"),
+    [
+        (an_answer("changed", *SENT_TO_BOTH), "1001: changed and sent to warehouse, crm"),
+        (
+            an_answer("changed", ("crm", "sent", None), PAUSED),
+            "1001: changed and sent to crm, waiting on warehouse (paused until 2099-01-01 00:00:00 UTC)",
+        ),
+        (
+            an_answer("changed", ("crm", "held", None), ("erp", "waiting", None), ("web", "failed", None)),
+            "1001: changed and waiting on crm (waits for approval), waiting on erp, failed on web",
+        ),
+        (an_answer("unchanged"), "1001: no change"),
+        (an_answer("unchanged", ("warehouse", "sent", None)), "1001: no change, sent again to warehouse"),
+        (an_answer("not_found"), "1001: not found"),
+        (an_answer("deleted"), "1001: not found; it was here before, so it's now deleted"),
+        (an_answer("waiting", why="the source is being asked"), "1001: waiting"),
+        (an_answer("set_aside", why="the shop's system is down"), "1001: set aside: the shop's system is down"),
+    ],
+    ids=[
+        "changed",
+        "paused",
+        "held-waiting-failed",
+        "unchanged",
+        "sent-again",
+        "not-found",
+        "deleted",
+        "waiting",
+        "set-aside",
+    ],
+)
+def test_an_answer_is_one_line(answer: dict[str, object], line: str):
+    assert answer_line(answer) == line
