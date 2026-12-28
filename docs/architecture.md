@@ -300,7 +300,9 @@ flow reads. Where the source has no `fetch`, an event that itself says a record 
 trusted, as the source's own word. The in-memory engine asks the source by key the same way, and
 `fcon data read` of a whole file says its deletes itself. Where the source fetches, a delete a read's
 own blocks report is only a candidate (#207): a complete read leaves it to this check, and a poll of a
-dataset that takes events by key asks for it again through the inbox.
+dataset that takes events by key asks for it again through the inbox. A split dataset's read of its
+whole slice is a read of the whole source: its deletes go the same way, and a comparison through it
+works out its missing records across every slice of the dataset.
 
 ## Several triggers on one dataset
 
@@ -336,9 +338,9 @@ fc.Dataset("orders", source=Shop(), key="order_id", change=fc.Cursor("updated_at
   records moved from (`moved_from_partition_ids`); its delivery locks those slices with its own and
   waits behind any earlier delivery there that is not done, so the old copy can't land after the
   new one; and a delivery of the old slice, a replay included, waits while such a delivery is
-  applying. An operator can't skip a delivery while it waits for another slice. A replay and a
-  delivery of any other slice of the route wait for each other while one is applying (a replay's
-  start takes the route's lock alone). The seal writes where each record moved from into its block,
+  applying. An operator can't skip a delivery while it waits for another slice. A replay or a
+  set-aside record sent again (an older copy out of line) and a delivery of any other slice of the
+  route wait for each other while one is applying (its start takes the route's lock alone). The seal writes where each record moved from into its block,
   by record state under its lock, so a slice's snapshot follows the seal, not a stale read. A delete noted in the whole slice for a record held elsewhere moves the record there,
   so the same wait orders it. The delivery's page names what it waits behind and its slice.
 - **On the dashboard**, the dataset's page has a Triggers table: each trigger, its schedule in
