@@ -16,7 +16,7 @@
 
 - [x] 3.1 The migration: runs marked as comparisons; the scheduled-run key and the open-seal rule widened by it
 - [x] 3.2 The whole slice: its name and bounds; `slice_of_key` for a key that can't say its slice
-- [ ] 3.3 The inbox, the webhook receiver and sync by id take a polled dataset that takes events by key; events of a value split wait in the whole slice
+- [x] 3.3 The inbox, the webhook receiver and sync by id take a polled dataset that takes events by key; events of a value split wait in the whole slice
 - [ ] 3.4 Reads note every answer's tickets on such a dataset; deletes and read keys of a value split go to the whole slice
 - [ ] 3.5 The scheduler starts comparison runs from the dataset's schedule in force, apart from the poll's runs
 - [ ] 3.6 The plan reads once: a poll through the whole slice; a comparison complete over every slice, a pushed dataset's too

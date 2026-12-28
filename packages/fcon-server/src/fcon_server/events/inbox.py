@@ -2,7 +2,8 @@
 
 `store_events` checks each event at the edge, takes each event id once per dataset (a repeat is
 counted on its taken id, convention 13's `ON CONFLICT DO NOTHING`), keeps each event taken in
-`fcon.inbox_event`, waiting in its key's slice, and makes sure each slice that got one has its
+`fcon.inbox_event`, waiting in its key's slice (the dataset's whole slice when the key alone can't
+say it, #207), and makes sure each slice that got one has its
 hosted seal task, in the flow's day's run, starting `SEAL_EVERY` after the database's clock, or at
 once when `SEAL_AT` events of the slice wait. All in the caller's one short transaction. The rows
 are the engine's own work, written set-based without an audit record (ADR 0030). Called by issue
@@ -23,9 +24,9 @@ from zoneinfo import ZoneInfo
 from fcon_sdk.boundary.columns import refuse_hub_names
 from fcon_sdk.core.exact_json import exact_json
 from fcon_sdk.core.keys import record_key
-from fcon_sdk.core.partitions import Field, Scheme, Values, slice_of, values_key
+from fcon_sdk.core.partitions import Field, Scheme, Values, slice_of_key, values_key
 from fcon_server.catalog.known_settings import Kind, setting_named
-from fcon_server.connections.named import connection_of, webhook_secret
+from fcon_server.connections.named import connection_of, webhook_secret, webhook_signature
 from fcon_server.data.partitions import ensure_partition
 from fcon_server.engine import ENGINE
 from fcon_server.engine.runs import NewRun, add_run
@@ -130,6 +131,9 @@ _DATASET = """
 def pushed_dataset(tx: Transaction, name: str) -> PushedDataset:
     """The catalog's dataset of the full name `name`, fed by events.
 
+    A polled dataset whose webhooks or comparison take events by key is one too (#207 decision 1):
+    its webhook's secret and signature are its `pushes`'.
+
     Raises `LookupError` when the catalog has no such dataset, `NotPushedError` when it is not fed by events.
     """
     found = tx.fetch_one(_Definition, _DATASET, {"name": name})
@@ -142,7 +146,6 @@ def pushed_dataset(tx: Transaction, name: str) -> PushedDataset:
     # Any: each a Field's own attributes, as the catalog wrote them
     fields = cast(list[dict[str, Any]], definition.get("partition", []))
     scheme = Scheme(tuple(Field(**each) for each in fields), str(definition.get("time_zone", "UTC")))
-    change = cast(dict[str, Any], definition.get("change") or {})
     return PushedDataset(
         found.id,
         name,
@@ -150,7 +153,7 @@ def pushed_dataset(tx: Transaction, name: str) -> PushedDataset:
         scheme,
         kind,
         webhook_secret=webhook_secret(definition),
-        signature=change.get("signature"),
+        signature=webhook_signature(definition),
         connection=connection_of(definition),
         is_in_code=found.is_in_code,
     )
@@ -228,7 +231,7 @@ def _accepted(dataset: PushedDataset, number: int, event: Event) -> _Accepted:
         _refuse_unstorable(event, key, payload)
     except ValueError as err:
         raise EventRefusedError(number, str(err)) from None
-    return _Accepted(number, event, key, payload, slice_of(dataset.scheme, key))
+    return _Accepted(number, event, key, payload, slice_of_key(dataset.scheme, key))
 
 
 _NUL_IN_JSON = re.compile(r"(?<!\\)(?:\\\\)*\\u0000")  # an escaped NUL, not a backslash spelt before "u0000"

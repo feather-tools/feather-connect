@@ -14,9 +14,9 @@ that breaks the rules.
 
 import io
 import secrets
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import IO
+from typing import IO, Literal
 from uuid import UUID
 
 from psycopg.types.json import Jsonb
@@ -136,6 +136,8 @@ def a_pushed_catalog(
     flows: tuple[str, ...] = ("orders-copy",),
     webhook: str | None = None,
     routes: tuple[str, ...] = (),
+    polled_with: Literal["pushes", "compare"] | None = None,
+    partition: Sequence[Mapping[str, object]] | None = None,
 ) -> PushedCatalog:
     """Records a package version declaring the dataset `<package>.order-events`, fed by events, and flows reading it.
 
@@ -143,7 +145,9 @@ def a_pushed_catalog(
     `event_kind` (full or trigger). With a `webhook` secret, signed `hmac-sha256`, its source reads
     through the connection `<package>-orders`, which `PushedCatalog.connection` names. Every flow is
     switched off, as the product's default is. Each of `routes`, `<package>.<name>`, delivers the
-    dataset; `PushedCatalog.routes` gives their ids by local name.
+    dataset; `PushedCatalog.routes` gives their ids by local name. `polled_with` makes it a polled
+    dataset, its change a cursor, taking events beside it by its `pushes` (signed as above) or by its
+    full `compare` alone (#207). `partition` replaces the split by buckets.
     """
     package = f"shop-{secrets.token_hex(3)}"
     dataset = f"{package}.order-events"
@@ -158,11 +162,19 @@ def a_pushed_catalog(
     definition: dict[str, object] = {
         "name": dataset,
         "key": "order_id",
-        "partition": [{"name": "bucket", "kind": "bucket", "source": "", "buckets": buckets}],
+        "partition": [{"name": "bucket", "kind": "bucket", "source": "", "buckets": buckets}]
+        if partition is None
+        else list(partition),
         "time_zone": "UTC",
         "change": {"kind": "events", **signed},
         "event_kind": event_kind,
     }
+    if polled_with is not None:
+        definition["change"] = {"kind": "cursor", "field": "updated_at"}
+    if polled_with == "pushes":
+        definition["pushes"] = {"kind": "events", "secret": None, "signature": None, **signed}
+    if polled_with == "compare":
+        definition["compare"] = {"schedule": "0 2 * * *"}
     if webhook is not None:
         definition["source"] = source
     with store.transaction(context) as tx:

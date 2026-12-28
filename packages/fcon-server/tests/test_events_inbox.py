@@ -120,6 +120,37 @@ class Name:
     name: str
 
 
+# -- a polled dataset that takes events by key beside its cursor (several-triggers, decisions 1 and 4) --
+
+
+def test_a_polled_datasets_webhook_is_signed_as_its_pushes_say(store: Store, tenant: Context):
+    polled = a_pushed_catalog(store, tenant, event_kind="trigger", polled_with="pushes", webhook="shop_webhook")
+
+    found = dataset_of(store, tenant, polled.dataset)
+
+    assert (found.event_kind, found.webhook_secret, found.signature) == ("trigger", "shop_webhook", "hmac-sha256")
+
+
+def test_a_polled_dataset_compared_without_pushes_takes_events_but_no_webhook(store: Store, tenant: Context):
+    compared = a_pushed_catalog(store, tenant, event_kind="trigger", polled_with="compare", webhook="shop_webhook")
+
+    found = dataset_of(store, tenant, compared.dataset)
+
+    assert (found.event_kind, found.webhook_secret, found.signature) == ("trigger", None, None)
+
+
+BY_SHOP = [{"name": "shop", "kind": "value", "source": "shop", "buckets": 0}]
+
+
+def test_an_event_whose_key_cannot_say_its_slice_waits_in_the_whole_slice(store: Store, tenant: Context):
+    by_shop = a_pushed_catalog(store, tenant, event_kind="trigger", polled_with="pushes", partition=BY_SHOP)
+
+    store_in(store, tenant, by_shop, Event("evt-1", key="1001"))
+
+    [row] = inbox(store, tenant, by_shop)
+    assert (row.key, row.partition_values) == ("1001", {})
+
+
 # -- keeping an event ----------------------------------------------------------------------------------
 
 
