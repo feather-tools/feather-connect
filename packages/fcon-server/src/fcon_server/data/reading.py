@@ -24,7 +24,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from itertools import batched
-from typing import Any, cast
+from typing import Any, Protocol, cast
 from uuid import UUID
 
 from psycopg.types.json import Jsonb
@@ -204,6 +204,22 @@ def _now(tx: Transaction) -> datetime:
     return cast(datetime, tx.stamp()["stamped_at"])
 
 
+class AskAgain(Protocol):
+    """How a read's own seals ask again for the records they were not sure of (newest-version-wins, decision 4).
+
+    `keep` stores the questions in the seal's transaction, so the seal never commits without them;
+    `follow_up` runs once that transaction is committed (adding their slices' seal tasks).
+    """
+
+    def keep(self, tx: Transaction, unsure: Sequence[str]) -> None:
+        """Stores a question for each key in `unsure`, inside the seal's transaction."""
+        ...
+
+    def follow_up(self) -> None:
+        """What follows the questions once the seal is committed."""
+        ...
+
+
 class Read:
     """One read of a dataset, from its start or its resumption to its seal or clean-up.
 
@@ -231,6 +247,8 @@ class Read:
         self.list_asked: int | None = None
         # Called first in each of the read's seals, part way or last, whose raise rolls it back: a command's check.
         self.seal_fence: Callable[[Transaction], object] | None = None
+        # How its own seals ask again for what they were not sure of: a read task's, as its run's seal does; None asks nothing.
+        self.asks_again: AskAgain | None = None
         self._store = store
         self._context = context
         self._dataset = dataset
@@ -484,6 +502,8 @@ class Read:
         when it started on every slice it sealed (#37 review C9), and a task's read opens its slice's
         next version in the same transaction, holding the slice to its last seal (design decision 5).
         On any error nothing is written: the versions stay open and record state as it was.
+        What the seal was not sure of is asked for again in its transaction (`asks_again`), so a seal
+        partway that moves the position on never leaves an update behind unasked.
         Raises `SliceTakenOverError` when another read cleaned up a version of this one.
         """
         sealed_before = [result.partition_id for result in self.results]
@@ -501,11 +521,15 @@ class Read:
                 slices_read=sealed_before,
                 closed_through=self.closed_through,
             )
+            if self.asks_again is not None:
+                self.asks_again.keep(tx, [key for result in results for key in result.unsure])
             self._held.clear()
             if not read_through and self.home is not None:
                 self._take_over(tx, [self._partition(tx, self.home)])
                 self._version_for(tx, self.home, {})
         self._candidates.clear()
+        if self.asks_again is not None:
+            self.asks_again.follow_up()
         return results
 
     def _record(self, fields: Mapping[str, object]) -> _Record:

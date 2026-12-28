@@ -227,8 +227,9 @@ fetch found gone (a row "not there", shown on no page). Else a price that went 1
 again could see a comparison's 12 written over a fetch's newer 10. It costs a comparison two numbers
 written on every record it listed: about 100 s a million unchanged records on a laptop (task 3.14).
 
-**Asking again** (`fcon_server.events.inbox.ask_again`). A run's seal stores a trigger event in the
-inbox for each record it wasn't sure of, in its own transaction; the slice's event seal task is
+**Asking again** (`fcon_server.events.inbox.ask_again`). A run's seal, and a poll's seal partway
+through its read, stores a trigger event in the inbox for each record it wasn't sure of, in its own
+transaction; the slice's event seal task is
 added in the next (or by the sweeper). An event seal stores no new question: what it isn't sure of
 is its own event's, which waits for its next try, as a failed fetch does: 30 s, 2 min, 10 min, then
 every hour. Once the dataset's `retry-for` has passed (7 days by default), the record is set aside:

@@ -68,7 +68,7 @@ from fcon_server.engine.claims import ClaimedTask
 from fcon_server.engine.errors import LeaseLostError
 from fcon_server.engine.leases import renew
 from fcon_server.engine.settings import Settings
-from fcon_server.events.inbox import pushed_dataset
+from fcon_server.events.inbox import PushedDataset, ask_again, ensure_seal_tasks, pushed_dataset
 from fcon_server.hosting import session
 from fcon_server.hosting.calls import Calls, TaskBudgets
 from fcon_server.hosting.session import DatasetChecks, ReadEnding, ReadRequest
@@ -563,18 +563,47 @@ def _taken_over(store: Store, context: Context, task: RunningTask, dataset: Data
     return read
 
 
+@dataclass
+class _AskingAgain:
+    """How a read task's seals partway ask again for what they were not sure of, as its run's seal does (`worker.seals`).
+
+    The questions are stored in the seal's transaction (`inbox.ask_again`); their slices' event
+    seals are added in the next, and by the sweeper should the worker die between.
+    """
+
+    store: Store
+    context: Context
+    dataset_name: str
+    asking: tuple[PushedDataset, list[UUID]] | None = None
+
+    def keep(self, tx: Transaction, unsure: Sequence[str]) -> None:
+        """Stores a trigger event for each key the seal was not sure of, where the dataset fetches by key."""
+        self.asking = ask_again(tx, self.dataset_name, unsure)
+
+    def follow_up(self) -> None:
+        """Adds the event seals of the slices the questions wait in, once the seal is committed."""
+        if self.asking is not None:
+            with self.store.transaction(self.context) as tx:
+                ensure_seal_tasks(tx, *self.asking)
+            self.asking = None
+
+
 def _opened(
     store: Store, context: Context, task: RunningTask, partition: PartitionDefinition, parked: Read | None
 ) -> Read | None:
     """The read to run: the one the task parked for its budget, or a new one; None once the task is tried again later.
 
-    A slice with another read open, or a database that failed, tries the task again later, spending no try.
+    Its seals partway ask again for what they were not sure of (`_AskingAgain`). A slice with
+    another read open, or a database that failed, tries the task again later, spending no try.
     """
     try:
-        if parked is not None:
-            _set_start(store, context, parked, partition, task.claimed)
-            return parked
-        return _started(store, context, _dataset(partition), partition, task.claimed)
+        read = parked
+        if read is not None:
+            _set_start(store, context, read, partition, task.claimed)
+        else:
+            read = _started(store, context, _dataset(partition), partition, task.claimed)
+        read.asks_again = _AskingAgain(store, context, partition.dataset_name)
+        return read
     except (ReadInProgressError, StoreError) as err:  # another read of the slice is open, or the database failed
         with store.transaction(context) as tx:
             retry(tx, task.claimed, task.settings, PassingError(str(err), spends_try=False))  # waiting is no failure

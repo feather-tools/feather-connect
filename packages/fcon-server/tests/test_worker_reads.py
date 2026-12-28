@@ -13,6 +13,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from functools import partial
+from typing import Any
 from uuid import UUID
 
 import pytest
@@ -20,7 +21,7 @@ import pytest
 from fcon_server.catalog import operator_settings
 from fcon_server.data.blocks import decode_records
 from fcon_server.data.partitions import ensure_partition, parse_scheme
-from fcon_server.data.reading import ReadSettings, start_read
+from fcon_server.data.reading import Read, ReadSettings, start_read
 from fcon_server.data.sealing import seal_in
 from fcon_server.data.versions import Dataset
 from fcon_server.engine.claims import ClaimedTask, claim
@@ -32,8 +33,10 @@ from fcon_server.hosting.session import ReadEnding
 from fcon_server.store.context import Context
 from fcon_server.store.errors import StoreError
 from fcon_server.store.ids import new_id
+from fcon_server.store.tables import OPERATOR_SETTING
 from fcon_server.store.transaction import Store
 from fcon_server.users.rights import Caller, Role
+from fcon_server.worker.definitions import partition_of
 from fcon_server.worker.hosts import Host, HostedCode, start_host
 from fcon_server.worker.reads import INCOMPLETE, READ_GOES_ON, READ_OVER_TIME, RunningTask, partition_of_task, run_read
 
@@ -561,6 +564,79 @@ def test_a_comparison_over_every_slice_deletes_a_key_the_source_says_is_gone_and
         Kept("2", True, {"shop": 2}),
         Kept("9", False, {"shop": 1}),
     ]
+
+
+def poll_overtaken_by_a_fetch(
+    store: Store, tenant: Context, package: str, monkeypatch: pytest.MonkeyPatch
+) -> ClaimedTask:
+    """A poll of "shops", its flow on, sealed partway at each block, overtaken by a fetch of order 1 answered after it asked.
+
+    The fetch asked before the poll and answered after it, with other content: the poll's seal
+    can't tell which copy is newer (newest-version-wins, decision 4).
+    """
+    with store.transaction(tenant) as tx:
+        found = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.shops"})
+        flow = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.shops-copy"})
+        assert flow is not None
+        tx.insert(OPERATOR_SETTING, {"entry_id": flow.id, "setting": "on", "value": "on"})
+    assert found is not None
+    fetch = start_read(store, tenant, Dataset(found.id, "id", parse_scheme("shop"), is_pushed=True), way="fetch")
+
+    def started(*args: Any, **kwargs: Any) -> Read:
+        read = start_read(*args, **kwargs, settings=ReadSettings(seal_every=1))
+        fetch.add([{"id": 1, "shop": 1, "at": 0}])
+        fetch.seal()
+        return read
+
+    monkeypatch.setattr("fcon_server.worker.reads.start_read", started)
+    with store.transaction(tenant) as tx:  # the fetch's delivery runs not here
+        tx.execute("DELETE FROM fcon.task WHERE tenant_id = %(tenant_id)s AND kind = 'deliver'", {})
+    return claimed_read(store, tenant, package, "shops", scheme="shop")
+
+
+_ASKED_AGAIN = """
+    SELECT key FROM fcon.inbox_event WHERE tenant_id = %(tenant_id)s AND dataset_id = %(id)s AND kind = 'trigger'
+"""
+
+
+@dataclass(frozen=True)
+class Key:
+    key: str
+
+
+def test_a_poll_sealed_partway_asks_again_for_a_record_it_was_not_sure_of(
+    store: Store, tenant: Context, recorded: HostedCode, host: Host, monkeypatch: pytest.MonkeyPatch
+):
+    """Else the poll's position moves past an update it left out, and nothing asks for it again."""
+    package = recorded.hosted.package
+    claimed = poll_overtaken_by_a_fetch(store, tenant, package, monkeypatch)
+
+    run_read(store, tenant, RunningTask(claimed, default_settings()), host, recorded)
+
+    with store.transaction(tenant) as tx:
+        asked = tx.fetch_all(Key, _ASKED_AGAIN, {"id": partition_of(tx, claimed).dataset_id})
+    assert asked == [Key("1")]
+
+
+def test_a_poll_sealed_partway_that_asks_again_adds_the_slices_event_seal(
+    store: Store, tenant: Context, recorded: HostedCode, host: Host, monkeypatch: pytest.MonkeyPatch
+):
+    package = recorded.hosted.package
+    claimed = poll_overtaken_by_a_fetch(store, tenant, package, monkeypatch)
+
+    run_read(store, tenant, RunningTask(claimed, default_settings()), host, recorded)
+
+    with store.transaction(tenant) as tx:
+        seals = tx.fetch_all(Key, _EVENT_SEALS, {"id": partition_of(tx, claimed).dataset_id})
+    assert seals == [Key("{}")]
+
+
+_EVENT_SEALS = """
+    SELECT p."values"::text AS key FROM fcon.task t
+    JOIN fcon.partition p ON p.tenant_id = t.tenant_id AND p.id = t.partition_id
+    WHERE t.tenant_id = %(tenant_id)s AND p.tenant_id = %(tenant_id)s AND t.kind = 'seal' AND t.is_hosted
+        AND p.dataset_id = %(id)s AND t.state = 'queued'
+"""
 
 
 @dataclass(frozen=True)
