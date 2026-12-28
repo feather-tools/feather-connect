@@ -12,9 +12,9 @@
 - [x] 2.3 Storing a sync: checks at the edge, the request audited, manual events in their slices, taken once
 - [x] 2.4 The seal task raised to manual and started now; manual events claimed first in their slice
 - [x] 2.5 Each event's answer, written when it is marked done
-- [ ] 2.6 Forced deliveries made in the seal; their records read when sent; the guard and the approval rules
-- [ ] 2.7 The answers of a sync: per id, its routes, what waits and why
-- [ ] 2.8 Fault tests: a sync against a comparison, a force push against a newer commit, a record the source fails on
+- [x] 2.6 Forced deliveries made in the seal; their records read when sent; the guard and the approval rules
+- [x] 2.7 The answers of a sync: per id, its routes, what waits and why
+- [x] 2.8 Fault tests: a sync against a comparison, a force push against a newer commit, a record the source fails on
 
 ## 3. Where operators use it
 
