@@ -1,6 +1,6 @@
 # 0060. A sync by id goes through the inbox as manual events; a force push is a delivery of its own
 
-- Status: proposed
+- Status: accepted (the owner's merge word, 27-Dec-2026: "merge 208 too once done")
 - Date: 2026-12-27
 - Decision-makers: the project owner
 - Decided in: issue #164, design points 1 and 4; built in issue #208

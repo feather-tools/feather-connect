@@ -1,6 +1,6 @@
 # ADR Review Manifest
 
-- Status: proposed
+- Status: accepted (the owner's merge word, 27-Dec-2026)
 - Review date: 2026-12-27
 
 ## Review Summary
