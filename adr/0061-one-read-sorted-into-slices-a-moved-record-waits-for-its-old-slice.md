@@ -38,6 +38,8 @@ Chosen option: "the whole slice as home, and a wait behind the old slices". In s
    by id, so tickets order what the two find.
 4. A delivery of a version whose records moved from other slices waits behind every earlier delivery of the
    route in those slices that is not done for ordering, as it waits in its own slice.
+   A delete noted in the whole slice for a record held in another slice moves the record there, so its
+   version names that slice as moved from, and the same wait orders the delete after the record it deletes.
 
 ### Consequences
 

@@ -92,6 +92,10 @@ the inbox keeps the event in the dataset's whole slice, and that slice's event s
 sorts it into its slice. A "not there" answer for a key the hub never held is noted in the whole slice. Sync
 by id, webhooks and the hub asking again all follow the one rule.
 
+A delete noted in the whole slice for a record held in another slice moves the record's state to the whole
+slice, and that version names the old slice as moved from, so decision 5's wait orders the delete after the
+record it deletes (found by the race test).
+
 *Rejected:* refusing webhooks on such a split (#227's prices are split by sales area and take webhooks);
 looking up the slice the hub holds the key in (a key it doesn't hold still needs a home, so two rules for one
 job).
