@@ -495,6 +495,22 @@ class _Session:
         if cursor is not None:
             self.position = cursor
 
+    def _take_reported(
+        self, dataset: Dataset, checks: DatasetChecks, deleted: list[str], fence: Callable[[Transaction], object]
+    ) -> None:
+        """Takes the deletes a plain read's block reports: at once, unless its source fetches by key (convention 21).
+
+        Then only a fetch's clear "not there" deletes: a complete read leaves them to its check of
+        what its list lacked, which fetches each; a changes-only read of a dataset that takes events
+        by key asks for them again (`Read.ask_again`). A plain polled dataset's are taken at once still.
+        """
+        if checks.fetches and self.read.is_complete:
+            return
+        if checks.fetches and dataset.is_pushed and self.read.asks_again is not None:
+            self.read.ask_again(deleted, fence)
+            return
+        self.read.add_deletes(deleted, fence)
+
     def write_block(self, dataset: Dataset, checks: DatasetChecks, frame: Frame) -> None:
         """Checks a block again and writes what passes, fenced by the task's lease; answers the host with the cancel flag.
 
@@ -533,7 +549,7 @@ class _Session:
             ]  # skipped: by a transform
             _check_reported(dataset, read_keys, deleted)
             # before the block's own transaction, which may seal part of the way and move the position past them
-            self.read.add_deletes(deleted, fence)
+            self._take_reported(dataset, checks, deleted, fence)
         else:  # an answered key with no record nor delete: skipped, whatever the host's library
             skipped = sorted(set(answered) - set(crossed) - set(deleted))
             read_keys = [key for key in crossed + skipped if "\x00" not in key]

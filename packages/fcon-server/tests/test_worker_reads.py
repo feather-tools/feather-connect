@@ -219,6 +219,26 @@ shops = fc.Dataset(
     compare=fc.Compare("0 2 * * *"),
 )
 shops_flow = fc.Flow("shops-copy", shops, to=[MemoryDestination("shops-copy-destination")])
+
+
+class Stale(FetchingMemorySource):
+    # Orders listed or polled with a stale word that order 1, which it still has, was deleted; fetched by key.
+
+    def read(self, ctx, pos, partition=None):
+        yield fc.Block([self.records["2"]], cursor={"offset": 2}, deletes=[fc.Deleted("1")], last=True)
+
+    def list_all(self, ctx):
+        yield fc.Block([self.records["2"]], deletes=[fc.Deleted("1")], last=True)
+
+
+stale = fc.Dataset(
+    "stale",
+    source=Stale([{"id": 1, "at": 1}, {"id": 2, "at": 2}], key="id"),
+    key="id",
+    change=fc.Cursor("at"),
+    compare=fc.Compare("0 2 * * *"),
+)
+stale_flow = fc.Flow("stale-copy", stale, to=[MemoryDestination("stale-copy-destination")])
 """
 
 
@@ -683,6 +703,66 @@ def test_a_comparison_whose_dataset_no_longer_takes_events_in_force_takes_turns_
         )
         ended = tx.fetch_one(Ended, _ENDED, {"id": claimed.id})
     assert (sorted({each.way for each in found}), ended is not None and ended.state) == (["read"], "done")
+
+
+def stale_held(store: Store, tenant: Context, package: str) -> Dataset:
+    """Order 1 of the dataset "stale", held by the hub."""
+    with store.transaction(tenant) as tx:
+        found = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.stale"})
+    assert found is not None
+    dataset = Dataset(found.id, "id", parse_scheme(""), is_pushed=True)
+    held = start_read(store, tenant, dataset)
+    held.add([{"id": 1, "at": 1}])
+    held.seal()
+    with store.transaction(tenant) as tx:  # no delivery runs here
+        tx.execute("DELETE FROM fcon.task WHERE tenant_id = %(tenant_id)s AND kind = 'deliver'", {})
+    return dataset
+
+
+def is_held(store: Store, tenant: Context, dataset: Dataset, key: str) -> bool:
+    with store.transaction(tenant) as tx:
+        found = tx.fetch_one(
+            Present,
+            "SELECT is_present FROM fcon.record_state WHERE tenant_id = %(tenant_id)s AND dataset_id = %(id)s"
+            " AND key = %(key)s",
+            {"id": dataset.id, "key": key},
+        )
+    return found is not None and found.is_present
+
+
+@dataclass(frozen=True)
+class Present:
+    is_present: bool
+
+
+def test_a_comparison_whose_list_says_a_record_was_deleted_asks_the_source_for_it_first(
+    store: Store, tenant: Context, recorded: HostedCode, host: Host
+):
+    """Its source fetches, so only its fetch's clear "not there" deletes (convention 21)."""
+    package = recorded.hosted.package
+    dataset = stale_held(store, tenant, package)
+    claimed = claimed_read(store, tenant, package, "stale", trigger="comparison")
+
+    run_read(store, tenant, RunningTask(claimed, default_settings()), host, recorded)
+    with store.transaction(tenant) as tx:
+        seal_in(tx, dataset, claimed.id)
+
+    assert is_held(store, tenant, dataset, "1")
+
+
+def test_a_poll_whose_block_says_a_record_was_deleted_asks_the_source_for_it_again(
+    store: Store, tenant: Context, recorded: HostedCode, host: Host
+):
+    package = recorded.hosted.package
+    dataset = stale_held(store, tenant, package)
+    claimed = claimed_read(store, tenant, package, "stale")
+
+    run_read(store, tenant, RunningTask(claimed, default_settings()), host, recorded)
+    with store.transaction(tenant) as tx:
+        seal_in(tx, dataset, claimed.id)
+        asked = tx.fetch_all(Key, _ASKED_AGAIN, {"id": dataset.id})
+
+    assert (is_held(store, tenant, dataset, "1"), asked) == (True, [Key("1")])
 
 
 @dataclass(frozen=True)

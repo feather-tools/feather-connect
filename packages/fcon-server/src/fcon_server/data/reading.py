@@ -350,6 +350,24 @@ class Read:
             self.results += self._seal(position, read_through=False)
         return refused
 
+    @property
+    def is_complete(self) -> bool:
+        """Whether the read is complete over its slices: a check of what its list lacked follows it."""
+        return self._is_complete
+
+    def ask_again(self, keys: Sequence[str], fence: Callable[[Transaction], object]) -> None:
+        """Asks the source again for `keys` through the read's `asks_again`, in a transaction fenced as for `add_block`.
+
+        For a delete a read reports where its source fetches by key: only the fetch's clear "not
+        there" deletes (convention 21). A read with no `asks_again` asks nothing.
+        """
+        if not keys or self.asks_again is None:
+            return
+        with self._transaction() as tx:
+            fence(tx)
+            self.asks_again.keep(tx, keys)
+        self.asks_again.follow_up()
+
     def add_deletes(
         self, keys: Sequence[str], fence: Callable[[Transaction], object] | None = None, *, counted: bool = True
     ) -> None:
