@@ -1,0 +1,65 @@
+"""A moved record's delivery waits for its old slice (several-triggers, design decision 5; ADR 0061 point 4).
+
+Order 1001's version 1 is in the slice of 18 October; version 2 moves it to the slice of 19
+October. Each slice has its own line of deliveries, and the sender checks each block against what
+the route holds before sending it; but two blocks in flight together pass that check both, so the
+newer slice's delivery must wait for the older slice's earlier ones, or version 1 can land last.
+"""
+
+from typing import Any
+from uuid import UUID
+
+import pytest
+from server_kit import Ledger, an_order
+
+from fcon_server.delivery import recording, sending
+from fcon_server.delivery.order import Started
+from fcon_server.delivery.sending import Change
+from fcon_server.store.transaction import Transaction
+
+pytestmark = pytest.mark.database
+
+NEXT_DAY = "2026-10-19"
+
+type Destination = dict[str, Any]
+
+
+def land(warehouse: Ledger, destination: Destination, attempt: Started, block: int, changes: list[Change]) -> None:
+    """The destination takes the block's changes, then the sender records the block done."""
+    for change in changes:
+        destination[change.key] = change.fields["amount"]
+    answers = [recording.Answer.to(change, "applied", dest_id=f"W-{change.key}") for change in changes]
+    warehouse.run(lambda tx: recording.block_done(tx, attempt, block, answers))
+
+
+def send_if_free(warehouse: Ledger, destination: Destination, delivery_id: UUID) -> None:
+    """A sender's pass: sends the delivery whole and finishes it, unless it is done or must wait."""
+    if warehouse.read(delivery_id).state != "waiting":
+        return
+    attempt = warehouse.start(delivery_id)
+    if not isinstance(attempt, Started):
+        return
+
+    def changes_of(tx: Transaction) -> list[tuple[int, list[Change]]]:
+        blocks = sending.blocks_to_send(tx, attempt)
+        return [(block.number, sending.block_changes(tx, attempt, block.number).changes) for block in blocks]
+
+    for number, changes in warehouse.run(changes_of):
+        land(warehouse, destination, attempt, number, changes)
+    warehouse.run(lambda tx: recording.finish(tx, attempt))
+
+
+def test_a_moved_records_older_version_in_flight_from_its_old_slice_never_lands_last(warehouse: Ledger):
+    destination: Destination = {}
+    old_slice = warehouse.seal(an_order(1001))
+    new_slice = warehouse.seal(an_order(1001, day=NEXT_DAY, amount="12.00"))
+    in_flight = warehouse.started(old_slice)
+    changes = warehouse.run(lambda tx: sending.block_changes(tx, in_flight, 0)).changes
+    warehouse.run(lambda tx: sending.mark_block_started(tx, in_flight, 0))
+
+    send_if_free(warehouse, destination, new_slice)  # while version 1's block is in flight
+    land(warehouse, destination, in_flight, 0, changes)
+    warehouse.run(lambda tx: recording.finish(tx, in_flight))
+    send_if_free(warehouse, destination, new_slice)
+
+    assert destination == {"1001": "12.00"}
