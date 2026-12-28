@@ -201,10 +201,10 @@ fetched_flow = fc.Flow("fetched-copy", fetched, to=[MemoryDestination("fetched-c
 
 
 class Shops(FetchingMemorySource):
-    # Orders of two shops, read from a cursor, listed whole and fetched by key.
+    # Orders of two shops, read from a cursor, listed whole (its list's own page cursor) and fetched by key.
 
     def list_all(self, ctx):
-        yield fc.Block(list(self.records.values()), last=True)
+        yield fc.Block(list(self.records.values()), cursor="page-2", last=True)
 
 
 shops = fc.Dataset(
@@ -519,6 +519,24 @@ def test_a_poll_of_a_dataset_split_by_a_value_reads_once_into_each_shops_slice_k
 
     assert kept_shops(store, tenant, package) == [Kept("1", True, {"shop": 1}), Kept("2", True, {"shop": 2})]
     assert partition_of_task(store, tenant, claimed).position == {"offset": 2}
+
+
+def test_a_comparison_sealed_after_a_poll_keeps_the_polls_position(
+    store: Store, tenant: Context, recorded: HostedCode, host: Host
+):
+    """A comparison's list cursor is its own: the whole slice keeps the poll's position (ADR 0061 point 1)."""
+    package = recorded.hosted.package
+    poll = claimed_read(store, tenant, package, "shops", scheme="shop")
+    run_read(store, tenant, RunningTask(poll, default_settings()), host, recorded)
+    seal_shops(store, tenant, package, poll)
+    with store.transaction(tenant) as tx:  # no delivery runs here
+        tx.execute("DELETE FROM fcon.task WHERE tenant_id = %(tenant_id)s AND kind = 'deliver'", {})
+    comparison = claimed_read(store, tenant, package, "shops", scheme="shop", trigger="comparison")
+
+    run_read(store, tenant, RunningTask(comparison, default_settings()), host, recorded)
+    seal_shops(store, tenant, package, comparison)
+
+    assert partition_of_task(store, tenant, comparison).position == {"offset": 2}
 
 
 def test_a_comparison_over_every_slice_deletes_a_key_the_source_says_is_gone_and_fills_a_new_shops_slice(

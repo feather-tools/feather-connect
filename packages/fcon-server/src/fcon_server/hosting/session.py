@@ -465,6 +465,8 @@ class _Session:
         self.calls = calls
         # Whether a wait keeps the blocks written: a plain read's, yes; an event seal's or a listing's start over.
         self.resumes = request.events is None and request.fetch is None and not request.list_all
+        # A listing's cursor is its own, kept for a resumed list only: the slice's position stays the poll's (ADR 0061).
+        self.moves_position = not request.list_all
         self.keeps_answers = request.keeps_answers
         self.position = request.position  # where a try after a wait would start: moved on by each block's cursor
         if calls is not None:
@@ -535,8 +537,9 @@ class _Session:
         else:  # an answered key with no record nor delete: skipped, whatever the host's library
             skipped = sorted(set(answered) - set(crossed) - set(deleted))
             read_keys = [key for key in crossed + skipped if "\x00" not in key]
+        position = cursor if self.moves_position else None
         refused = self.read.add_block(
-            passing, cursor, cursor, fence, closed_through=_closed_through(frame), read_keys=read_keys
+            passing, cursor, position, fence, closed_through=_closed_through(frame), read_keys=read_keys
         )
         if self.asked is not None:
             self.read.add_deletes(deleted, fence)
