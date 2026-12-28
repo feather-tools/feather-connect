@@ -10,9 +10,9 @@ dependencies = ["fcon-sdk", "fcon-connector-sap-s4-cpi", "fcon-connector-postgre
 # Feather Connect's own checkout (README.md), so it is not named here.
 dev = ["fcon-sdk[testing]"]
 
-# Feather Connect's packages are not on a public index yet: until they are (issue #170), they come
+# The SAP connector is on no published index, so this project takes all of Feather Connect's packages
 # from the local package index the checkout serves (scripts/product_index.py), and from it alone
-# (explicit). Every other library comes from PyPI. When they are published, remove these lines.
+# (explicit). Every other library comes from PyPI.
 [[tool.uv.index]]
 name = "feather-connect"
 url = "http://127.0.0.1:8140/"

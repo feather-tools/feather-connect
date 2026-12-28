@@ -57,8 +57,8 @@ function fcon { uv run --project $checkout fcon @args }    # Feather Connect's o
 ```
 
 **2. Start ERP 1 and the local package index**, each in a window of its own, and leave them
-running. The index serves Feather Connect's packages, which are not on a public index yet (issue
-#170); it builds them first, which takes a minute.
+running. The index serves Feather Connect's packages, as the SAP connector is on no public one (issue
+#243); it builds them first, which takes a minute.
 
 ```powershell
 docker compose -f "$checkout\simulator\compose.yaml" up --build    # ERP 1 on http://127.0.0.1:8131

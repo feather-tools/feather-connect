@@ -7,7 +7,7 @@
 # fault, run the failed jobs again. A fault in the code or in this file needs a new version: a tag
 # is never moved. If only "index" failed, the release is out: run pages.yml again.
 #
-# Started by hand it is a dry run: it checks, builds, tests, and writes the notes and the setup
+# Started by hand it is a dry run, whatever is chosen there: it checks, builds, tests, and writes the notes and the setup
 # file with a made-up digest, but pushes, signs and publishes nothing.
 #
 # Safety: a rule on GitHub lets only the owner create v* tags; it is the real barrier, since a tag
@@ -51,7 +51,7 @@ jobs:
       - name: Take the tag, or the code's own version in a dry run
         id: version
         run: |
-          if [ "$GITHUB_REF_TYPE" = tag ]; then
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
             tag="$GITHUB_REF_NAME"
             publishes=true
           else
@@ -60,14 +60,18 @@ jobs:
           fi
           { echo "tag=$tag"; echo "version=${tag#v}"; echo "publishes=$publishes"; } >> "$GITHUB_OUTPUT"
       - name: Refuse a tag whose code is not on main
-        if: github.ref_type == 'tag'
+        if: github.event_name == 'push'
         run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
       - name: Refuse a version that is not the code's, or is published already
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.version.outputs.tag }}
         run: |
-          gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.draft | not) | .tag_name' > "$RUNNER_TEMP/published.txt"
+          # A dry run may try a version that is out already: main keeps it until the next one is set.
+          touch "$RUNNER_TEMP/published.txt"
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.draft | not) | .tag_name' > "$RUNNER_TEMP/published.txt"
+          fi
           uv run --no-project scripts/release.py check "$TAG" --published "$RUNNER_TEMP/published.txt"
 
   wheels:
@@ -244,8 +248,8 @@ jobs:
           path: files
       - name: Write the notes and the setup file
         run: |
-          # A dry run has no tag yet: the notes are those of this commit.
-          git rev-parse --verify --quiet "refs/tags/$TAG" > /dev/null || git tag "$TAG"
+          # A dry run's notes are those of this commit, tagged on this machine only.
+          [ "$GITHUB_EVENT_NAME" = push ] || git tag --force "$TAG"
           gh api --paginate "repos/$GITHUB_REPOSITORY/issues?labels=breaking&state=closed" --jq '.[].number' > breaking.txt
           uv run --no-project scripts/release.py setup "$TAG" --digest "${DIGEST:-$NO_DIGEST}" --output files
           uv run --no-project scripts/release.py notes "$TAG" --digest "${DIGEST:-$NO_DIGEST}" --breaking breaking.txt --output notes.md
@@ -266,8 +270,8 @@ jobs:
         if: needs.check.outputs.publishes == 'true'
         run: |
           gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
-            --jq ".[] | select(.draft and .tag_name == \"$TAG\") | .id" \
-            | while read -r id; do gh api --method DELETE "repos/$GITHUB_REPOSITORY/releases/$id"; done
+            --jq ".[] | select(.draft and .tag_name == \"$TAG\") | .id" > drafts.txt
+          while read -r id; do gh api --method DELETE "repos/$GITHUB_REPOSITORY/releases/$id"; done < drafts.txt
           kind=--latest
           case "$VERSION" in *rc*) kind=--prerelease ;; esac
           gh release create "$TAG" --draft --verify-tag --title "$TAG" --notes-file notes.md "$kind" files/*

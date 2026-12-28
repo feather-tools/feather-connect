@@ -373,11 +373,14 @@ class StandardSetup:
         return target
 
     def close(self):
-        self._remove_setup()
-        if self.released_image is not None:
-            docker.docker("image", "rm", self.released_image, check=False)
-        if self._unpacked is not None:
-            self._unpacked.cleanup()
+        """What the scenario made goes: the setup, then the released image's name here and its unpacked file."""
+        try:
+            self._remove_setup()
+        finally:
+            if self.released_image is not None:
+                docker.docker("image", "rm", self.released_image, check=False)
+            if self._unpacked is not None:
+                self._unpacked.cleanup()
 
     def _remove_setup(self):
         """`docker compose down -v`: the setup's containers, networks and

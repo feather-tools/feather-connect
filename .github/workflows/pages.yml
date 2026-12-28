@@ -38,7 +38,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir wheels
-          gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.draft | not) | .tag_name' > tags.txt
+          # A release published by hand has no wheels: it is passed over, or no version could be published again.
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+            --jq '.[] | select((.draft | not) and any(.assets[]; .name | endswith(".whl"))) | .tag_name' > tags.txt
           while read -r tag; do
             gh release download "$tag" --pattern '*.whl' --dir wheels
           done < tags.txt

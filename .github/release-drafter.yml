@@ -1,5 +1,6 @@
 # Release notes written from the merged PRs (the change-modes skill, § Releases). The release
-# workflow keeps a draft release up to date; the owner publishes it with the version number.
+# workflow keeps a draft up to date as a preview of the next release; it is never published itself
+# (.github/workflows/publish.yml makes a release from a version tag).
 name-template: "v$RESOLVED_VERSION"
 tag-template: "v$RESOLVED_VERSION"
 categories:

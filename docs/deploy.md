@@ -59,7 +59,7 @@ postgresql://fcon_app:<app-password>@pg.example.internal:5432/fcon
 
 Pinning the digest already makes sure you run the image the release names. The signature proves one
 thing more: that this repository's own release workflow built it. With
-[cosign](https://docs.sigstore.dev/cosign/system_config/installation/) installed, for version 0.2.0:
+[cosign](https://docs.sigstore.dev/cosign/system_config/installation/) installed, version 3.1 or later, for version 0.2.0:
 
 ```sh
 cosign verify ghcr.io/feather-tools/fcon@sha256:<digest> \
@@ -67,7 +67,8 @@ cosign verify ghcr.io/feather-tools/fcon@sha256:<digest> \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
-It prints the signature's claims, or fails with `no matching signatures`: then don't run the image.
+It prints the signature's claims, or fails: then don't run the image. An older cosign may find no
+signature on an image that has one.
 Take the digest from the setup file, not from the notes, whose text can be edited later. What the
 image contains is listed inside it, in SPDX:
 
@@ -241,7 +242,8 @@ docker compose logs caddy
 ### A new version
 
 Read the release's notes first. Download its setup file and unpack it beside the one you run, then
-bring your settings along, and any compose file of your own:
+bring your settings along, and any compose file of your own. Make again any change you made in
+`compose.yaml` or `Caddyfile` themselves: the new folder has fresh ones.
 
 ```sh
 unzip feather-connect-0.3.0-setup.zip
@@ -254,6 +256,10 @@ docker compose up -d
 
 Both folders run the same setup, named `fcon`, so the new one takes the old one's place and keeps its
 volumes. Keep the old folder: going back is `docker compose up -d` in it.
+
+**Coming from a checkout:** the same steps, with the checkout's settings:
+`cp feather-connect/deploy/.env feather-connect-0.3.0-setup/`. The setup is named `fcon` there too, so its
+volumes stay. Going back is `docker compose -f deploy/compose.yaml up -d` in the checkout, as you left it.
 
 `docker compose run --rm migrate` upgrades the database while the old server keeps serving: upgrades only add,
 so the old version keeps working on the upgraded database. If it fails, it says why, and nothing
@@ -271,7 +277,7 @@ One upgrade needs the workers stopped while it runs: `20261226T1800Z_newest_vers
 newest version of a record wins, #206). `fcon db status` lists it among the upgrades waiting. If it
 is there, stop the workers before the upgrade, and start them again only with the new version. Every
 release holds this upgrade, so it concerns only a setup built from a checkout before the first one.
-In the new release's folder:
+Bring its settings along (Coming from a checkout, above), then in the new release's folder:
 
 ```sh
 docker compose pull
@@ -357,7 +363,7 @@ line under `tmpfs:` of the `worker` in `compose.yaml`:
       - /var/lib/fcon/hosts:mode=0755,exec
 ```
 
-A package's code can then also run other programs it writes there; it stays its own user, with no
+Make this change again in each new release's folder. A package's code can then also run other programs it writes there; it stays its own user, with no
 right and no other package's files. The worker must reach `extensions.duckdb.org` and MotherDuck over
 https. This has not been tried in the production setup yet.
 
