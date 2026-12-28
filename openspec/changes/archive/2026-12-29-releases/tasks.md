@@ -27,6 +27,6 @@
 - [x] 4.1 Run the change's scenarios by name: every one passes, zero pending/undefined steps
 - [x] 4.2 Every end-of-change check of the Python column passes for the files the change touches
 - [x] 4.3 The review (Codex, or another Claude model), at most three rounds, its findings triaged (one round, by a fresh Claude session of the same model: Codex and the other model were not available)
-- [ ] 4.4 Review videos watched by the owner; sync the specs and archive the change as the branch's last commit
+- [x] 4.4 Review videos watched by the owner; sync the specs and archive the change as the branch's last commit
 - [ ] 4.5 Before the merge, the owner lets only themselves create `v*` tags
 - [ ] 4.6 After the merge, the owner: Pages and immutable releases on; the trial `v0.1.0rc1`; the image made public; a pull request that sets 0.1.0; then `v0.1.0`
