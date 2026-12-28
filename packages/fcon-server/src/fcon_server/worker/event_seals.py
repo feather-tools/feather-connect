@@ -304,7 +304,7 @@ def _end_fetch_over_time(
     with store.transaction(context) as tx:
         renew(tx, claimed, task.settings)
         clean_up_in(tx, claimed.id)
-        sealed = Sealed(partition.dataset_id, partition_id, claimed.claim_token, None, unanswered, frozenset())
+        sealed = Sealed(partition.dataset_id, partition_id, claimed.claim_token, (), unanswered, frozenset())
         mark_sealed(tx, sealed, claim.settings.tries, claim.settings.retry_for)
         finish(tx, claimed)
         _next_task(tx, partition.dataset_name, partition_id)
@@ -480,7 +480,7 @@ def _failed(
         partition.dataset_id,
         partition_id,
         task.claim_token,
-        None,
+        (),
         keys,
         frozenset(),
         failure=failure,
@@ -564,13 +564,13 @@ def _seal(
         if not still_held(tx, partition_id, claimed.claim_token, len(claim.events)):
             raise LeaseLostError
         results = seal_in(tx, read.dataset, read.read_id)
-        version_id = next((each.version_id for each in results if each.version_id is not None), None)
+        version_ids = tuple(each.version_id for each in results if each.version_id is not None)
         changing = frozenset(key for each in results for key in each.unsure)  # its own event's try, no new question
         sealed = Sealed(
             partition.dataset_id,
             partition_id,
             claimed.claim_token,
-            version_id,
+            version_ids,
             unanswered | changing,
             claim.chosen.older,
             invalid,

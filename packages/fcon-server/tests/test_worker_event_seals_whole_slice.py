@@ -7,11 +7,11 @@ in the whole slice. The package's code runs in a real host, as in `test_worker_e
 """
 
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from uuid import UUID
 
 import pytest
-from test_worker_event_seals import Shop
+from test_worker_event_seals import Shop, seal_every_slice
 
 from fcon_sdk.core.partitions import Field, Scheme
 from fcon_server.data.listing import record_now
@@ -19,6 +19,8 @@ from fcon_server.data.versions import Dataset
 from fcon_server.events.inbox import Event
 from fcon_server.store.context import Context
 from fcon_server.store.transaction import Store
+from fcon_server.syncing import SyncAsked, sync_records
+from fcon_server.users.rights import Caller, Role
 from fcon_server.worker.hosts import HostedCode, start_host
 
 pytestmark = [pytest.mark.database, pytest.mark.usefixtures("empty_queue")]
@@ -106,3 +108,53 @@ def test_a_key_the_shops_system_does_not_have_is_noted_not_there_in_the_whole_sl
     shop.push_and_seal("orders", Event("evt-1", key="1001"))
 
     assert noted(shop, "1001") == Noted(is_present=False, values={})
+
+
+# -- a sync of records of two shops through the whole slice (sync-by-id, ADR 0060; ADR 0061) ------------------
+
+
+def order(key: int, shop_name: str, status: str) -> dict[str, object]:
+    return {"order_id": key, "shop": shop_name, "status": status, "updated_at": "2026-12-28T09:00:00Z"}
+
+
+def two_shops_held(shop: Shop) -> None:
+    """Order 1001 of shop A and 1002 of shop B, held by the hub as "paid"."""
+    shop.holds({"1001": order(1001, "A", "paid"), "1002": order(1002, "B", "paid")})
+    shop.push("orders", Event("evt-1", key="1001"), Event("evt-2", key="1002"))
+    seal_every_slice(shop)
+
+
+def sync(shop: Shop, *, force: bool = False) -> None:
+    """An operator syncs orders 1001 and 1002, a force push or not, and their seal runs."""
+    caller = Caller(replace(shop.tenant, reason="the till lost them" if force else None), Role.OPERATOR)
+    sync_records(shop.store, caller, SyncAsked(f"{shop.package}.orders", ["1001", "1002"], force=force))
+    shop.ready_now()
+    seal_every_slice(shop)
+
+
+@dataclass(frozen=True)
+class Answer:
+    key: str
+    outcome: str | None
+    has_version: bool
+
+
+def answers(shop: Shop) -> list[Answer]:
+    """Each id of the sync with its answer, and whether it links the version that changed it."""
+    with shop.store.transaction(shop.tenant) as tx:
+        return tx.fetch_all(
+            Answer,
+            "SELECT key, outcome, version_id IS NOT NULL AS has_version FROM fcon.inbox_event"
+            " WHERE tenant_id = %(tenant_id)s AND dataset_id = %(id)s AND event_id LIKE 'fcon-sync-%%' ORDER BY key",
+            {"id": shop.entry("orders")},
+        )
+
+
+def test_each_id_of_a_sync_changed_in_its_own_shop_is_answered_changed(shop: Shop):
+    """The whole slice's seal makes a version in each shop: each answer is matched to its own."""
+    two_shops_held(shop)
+    shop.holds({"1001": order(1001, "A", "shipped"), "1002": order(1002, "B", "shipped")})
+
+    sync(shop)
+
+    assert answers(shop) == [Answer("1001", "changed", True), Answer("1002", "changed", True)]

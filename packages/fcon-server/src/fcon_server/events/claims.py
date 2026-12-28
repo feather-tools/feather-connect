@@ -373,13 +373,15 @@ class Marked:
 _DONE = """
     UPDATE fcon.inbox_event AS e
     SET state = 'done', is_older_than_kept = id = ANY(%(older)s),
-        version_id = CASE WHEN id = ANY(%(older)s) OR id = ANY(%(superseded)s) OR NOT EXISTS (
-            SELECT FROM fcon.record_state s WHERE s.tenant_id = %(tenant_id)s AND s.dataset_id = %(dataset_id)s
-                AND s.key = e.key AND s.changed_version_id = %(version_id)s::uuid
-        ) THEN NULL ELSE %(version_id)s::uuid END,
+        version_id = CASE WHEN id = ANY(%(older)s) OR id = ANY(%(superseded)s) THEN NULL ELSE (
+            SELECT s.changed_version_id FROM fcon.record_state s
+            WHERE s.tenant_id = %(tenant_id)s AND s.dataset_id = %(dataset_id)s
+                AND s.key = e.key AND s.changed_version_id = ANY(%(version_ids)s::uuid[])
+        ) END,
         outcome = coalesce((
             SELECT CASE
-                WHEN s.changed_version_id = %(version_id)s::uuid AND NOT (id = ANY(%(older)s) OR id = ANY(%(superseded)s))
+                WHEN s.changed_version_id = ANY(%(version_ids)s::uuid[])
+                    AND NOT (id = ANY(%(older)s) OR id = ANY(%(superseded)s))
                     THEN CASE WHEN s.is_present THEN 'changed' ELSE 'deleted' END
                 WHEN s.is_present THEN 'unchanged'
             END
@@ -452,7 +454,10 @@ class _Moved:
 
 @dataclass(frozen=True)
 class Sealed:
-    """A seal's outcome for its claimed events: the dataset and slice, the claim, the version, what went unanswered.
+    """A seal's outcome for its claimed events: the dataset and slice, the claim, the versions, what went unanswered.
+
+    `version_ids` are every version the seal stored: a whole slice's seal stores one in each slice
+    its records went to, and each event is matched to the version that changed its record (ADR 0061).
 
     `invalid` are the answered keys whose record was set aside, each with its reason. `failure` is
     the reason of a seal that failed, whose events are all unanswered (adversarial G2); `retry_after`
@@ -469,7 +474,7 @@ class Sealed:
     dataset_id: UUID
     partition_id: UUID
     token: UUID
-    version_id: UUID | None
+    version_ids: tuple[UUID, ...]
     unanswered: frozenset[str]
     older: frozenset[UUID]
     invalid: Mapping[str, str] = field(default_factory=dict[str, str])
@@ -502,7 +507,7 @@ def mark_sealed(tx: Transaction, sealed: Sealed, fetch_tries: int, retry_for: st
         "now": tx.now(),
         "engine": ENGINE,
     }
-    done = tx.fetch_all(_Done, _DONE, params | {"version_id": sealed.version_id})
+    done = tx.fetch_all(_Done, _DONE, params | {"version_ids": list(sealed.version_ids)})
     invalid = tx.fetch_all(_Moved, _INVALID, params)
     moved = tx.fetch_all(
         _Moved,
