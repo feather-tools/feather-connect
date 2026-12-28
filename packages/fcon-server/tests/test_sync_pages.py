@@ -291,6 +291,13 @@ def test_a_sync_id_of_another_dataset_is_refused(site: Site, shop: PushedCatalog
     assert (status, "another dataset" in alert) == (409, True)
 
 
+def test_a_form_whose_sync_id_is_not_one_is_refused(site: Site, shop: PushedCatalog, olive: TestClient):
+    answer = send(olive, page(olive, sync_path(shop)), ids="1001", request="not-a-sync-id")
+
+    assert answer.status_code == 400
+    assert syncs(site, shop) == []
+
+
 def test_a_viewers_sync_is_refused_audited(site: Site, shop: PushedCatalog, olive: TestClient, vera: TestClient):
     shown = page(olive, sync_path(shop))
     token = page(vera, "/").select_one(".top input[name=csrf_token]")

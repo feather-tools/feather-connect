@@ -182,7 +182,7 @@ def _answer_text(answer: IdAnswer) -> str:
             return "Not found"
         case "waiting":
             return f"Waiting: {answer.why}"
-        case "set_aside":
+        case _:  # set aside, the last of the answers: a closed set, so no other case can fall through
             return f"Set aside: {answer.why}"
 
 

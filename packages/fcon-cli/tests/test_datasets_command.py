@@ -172,6 +172,14 @@ def test_the_wait_asks_each_second_for_two_minutes_at_most(
     assert (clock.sleeps, lines) == (120, ["1001: waiting", "Still waiting after 120 s: 1001"])
 
 
+def test_a_sync_whose_ids_are_all_answered_ends_with_no_waiting_line(monkeypatch: pytest.MonkeyPatch):
+    answered = {"answers": [{"id": "1001", "answer": "unchanged", "version": None, "why": None, "routes": []}]}
+    monkeypatch.setattr(datasets, "call", lambda *_: answered)
+    env = Environment("staging", "http://127.0.0.1:1", "a-token")
+
+    assert wait_for_answers(env, "shop.orders", "a-sync") == ["1001: no change"]
+
+
 def an_answer(answer: str, *routes: tuple[str, str, str | None], why: str | None = None) -> dict[str, object]:
     return {
         "id": "1001",
