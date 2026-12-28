@@ -1,0 +1,39 @@
+## 1. Acceptance steps: one task per group of pending steps; each fails for the right reason, then passes
+
+- [ ] 1.1 several-triggers: orders polled, pushed and compared, shown on the dataset's page; a comparison of a shop that can't list refused by the check
+- [ ] 1.2 several-triggers: order 1001 found by the webhook then the poll, once; a late webhook doesn't bring back an old status
+- [ ] 1.3 several-triggers: polls go on while the night's comparison reads; the comparison's schedule moved, cleared and switched off
+- [ ] 1.4 several-triggers: orders of two shops from one read; a pushed dataset's comparison lists once; order 1001 moving shop arrives newest last
+- [ ] 1.5 record-sync: orders polled and pushed can be synced
+
+## 2. The flow library
+
+- [ ] 2.1 `Compare(schedule=...)`; `pushes=` and `compare=` on a dataset, refused where the change is not a cursor or the source is a table
+- [ ] 2.2 The catalog item: `pushes`, `compare`, the comparison's code schedule, the dataset marked as taking events by key
+- [ ] 2.3 `fcon check`: a webhook whose source can't fetch, a comparison whose source can't list or fetch
+
+## 3. The engine: each arrives with the inner test that needs it
+
+- [ ] 3.1 The migration: runs marked as comparisons; the scheduled-run key and the open-seal rule widened by it
+- [ ] 3.2 The whole slice: its name and bounds; `slice_of_key` for a key that can't say its slice
+- [ ] 3.3 The inbox, the webhook receiver and sync by id take a polled dataset that takes events by key; events of a value split wait in the whole slice
+- [ ] 3.4 Reads note every answer's tickets on such a dataset; deletes and read keys of a value split go to the whole slice
+- [ ] 3.5 The scheduler starts comparison runs from the dataset's schedule in force, apart from the poll's runs
+- [ ] 3.6 The plan reads once: a poll through the whole slice; a comparison complete over every slice, a pushed dataset's too
+- [ ] 3.7 A complete read refused as empty only when all its slices together kept nothing
+- [ ] 3.8 Fault test first: version 1 still being sent from slice A while version 2 is sent from slice B; then the wait behind the old slice
+- [ ] 3.9 The comparison schedule setting refused on a dataset that declares no comparison
+
+## 4. Where operators see it
+
+- [ ] 4.1 The dataset's page: its triggers and both schedules, with where each comes from (UI checklist on issue 207)
+- [ ] 4.2 A comparison run marked as such on the flow's runs; the delivery's page names what it waits behind in another slice
+
+## 5. Completion
+
+- [ ] 5.1 The checks for the files touched: ruff, ruff format, pyright strict, vulture, deptry, the migrations check
+- [ ] 5.2 The independent verifier against the UI checklist on issue 207, at 1280 px
+- [ ] 5.3 The code review, its findings triaged
+- [ ] 5.4 Docs: `docs/architecture.md`, `docs/runbook.md`, `docs/requirements.md` § 7
+- [ ] 5.5 The review videos of the new scenarios
+- [ ] 5.6 The specs synced and the change archived
