@@ -1,5 +1,6 @@
-"""Syncs by id through the API: an operator starts one, once for its id, and reads its answers; refusals in the API's
-form (issue 208).
+"""Syncs by id through the API: an operator starts one, once for its id, and reads its answers (issue 208).
+
+Refusals come in the API's form.
 
 The API's requests work in the tenant `default`, which every API test shares, so each test makes
 a dataset of its own there.
