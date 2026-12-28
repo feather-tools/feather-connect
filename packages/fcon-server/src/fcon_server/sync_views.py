@@ -39,7 +39,13 @@ _COUNTED: dict[AnswerKind, str] = {
     "set_aside": "set aside",
 }
 # How the cell "Sent to" says how far a route got, a paused one adding until when.
-_HOW = {"sent": "sent", "waiting": "waiting", "paused": "waits, paused", "held": "waits for approval", "failed": "failed"}
+_HOW = {
+    "sent": "sent",
+    "waiting": "waiting",
+    "paused": "waits, paused",
+    "held": "waits for approval",
+    "failed": "failed",
+}
 DELETED = "Not found: it was here before, so it's now deleted"
 
 
