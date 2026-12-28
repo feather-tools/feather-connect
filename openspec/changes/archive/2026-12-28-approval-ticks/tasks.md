@@ -25,4 +25,4 @@
 - [x] 4.2 Docs: `docs/server-commands.md`, `docs/project-commands.md`, ADR 0058 (proposed)
 - [x] 4.3 The independent verifier at 1280 px, and one Codex review, its findings triaged
 - [x] 4.4 The review videos of the new scenarios
-- [ ] 4.5 `docs/requirements.md` § 7 and the change archived
+- [x] 4.5 `docs/requirements.md` § 7 and the change archived
