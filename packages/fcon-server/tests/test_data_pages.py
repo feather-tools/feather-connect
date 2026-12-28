@@ -202,6 +202,9 @@ def test_a_dataset_no_flow_reads_shows_no_triggers(site: Site, vera: TestClient)
     assert words(page(vera, f"/data/{catalog.dataset}"), "caption") == []
 
 
+SLICES = 'table:has(> caption:-soup-contains("Slices")) tbody th'  # the slices' rows, not the triggers'
+
+
 def test_the_slices_go_on_a_page_at_a_time(orders: Ledger, vera: TestClient, monkeypatch: pytest.MonkeyPatch):
     orders.read_in(an_order(1001), an_order(1003, day="2026-10-19"))
     monkeypatch.setattr(browsing, "PAGE", 1)
@@ -209,7 +212,7 @@ def test_the_slices_go_on_a_page_at_a_time(orders: Ledger, vera: TestClient, mon
     first = page(vera, path_of(orders))
     second = page(vera, links(first, ".paging a")[0])
 
-    assert (words(first, "tbody th"), words(second, "tbody th")) == (["19 Oct 2026"], ["18 Oct 2026"])
+    assert (words(first, SLICES), words(second, SLICES)) == (["19 Oct 2026"], ["18 Oct 2026"])
     assert links(second, ".paging a") == [path_of(orders)]
 
 
@@ -691,7 +694,7 @@ def test_a_slice_named_by_a_personal_field_is_named_without_it(
 def test_a_query_that_does_not_read_back_starts_from_the_first(orders: Ledger, vera: TestClient):
     orders.read_in(an_order(1001))
 
-    assert words(page(vera, f"{path_of(orders)}?after=x"), "tbody th") == ["18 Oct 2026"]
+    assert words(page(vera, f"{path_of(orders)}?after=x"), SLICES) == ["18 Oct 2026"]
     assert words(page(vera, f"{slice_path(orders)}?before=x"), "tbody th") == ["1"]
     assert row(page(vera, f"{path_of(orders)}/record?key=1001&start=x"), "1")
     assert words(page(vera, "/data?after=%00"), "tbody th") == [name_of(orders)]
