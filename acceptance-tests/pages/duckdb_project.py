@@ -16,6 +16,7 @@ Every name, code text and phrase of the flow package the steps rely on lives her
 """
 
 import platform
+import sys
 import time
 from decimal import Decimal
 
@@ -40,6 +41,7 @@ READING_VERSION = "1.1"  # the flow package's version that also reads the shop's
 # What the package says (fcon_connector_duckdb), as the steps check it.
 BUSY = "the file %s is busy: "
 HOLDS_IT = "(process %d) has it open"
+HOLDS_ANOTHER = "another program has it open"  # a worker on Windows, where DuckDB names nobody
 NO_FILE = "there is no file %s on the machine %s"
 MISSING = ("the record of changes main.fcon_change is missing",
            "create it with the SQL in the package's README (fcon_connector_duckdb/change_table.sql)")  # fmt: skip
@@ -114,8 +116,12 @@ class DuckDBProject(PostgresProject):
     # -- deliveries to a file that is busy, or not there ---------------------------------------
 
     def delivery_waits_for(self, program_id):
-        """Why the latest delivery is not to be tried again, saying the file is busy and that program holds it, if not."""
-        said = (BUSY % self.shop.path, HOLDS_IT % program_id)
+        """Why the latest delivery is not to be tried again, saying the file is busy and that program holds it, if not.
+
+        DuckDB for Windows names no program that holds a file, so there the connector says "another program": the
+        spec names the program "when the worker can see it", and CI's workers, on Linux, can."""
+        holder = HOLDS_ANOTHER if sys.platform == "win32" else HOLDS_IT % program_id
+        said = (BUSY % self.shop.path, holder)
         deadline = time.monotonic() + stack.COMMAND_TIMEOUT_S
         made = []
         while time.monotonic() < deadline:
