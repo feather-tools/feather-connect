@@ -28,7 +28,7 @@ logger = logging.getLogger("fcon.syncing")
 MOST_IDS = 100  # ids in one sync (point 4 of issue 164's design)
 LONGEST_ID = 200  # characters in an id, as in an event's key
 
-type Check = Literal["ids", "dataset", "reason", "routes", "request"]
+type Check = Literal["ids", "dataset", "fetch", "reason", "routes", "request"]
 
 _SEPARATORS = re.compile(r"[\s,]+")
 
@@ -140,7 +140,7 @@ def _dataset(tx: Transaction, name: str) -> PushedDataset:
     except NotPushedError:
         dataset = None
     if dataset is None or dataset.event_kind != "trigger":
-        raise SyncRefusedError("dataset", _NOT_FETCHED, "Sync a dataset whose source can fetch a record by its id.")
+        raise SyncRefusedError("fetch", _NOT_FETCHED, "Sync a dataset whose source can fetch a record by its id.")
     return dataset
 
 

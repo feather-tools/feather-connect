@@ -43,6 +43,7 @@ FROM_FIELD, TO_FIELD, ONLY_FIELD = "from", "to", "only"
 KEY_FIELD, START_FIELD = "key", "start"
 CHANGES: tuple[Change, ...] = ("added", "changed", "deleted")
 NEXT, FIRST, OLDER, NEWEST = "Next", "First", "Older", "Newest"
+SYNC_TAB = "Sync by ID"
 
 
 def dataset_path(name: str) -> str:
@@ -75,6 +76,16 @@ def record_path(name: str) -> str:
     return f"{dataset_path(name)}/record"
 
 
+def sync_path(name: str) -> str:
+    """The page of a dataset's Sync by ID form, where it posts too."""
+    return f"{dataset_path(name)}/sync"
+
+
+def sync_answers_path(name: str, sync_id: UUID) -> str:
+    """The page of a sync's answers."""
+    return f"{dataset_path(name)}/syncs/{sync_id}"
+
+
 def _compared(name: str, slice_id: UUID, first: int, second: int) -> str:
     """The address of two versions of the slice compared."""
     return address(compare_path(name, slice_id), ((FROM_FIELD, str(first)), (TO_FIELD, str(second))))
@@ -85,14 +96,15 @@ def _record_address(name: str, key: str) -> str:
     return address(record_path(name), ((KEY_FIELD, key),))
 
 
-def _crumbs(name: str, *further: Link) -> tuple[Link, ...]:
+def dataset_crumbs(name: str, *further: Link) -> tuple[Link, ...]:
     """The way to a page of the dataset."""
     return (Link("Data", DATA_PATH), Link(name, dataset_path(name)), *further)
 
 
-def _tabs(name: str) -> tuple[tuple[str, str], ...]:
-    """The two pages of a dataset."""
-    return (("Slices", dataset_path(name)), ("Settings", settings_path(name)))
+def dataset_tabs(name: str, *, may_sync: bool = False) -> tuple[tuple[str, str], ...]:
+    """The pages of a dataset: its slices, its Sync by ID form when the caller `may_sync` it, and its settings."""
+    sync = ((SYNC_TAB, sync_path(name)),) if may_sync else ()
+    return (("Slices", dataset_path(name)), *sync, ("Settings", settings_path(name)))
 
 
 def _seen(moment: datetime | None) -> str:
@@ -191,7 +203,7 @@ class DatasetView:
     empty: str = "No slice yet. Slices appear here once the dataset has been read."
 
 
-def _dataset_facts(who: Who, head: DatasetHead) -> tuple[LinkedFact, ...]:
+def dataset_facts(who: Who, head: DatasetHead) -> tuple[LinkedFact, ...]:
     """What a dataset's header says, each thing with its page for a role that may open it."""
 
     def linked(name: str, texts: Sequence[str], action: Action, path: partial[str]) -> LinkedFact:
@@ -214,16 +226,27 @@ def _route_path(name: str) -> str:
     return f"{ROUTES_PATH}/{quote(name, safe='')}"
 
 
-def dataset_view(who: Who, page: SlicesPage, after: UUID | None = None, alert: str | None = None) -> DatasetView:
-    """A dataset's page for `who`: its slices after the slice `after`, with a refusal's text if any."""
+def dataset_view(
+    who: Who, page: SlicesPage, after: UUID | None = None, alert: str | None = None, *, may_sync: bool = False
+) -> DatasetView:
+    """A dataset's page for `who`: its slices after the slice `after`, with a refusal's text if any.
+
+    `may_sync` shows the Sync by ID tab: `who` may sync records, and the dataset can be synced by id.
+    """
     name = page.dataset.name
     path = dataset_path(name)
     fields = () if after is None else ((AFTER_FIELD, str(after)),)
     return DatasetView(
         shell=shell(
-            who, current=DATA_PATH, heading=name, path=path, crumbs=_crumbs(name), fields=fields, tabs=_tabs(name)
+            who,
+            current=DATA_PATH,
+            heading=name,
+            path=path,
+            crumbs=dataset_crumbs(name),
+            fields=fields,
+            tabs=dataset_tabs(name, may_sync=may_sync),
         ),
-        facts=_dataset_facts(who, page.dataset),
+        facts=dataset_facts(who, page.dataset),
         record_action=record_path(name),
         lines=tuple(
             SliceLine(
@@ -262,9 +285,12 @@ def _hint(setting: str) -> str:
 
 
 def dataset_settings_view(
-    who: Who, entry: EntrySettings, asked: Asked, alert: str | None = None
+    who: Who, entry: EntrySettings, asked: Asked, alert: str | None = None, *, may_sync: bool = False
 ) -> DatasetSettingsView:
-    """The settings of a dataset for `who`, the form opened as `asked`; changed only by who may, and only while in the code."""
+    """The settings of a dataset for `who`, the form opened as `asked`; changed only by who may, and only while in the code.
+
+    `may_sync` shows the Sync by ID tab, as on the dataset's page.
+    """
     name = entry.name
     path = settings_path(name)
     page = SettingsPage(path, partial(setting_path, name), _hint, asks_reason=who.protected)
@@ -275,8 +301,8 @@ def dataset_settings_view(
             current=DATA_PATH,
             heading=name,
             path=path,
-            crumbs=_crumbs(name, Link("Settings", path)),
-            tabs=_tabs(name),
+            crumbs=dataset_crumbs(name, Link("Settings", path)),
+            tabs=dataset_tabs(name, may_sync=may_sync),
         ),
         settings=tuple(editable_line(page, each, asked) if may_change else shown_line(each) for each in entry.settings),
         asks_reason=who.protected,
@@ -360,7 +386,7 @@ def slice_view(who: Who, page: VersionsPage, before: int | None = None, alert: s
             current=DATA_PATH,
             heading=f"{name}, {page.slice_name}",
             path=path,
-            crumbs=_crumbs(name, Link(page.slice_name, path)),
+            crumbs=dataset_crumbs(name, Link(page.slice_name, path)),
             fields=() if before is None else ((BEFORE_FIELD, str(before)),),
         ),
         dataset=Link(name, dataset_path(name)),
@@ -446,7 +472,7 @@ def compare_view(who: Who, found: Comparison) -> CompareView:
             current=DATA_PATH,
             heading=f"{name}, {found.slice_name}: versions {both}",
             path=path,
-            crumbs=_crumbs(name, Link(found.slice_name, slice_at), Link(both, address(path, pair))),
+            crumbs=dataset_crumbs(name, Link(found.slice_name, slice_at), Link(both, address(path, pair))),
             fields=here,
         ),
         first_version=asked.first,
@@ -555,7 +581,7 @@ def record_view(who: Who, found: History, start: str = "") -> RecordView:
             current=DATA_PATH,
             heading=f"Record {found.key}",
             path=path,
-            crumbs=_crumbs(name, Link(found.key, address(path, key))),
+            crumbs=dataset_crumbs(name, Link(found.key, address(path, key))),
             fields=(*key, (START_FIELD, start)),
         ),
         dataset=Link(name, dataset_path(name)),
