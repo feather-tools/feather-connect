@@ -369,6 +369,28 @@ def test_a_dataset_that_allows_an_empty_slice_seals_an_empty_complete_read(store
     assert result.counts == Counts()
 
 
+def test_a_complete_read_of_two_slices_that_keeps_records_in_one_is_sealed(store: Store, tenant: Context):
+    dataset = orders()
+    three_orders(store, tenant, dataset)
+    slices = [SHOP_12_ON_18_OCT, {"shop": 12, "day": "2026-10-19"}]
+
+    results = read_once(store, tenant, dataset, [an_order(1004, day="2026-10-19")], slices)
+
+    assert sorted((result.name, result.counts.records_read) for result in results) == [
+        ("Shop 12 · 18 Oct 2026", 0),
+        ("Shop 12 · 19 Oct 2026", 1),
+    ]
+
+
+def test_a_complete_read_of_two_slices_that_keeps_nothing_in_either_is_refused(store: Store, tenant: Context):
+    dataset = orders()
+    three_orders(store, tenant, dataset)
+    read = start_read(store, tenant, dataset, [SHOP_12_ON_18_OCT, {"shop": 12, "day": "2026-10-19"}])
+
+    with pytest.raises(EmptySliceError):
+        read.seal()
+
+
 def test_a_record_moved_between_two_slices_of_one_complete_read_is_not_deleted(store: Store, tenant: Context):
     dataset = orders()
     three_orders(store, tenant, dataset)

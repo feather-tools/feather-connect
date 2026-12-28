@@ -335,15 +335,17 @@ def _stored(sealing: _Sealing, results: Sequence[SliceResult]) -> list[Sealed]:
 
 
 def _refuse_empty(sealing: _Sealing) -> None:
-    """Refuses a complete read that kept nothing for a slice, unless the dataset allows it (R3.9).
+    """Refuses a complete read that kept nothing in all its slices together, unless the dataset allows it (R3.9).
 
-    It says so when the read refused records, other stores of the dataset's table holding every key it read (#94).
+    The rule is the read's, not each slice's: one source read once may rightly leave a slice
+    empty (ADR 0061). The refusal names the read's first complete slice, and says so when the read
+    refused records, other stores of the dataset's table holding every key it read (#94).
     """
-    if sealing.dataset.allows_empty:
+    complete = [version for version in sealing.versions if version.kind == "complete"]
+    if sealing.dataset.allows_empty or not complete or any(version.records_read for version in complete):
         return
-    for version in sealing.versions:
-        if version.kind == "complete" and version.records_read == 0:
-            raise EmptySliceError(sealing.name(version), held_elsewhere=version.records_refused > 0)
+    refused = any(version.records_refused for version in complete)
+    raise EmptySliceError(sealing.name(complete[0]), held_elsewhere=refused)
 
 
 _CANDIDATES = """

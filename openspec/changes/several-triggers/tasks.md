@@ -20,7 +20,7 @@
 - [x] 3.4 Reads note every answer's tickets on such a dataset; deletes and read keys of a value split go to the whole slice
 - [ ] 3.5 The scheduler starts comparison runs from the dataset's schedule in force, apart from the poll's runs
 - [ ] 3.6 The plan reads once: a poll through the whole slice; a comparison complete over every slice, a pushed dataset's too
-- [ ] 3.7 A complete read refused as empty only when all its slices together kept nothing
+- [x] 3.7 A complete read refused as empty only when all its slices together kept nothing
 - [x] 3.8 Fault test first: version 1 still being sent from slice A while version 2 is sent from slice B; then the wait behind the old slice
 - [ ] 3.9 The comparison schedule setting refused on a dataset that declares no comparison
 
