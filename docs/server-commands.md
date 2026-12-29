@@ -13,6 +13,14 @@ uninstalling: OpenSpec change `package-install` (issue #67); switching versions:
 | `fcon status --env <name>` | The environment's name, whether it is protected, its live workers, and each flow in the code with its last run | viewer |
 | `fcon runs --env <name> [--flow <name>] [--limit N]` | The latest runs, newest first (20 unless told, 1 to 100), each with its failed tasks | viewer |
 | `fcon retry <task id> --env <name> [--reason <text>] [--on-switched-on-version]` | Queues a failed task to run again, at the row version just read; on the switched-on version when its own is no longer installed and the flag is given | operator |
+| `fcon deliveries list <route> --env <name> [--state <state>]` | A route's deliveries, newest first, each followed by its error, its reason, or how far it is tried again | operator |
+| `fcon deliveries set-aside <route> --env <name> [--state <state>]` | The records set aside on a route, newest first, with why | operator |
+| `fcon deliveries show <delivery> --env <name>` | A delivery: its slice, version, route, state and why, and the later deliveries that may supersede it | operator |
+| `fcon deliveries retry <delivery> --env <name> [--reason <text>]` | Tries a failed delivery again: its failed task queued again, else the delivery waits again with fresh tries | operator |
+| `fcon deliveries skip <delivery> --reason <text> --env <name>` | Skips a waiting, held or failed delivery; one that was tried is followed by a catch-up, which the answer names | operator |
+| `fcon deliveries supersede <delivery> --by <later> --reason <text> --env <name>` | A failed delivery superseded by a later one of its slice that holds all of it | operator |
+| `fcon deliveries send-again <route> <record> --env <name> [--reason <text>]` | An open set-aside record sent again, in a delivery of its own | operator |
+| `fcon deliveries dismiss <route> <record> --reason <text> --env <name>` | An open set-aside record closed, saying why | operator |
 | `fcon check --env <name>` | The offline check (`docs/project-commands.md`), then what only the environment knows | operator |
 | `fcon publish <file> --env <name> [--install]` | Sends a package file (`fcon build`'s `dist/<package>-<version>.fcon`) to the environment's registry, which keeps it with every library its lock pins ([Publishing](#publishing-a-package-version)); with `--install`, installs it next | operator, or a publishing token |
 | `fcon install <package> [<version>] [--trial] --env <name>` | Installs a published version, the newest not withdrawn when none is named ([Installing](#installing-withdrawing-and-uninstalling)) | operator |
@@ -445,6 +453,14 @@ asked for is at most 300 characters; neither it nor a reason holds a control cha
 | `GET /api/v1/runs?flow=<name>&limit=<1-100>` | | `{"runs": [...]}` |
 | `GET /api/v1/tasks/<id>` | | the task |
 | `POST /api/v1/tasks/<id>/retry` | `{"row_version": N, "reason": "...", "on_switched_on_version": false}` | the task, queued |
+| `GET /api/v1/routes/<route>/deliveries?state=<state>&before=<older>` | | `{"deliveries": [...], "older": "..." or null}`, a page, newest first; each with `retrying` (`tries`, `of`, `error`, `next_try_at`) while it is tried again |
+| `GET /api/v1/deliveries/<id>` | | the delivery, with its `row_version`, `attempts`, `retrying`, `later` (what may supersede it) and `caught_up_by` |
+| `POST /api/v1/deliveries/<id>/retry` | `{"row_version": N, "reason": "..."}` | the delivery |
+| `POST /api/v1/deliveries/<id>/skip` | `{"row_version": N, "reason": "..."}`, the reason required | `{"delivery": {...}, "catch_up": "<id>" or null}` |
+| `POST /api/v1/deliveries/<id>/supersede` | `{"row_version": N, "by": "<later delivery>", "reason": "..."}`, the reason required | the delivery |
+| `GET /api/v1/routes/<route>/set-aside?state=<state>&before=<older>` | | `{"records": [...], "older": "..." or null}`, a page, newest first |
+| `POST /api/v1/routes/<route>/set-aside/<id>/send-again` | `{"row_version": N, "reason": "..."}` | `{"record": "<id>", "state": "retrying"}` |
+| `POST /api/v1/routes/<route>/set-aside/<id>/dismiss` | `{"row_version": N, "reason": "..."}`, the reason required | `{"record": "<id>", "state": "dismissed"}` |
 | `GET /api/v1/holds` | | `{"holds": [...]}`, waiting ones first, each with its `group` and with how much was `decided` so far (`approved`, `rejected`), null where it has none or it is not known |
 | `GET /api/v1/holds/<id>?from=<place>&by=<reason or field>` | | `{"hold": {...}}`, a page of its changes, its `totals`, and its `groups` when asked |
 | `POST /api/v1/holds/<id>/approve`, `.../reject` | `{"row_version": N, "reason": "...", "rule": "...", "group": "...", "keys": [...], "kinds": ["changes", "deletes"]}`, the part's fields each optional | what was decided |
@@ -466,6 +482,7 @@ A refusal is `{"error": {"code", "message", "fix"}}`:
 | 404 | `not-found` | no task of the tenant has the id |
 | 404 | `install-not-found`, `withdraw-not-found`, `uninstall-not-found` | no published version of that package and number |
 | 409 | `changed-by-someone-else` | the task is no longer at the row version sent |
+| 409 | `move-refused` | the ledger refuses the delivery's or set-aside record's move, saying why (not in a state it moves from, or a later delivery that holds only changes) |
 | 409 | `not-retryable` | only a failed deliver task, or a failed seal task of a day's run still open, is retried; a failed run is started again |
 | 409 | `publish-version` | the version is published already with another checksum |
 | 409 | `install-withdrawn`, `<command>-installing`, `uninstall-not-installed`, `uninstall-in-use` | the version is withdrawn, being installed, not installed, or used by unfinished work |
@@ -477,7 +494,7 @@ A refusal is `{"error": {"code", "message", "fix"}}`:
 | 411 | `length-required` | a publish without `Content-Length` |
 | 413 | `body-too-large` | a JSON body is over 1 MB |
 | 413 | `publish-size`, `publish-quota` | the file is over the file cap, or the registry's quota is used up |
-| 422 | `needs-a-reason` | a change in a protected environment without a reason |
+| 422 | `needs-a-reason` | a change in a protected environment without a reason; a skip, supersede or dismiss without one, in any environment |
 | 422 | `mixed-approval` | an approval covers deletes and other changes without naming both `kinds` |
 | 422 | `decided-whole` | a part named of a hold of a whole delivery |
 | 422 | `bad-request` | a parameter or body not of the form above |

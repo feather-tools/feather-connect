@@ -12,7 +12,7 @@ and `fcon users disable`. A token the scenario made without naming a user
 belongs to a user of its own, "<token>-bot". A publishing token
 (`fcon tokens add ... --publish`, package-registry design decision 7) is an
 operator's, made for an operator, and may do nothing but publish.
-The user's commands (`fcon status`, `runs`, `retry`, `check --env`) find the
+The user's commands (`fcon status`, `runs`, `retry`, `deliveries`, `check --env`) find the
 environment through FCON_ENV_<NAME>_URL and FCON_ENV_<NAME>_TOKEN, and run
 through the project commands' page object, which keeps each exit code, output
 and JSON answer.
@@ -92,6 +92,8 @@ RETRY_NEEDS = "only an operator or above may retry tasks"
 ONLY_PUBLISH = "the token may only publish"
 NEEDS_A_REASON = "%s needs a reason for every change"
 QUEUED_AGAIN = "the deliver task %s is queued to run again."
+DELIVERIES, SKIP = "deliveries", "skip"  # `fcon deliveries skip <delivery> --reason <why>` (#209)
+SKIPPED = "delivery %s is skipped"
 NO_VALUE_ON = "%s has no value on %s"
 QUEUED = "queued"
 
@@ -122,6 +124,13 @@ _EXPIRES_EARLIER = """
 # The user's right to see personal data, which no command grants yet: `fcon users` has no flag for it.
 _USER_SEES_PERSONAL_DATA = "UPDATE fcon.user SET is_personal_data_reader = true WHERE name = %(name)s RETURNING id"
 _TASK_STATE = "SELECT state FROM fcon.task WHERE id = %(id)s"
+_TASKS_DELIVERY = "SELECT delivery_id FROM fcon.task WHERE id = %(id)s"
+# The audit records of a delivery's changes: who made each, and why (#209).
+_DELIVERY_CHANGES = """
+    SELECT created_by, reason FROM fcon.audit
+    WHERE table_name = 'fcon.delivery' AND row_key = %(id)s AND action = 'update' ORDER BY created_at, id
+"""
+_TOKENS_USER = "SELECT 'token:' || id::text FROM fcon.api_token WHERE name = %(name)s"
 
 
 def _variable(environment, what):
@@ -295,6 +304,7 @@ class ServerCommands:
     def use_token(self, name):
         """The user's commands send the token `name` to the environment."""
         self.settings[_variable(self.environment, "TOKEN")] = self.tokens[name]
+        self.token_name = name
         self.world.screen.note("%s set to the token %s" % (_variable(self.environment, "TOKEN"), name))
 
     def own_token(self, name, role, user=None):
@@ -429,6 +439,12 @@ class ServerCommands:
             arguments += [REASON_FLAG, reason]
         return self._run(*arguments)
 
+    def skip_failed_delivery(self, reason):
+        """`fcon deliveries skip <delivery> --reason <why> --env <environment>`, of the failed task's delivery."""
+        with psycopg.connect(self.world.scenario_database, autocommit=True) as connection:
+            self.skipped = str(connection.execute(_TASKS_DELIVERY, {"id": self.failed_delivery}).fetchone()[0])
+        return self._run(DELIVERIES, SKIP, self.skipped, REASON_FLAG, reason, ENV_FLAG, self.environment)
+
     def latest_runs(self, environment):
         """`fcon runs --env <environment>`: its latest runs, of every flow."""
         self._ready_to_call(environment)
@@ -509,6 +525,18 @@ class ServerCommands:
         if self.listener.connections:
             return "the listener at %s got %d connection(s)" % (self.listener.url, self.listener.connections)
         return None if self.listener.answers() else "the listener at %s does not answer" % self.listener.url
+
+    def skipped_it(self):
+        return self._ended(FINE, SKIPPED % self.skipped)
+
+    def skip_audited_problem(self, reason):
+        """Why the delivery's skip is not audited under the token in use, saying `reason`, if it is not."""
+        with psycopg.connect(self.world.scenario_database, autocommit=True) as connection:
+            changes = connection.execute(_DELIVERY_CHANGES, {"id": self.skipped}).fetchall()
+            [token] = connection.execute(_TOKENS_USER, {"name": self.token_name}).fetchone() or [None]
+        if changes and changes[-1] == (token, reason):
+            return None
+        return "expected the skip audited as %r, saying %r; the delivery's changes: %r" % (token, reason, changes)
 
     def queued_again(self):
         why = self._ended(FINE, QUEUED_AGAIN % self.failed_delivery)

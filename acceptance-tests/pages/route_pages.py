@@ -11,15 +11,20 @@ What the pages hold (openspec/changes/dashboard-pages, issue #174):
   `off`, or `paused until <when>`), Waiting, Holds, Failed, Set aside, Last delivery (when it was made and
   its state). A viewer is answered 403, for a page or a form.
 - A route's page has the fact "State", a form with a list labelled "Pause for" and a button "Pause", or a
-  button "Resume" while it is paused, and "Switch off" or "Switch on"; a table captioned "Failed deliveries
-  by error" (Error, Deliveries, and a link "Show these"), there only when one failed; and a table captioned
-  "Deliveries", newest first, whose "Made" leads to the delivery.
+  button "Resume" while it is paused, and "Switch off" or "Switch on"; a table captioned "Failed and
+  retrying deliveries by error" (Error, Failed, Retrying, and a link "Show these"), there only when one
+  failed or is being tried again; and a table captioned "Deliveries", newest first, whose "Made" leads to
+  the delivery.
 - Its page "Set aside" has a table captioned "Records set aside", each open record with the buttons "Send
   again <key>" and "Dismiss <key>", the second beside a field "Reason".
 - Its page "Settings" has the table "Settings" of the flow's page (pages/flow_pages.py), with "Edit <setting>"
   and, over an operator's value, "Use the default for <setting>" or "Use the code's value for <setting>".
 - A delivery's page has a fact for each count, a table captioned "Attempts" and one captioned "Answers":
-  Record, Outcome, Destination's id, Reason.
+  Record, Outcome, Destination's id, Reason. Its fact "State" is the state and why: a delivery being
+  tried again reads "retrying Retrying: try <n> of <m>, last error: <error>…". A waiting, held or failed
+  one has the button "Skip" beside a field "Reason"; a failed one "Supersede", with the list "By" of
+  later deliveries ("version <n>, <state>") and a field "Reason"; once superseded, the fact
+  "Superseded by" names the version (#209).
 
 Every route, caption, label, column and text the steps rely on lives here; the steps only ask questions.
 """
@@ -41,7 +46,7 @@ from pages.connection_pages import (
     SAVE,
     DashboardScreen,
 )
-from pages.delivery_project import COULD_NOT_BE_REACHED, PACKAGE
+from pages.delivery_project import ASKS_TO_TRY_AGAIN, COULD_NOT_BE_REACHED, PACKAGE
 from support.presses import answer_forms_slowly
 
 LIST_PATH = "/routes"
@@ -56,8 +61,8 @@ FACT = "dl.facts > div:has(dt:text-is('%s')) dd"
 ON, OFF = "on", "off"
 PAUSED = re.compile(r"^paused until (?P<until>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) UTC$")
 PAUSE_FOR, ONE_HOUR, PAUSE, RESUME, SWITCH_OFF = "Pause for", "1 hour", "Pause", "Resume", "Switch off"
-ERRORS_CAPTION = "Failed deliveries by error"
-ERROR_COLUMNS = {"error": "Error", "deliveries": "Deliveries"}
+ERRORS_CAPTION = "Failed and retrying deliveries by error"
+ERROR_COLUMNS = {"error": "Error", "deliveries": "Failed", "retrying": "Retrying"}
 SHOW_THESE = re.compile(r"^Show these\b")
 DELIVERIES_CAPTION = "Deliveries"
 DELIVERY_COLUMNS = {"made": "Made", "version": "Version", "state": "State"}
@@ -84,6 +89,10 @@ ATTEMPT_COLUMNS = {"attempt": "Attempt", "state": "State"}
 ANSWERS_CAPTION = "Answers"
 ANSWER_COLUMNS = {"record": "Record", "outcome": "Outcome", "reason": "Reason"}
 REFUSED = "refused"
+SKIP, SUPERSEDE, BY = "Skip", "Supersede", "By"
+LATER = "version %d, "  # how the list "By" begins a later delivery of a version
+RETRYING = "retrying Retrying: try %d of "
+SUPERSEDED_BY = "Superseded by"
 
 ANSWERED_WITHIN_S = 15  # the page after a press
 
@@ -199,6 +208,16 @@ class RoutePage(DashboardScreen):
             return None
         return "expected %d failed deliveries under one error naming %r; the errors: %r at %s" % (
             count, COULD_NOT_BE_REACHED, rows, self.where())  # fmt: skip
+
+    def groups_retrying_problem(self, count):
+        """Why the page does not count that many deliveries being tried again under the one error of a warehouse
+        that asked to be tried again, none failed, if it does not."""
+        rows = self._rows(ERRORS_CAPTION, ERROR_COLUMNS) or []
+        if len(rows) == 1 and (rows[0]["deliveries"], rows[0]["retrying"]) == ("0", str(count)):
+            if ASKS_TO_TRY_AGAIN in rows[0]["error"]:
+                return None
+        return "expected %d deliveries retrying under one error naming %r; the errors: %r at %s" % (
+            count, ASKS_TO_TRY_AGAIN, rows, self.where())  # fmt: skip
 
     def choose_the_error(self):
         """Follows "Show these" of the only error."""
@@ -336,3 +355,47 @@ class DeliveryPage(DashboardScreen):
             rows,
             self.where(),
         )
+
+    def _form_of(self, button):
+        """The form of the button, and the button."""
+        pressed = self.page.get_by_role("button", name=button, exact=True)
+        return self.page.locator("main form").filter(has=pressed), pressed
+
+    def skip(self, reason):
+        """Presses Skip, its field Reason holding `reason` (an empty one gives none)."""
+        form, button = self._form_of(SKIP)
+        form.get_by_label(REASON_FIELD, exact=True).fill(reason)
+        self._follow(button, "buttons %r" % SKIP)
+
+    def supersede(self, version, reason):
+        """Chooses the later delivery of that version in Supersede's list "By", says why, and presses Supersede."""
+        form, button = self._form_of(SUPERSEDE)
+        choices = form.get_by_label(BY, exact=True)
+        [label] = [each for each in choices.locator("option").all_inner_texts() if each.startswith(LATER % version)]
+        choices.select_option(label=label)
+        form.get_by_label(REASON_FIELD, exact=True).fill(reason)
+        self._follow(button, "buttons %r" % SUPERSEDE)
+
+    def asks_for_a_reason_problem(self):
+        return self._refused_saying(REFUSED_STATUSES["refused"], NEEDS_A_REASON)
+
+    def shows_state_problem(self, state, saying):
+        """Why the fact "State" does not read the state followed by why, if it does not."""
+        shown = self._fact(STATE_FACT)
+        if shown == "%s %s" % (state, saying):
+            return None
+        return "expected the state %r, saying %r; shown %r at %s" % (state, saying, shown, self.where())
+
+    def shows_superseded_by_problem(self, version):
+        """Why the delivery is not shown superseded by the later delivery of that version, if it is not."""
+        shown = (self._fact(STATE_FACT).split(" ", 1)[0], self._fact(SUPERSEDED_BY))
+        if shown == ("superseded", "version %d" % version):
+            return None
+        return "expected it superseded by version %d; shown %r at %s" % (version, shown, self.where())
+
+    def shows_retrying_problem(self, tries, error):
+        """Why the fact "State" does not show it retrying after that many tries, naming the error, if it does not."""
+        shown = self._fact(STATE_FACT)
+        if shown.startswith(RETRYING % tries) and error in shown:
+            return None
+        return "expected it retrying after try %d, saying %r; shown %r at %s" % (tries, error, shown, self.where())

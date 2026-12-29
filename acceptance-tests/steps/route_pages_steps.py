@@ -10,6 +10,7 @@ import parse
 from behave import given, register_type, then, when
 
 from pages.connection_pages import SECOND_OPERATOR
+from pages.delivery_project import ASKS_TO_TRY_AGAIN
 from support.world import THE_USER
 
 
@@ -115,6 +116,54 @@ def step_choosing_the_error(context, count):
     _ok(context.route_page.lists_failed_problem(count))
 
 
+@then("it groups {count:d} delivery being tried again under one error, saying the warehouse asks to be tried again")
+def step_groups_retrying(context, count):
+    _ok(context.route_page.groups_retrying_problem(count))
+
+
+# -- a delivery's page ------------------------------------------------------------------------------------
+
+
+def _on_its_page(context, version):
+    """Opens the warehouse's delivery of that version from its route's page; the delivery's page is pressed next."""
+    context.route_page.open_delivery(_full(context, "warehouse"), version)
+    context.pressed = context.delivery_page
+
+
+@when("the operator skips the delivery of version {version:d} on its page without a reason")
+def step_skip_without_reason(context, version):
+    _on_its_page(context, version)
+    context.delivery_page.skip("")
+
+
+@when('the operator skips the delivery of version {version:d} on its page, saying "{reason:RText}"')
+def step_skip(context, version, reason):
+    _on_its_page(context, version)
+    context.delivery_page.skip(reason)
+
+
+@when('the operator supersedes the delivery of version {version:d} by version {later:d} on its page, saying '
+      '"{reason:RText}"')  # fmt: skip
+def step_supersede(context, version, later, reason):
+    _on_its_page(context, version)
+    context.delivery_page.supersede(later, reason)
+
+
+@then('the page of the delivery shows it skipped, saying "{reason:RText}"')
+def step_shows_skipped(context, reason):
+    _ok(context.delivery_page.shows_state_problem("skipped", reason))
+
+
+@then("the page of the delivery shows it superseded by version {version:d}")
+def step_shows_superseded(context, version):
+    _ok(context.delivery_page.shows_superseded_by_problem(version))
+
+
+@then("the page of the delivery shows it retrying after try {tries:d}, saying the warehouse asks to be tried again")
+def step_shows_retrying(context, tries):
+    _ok(context.delivery_page.shows_retrying_problem(tries, ASKS_TO_TRY_AGAIN))
+
+
 @then("the page of the delivery shows {attempts:d} attempt, {applied:d} applied and {refused:d} refused")
 def step_delivery_counts(context, attempts, applied, refused):
     _ok(context.delivery_page.shows_counts_problem(attempts, applied, refused))
@@ -146,7 +195,8 @@ def step_dismiss(context, order_id, route, reason):
 
 @then("the operator is asked for a reason")
 def step_asked_for_a_reason(context):
-    _ok(context.route_page.asks_for_a_reason_problem())
+    """On the page pressed last: a delivery's when a step pressed one (`context.pressed`), else a route's."""
+    _ok(getattr(context, "pressed", context.route_page).asks_for_a_reason_problem())
 
 
 @then("the page of the route shows order {order_id:d} being sent again")

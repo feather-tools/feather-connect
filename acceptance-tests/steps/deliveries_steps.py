@@ -158,6 +158,11 @@ def step_warehouse_takes(context, order_id):
     context.delivery_project.take(order_id)
 
 
+@given("the warehouse asks to be tried again, once")
+def step_asks_to_try_again_once(context):
+    context.delivery_project.asks_to_try_again_once()
+
+
 @given('the warehouse fails every delivery of "{name:Name}"')
 def step_warehouse_fails_slice(context, name):
     context.delivery_project.fail_slice(*dp.shop_and_day(name))
