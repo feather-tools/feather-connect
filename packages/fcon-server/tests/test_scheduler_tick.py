@@ -19,7 +19,7 @@ import pytest
 from psycopg.types.json import Jsonb
 
 from fcon_server.engine.leader import Leadership, LostLeadershipError
-from fcon_server.engine.runs import NewRun, add_run, start_run
+from fcon_server.engine.runs import NewRun, add_run, begin_run, start_run
 from fcon_server.engine.scheduler import ScheduleEntry, scheduled_entries, tick
 from fcon_server.engine.tasks import NewTask, add_task
 from fcon_server.store.clock import FixedClock
@@ -774,6 +774,45 @@ def test_a_run_a_worker_starts_while_the_tick_decides_is_still_cancelled(
         ("11:59", "cancelled"),
         ("12:00", "queued"),
     ]
+
+
+def wait_until_done_or_waiting(ticking: threading.Thread, database_url: str) -> None:
+    """Returns once the tick has ended, or waits for a lock; fails after 10 s."""
+    deadline = time.monotonic() + 10
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        while time.monotonic() < deadline and ticking.is_alive():
+            row = connection.execute(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
+            ).fetchone()
+            if row is not None and row[0] > 0:
+                return
+            time.sleep(0.01)
+    if ticking.is_alive():
+        pytest.fail("the tick neither ended nor waited for a lock")
+
+
+def test_a_start_decided_while_a_run_by_hand_starts_sees_it_so_two_runs_never_go_at_once(
+    store: Store,
+    timed_store: Store,
+    scheduler: Context,
+    tenant: Context,
+    term: int,
+    scheduled_flow: ScheduledFlow,
+    database_url: str,
+):
+    """Run now holds the flow while it adds its run; the tick waits for it, then sees the run (#209 candidate 7)."""
+    flow_id = scheduled_flow(overlap="skip")
+    ticking = threading.Thread(target=tick, args=(timed_store, scheduler, term))
+
+    with store.transaction(tenant) as tx:
+        started = begin_run(tx, NewRun(flow_id, "hand", start_key="by-hand"))
+        assert started is not None
+        add_task(tx, NewTask("plan", flow_id, "1.0", run_id=started.id))
+        ticking.start()
+        wait_until_done_or_waiting(ticking, database_url)
+    ticking.join(timeout=10)
+
+    assert runs_of(database_url, flow_id) == [Shown("12:00", "skipped", "previous run still going", None)]
 
 
 def test_a_flow_that_waits_for_its_data_is_no_entry_whatever_its_schedule(

@@ -1,12 +1,12 @@
 """The run actions of the dashboard's run pages (run-actions, design decision 1): Run now and Cancel run.
 
 Run now starts a run by hand of a flow in the code, a full read with the settings in force: the
-engine's run by hand (`add_run`, `started_by = hand`, a start key of its own, audited) with its
+engine's run by hand (`begin_run`, `started_by = hand`, a start key of its own, audited) with its
 plan task at the flow's package version in the catalog, as the scheduler adds one. A flow over a
 table of slices (#94) gets a run per row, as a scheduled start does. A run of the flow (and
 slice) still queued or running is never cancelled or skipped for it: the new run's plan waits
-behind it, in the overlap queue. The flow's catalog row is locked first, for the transaction, so
-two presses at once decide one after the other and the second sees the first's run. Cancel cancels a run at the row version the page read
+behind it, in the overlap queue; `begin_run` locks the flow first, so two presses, or a press and
+the schedule, at once decide one after the other. Cancel cancels a run at the row version the page read
 (`cancel_run`). Each needs the operator's right, and a reason in a protected environment
 (`require_a_reason`), which its audit record keeps. Retry is `fcon_server.api.runs.retry`, the
 service `fcon retry` calls.
@@ -15,10 +15,8 @@ service `fcon retry` calls.
 from dataclasses import dataclass
 from uuid import UUID
 
-from psycopg.types.json import Jsonb
-
 from fcon_server.api.environment import Environment, require_a_reason
-from fcon_server.engine.runs import NewRun, add_run, cancel_run
+from fcon_server.engine.runs import NewRun, begin_run, cancel_run
 from fcon_server.engine.tasks import NewTask, add_task
 from fcon_server.store.errors import AlreadyExistsError
 from fcon_server.store.ids import new_id
@@ -60,36 +58,14 @@ _FLOW = """
 """
 
 
-# Held until the transaction ends: two Run nows of one flow decide in turn (convention 13).
-_LOCK_FLOW = "SELECT id FROM fcon.catalog_entry WHERE tenant_id = %(tenant_id)s AND id = %(id)s FOR UPDATE"
-
-
-@dataclass(frozen=True)
-class _Found:
-    """A row a query found."""
-
-    found: int
-
-
-# A run of the flow and slice still queued or running; a day's run waits for its close, so never
-# counts, and a comparison's neither: a run by hand is a poll, counted apart (several-triggers, decision 2).
-_GOING = """
-    SELECT 1 AS found FROM fcon.run
-    WHERE tenant_id = %(tenant_id)s AND flow_id = %(flow_id)s AND state IN ('queued', 'running')
-        AND started_by <> 'day' AND NOT is_comparison AND coalesce(slice, '{}'::jsonb) = %(slice)s
-    LIMIT 1
-"""
-
-
 def _start(tx: Transaction, flow: _Flow, slice_: dict[str, str] | None) -> UUID:
     """Adds a run by hand of the flow (of one row, given its slice) and its plan task; gives the run's id."""
-    going = tx.fetch_one(_Found, _GOING, {"flow_id": flow.id, "slice": Jsonb(slice_ or {})})
-    run_id = add_run(tx, NewRun(flow.id, "hand", start_key=str(new_id()), slice=slice_))
-    if run_id is None:  # pragma: no cover - a start key of its own is never found there already
+    started = begin_run(tx, NewRun(flow.id, "hand", start_key=str(new_id()), slice=slice_))
+    if started is None:  # pragma: no cover - a start key of its own is never found there already
         raise AlreadyExistsError
-    waiting = "predecessor" if going else None
-    add_task(tx, NewTask("plan", flow.id, flow.package_version, run_id=run_id, waiting_reason=waiting))
-    return run_id
+    waiting = "predecessor" if started.waits else None
+    add_task(tx, NewTask("plan", flow.id, flow.package_version, run_id=started.id, waiting_reason=waiting))
+    return started.id
 
 
 def run_now(store: Store, caller: Caller, environment: Environment, flow: str) -> tuple[UUID, ...]:
@@ -105,7 +81,6 @@ def run_now(store: Store, caller: Caller, environment: Environment, flow: str) -
         raise NoSuchFlowError(flow)
     require_a_reason(store, caller, environment, (CATALOG_ENTRY, str(found.id)))
     with store.transaction(caller.context) as tx:
-        tx.execute(_LOCK_FLOW, {"id": found.id})
         return tuple(_start(tx, found, slice_) for slice_ in found.slices or [None])
 
 
