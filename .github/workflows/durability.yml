@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       minutes:
-        description: How many minutes of load and failures
+        description: How many minutes of load and failures (at most 90, as the job ends after 180)
         default: "60"
       seed:
         description: The seed of an earlier run, for the same failures in the same order (empty for a new one)
@@ -46,16 +46,17 @@ jobs:
             --logs reports/logs | tee reports/durability.txt
           exit "${PIPESTATUS[0]}"
       - name: Report
-        if: ${{ !cancelled() }}
+        if: ${{ always() }}
         run: |
           {
             echo "## Durability run"
             echo '```'
             cat reports/durability.txt
+            test -s reports/durability.txt || echo "It did not finish: the step's log says why."
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
+        if: ${{ always() }}
         with:
           name: durability
           path: reports/

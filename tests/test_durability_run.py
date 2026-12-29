@@ -9,6 +9,7 @@ import http.server
 import json
 import random
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Iterator, Mapping
@@ -426,6 +427,14 @@ def test_a_run_that_could_not_finish_ends_with_2(problem: Exception, capsys: pyt
     assert durability_run.main([], stops) == 2
 
     assert "no hub" in capsys.readouterr().err
+
+
+def test_the_script_says_how_it_is_used():
+    script = Path(durability_run.__file__)
+
+    done = subprocess.run([sys.executable, str(script), "--help"], capture_output=True, text=True, check=True)
+
+    assert "--minutes" in done.stdout
 
 
 # The whole of it

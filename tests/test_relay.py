@@ -123,6 +123,22 @@ def test_what_a_silent_relay_holds_ends_when_it_is_cut(relay: Relay):
         assert is_ended(asker)
 
 
+def test_a_connection_on_its_way_as_the_relay_begins_to_refuse_is_refused_too(
+    relay: Relay, echo: tuple[str, int], monkeypatch: pytest.MonkeyPatch
+):
+    connect = socket.create_connection
+
+    def refused_meanwhile(address: tuple[str, int], timeout: float) -> socket.socket:
+        if address == echo:
+            relay.refuse()
+        return connect(address, timeout)
+
+    monkeypatch.setattr(socket, "create_connection", refused_meanwhile)
+
+    with connected(relay) as asker:
+        assert is_ended(asker)
+
+
 def test_an_answer_kept_back_arrives_once_restored(relay: Relay):
     relay.keep_back_answers()
     with connected(relay) as asker:

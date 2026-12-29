@@ -16,7 +16,6 @@ import secrets
 import subprocess
 import sys
 import threading
-import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Generator, Mapping
@@ -28,7 +27,7 @@ from typing import Any, LiteralString
 import psycopg
 from process_tree import kill_tree
 from relay import Relay
-from restore_drill import DrillError, Pace, answer, fcon_command, free_port, run_command, wait_until
+from restore_drill import DrillError, Pace, answer, fcon_command, free_port, required, run_command, wait_until
 
 from fcon_server.engine.runs import NewRun, add_run
 from fcon_server.engine.tasks import NewTask, add_task
@@ -342,9 +341,7 @@ class Hub:
         store = Store(OneConnectionEach(self.direct_url, "fcon-durability-run"), SystemClock(), new_id)
         query: LiteralString = "SELECT id FROM fcon.catalog_entry WHERE tenant_id = %(tenant_id)s AND name = %(name)s"
         with store.transaction(Context(DEFAULT_TENANT, "system:durability", "durability")) as tx:
-            flow = tx.fetch_one(_Id, query, {"name": f"{PACKAGE}.{dataset}-out"})
-            if flow is None:
-                raise HubError(f"the flow of {dataset} is not in the catalog")
+            flow = required(tx.fetch_one(_Id, query, {"name": f"{PACKAGE}.{dataset}-out"}), f"the flow of {dataset}")
             run_id = add_run(tx, NewRun(flow.id, "hand", start_key=secrets.token_hex(8)))
             add_task(tx, NewTask("plan", flow.id, VERSION, run_id=run_id))
 
@@ -412,8 +409,3 @@ class HubFaults:
         for _each in range(dice.randint(1, 3)):
             self._hub.relay.cut()
             self._for(dice, 0.5, 3)
-
-
-def now() -> float:
-    """The time the run writes down, the same clock as the systems outside use."""
-    return time.time()

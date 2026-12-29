@@ -125,7 +125,12 @@ class Relay:
         for each in (asker, answerer):
             each.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         with self._changed:
-            self._open |= {asker, answerer}
+            is_refused = self._mode == "refusing"  # told so while this one was on its way
+            self._open |= set() if is_refused else {asker, answerer}
+        if is_refused:
+            _close(asker)
+            _close(answerer)
+            return
         back = threading.Thread(target=self._pass_on, args=(answerer, asker, "answered"), daemon=True)
         back.start()
         self._pass_on(asker, answerer, "asked")
