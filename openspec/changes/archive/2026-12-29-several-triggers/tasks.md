@@ -4,7 +4,7 @@
 - [x] 1.2 several-triggers: order 1001 found by the webhook then the poll, once; a late webhook doesn't bring back an old status
 - [x] 1.3 several-triggers: polls go on while the night's comparison reads; the comparison's schedule moved, cleared and switched off
 - [x] 1.4 several-triggers: a pushed dataset's comparison lists once
-- [ ] 1.6 several-triggers: orders spread over two slices by their keys from one read; webhooks on orders split by shop refused (the split-out of 29-Dec-2026)
+- [x] 1.6 several-triggers: orders spread over two slices by their keys from one read; webhooks on orders split by shop refused (the split-out of 29-Dec-2026)
 - [x] 1.5 record-sync: orders polled and pushed can be synced
 
 ## 2. The flow library
@@ -32,9 +32,9 @@
 
 ## 5. Completion
 
-- [ ] 5.1 The checks for the files touched: ruff, ruff format, pyright strict, vulture, deptry, the migrations check
-- [ ] 5.2 The independent verifier against the UI checklist on issue 207, at 1280 px
-- [ ] 5.3 The code review, its findings triaged
-- [ ] 5.4 Docs: `docs/architecture.md`, `docs/runbook.md`, `docs/requirements.md` § 7
-- [ ] 5.5 The review videos of the new scenarios
-- [ ] 5.6 The specs synced and the change archived
+- [x] 5.1 The checks for the files touched: ruff, ruff format, pyright strict, vulture, deptry, the migrations check
+- [x] 5.2 The independent verifier against the UI checklist on issue 207, at 1280 px
+- [x] 5.3 The code review, its findings triaged
+- [x] 5.4 Docs: `docs/architecture.md`, `docs/runbook.md`, `docs/requirements.md` § 7
+- [ ] 5.5 The review videos of the new scenarios: put off by the owner (29-Dec-2026), recorded before the merge; they go to the Demos folder, not the repo
+- [x] 5.6 The specs synced and the change archived
