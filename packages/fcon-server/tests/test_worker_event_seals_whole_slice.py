@@ -16,6 +16,7 @@ from test_worker_event_seals import Shop, seal_every_slice
 from fcon_sdk.core.partitions import Field, Scheme
 from fcon_server.data.listing import record_now
 from fcon_server.data.versions import Dataset
+from fcon_server.engine.sweeper import add_missing_seal_tasks
 from fcon_server.events.inbox import Event
 from fcon_server.store.context import Context
 from fcon_server.store.transaction import Store
@@ -180,3 +181,62 @@ def test_a_force_push_of_records_of_two_shops_is_delivered_in_each_records_own_s
             {"id": shop.entry("orders")},
         )
     assert forced == [Forced({"shop": "A"}), Forced({"shop": "B"})]
+
+
+# -- events waiting when a deployment takes the dataset's webhooks away (convention 19) -------------------
+
+
+def no_longer_takes_events(shop: Shop) -> None:
+    """The definition in force no longer takes events by key, as a version without pushes= or compare= says."""
+    with shop.store.transaction(shop.tenant) as tx:
+        tx.execute(
+            "UPDATE fcon.catalog_definition SET definition = definition - 'event_kind' - 'pushes'"
+            " WHERE tenant_id = %(tenant_id)s AND entry_id = %(id)s",
+            {"id": shop.entry("orders")},
+        )
+
+
+@dataclass(frozen=True)
+class EventState:
+    state: str
+    reason: str | None
+
+
+def event_states(shop: Shop) -> list[EventState]:
+    """Each event of the dataset, its state and the reason its record was set aside, if it was."""
+    with shop.store.transaction(shop.tenant) as tx:
+        return tx.fetch_all(
+            EventState,
+            "SELECT e.state, (SELECT a.reason FROM fcon.set_aside_record a WHERE a.tenant_id = %(tenant_id)s"
+            " AND a.dataset_id = e.dataset_id AND a.key = e.key AND a.state = 'open' LIMIT 1) AS reason"
+            " FROM fcon.inbox_event e WHERE e.tenant_id = %(tenant_id)s AND e.dataset_id = %(id)s",
+            {"id": shop.entry("orders")},
+        )
+
+
+GONE_AWAY = (
+    "the dataset no longer takes events by key: sync the record again once its code takes them,"
+    " or its next poll brings the change"
+)
+
+
+def test_an_event_waiting_when_the_dataset_stops_taking_events_is_set_aside_by_its_seal_saying_so(shop: Shop):
+    shop.holds({"1001": order(1001, "A", "paid")})
+    shop.push("orders", Event("evt-1", key="1001"))
+    no_longer_takes_events(shop)
+
+    shop.sealed()
+
+    assert event_states(shop) == [EventState("set_aside", GONE_AWAY)]
+
+
+def test_an_event_waiting_with_no_seal_when_the_dataset_stops_taking_events_is_set_aside_by_the_sweeper(shop: Shop):
+    shop.holds({"1001": order(1001, "A", "paid")})
+    shop.push("orders", Event("evt-1", key="1001"))
+    with shop.store.transaction(shop.tenant) as tx:  # its seal task lost
+        tx.execute("DELETE FROM fcon.task WHERE tenant_id = %(tenant_id)s AND kind = 'seal'", {})
+    no_longer_takes_events(shop)
+
+    add_missing_seal_tasks(shop.store, shop.tenant)
+
+    assert event_states(shop) == [EventState("set_aside", GONE_AWAY)]

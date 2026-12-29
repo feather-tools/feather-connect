@@ -561,6 +561,44 @@ def _reason_set_aside(sealed: Sealed, key: str, fetch_tries: int, retry_for: str
     return INVALID, f"the seal failed for {retry_for}: {sealed.failure}"
 
 
+NO_LONGER_PUSHED = (
+    "the dataset no longer takes events by key: sync the record again once its code takes them,"
+    " or its next poll brings the change"
+)
+# The slice's events waiting with no live claim: set aside, for a dataset that no longer takes events.
+_SET_ASIDE_WAITING = """
+    UPDATE fcon.inbox_event
+    SET state = 'set_aside', event_claim_token = NULL, claim_expires_at = NULL,
+        updated_at = %(now)s, updated_by = %(engine)s, row_version = row_version + 1
+    WHERE tenant_id = %(tenant_id)s AND partition_id = %(partition_id)s AND state = 'waiting'
+        AND (event_claim_token IS NULL OR claim_expires_at < statement_timestamp())
+    RETURNING dataset_id, key
+"""
+
+
+@dataclass(frozen=True)
+class _WaitingKey:
+    """An event's dataset and key."""
+
+    dataset_id: UUID
+    key: str
+
+
+def set_aside_no_longer_pushed(tx: Transaction, partition_id: UUID) -> int:
+    """Sets aside the slice's waiting events, the dataset in force no longer taking events by key; gives how many.
+
+    Nothing would ever fetch them, so they end with a lasting answer the sync's page and the
+    set-aside records show, rather than wait forever (convention 19). A deployment took the
+    dataset's `pushes=` and `compare=` away since they were stored (#207).
+    """
+    found = tx.fetch_all(
+        _WaitingKey, _SET_ASIDE_WAITING, {"partition_id": partition_id, "now": tx.now(), "engine": ENGINE}
+    )
+    for each in {(row.dataset_id, row.key) for row in found}:
+        set_aside(tx, each[0], each[1], (FETCH_FAILED, NO_LONGER_PUSHED))
+    return len(found)
+
+
 def set_aside(tx: Transaction, dataset_id: UUID, key: str, why: tuple[str, str]) -> None:
     """Sets the key's record aside for every route of the dataset, for `why`'s kind and reason; kept as it is when one is open."""
     tx.insert_if_absent(

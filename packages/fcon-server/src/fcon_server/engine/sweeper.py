@@ -24,6 +24,7 @@ from zoneinfo import ZoneInfoNotFoundError
 
 from fcon_server.engine import ENGINE
 from fcon_server.engine.runs import close_day_run, finish_run, lock_run, run_held_open
+from fcon_server.events.claims import set_aside_no_longer_pushed
 from fcon_server.events.inbox import NotPushedError, ensure_seal_tasks, pushed_dataset
 from fcon_server.registry.installing import finish_install
 from fcon_server.registry.sweeping import remove_stale_file, remove_stale_version
@@ -274,13 +275,19 @@ def add_missing_seal_tasks(store: Store, sweeper: Context) -> None:
     """Adds the seal task of every pushed slice whose events wait with none open, when its flow is on.
 
     A switched-off flow's events wait with no task (issue 42 round 3); once it is on again, this
-    adds their task. It is also the backstop for a seal task lost while events still wait.
+    adds their task. Those of a dataset that no longer takes events by key are set aside, saying so. It is also the backstop for a seal task lost while events still wait.
     `sweeper` is the sweep's context, as for the reclaim.
     """
     for found in _scan(store, sweeper, _WaitingSlice, "missing_seal_tasks"):
         row = f"tenant {found.tenant_id}: slice {found.partition_id} of {found.dataset_name}"
         with _logged_and_skipped(row), _in_tenant(store, sweeper, found.tenant_id) as tx:
-            ensure_seal_tasks(tx, pushed_dataset(tx, found.dataset_name), [found.partition_id])
+            try:
+                dataset = pushed_dataset(tx, found.dataset_name)
+            except NotPushedError:
+                ended = set_aside_no_longer_pushed(tx, found.partition_id)
+                logger.info("%s: %d events set aside: the dataset no longer takes events", row, ended)
+                continue
+            ensure_seal_tasks(tx, dataset, [found.partition_id])
         logger.info("%s: events waiting with no seal task; its seal task is added while its flow is on", row)
 
 
