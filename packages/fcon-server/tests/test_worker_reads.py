@@ -22,7 +22,7 @@ from psycopg.types.json import Jsonb
 from fcon_server.catalog import operator_settings
 from fcon_server.data.blocks import decode_records
 from fcon_server.data.partitions import ensure_partition, parse_scheme
-from fcon_server.data.reading import Read, ReadSettings, clean_up_in, start_read
+from fcon_server.data.reading import Read, ReadSettings, clean_up_in, park_read, start_read
 from fcon_server.data.sealing import seal_in
 from fcon_server.data.versions import Dataset, ReadInProgressError
 from fcon_server.data.versions import Way as ReadWay
@@ -530,7 +530,7 @@ def test_a_poll_through_the_whole_slice_cleans_up_a_fetch_left_open_in_a_slice_i
 ):
     """The slice it opens as its records come is cleaned up as the slices it opened first (#207 round 5)."""
     package = recorded.hosted.package
-    fetch_of_an_event_seal_then_no_events(store, tenant, force_task, package, "parted", {"bucket": 1})
+    fetch_of_an_event_seal_then_no_events(store, tenant, force_task, package, "parted", {"bucket": 2})
     claimed = claimed_read(store, tenant, package, "parted", scheme="bucket:4")
 
     run_read(store, tenant, RunningTask(claimed, default_settings()), host, recorded)
@@ -549,6 +549,25 @@ def test_a_poll_through_the_whole_slice_cleans_up_a_read_of_its_own_way_left_ope
     again = claim_again(store, tenant, claimed)
 
     run_read(store, tenant, RunningTask(again, default_settings()), host, recorded)
+
+    assert tried(store, tenant, claimed.id) == Tried("done", 0)
+
+
+def test_a_poll_resumed_after_waiting_for_its_budget_still_cleans_up_a_fetch_left_open_in_a_slice_it_meets(
+    store: Store, tenant: Context, recorded: HostedCode, host: Host, force_task: Callable[..., None]
+):
+    """The resumed read frees an orphan as a new one does, or it would spend a try on it each time it resumes."""
+    package = recorded.hosted.package
+    fetch_of_an_event_seal_then_no_events(store, tenant, force_task, package, "parted", {"bucket": 2})
+    claimed = claimed_read(store, tenant, package, "parted", scheme="bucket:4")
+    with store.transaction(tenant) as tx:
+        dataset = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.parted"})
+    assert dataset is not None
+    start_read(store, tenant, Dataset(dataset.id, "id", parse_scheme("bucket:4")), read_id=claimed.id).open_changes({})
+    with store.transaction(tenant) as tx:
+        park_read(tx, claimed.id)  # it waited for its budget before meeting the slice
+
+    run_read(store, tenant, RunningTask(claimed, default_settings()), host, recorded)
 
     assert tried(store, tenant, claimed.id) == Tried("done", 0)
 

@@ -610,6 +610,7 @@ def _opened(
     try:
         read = parked
         if read is not None:
+            read.frees = partial(_free, store, context)  # as a new read's (`start_task_read`)
             _set_start(store, context, read, partition, task.claimed)
         else:
             read = _started(store, context, _dataset(partition), partition, task.claimed)
