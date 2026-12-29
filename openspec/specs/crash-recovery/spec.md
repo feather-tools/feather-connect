@@ -80,7 +80,7 @@ And a comparison of the orders has read half of them, order 1001 among them as "
 When the worker reading them is killed, and the shop ships order 1001 and sends an event naming it
 Then within 10 minutes the warehouse holds order 1001, status "shipped", and every other order as the shop has it
 And the warehouse holds no order the shop removed
-And the warehouse was never sent order 1001 as "paid" after "shipped"
+And no order reached the warehouse in an older state after a newer one
 ```
 
 #### Scenario: The worker is killed while it sends the 12,000 changes
