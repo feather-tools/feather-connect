@@ -10,14 +10,16 @@
 - [ ] 2.1 crash-recovery: everything killed right after the answer (S1)
 - [ ] 2.2 crash-recovery: an event with no answer, killed before and after it was kept (S2, S3)
 - [ ] 2.3 crash-recovery: a worker killed while it asks, reads, changes and waits for the answer (S4 to S7)
-- [ ] 2.4 crash-recovery: the database killed and started again (S8)
-- [ ] 2.5 crash-recovery: a slow connection to the database (S9)
+- [ ] 2.4 crash-recovery: a comparison of 20,000 orders, its worker killed while it reads and while it sends, an event arriving (S10, S11; design 4a)
+- [ ] 2.5 crash-recovery: everything killed while a price waits for approval, and just after it is approved (S12, S13)
+- [ ] 2.6 crash-recovery: the database killed and started again (S8)
+- [ ] 2.7 crash-recovery: a slow connection to the database (S9)
 
 ## 3. What no scenario drives — tests in files of their own, `packages/fcon-server/tests/test_crash_*.py`, on `crash_kit.py`
 
 - [ ] 3.1 T7, first: the six weak spots of `design.md` tried, each with a test that shows it or shows it doesn't happen. A new one gets an issue, drafted for the owner before it is filed; each test that shows one is marked expected to fail, naming its issue
 - [ ] 3.2 T8: the kit itself: its own killable connections and deliveries, a kill after a write and before the next, a kill in the thread that renews the lease, a frozen worker, the outside program inside pytest, no expected failure without an issue
-- [ ] 3.3 T1: a kill around each database write of: a webhook's request, a run started by readiness, a plan, a poll sealed in parts, its seal, a sync by id, work that parks for a call budget, a delivery of several blocks, one with a child waiting for its parent, a held and approved one, a route's first, one of a record that moved slice, a reverse, a force push, a set-aside record sent again. For deliveries, at least one kill after the warehouse acted. After each: every change took effect once, the newest last, no work left
+- [ ] 3.3 T1: a kill around each database write of: a webhook's request, a run started by readiness, a plan, a poll sealed in parts, its seal, a comparison's list, its questions for missing records, its seal and its delivery of several blocks while an event comes, a sync by id, work that parks for a call budget, a delivery of several blocks, one with a child waiting for its parent, one held for approval, its approval whole and in part, its rejection, a newer change waiting behind it, a route's first, one of a record that moved slice, a reverse, a force push, a set-aside record sent again. For deliveries, at least one kill after the warehouse acted. After each: every change took effect once, the newest last, no work left
 - [ ] 3.4 T2: real workers killed while they hold each kind of task: a read, a fetch and a delivery held by the outside systems, a plan and a seal held on a database lock; another finishes all of it
 - [ ] 3.5 T3: a read, a delivery and an event's seal that kill their worker every time end failed, saying so, while another package's work goes on (A and F: expected to fail); a worker frozen past its lease, during a read and just before a send, wakes up: nothing more in the hub, nothing older at the warehouse (C)
 - [ ] 3.6 T4: each of the five ways a destination recognises a repeat, killed between its write and the hub's record: took effect once
@@ -27,7 +29,7 @@
 
 ## 4. Optional: the long run that measures durability (design 7) — only if the owner takes it
 
-- [ ] 4.1 `scripts/durability_run.py`: the load, the failures from a seed, the wait until quiet, the comparison and the report as text and JSON; its pure parts with tests of their own; one real run of 2 minutes marked `docker`
+- [ ] 4.1 `scripts/durability_run.py`: the load (events, polls, comparisons, approvals), the failures from a seed, the wait until quiet, the comparison and the report as text and JSON; its pure parts with tests of their own; one real run of 2 minutes marked `docker`
 - [ ] 4.2 `.github/workflows/durability.yml`: weekly for an hour, and by hand; the report kept with the run
 - [ ] 4.3 A first full run; its numbers in this file and `docs/runbook.md` (what each means, what to do when one is not 0); one line in the release checklist of `AGENTS.md`
 
