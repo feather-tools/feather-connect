@@ -49,6 +49,17 @@ class Server:
         self._leadership.step_down()
 
 
+@pytest.fixture(autouse=True)
+def alone_in_the_code(database_url: str) -> None:
+    """Every earlier test's flows leave the code, so a scheduler's step works through the test's own alone.
+
+    It works through every tenant's flows: another test's would add to its writes, each one a kill these tests make,
+    and take the turns of the test's own (a flow that waits for its data missed hours after the other crash tests).
+    """
+    with psycopg.connect(database_url) as connection:
+        connection.execute("UPDATE fcon.catalog_entry SET is_in_code = false WHERE is_in_code")
+
+
 @pytest.fixture
 def scheduled(opens: Opens, database_url: str) -> Iterator[CrashHub]:
     """A hub whose poll starts every minute; its flows leave the code at the end, for no later test's tick to see them."""
