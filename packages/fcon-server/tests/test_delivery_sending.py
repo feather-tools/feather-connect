@@ -187,6 +187,29 @@ def test_an_older_copy_retried_is_left_out_where_the_route_holds_any_piece_of_it
     assert ([change.key for change in block.changes], block.replaced) == ([], 1)
 
 
+def test_recording_a_block_notes_the_commit_of_a_key_no_answer_came_for_and_the_route_holds_nothing_of(
+    warehouse: Ledger,
+):
+    """Whatever sent the block (the worker, an approval, the command line), an older copy retried later is left out."""
+    older = warehouse.seal(an_order(1001))
+    warehouse.move(older, "applying", "failed")
+    moved = warehouse.seal(an_order(1001, day="2026-10-19"))
+    warehouse.run(lambda tx: operating.skip(tx, moved, "not wanted"))
+    deleted = warehouse.started(warehouse.seal(an_order(1003, day="2026-10-19"), slices=[{"day": "2026-10-19"}]))
+
+    def nothing_sent_for_the_delete(tx: Transaction) -> None:
+        changes = sending.block_changes(tx, deleted, 0).changes
+        answers = [recording.Answer.to(each, "applied", dest_id="W-1003") for each in changes if each.key == "1003"]
+        recording.block_done(tx, deleted, 0, answers, sent=changes)
+        recording.finish(tx, deleted)
+
+    warehouse.run(nothing_sent_for_the_delete)
+    warehouse.run(lambda tx: operating.retry(tx, older))
+    retried = warehouse.started(older)
+
+    assert [change.key for change in warehouse.run(lambda tx: sending.block_changes(tx, retried, 0)).changes] == []
+
+
 def test_a_blocks_deletes_of_one_commit_read_only_their_keys_last_content_once(
     warehouse: Ledger, monkeypatch: pytest.MonkeyPatch
 ):

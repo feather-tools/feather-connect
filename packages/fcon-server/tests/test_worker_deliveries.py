@@ -102,6 +102,8 @@ notes = fc.Dataset("notes", source=MemorySource([], key="id"), key="id", change=
 @orders_flow.route("warehouse").transform
 def with_its_note(change, ctx):
     # An order that asks for its note gets it, looked up in the package's dataset "notes".
+    if change.op != "delete" and change.record.get("inactive"):
+        return fc.Delete()  # the route's own decision: an inactive order is not kept at the warehouse
     if change.op == "delete" or not change.record.get("noted"):
         return change
     note = ctx.lookup("notes").get(change.key)
@@ -962,6 +964,23 @@ def test_a_delete_with_nothing_at_the_destination_keeps_an_older_copy_retried_la
     gone = start_read(by_shop.store, by_shop.tenant, Dataset(by_shop.entry("orders"), "id", parse_scheme("shop")))
     gone.add_deletes(["1"])  # the source says, by its id, order 1 is gone
     gone.seal()
+    deliver_all(by_shop, by_shop_host)
+
+    by_shop.ledger.run(lambda tx: operating.retry(tx, first))
+    deliver_all(by_shop, by_shop_host)
+
+    assert [each for each in by_shop.received() if each["key"] == "1"] == []
+
+
+def test_a_routes_own_delete_with_nothing_at_the_destination_keeps_an_older_copy_retried_later_from_being_sent(
+    by_shop: Warehouse, by_shop_host: Host
+):
+    """The route's delete of an inactive order notes its commit for the key though nothing was sent (#207 round 7)."""
+    by_shop.switch("refuse")
+    first = seal_by_shop(by_shop, {"id": 1, "shop": 1, "amount": 0})
+    deliver_all(by_shop, by_shop_host)  # it fails, nothing written
+    by_shop.switch("refuse", on=False)
+    seal_by_shop(by_shop, {"id": 1, "shop": 2, "amount": 0, "inactive": True})
     deliver_all(by_shop, by_shop_host)
 
     by_shop.ledger.run(lambda tx: operating.retry(tx, first))

@@ -128,25 +128,6 @@ def undeleted_answer(source: sending.Change) -> Answer:
     return replace(skipped, change_id=change_id(source.key), payload=None)
 
 
-def nothing_to_delete_answers(
-    tx: Transaction, delivery: Delivery, changes: Sequence[sending.Change], answers: Sequence[Answer]
-) -> list[Answer]:
-    """The answers to the source deletes no piece was sent for, of keys the route holds no piece of: already current.
-
-    The destination has nothing of the record, so nothing was sent; the answer still notes the
-    delete's commit for its key, so a retry of an older delivery finds the route holds it newer and
-    leaves its copy out (convention 20; #207 round 6).
-    """
-    answered = {answer.key for answer in answers}
-    return [
-        replace(Answer.to(change, "already_current"), payload=None)
-        for change in changes
-        if change.op == "delete"
-        and change.key not in answered
-        and not sending.stored_pieces(tx, delivery.route_id, change.key)
-    ]
-
-
 def undeleted_answers(changes: Sequence[sending.Change], keys: Sequence[str]) -> list[Answer]:
     """The answers to the deletes of these source keys, which the destination skips."""
     by_key = {change.key: change for change in changes}

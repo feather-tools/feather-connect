@@ -115,9 +115,17 @@ def block_done(  # noqa: PLR0913  # the count left out and the masker are option
     *,
     replaced_before: int = 0,
     mask: Masker = unmasked,
+    sent: Sequence[Change] = (),
 ) -> bool:
     """Marks the block done with its answers; gives False, writing nothing, when it was done already.
 
+    Every sender records through it (the worker, an approval, the command line; a replay, a force
+    push and a route's own `Delete()` alike). `sent` are the changes the sender gave the route's
+    transforms and destination, none waiting for approval or a parent: for each no answer came for
+    (a delete with nothing to delete, the route's own `Delete()` or skip of a record never sent) whose
+    key the route holds no piece of, the change's commit is noted as a deleted cross-reference.
+    Nothing is at the destination as of that commit, so `block_changes` leaves an older copy retried
+    later out as held newer (convention 20; #207 rounds 6 and 7).
     `replaced_before` counts the changes `block_changes` left out because the route holds them newer.
     On a parent route, the children waiting for the keys it took are released (`parents`); a released
     delivery settles the set-aside records it retried (`resending`).
@@ -148,6 +156,7 @@ def block_done(  # noqa: PLR0913  # the count left out and the masker are option
     # finds its waiting row (design point 4); taken after, the two would lock in opposite orders.
     parent_keys = parents.children_to_release(tx, delivery.route_id, [a.key for a in taken if a.op != "delete"])
     _write_cross_references(tx, delivery, taken)
+    _note_nothing_held(tx, delivery, sent, {answer.key for answer in cleaned})
     refused = [answer for answer in cleaned if answer.outcome == "refused"]
     if delivery.kind == "released":
         pairs = [(answer.key, answer.reason or REFUSED) for answer in refused]
@@ -266,6 +275,34 @@ def _write_cross_references(tx: Transaction, delivery: Delivery, taken: list[Ans
     params = {"route_id": delivery.route_id, "dataset_id": delivery.dataset_id, "delivery_id": delivery.id}
     tx.execute(_KEEP_TAKEN, {**params, **tx.stamp()})
     tx.execute("DELETE FROM pg_temp.taken_change")
+
+
+@dataclass(frozen=True)
+class _Key:
+    """A key, as a query gives it."""
+
+    key: str
+
+
+# The keys of which the route holds a piece not deleted.
+_HELD_KEYS = """
+    SELECT DISTINCT key FROM fcon.cross_reference
+    WHERE tenant_id = %(tenant_id)s AND route_id = %(route_id)s AND key = ANY(%(keys)s::text[]) AND NOT is_deleted
+"""
+
+
+def _note_nothing_held(tx: Transaction, delivery: Delivery, changes: Sequence[Change], answered: set[str]) -> None:
+    """Notes a deleted cross-reference at its commit for each change sent no answer came for, of a key the route holds nothing of."""
+    silent = {change.key: change for change in changes if change.key not in answered}
+    if not silent:
+        return
+    held = {row.key for row in tx.fetch_all(_Key, _HELD_KEYS, {"route_id": delivery.route_id, "keys": list(silent)})}
+    marks = [
+        Answer(change.change_id, key, "delete", None, "already_current", commit_number=change.commit_number)
+        for key, change in silent.items()
+        if key not in held
+    ]
+    _write_cross_references(tx, delivery, marks)
 
 
 def _set_aside(tx: Transaction, delivery: Delivery, answer: Answer) -> bool:

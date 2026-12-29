@@ -123,7 +123,11 @@ class AttemptBlocks:
         with self.store.transaction(self.context) as tx:
             mask = self.host.mask.text
             replaced = read.of.replaced
-            if recording.block_done(tx, self.attempt, block.number, given, replaced_before=replaced, mask=mask):
+            held = {each.change.key for each in to_hold}
+            sent = [change for change in read.changes if change.key not in held]
+            if recording.block_done(
+                tx, self.attempt, block.number, given, replaced_before=replaced, mask=mask, sent=sent
+            ):
                 verdicts.add_matched(tx, self.delivery.id, matched or Counter())
         if to_hold or not read.of.is_ready:
             self._log_block(block.number, len(going), to_hold)
