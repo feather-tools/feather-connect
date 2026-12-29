@@ -286,6 +286,11 @@ class ShopDatabase(ShopTables):
         with self._admin(self.name) as shop, shop.cursor(row_factory=dict_row) as cursor:
             return cursor.execute(sql.SQL("SELECT * FROM {}").format(sql.Identifier(table))).fetchall()
 
+    def query(self, text):
+        """The rows of a query a project ships, run as the server's administrator, each a dict of its columns."""
+        with self._admin(self.name) as shop, shop.cursor(row_factory=dict_row) as cursor:
+            return cursor.execute(text).fetchall()
+
     def rows(self, table):
         """The table's rows, each a dict of its columns, in the order of their order number."""
         statement = sql.SQL("SELECT * FROM {} ORDER BY {}").format(sql.Identifier(table), sql.Identifier(ORDER_KEY))

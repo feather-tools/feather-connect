@@ -107,6 +107,8 @@ SCREEN_FEATURES = (
     "Call Budgets",
     "http-connector",
     "Package Registry",
+    "ERP Materials To POS Template",
+    "POS Sales Posting Template",
     "Package Install",
     "Package Switch",
     "Host Isolation",
@@ -256,7 +258,9 @@ def before_scenario(context, scenario):
                                            context.simulator, context.connection_tokens, context.given_tokens)  # fmt: skip
     context.budget_project = BudgetProject(context.world, context.workers, context.catalog, context.server_commands)
     context.budgets = BudgetCommands(context.world, context.server_commands, context.audit_log)
-    context.template_project = TemplateProject(context.world, context.project_commands, context.simulator)
+    context.template_project = TemplateProject(context.world, context.project_commands, context.simulator,
+                                               context.workers, context.connections, context.server_commands,
+                                               context.data_commands, context.given_tokens)  # fmt: skip
     if scenario.feature.name in SCREEN_FEATURES:
         context.world.screen.open()  # VIDEO=1 only: these scenarios open no web page
 
