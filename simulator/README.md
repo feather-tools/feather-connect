@@ -100,7 +100,8 @@ failure scenario: `access-tokens-expired`.
 Bills and bill lines (key `line_id`, such as `B-0001-1`, naming their bill) are two kinds, each
 added with the page's ordinary form. It starts with bills B-0001 (2 TEA-001 at 120.00 and 1
 FG-1002 at 129.00: 369.00) to B-0005, and has been sent no item or price. Automatic mode makes
-bills, sold today, and lines of the bills held.
+bills, sold today, and lines of the bills held; a new bill is numbered past every bill number a bill
+or a line names, so it never takes the lines a deleted bill left.
 
 Its own failure scenarios:
 

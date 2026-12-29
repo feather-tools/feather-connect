@@ -3,9 +3,9 @@
 A bill and a bill line are each added with the control page's ordinary form (design decision 4);
 a line names its bill, and a bill is served with its lines (bills.py). Items and prices are kept by
 material number, the ERP's number for the item. Automatic mode's makers number a new bill after the
-B- bills held, sold today, and add a line, of one of CATALOGUE's materials, to the newest bill
-without lines (a bill made in the same round), else to a bill held drawn at random: ERP 1 refuses
-a sale without lines.
+B- bills held and those lines name, sold today, and add a line, of one of CATALOGUE's materials, to
+the newest bill without lines (a bill made in the same round), else to a bill held drawn at random:
+ERP 1 refuses a sale without lines.
 """
 
 import random
@@ -28,8 +28,13 @@ CATALOGUE = (
 
 
 def make_bill(rng: random.Random, _number: int, making: Making) -> dict[str, object]:
-    """A new bill, numbered after the B- bills held, sold today on the system's clock."""
-    numbers = [int(found.group(1)) for key in making.held["bills"] if (found := BILL_NUMBER.fullmatch(key))]
+    """A new bill, numbered after the B- bills held and those lines name, sold today on the system's clock.
+
+    A line can outlive its bill (deleted on the control page); a new bill under that number would
+    take its lines, so the number goes past it too.
+    """
+    named = [*making.held["bills"], *(str(line["bill"]) for line in making.entries.get("bill-lines", ()))]
+    numbers = [int(found.group(1)) for key in named if (found := BILL_NUMBER.fullmatch(key))]
     hour, minute = rng.randint(OPENING_HOUR, CLOSING_HOUR - 1), rng.randint(0, 59)
     sold_at = f"{making.today.isoformat()}T{hour:02d}:{minute:02d}:00Z"
     return {"bill": f"B-{max(numbers, default=0) + 1:04d}", "sold_at": sold_at, "currency": CURRENCY}

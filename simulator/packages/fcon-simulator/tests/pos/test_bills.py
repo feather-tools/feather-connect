@@ -17,7 +17,7 @@ from shop_system import Clock
 from fcon_simulator.automatic import make_round
 from fcon_simulator.kit import Making, Refusal, Setting, SystemState
 from fcon_simulator.pos import system
-from fcon_simulator.pos.kinds import BILL_LINES
+from fcon_simulator.pos.kinds import BILL_LINES, BILLS
 from fcon_simulator.state import Mix
 from fcon_simulator.store import Store
 
@@ -240,6 +240,12 @@ def making(bills: tuple[str, ...], lines: tuple[str, ...], moved: dict[str, str]
         for key in lines
     )
     return Making(date(2027, 1, 31), {"bills": bills, "bill-lines": lines}, {"bill-lines": entries})
+
+
+def test_a_made_bill_is_numbered_past_a_deleted_bill_whose_lines_remain():
+    bill = BILLS.make(random.Random(1), 1, (), making(("B-0001", "B-0002"), ("B-0001-1", "B-0003-1")))
+
+    assert bill["bill"] == "B-0004"
 
 
 def test_a_made_line_goes_on_the_newest_bill_without_lines():
