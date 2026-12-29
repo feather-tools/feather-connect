@@ -464,9 +464,14 @@ class SystemState:
             return len(self._entries[kind]) >= MAX_ENTRIES
 
     def making(self) -> Making:
-        """What a maker sees of the system as it makes an entry: today on its clock, the keys held per kind."""
+        """What a maker sees of the system as it makes an entry: today on its clock, the keys and entries held per kind."""
         with self.lock:
-            return Making(self.clock().date(), {kind.name: tuple(self.keys(kind.name)) for kind in self.system.serves})
+            kinds = [kind.name for kind in self.system.serves]
+            return Making(
+                self.clock().date(),
+                {kind: tuple(self.keys(kind)) for kind in kinds},
+                {kind: tuple(self.entries(kind)) for kind in kinds},
+            )
 
     def next_number(self) -> int:
         """The number of the next entry automatic mode makes: 1, 2, ... after each reset."""

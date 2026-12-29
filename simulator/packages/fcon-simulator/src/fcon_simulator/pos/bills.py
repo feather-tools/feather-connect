@@ -1,7 +1,8 @@
 """POS 1's bills as a program reads them: each with its lines, its total and its change time (design decision 4).
 
 A bill's lines are the bill lines naming it, by line number; a line's amount is its quantity times
-its price, and the bill's total the sum of its lines' amounts. A bill counts as changed when it
+its price, and the bill's total the sum of its lines' amounts. A bill no line names is not rung
+up yet, so it is not served: a program would post an empty sale, which ERP 1 refuses. A bill counts as changed when it
 or one of its lines is added, changed or deleted: `BillTimes` hears each line's change and keeps,
 with the state (`state.keep`, so it lasts across a restart), when each bill's lines last changed.
 """
@@ -14,7 +15,7 @@ from typing import cast
 from weakref import WeakKeyDictionary
 
 from fcon_simulator.json_api import time_text
-from fcon_simulator.kit import Change, Entry, SystemState
+from fcon_simulator.kit import Change, Entry, NotFound, SystemState
 
 TOUCHED = "bill-lines-changed"  # the name the times a bill's lines last changed are kept under
 CENTS = Decimal("0.01")
@@ -77,12 +78,14 @@ class BillTimes:
 def served_bills(state: SystemState, changed_since: datetime | None) -> list[dict[str, object]]:
     """The bills a program reads, changed since a time, each with its lines: oldest change first, then by bill.
 
+    A bill without lines is left out.
+
     Served through the kit, so manual edits, automatic mode and the data faults apply to the bills.
     """
     times = bill_times(state)
     with state.lock:
         lines = _lines_by_bill(state)
-        bills = state.served("bills")
+        bills = [bill for bill in state.served("bills") if str(bill["bill"]) in lines]
         dated = list(zip(times.changed_at_each(str(bill["bill"]) for bill in bills), bills, strict=True))
     chosen = [(at, bill) for at, bill in dated if changed_since is None or at > changed_since]
     chosen.sort(key=lambda pair: pair[0])  # stable: bills changed at the same time stay in bill order
@@ -90,11 +93,14 @@ def served_bills(state: SystemState, changed_since: datetime | None) -> list[dic
 
 
 def one_bill(state: SystemState, bill: str) -> dict[str, object]:
-    """The bill numbered `bill` as a program reads it alone, with its lines; NotFound when it is not served."""
+    """The bill numbered `bill` as a program reads it alone, with its lines; NotFound when it is not served or has none."""
     times = bill_times(state)
     with state.lock:
         served = state.served_one("bills", bill)
-        return bill_record(served, _lines_by_bill(state)[bill], times.changed_at_each([bill])[0])
+        lines = _lines_by_bill(state)
+        if bill not in lines:
+            raise NotFound(f"{state.served_kind('bills').label} hold no {bill!r}.")
+        return bill_record(served, lines[bill], times.changed_at_each([bill])[0])
 
 
 def bill_record(bill: Entry, lines: list[Entry], changed_at: datetime) -> dict[str, object]:

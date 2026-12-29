@@ -167,7 +167,7 @@
         ],
         "responses": {
           "200": {
-            "description": "A page of bills, oldest change first, then by key",
+            "description": "A page of bills, oldest change first, then by key; a bill without lines is left out",
             "content": {
               "application/json": {
                 "schema": {
@@ -290,7 +290,7 @@
             }
           },
           "404": {
-            "description": "{\"error\": ...}: no such bill",
+            "description": "{\"error\": ...}: no such bill, or a bill without lines",
             "content": {
               "application/json": {
                 "schema": {

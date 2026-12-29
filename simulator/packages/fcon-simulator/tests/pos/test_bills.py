@@ -90,13 +90,32 @@ def test_a_bill_it_does_not_serve_is_not_there(signed_in: Program):
     assert "B-9999" in answer.json()["error"]
 
 
-def test_a_bill_without_lines_totals_nought(signed_in: Program, pos: SystemState):
+def add_a_bill_without_lines(pos: SystemState) -> None:
     pos.add("bills", {"bill": "B-0100", "sold_at": "2027-01-31T10:00:00Z", "currency": "INR"})
 
-    assert (signed_in.get("bills/B-0100").json()["total"], signed_in.get("bills/B-0100").json()["lines"]) == (
-        "0.00",
-        [],
-    )
+
+def test_a_bill_without_lines_is_not_in_the_list(signed_in: Program, pos: SystemState):
+    add_a_bill_without_lines(pos)
+
+    assert "B-0100" not in [bill["bill"] for bill in signed_in.get("bills").json()["bills"]]
+
+
+def test_a_bill_without_lines_is_not_there_alone(signed_in: Program, pos: SystemState):
+    add_a_bill_without_lines(pos)
+
+    answer = signed_in.get("bills/B-0100")
+
+    assert answer.status_code == 404
+    assert "B-0100" in answer.json()["error"]
+
+
+def test_a_bill_whose_only_line_moved_away_is_not_served(signed_in: Program, pos: SystemState, clock: Clock):
+    clock.advance(60)
+    pos.change("bill-lines", "B-0003-1", {"bill": "B-0004"})
+
+    bills = signed_in.get("bills", changed_since=NOTED).json()["bills"]
+
+    assert [bill["bill"] for bill in bills] == ["B-0004"]
 
 
 def test_a_bill_rung_up_by_hand_is_read_with_its_line(signed_in: Program, pos: SystemState, clock: Clock):
@@ -111,15 +130,15 @@ def test_a_bill_rung_up_by_hand_is_read_with_its_line(signed_in: Program, pos: S
 
 
 def change_a_line(pos: SystemState) -> None:
-    pos.change("bill-lines", "B-0003-1", {"quantity": 4})
+    pos.change("bill-lines", "B-0004-1", {"quantity": 4})
 
 
 def delete_a_line(pos: SystemState) -> None:
-    pos.delete("bill-lines", "B-0003-1")
+    pos.delete("bill-lines", "B-0004-1")
 
 
 def add_a_line(pos: SystemState) -> None:
-    line = {"line_id": "B-0003-9", "bill": "B-0003", "line": 9, "material": "TEA-002", "name": "Ginger tea"}
+    line = {"line_id": "B-0004-9", "bill": "B-0004", "line": 9, "material": "TEA-002", "name": "Ginger tea"}
     pos.add("bill-lines", {**line, "quantity": 1, "price": "110.00"})
 
 
@@ -132,13 +151,13 @@ def test_a_line_changed_makes_its_bill_changed(
 
     bills = signed_in.get("bills", changed_since=NOTED).json()["bills"]
 
-    assert [bill["bill"] for bill in bills] == ["B-0003"]
+    assert [bill["bill"] for bill in bills] == ["B-0004"]
     assert bills[0]["changed_at"] == "2027-01-31T08:01:00.000000Z"
 
 
 def test_a_line_moved_to_another_bill_changes_both(signed_in: Program, pos: SystemState, clock: Clock):
     clock.advance(60)
-    pos.change("bill-lines", "B-0003-1", {"bill": "B-0004"})
+    pos.change("bill-lines", "B-0004-1", {"bill": "B-0003"})
 
     bills = signed_in.get("bills", changed_since=NOTED).json()["bills"]
 
@@ -167,13 +186,13 @@ def test_a_lines_change_is_remembered_after_a_restart(clock: Clock, tmp_path: Pa
     first = SystemState(system(), clock=clock, store=store)
     first.system.app(first)
     clock.advance(60)
-    first.delete("bill-lines", "B-0003-1")
+    first.delete("bill-lines", "B-0004-1")
 
     again = SystemState(system(), clock=clock, store=store)
     program = Program(TestClient(again.system.app(again)))
     program.sign_in()
 
-    assert [bill["bill"] for bill in program.get("bills", changed_since=NOTED).json()["bills"]] == ["B-0003"]
+    assert [bill["bill"] for bill in program.get("bills", changed_since=NOTED).json()["bills"]] == ["B-0004"]
     store.close()
 
 
@@ -214,15 +233,27 @@ def test_automatic_mode_gives_each_new_bill_a_line(pos: SystemState):
     assert {"B-0006", "B-0007", "B-0008"} <= lined
 
 
-def making(bills: tuple[str, ...], lines: tuple[str, ...]) -> Making:
-    """What POS 1's line maker sees: the bills and the bill lines held, by key."""
-    return Making(date(2027, 1, 31), {"bills": bills, "bill-lines": lines})
+def making(bills: tuple[str, ...], lines: tuple[str, ...], moved: dict[str, str] | None = None) -> Making:
+    """What POS 1's line maker sees: the bills and the bill lines held, each line on the bill its key names or `moved` gives."""
+    entries = tuple(
+        {"line_id": key, "bill": (moved or {}).get(key, key.rpartition("-")[0]), "line": int(key.rpartition("-")[2])}
+        for key in lines
+    )
+    return Making(date(2027, 1, 31), {"bills": bills, "bill-lines": lines}, {"bill-lines": entries})
 
 
 def test_a_made_line_goes_on_the_newest_bill_without_lines():
     line = BILL_LINES.make(random.Random(1), 1, (), making(("B-0001", "B-0002", "B-0003"), ("B-0002-1",)))
 
     assert (line["bill"], line["line_id"]) == ("B-0003", "B-0003-1")
+
+
+def test_a_made_line_goes_on_the_newest_bill_whose_lines_all_moved_away():
+    held = making(("B-0001", "B-0002", "B-0003"), ("B-0002-1", "B-0003-1"), moved={"B-0003-1": "B-0002"})
+
+    line = BILL_LINES.make(random.Random(1), 1, (), held)
+
+    assert (line["bill"], line["line_id"], line["line"]) == ("B-0003", "B-0003-2", 2)
 
 
 def test_a_made_line_goes_on_a_bill_drawn_at_random_when_every_bill_has_lines():

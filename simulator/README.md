@@ -93,8 +93,8 @@ failure scenario: `access-tokens-expired`.
 | Call | Does |
 |---|---|
 | `POST /oauth/token` | A form, `grant_type=refresh_token&refresh_token=pos-1-refresh-token` (made up; a client id and secret may be sent, any taken). 400 `invalid_grant` for another refresh token, `unsupported_grant_type` for another grant. |
-| `GET /api/bills` | The bills changed since a time, a page at a time, each `{"bill", "sold_at", "currency", "total", "changed_at", "lines": [{"line", "material", "name", "quantity", "price", "amount"}]}`. A line's amount is its quantity times its price; the total is the sum of the lines. A bill counts as changed when one of its lines is added, changed or deleted. |
-| `GET /api/bills/<bill>` | One bill with its lines, or 404. |
+| `GET /api/bills` | The bills changed since a time, a page at a time, each `{"bill", "sold_at", "currency", "total", "changed_at", "lines": [{"line", "material", "name", "quantity", "price", "amount"}]}`. A line's amount is its quantity times its price; the total is the sum of the lines. A bill counts as changed when one of its lines is added, changed or deleted. A bill without lines is not rung up yet and is left out. |
+| `GET /api/bills/<bill>` | One bill with its lines, or 404, as for a bill it does not hold, when the bill has no lines. |
 | `PUT /api/items/<material>`, `PUT /api/prices/<material>` | An item (`name`, `unit`) or a price (`amount`, `currency`), kept by material number (sending it again replaces it), answered `{"item": ...}` or `{"price": ...}`; 422 for a value it cannot keep. |
 
 Bills and bill lines (key `line_id`, such as `B-0001-1`, naming their bill) are two kinds, each
@@ -201,8 +201,8 @@ A simulated system's module writes:
    `Field`s (`text`, `integer`, `decimal` with its `places`, or `date` in ISO 8601), and optionally
    a `maker(rng, number)` that makes a new entry for automatic mode from the seeded random numbers.
    A `seeing_maker(rng, number, making)`, declared in its place, also sees the system's today
-   (`making.today`, on its clock) and the keys each kind holds (`making.held["<kind>"]`): for
-   dates near today, or an entry that names one held. Without a maker, each field makes its own
+   (`making.today`, on its clock), the keys each kind holds (`making.held["<kind>"]`) and its
+   entries (`making.entries["<kind>"]`): for dates near today, or an entry that names one held. Without a maker, each field makes its own
    value; a text key is `<kind>-<number>`, a whole-number key the next number after those the
    kind holds.
 2. **Its starting set**: a JSON file in its module, `{"<kind>": [entry, ...]}`.

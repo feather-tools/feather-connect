@@ -11,7 +11,7 @@ a sale without lines.
 import random
 import re
 
-from fcon_simulator.kit import EntryKind, Field, Making, Refusal
+from fcon_simulator.kit import Entry, EntryKind, Field, Making, Refusal
 
 CURRENCY = "INR"  # every amount is in rupees
 BILL_NUMBER = re.compile(r"B-([0-9]{1,9})")  # B-0001 and on: the numbers made bills take
@@ -38,18 +38,18 @@ def make_bill(rng: random.Random, _number: int, making: Making) -> dict[str, obj
 def make_bill_line(rng: random.Random, _number: int, making: Making) -> dict[str, object]:
     """A new line of a bill held, numbered after its lines; Refusal while no bill is held, so automatic mode goes on.
 
-    The line goes on the newest bill without lines, so each bill made gets one; when every bill
-    has lines, on one drawn at random.
+    The line goes on the newest bill no line names, so each bill made gets one; when every bill
+    has lines, on one drawn at random. A line belongs to the bill its `bill` field names, whatever
+    its key says (a line can be moved to another bill).
     """
     bills = making.held["bills"]
     if not bills:
         raise Refusal("POS 1 holds no bill to add a line to.")
-    lines = making.held["bill-lines"]
-    lined = {key.rpartition("-")[0] for key in lines}  # a line's key is its bill's, a dash and its number
+    lines = making.entries.get("bill-lines", ())
+    lined = {str(line["bill"]) for line in lines}
     without_lines = [bill for bill in bills if bill not in lined]
     bill = without_lines[-1] if without_lines else rng.choice(bills)
-    taken = [key.removeprefix(f"{bill}-") for key in lines if key.startswith(f"{bill}-")]
-    line = max((int(number) for number in taken if number.isdigit()), default=0) + 1
+    line = _next_line(bill, lines)
     material, name, price = rng.choice(CATALOGUE)
     return {
         "line_id": f"{bill}-{line}",
@@ -96,3 +96,11 @@ PRICES = EntryKind(
     key="material",
     fields=(Field("material", "Material"), Field("amount", "Amount", kind="decimal"), Field("currency", "Currency")),
 )
+
+
+def _next_line(bill: str, lines: tuple[Entry, ...]) -> int:
+    """The number after those of `bill`'s lines, and after those of the keys `<bill>-<number>` taken by lines moved away."""
+    numbers = [int(line["line"]) for line in lines if line["bill"] == bill]
+    suffixes = (str(line["line_id"]).removeprefix(f"{bill}-") for line in lines)
+    numbers += [int(suffix) for suffix in suffixes if suffix.isdigit()]
+    return max(numbers, default=0) + 1
