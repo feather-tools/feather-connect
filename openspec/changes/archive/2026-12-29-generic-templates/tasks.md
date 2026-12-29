@@ -22,5 +22,5 @@
 - [x] 4.1 Run the change's scenarios by name: every one passes, zero pending/undefined steps
 - [x] 4.2 Every end-of-change check of the Python column passes for the files the change touches, deptry per package; each template copied and checked (`scripts/check_templates.py`)
 - [x] 4.3 Codex review (`codex review --base main`), at most three rounds, its findings triaged
-- [ ] 4.4 Review videos of the new scenarios, copied to `D:\AS-WS1\Demos\feather-connect\issue-59-templates\`; the owner watches them
-- [ ] 4.5 Sync the specs and archive the change as the branch's last commit
+- [x] 4.4 Review videos of the new scenarios, copied to `D:\AS-WS1\Demos\feather-connect\issue-59-templates\`; the owner watches them
+- [x] 4.5 Sync the specs and archive the change as the branch's last commit
