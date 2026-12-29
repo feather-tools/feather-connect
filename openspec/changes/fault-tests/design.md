@@ -27,7 +27,8 @@ settle: the other system has acted and the hub doesn't know it yet (steps 2 and 
 ### The whole path
 
 "Simulated" is a cut database connection inside the test; "real" is a process killed by the operating system.
-S1 to S9 are this change's scenario runs, in the spec's order; T1 to T9 its test groups (`tasks.md`).
+S1 to S13 are this change's scenario runs: S4 to S7 a killed worker's four moments, S8 the database restart, S9 the slow connection,
+S10 and S11 the long comparison (reading, sending), S12 and S13 an approval (before, after); T1 to T9 its test groups (`tasks.md`).
 
 | # | Step | What can fail | What must happen | Proved today | New proof |
 |---|---|---|---|---|---|
@@ -39,15 +40,18 @@ S1 to S9 are this change's scenario runs, in the spec's order; T1 to T9 its test
 | 3 | A run readiness starts | The server is killed while it starts it | Started once | A server stopped | T1 |
 | 4 | Plan | Worker killed | Planned again, once | Lost lease only | T1, T2 |
 | 4 | Work waiting for a call budget | Worker killed as it parks or wakes | Goes on from where it waited | No crash test | T1 |
-| 5 | Read, with the dataset's transform | Worker killed between pages or in the transform | Read again from the last sealed point; nothing half-read is kept (#136 will save more of it) | Simulated, comparison only | S5, T1, T2 |
+| 5 | A normal scheduled poll, with the dataset's transform | Worker killed between pages or in the transform | Read again from the last sealed point; nothing half-read is kept (#136 will save more of it) | No crash test | S5, T1, T2 |
+| 5 | A long comparison: every record listed, then each one missing asked for by its key | Worker killed while it lists, or while it asks | The list starts over, since only a whole list shows what is gone; events go on meanwhile | Simulated, one order | S10, T1 |
 | 6 | Fetch the record an event names | Worker killed while the source is asked | Asked again; the newest answer wins | Simulated | S4, T2 |
 | 7 | Seal: the version and its deliveries, in one write | Worker killed before or after | All of it or none; deliveries made once | Simulated, an event's and a comparison's seal | T1, T2 |
 | 7 | A route's first delivery; a record that moved to another slice; a sync by id | Worker killed around it | Made once, with its seal | No crash test | T1 |
 | 8 | The route's transform | Worker killed | Runs again; nothing has left the hub yet | A crash of the package only | S6 |
-| 9 | Approval: held, approved | Worker or server killed around it | Waits still, or goes once | No crash test | T1 |
+| 9 | A change held for approval | Everything killed while it waits, or as it is being held | Still waits, held once; nothing of it is sent | No crash test | S12, T1 |
+| 9 | Its decision: approved, approved in part, rejected | Server killed around the decision, worker killed around the sending | Sent once, or never; what waited behind it goes next | No crash test | S13, T1 |
 | 10 | Send a block | Worker killed before the destination acted | Sent by another worker | The package ending itself, from the command line; resuming between blocks (inner tests) | S7, T1 |
 | 11 | The destination has acted, the hub doesn't know | Worker killed before the answer, or before it is recorded | Sent again, marked "maybe sent"; the destination recognises it | As above | S7, T1, T4 |
 | 12 | Record the block; then the next one | Worker killed after it, between blocks | The next block only; a recorded block is never sent again | As above | T1 |
+| 12 | A comparison's many changes, sent block by block | Worker killed after some blocks, an event for one of its orders waiting | Goes on at the first block not recorded; the event's newer copy goes after it | No crash test | S11, T1 |
 | 12 | The last block frees a child record waiting for its parent, and ends the delivery | Worker killed around it | The child freed once, in the same write; the slice's next delivery looks again every 30 to 60 s | No crash test | T1 |
 | — | Reverse, force push, a set-aside record sent again | Worker killed at any point | Finished by another; undone or sent once | No crash test | T1 |
 | — | Any step | Work that kills its worker every time | Failed at its third dead worker, saying so; other work goes on | The count alone | T3; weak spots A and F |
@@ -126,10 +130,21 @@ on a file the test holds.
 A worker's lease lasts 30 seconds and the sweep that hands its task on runs every 30, so a real takeover takes
 about a minute. A delivery has a second lease of its own; when that one ends last, the new worker waits
 30 to 60 seconds more, so it can take over two minutes. The scenarios wait for it, with 3 minutes as the limit, 5 where the
-database is the one that fails. The build measures these first, and a limit that proves too tight goes back to
+database is the one that fails and 10 for a long comparison, which starts its list over. The build measures these first, and a limit that proves too tight goes back to
 the owner as a changed scenario. The inner tests end the leases by hand, in either order, and run the sweep themselves.
 
 *Rejected:* a setting for shorter leases, only for tests: it is product code, and the times would not be the real ones.
+
+### 4a. How long a "long comparison" is
+
+20,000 orders, 12,000 of them changed and 1,000 gone. What matters is how many parts a crash can fall between, and
+this gives several of each: the hub takes the list in four blocks of 5,000, asks for the missing orders in
+three requests (100, 500, 400), and sends the changes in three blocks. By default more than 100 deletes in a slice wait
+for approval, so the scenario raises that limit and tests one thing. A larger list only adds more of the same blocks: a
+million took 100 seconds just to seal when #206 measured it. The shop holds the list, and the warehouse a
+block, so the kill always falls in the middle. The long run compares 100,000.
+
+*Rejected:* a small list made slow (one block, so nothing to be cut between); an hour-long one (no more moments, and no merge queue could wait).
 
 ### 5. A fault found is shown, not fixed
 
@@ -150,23 +165,32 @@ of their own, so archiving never meets #207's.
 
 `scripts/durability_run.py`, like the restore drill, starts a Postgres in Docker, two servers and two workers,
 and the outside program of decision 2. The shop changes a fixed set of 500 orders in many slices, 5 changes a second by webhook and 1 a second more
-that only a poll finds; each change carries the shop's own number. About every 90 seconds one thing goes
+that only a poll finds; each change carries the shop's own number. Beside them:
+
+- **Comparisons:** every 10 minutes, 100,000 other orders are compared in full, their list given over about a minute.
+  About 5,000 changed since the last one, and a few in each slice were removed (too few to count as a mass delete), with no event, so only the comparison can find them.
+- **Approvals:** 1 change in 100 doubles a price and waits. The program approves it after 10 seconds to 2 minutes, or
+  rejects it (1 in 10), and newer changes of the same item wait behind it.
+
+ About every 90 seconds one thing goes
 wrong, drawn from a printed seed: a worker or server killed with its packages, the database killed, the connection slowed or
-cut. After 20 minutes it stops the shop, the polls and the failures, and waits until no work is left or due. Then it compares what
+cut. After 30 minutes, long enough for three comparisons, it stops the shop, the polls and the failures, runs one last comparison, decides what still waits for approval,
+and waits until no work is left or due. Then it compares what
 the shop sent with what the warehouse holds.
 
 | Counted | Pass |
 |---|---|
-| **Lost**: answered for, or read by a poll, but its newest state never arrived | 0 |
+| **Lost**: answered for, or there for a poll or comparison to find, but its newest state never arrived; or approved and never sent | 0 |
 | **Doubled**: one change, by the shop's number, took effect twice | 0 |
+| **Sent without approval**: a change still waiting, or rejected | 0 |
 | **Backwards**: an older change took effect after a newer one of the same order | 0 |
-| **Stuck**: work failed, or still there an hour after the last failure (the longest wait between two tries) | 0 |
+| **Stuck**: work failed, or still there an hour after the last failure (the longest wait between two tries). A poll or comparison that loses its worker three times is failed by design and the next one does its work: reported | 0 |
 | Skipped: changes of one order kept together as one, so only the newest was sent (normal) | Reported |
 | Sent again: requests repeated and recognised, per kill | Reported |
 | Retried: pieces of work that needed another try, and the most any one needed | Reported |
 | Recovery: from each failure to the next arrival of work it held up (median, 95th in 100, longest) | Reported |
 
-It prints the numbers as text or JSON, and fails when one of the first four is not 0. Its failures leave out what a
+It prints the numbers as text or JSON, and fails when one of the first five is not 0. Its failures leave out what a
 known weak spot needs (a package left running, a frozen process, a silent connection) until that one is fixed, and the report names what it left out. A weekly workflow
 runs it for an hour with a new seed, and it runs before each release. It is not part of the merge queue: it takes too long, and a random
 failure should never block someone else's change. The same seed gives the same order of failures, not the same
@@ -189,7 +213,7 @@ Found by reading the code for this plan and its review. None has been reproduced
 
 ## Risks / Trade-offs
 
-- **The merge queue gets slower.** Measured in the build; if a scenario machine would take over 3 minutes
+- **The merge queue gets slower.** By about 3 minutes a scenario machine (about 20 now, stopped at 30). Measured in the build; if one would take over 5 minutes
   more, scenarios move to inner tests before the change is handed over.
 - **#207 merges first and changes a step.** The tests check what arrives, not how. The kills after each write count the writes at run time.
 - **A slice's queue may drain slowly.** A delivery behind another looks again only every 30 to 60 seconds. If
