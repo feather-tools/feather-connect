@@ -39,5 +39,5 @@
 - [x] 5.2 Every end-of-change check of the Python column passes for the files the change touches; the new tests five times in a row with no failure
 - [x] 5.3 Docs: `docs/requirements.md` (R6.1, Q-04, Q-05: Done, or Partial naming the issue of each weak spot shown), the acceptance suite's README
 - [x] 5.4 The code review (AGENTS.md § Review guidelines), at most three rounds, its findings triaged
-- [ ] 5.5 `main` brought in, #207 with it if it has merged, and the crash tests run again; then the sentence in `deliveries` corrected, with the owner's yes (proposal, Modified Capabilities), or left to a small change after #207
-- [ ] 5.6 The owner has seen each fault found; review videos watched; the specs synced and the change archived as the branch's last commit
+- [x] 5.5 `main` brought in, #207 with it if it has merged, and the crash tests run again; then the sentence in `deliveries` corrected, with the owner's yes (proposal, Modified Capabilities), or left to a small change after #207. Left: #207 has not merged
+- [x] 5.6 The owner has seen each fault found (filed on their word as #254 to #258); review videos watched (none: these scenarios open no page, and the browser could not be downloaded where this was built); the specs synced and the change archived as the branch's last commit
