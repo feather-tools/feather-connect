@@ -6,7 +6,8 @@ own; a seal takes them after its progress row, and `start` before it reads a sli
 (`fcon_sdk.core.order`) and none other is applying. A delivery of a version whose records moved
 from other slices also waits behind every earlier one of the route in those slices not done for
 ordering, or applying, so an older copy in flight there never lands last (several-triggers, design
-decision 5; ADR 0061 point 4); it takes those slices' locks with its own. Both ways: a delivery also
+decision 5; ADR 0061 point 4); it takes those slices' locks with its own. An earlier delivery of its
+slice skipped or superseded since the slice's last applied one passes its own such waits on to it. Both ways: a delivery also
 waits behind one applying in another slice whose version moved records from its own, such as a
 replay of the old slice made while the new one sends; that one locked this slice when it started.
 A delivery an operator makes of an older copy out of line (`OUT_OF_LINE`: a replay, a set-aside
@@ -130,7 +131,8 @@ class _Blocker:
 # An earlier delivery not done for ordering, or another one applying; ties at one commit go by id. One
 # applying already passed the first test when it started, so it resumes behind none but another applying:
 # a release made since at an earlier commit waits for it, crashed or not, never the two for each other.
-# In a slice the records moved from, only an earlier one counts, applying too, so two never wait for each other.
+# In a slice the records moved from, only one at an earlier commit counts, applying too, so two never wait for
+# each other; at one commit a record is in one slice, so one at the same commit there holds none of its records.
 # The wait goes the other way too: a delivery waits behind one applying in another slice whose version moved
 # records from its own (a replay of the old slice, made at its old commit while the new slice sends). Of two
 # applying at once only the later waits, so again never the two for each other. An out-of-line delivery
@@ -144,6 +146,7 @@ _BLOCKER = """
     SELECT id, state FROM ((SELECT id, state, commit_number FROM fcon.delivery
     WHERE tenant_id = %(tenant_id)s AND route_id = %(route_id)s AND partition_id = ANY(%(partition_ids)s::uuid[])
         AND id <> %(id)s
+        AND (partition_id = %(partition_id)s OR commit_number < %(commit_number)s)
         AND (
             ((commit_number, id) < (%(commit_number)s, %(id)s) AND state <> ALL(%(done)s) AND %(is_applying)s IS FALSE)
             OR (state = 'applying'
@@ -189,8 +192,25 @@ class _MovedFrom:
     moved_from_partition_ids: list[UUID]
 
 
+# The slices the delivery's version moved records from, and those of each earlier delivery of its route and
+# slice done for ordering without landing (skipped, superseded, lost) since the slice's last applied one:
+# such a delivery no longer holds the slice's line, so what it waited for passes to those after it (#207).
 _MOVED_FROM = """
-    SELECT moved_from_partition_ids FROM fcon.version WHERE tenant_id = %(tenant_id)s AND id = %(id)s
+    SELECT version.moved_from_partition_ids FROM fcon.version AS version
+    WHERE version.tenant_id = %(tenant_id)s AND version.id = %(version_id)s
+    UNION ALL
+    SELECT version.moved_from_partition_ids FROM fcon.delivery AS earlier
+    JOIN fcon.version AS version ON version.tenant_id = earlier.tenant_id AND version.id = earlier.version_id
+    WHERE earlier.tenant_id = %(tenant_id)s AND version.tenant_id = %(tenant_id)s
+        AND earlier.route_id = %(route_id)s AND earlier.partition_id = %(partition_id)s
+        AND earlier.state IN ('skipped', 'superseded', 'lost') AND cardinality(version.moved_from_partition_ids) > 0
+        AND (earlier.commit_number, earlier.id) < (%(commit_number)s, %(id)s)
+        AND NOT EXISTS (
+            SELECT FROM fcon.delivery AS applied
+            WHERE applied.tenant_id = %(tenant_id)s AND applied.route_id = earlier.route_id
+                AND applied.partition_id = earlier.partition_id AND applied.state = 'applied'
+                AND (applied.commit_number, applied.id) > (earlier.commit_number, earlier.id)
+                AND (applied.commit_number, applied.id) < (%(commit_number)s, %(id)s))
 """
 
 
@@ -319,9 +339,21 @@ def _waits_behind(tx: Transaction, delivery: Delivery, moved_from: list[UUID]) -
 
 
 def slices_moved_from(tx: Transaction, delivery: Delivery) -> list[UUID]:
-    """The slices the records of the delivery's version moved from; none for a delivery of no version (a state)."""
-    found = tx.fetch_all(_MovedFrom, _MOVED_FROM, {"id": delivery.version_id})
-    return [partition_id for version in found for partition_id in version.moved_from_partition_ids]
+    """The other slices whose earlier deliveries the delivery waits for: where its version's records moved from.
+
+    And where those of an earlier delivery of its slice that was skipped or superseded since the
+    slice's last applied one moved from (`_MOVED_FROM`). Sorted, each once.
+    """
+    params = {
+        "version_id": delivery.version_id,
+        "route_id": delivery.route_id,
+        "partition_id": delivery.partition_id,
+        "commit_number": delivery.commit_number,
+        "id": delivery.id,
+    }
+    found = tx.fetch_all(_MovedFrom, _MOVED_FROM, params)
+    slices = {partition_id for version in found for partition_id in version.moved_from_partition_ids}
+    return sorted(slices - {delivery.partition_id})
 
 
 _SUPERSEDED_ANOTHER = (

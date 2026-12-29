@@ -352,6 +352,29 @@ def test_a_state_superseding_the_moved_records_failed_delivery_never_lands_befor
     assert destination["1001"] == "12.00"
 
 
+def test_a_later_delivery_of_the_new_slice_never_lands_before_the_old_slices_copy_once_the_move_was_superseded(
+    warehouse: Ledger, set_setting: Callable[..., None]
+):
+    """The superseded move no longer holds the new slice's line, so what it waited for passes to those after it."""
+    set_setting(warehouse.tenant, warehouse.route_id, "supersede-automatically", "on")
+    destination: Destination = {}
+    old_slice = warehouse.seal(an_order(1001))
+    moved = warehouse.seal(an_order(1001, day=NEXT_DAY, amount="12.00"))
+    attempt, changes = in_flight(warehouse, old_slice)
+    warehouse.run(lambda tx: recording.fail_unstarted(tx, moved, "sign-in failed"))
+    later = warehouse.seal(an_order(1001, day=NEXT_DAY, amount="14.00"))
+    warehouse.seal(
+        an_order(1001, day=NEXT_DAY, amount="14.00"), an_order(1002, day=NEXT_DAY), slices=[{"day": NEXT_DAY}]
+    )  # supersedes the failed move
+
+    send_if_free(warehouse, destination, later)  # while version 1's block is in flight
+    land(warehouse, destination, attempt, 0, changes)
+    warehouse.run(lambda tx: recording.finish(tx, attempt))
+    send_if_free(warehouse, destination, later)
+
+    assert destination["1001"] == "14.00"
+
+
 def test_a_replay_waiting_for_another_slice_gets_its_turn_before_later_deliveries_of_the_route(warehouse: Ledger):
     """Else new deliveries in other slices could keep one applying and the replay wait forever (convention 19)."""
     old_slice = warehouse.seal(an_order(1001))
