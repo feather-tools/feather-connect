@@ -121,7 +121,8 @@ the administrator, who publishes and installs it under **Packages**, then sets t
 
 | Connection | Setting | Value |
 |---|---|---|
-| `shop-db` | `read.host`, `read.port`, `read.database`, `read.user`, `read.tls_mode` | the database, as in fcon.toml |
+| `shop-db` | `read.host`, `read.port`, `read.database`, `read.user` | the database, as in fcon.toml |
+| `shop-db` | `read.tls_mode` | `verify-full`, the default, for a database on another machine; `disable` only for a trial's local one |
 | `shop-db` | secret `read.password` | the database user's password |
 | `warehouse` | `write.database` | the DuckDB file's full path on the worker's machine (`docs/deploy.md`, "A DuckDB file"), or `md:<name>` |
 | `warehouse` | secret `write.motherduck-token` | MotherDuck's access token, for `md:` only |

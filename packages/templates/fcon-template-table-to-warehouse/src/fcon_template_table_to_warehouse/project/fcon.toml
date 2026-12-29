@@ -13,10 +13,10 @@
 contract = 1
 
 # The shop's table orders, read through the connection "shop-db". The user's password is the
-# secret password. A database on another machine keeps tls_mode's default, verify-full.
+# secret password. The connection keeps tls_mode's default, verify-full: only the local trial's
+# database, which offers no TLS, turns it off, in fcon.local.toml.
 [settings.orders]
 host = "127.0.0.1"
 port = 5442
 database = "shop"
 user = "warehouse_feed"
-tls_mode = "disable"
