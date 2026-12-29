@@ -19,7 +19,7 @@ its next claim resumes it from its cursor (`resume_parked`; call-budgets, design
 """
 
 from collections import Counter
-from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -641,8 +641,8 @@ class Read:
             found = self._other_way(params)
         if found is None:
             return
-        with self._transaction() as tx:
-            clean_up_in(tx, self.read_id)
+        with self._transaction() as tx:  # only its own: a task's replacement may hold the same read id now
+            clean_up_in(tx, self.read_id, only=set(self._held))
         partition = next(each for each in opened if each.id == found.partition_id)
         name = business_name(self._dataset.scheme, partition.values, partition.labels)
         raise OtherWayInProgressError(name, found.id, f'a read of another way holds the slice "{name}": {found.id}')
@@ -859,17 +859,21 @@ def clean_up_read(store: Store, context: Context, read_id: UUID) -> None:
         clean_up_in(tx, read_id)
 
 
-def clean_up_in(tx: Transaction, read_id: UUID) -> None:
+def clean_up_in(tx: Transaction, read_id: UUID, *, only: Collection[UUID] | None = None) -> None:
     """Cleans up the read `read_id`'s open versions and removes their blocks, in the caller's transaction.
 
     Its lookups' snapshot pins are let go, so a read that never seals keeps no state from
     compaction; a retry of it pins its lookups' commits again (route-transforms, decision 4).
+    Given `only`, just those of its versions: a worker that may have lost its task's lease cleans up
+    what it opened, never what the task's next claim opened under the same read id (#207 round 9).
     """
-    versions = open_versions(tx, read_id)
+    every = open_versions(tx, read_id)
+    versions = [each for each in every if only is None or each.id in only]
     remove_blocks(tx, [version.id for version in versions])
     for version in versions:
         move_state(tx, version, "cleaned_up", {"lease_expires_at": None})
-    lookups.release(tx, lookups.of_read(read_id))
+    if len(versions) == len(every):  # the pins stay while another claim's versions are open
+        lookups.release(tx, lookups.of_read(read_id))
 
 
 def park_read(tx: Transaction, read_id: UUID) -> None:

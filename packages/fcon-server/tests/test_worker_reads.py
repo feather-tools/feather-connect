@@ -22,7 +22,7 @@ from psycopg.types.json import Jsonb
 from fcon_server.catalog import operator_settings
 from fcon_server.data.blocks import decode_records
 from fcon_server.data.partitions import ensure_partition, parse_scheme
-from fcon_server.data.reading import Read, ReadSettings, start_read
+from fcon_server.data.reading import Read, ReadSettings, clean_up_in, start_read
 from fcon_server.data.sealing import seal_in
 from fcon_server.data.versions import Dataset, ReadInProgressError
 from fcon_server.engine.claims import ClaimedTask, claim
@@ -534,6 +534,47 @@ def test_a_poll_meeting_a_read_of_another_way_spends_a_try_so_it_fails_at_last_i
     run_read(store, tenant, RunningTask(claimed, default_settings()), host, recorded)
 
     assert tried(store, tenant, claimed.id) == Tried("queued", 1)
+
+
+@dataclass(frozen=True)
+class OpenVersion:
+    id: UUID
+
+
+def test_a_worker_that_lost_its_lease_steps_back_cleaning_up_only_the_versions_it_opened(
+    store: Store, tenant: Context, recorded: HostedCode, force_task: Callable[..., None]
+):
+    """Its task's replacement holds the read now: its versions, under the same read id, are left (#207 round 9)."""
+    package = recorded.hosted.package
+    fetch_of_an_event_seal_then_no_events(store, tenant, force_task, package, "parted", {"shop": 1}, is_running=True)
+    with store.transaction(tenant) as tx:
+        dataset = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.parted"})
+    assert dataset is not None
+    parted = Dataset(dataset.id, "id", parse_scheme("shop"))
+    read_id = new_id()
+    stale = start_read(store, tenant, parted, read_id=read_id)
+    stale.open_changes({"shop": 2})
+    with store.transaction(tenant) as tx:  # its lease ran out: the replacement cleans up and opens its own
+        clean_up_in(tx, read_id)
+    replacement = start_read(store, tenant, parted, read_id=read_id)
+    replacement.open_changes({"shop": 2})
+    with store.transaction(tenant) as tx:
+        kept = tx.fetch_all(
+            OpenVersion,
+            "SELECT id FROM fcon.version WHERE tenant_id = %(tenant_id)s AND read_id = %(id)s AND state = 'open'",
+            {"id": read_id},
+        )
+
+    with pytest.raises(ReadInProgressError):  # the stale worker meets the other way, and steps back
+        stale.open_changes({"shop": 1})
+
+    with store.transaction(tenant) as tx:
+        still = tx.fetch_all(
+            OpenVersion,
+            "SELECT id FROM fcon.version WHERE tenant_id = %(tenant_id)s AND read_id = %(id)s AND state = 'open'",
+            {"id": read_id},
+        )
+    assert (len(kept), still) == (1, kept)
 
 
 def test_a_read_of_a_pushed_dataset_lists_every_record_as_a_complete_read(
