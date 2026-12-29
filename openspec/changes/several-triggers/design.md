@@ -127,7 +127,8 @@ transform may split it, and a change sent that nothing went out for (a confirmed
 `Delete()` with nothing at the destination, or a record the route skipped) still notes its commit for the key,
 so an older copy retried later is left out. Every sender (the worker, an approval, the command line) takes a
 block's changes through that check and records it through the one function that notes this. A forced copy
-whose record moved to another slice since is left out, for the move's own delivery. Its page names the
+whose record moved to another slice since is left out, for the move's own delivery; one sent carries the
+forced delivery's commit, or its own when newer, so such a note at a later commit never keeps it out. Its page names the
 delivery it waits behind, and that one's slice when it is another.
 
 *Owner, 29-Dec-2026:* this replaces per-slice waits behind the slices records moved from. Five review rounds

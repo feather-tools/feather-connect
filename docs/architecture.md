@@ -256,7 +256,10 @@ seal: fetch, tickets, seal. When an event is marked done, it keeps its answer (`
 unchanged, deleted, not found) from the record state its seal settled. For each id of a force push
 answered "unchanged", the seal makes a `forced` delivery per ticked route and slice. Its keys are
 in `fcon.forced_record`. When sent, it reads each record's newest copy from the version that last
-changed it, through the route's approval rules and order. The answers page, the API and
+changed it, through the route's approval rules and order. That copy carries the forced delivery's
+commit, or its own when newer: read as current, it is as new as every commit sealed before the force
+push, so a later decision of the route to send nothing of it (an old transform's `Delete()` in a
+restart) doesn't keep it out (#207). The answers page, the API and
 `fcon datasets refresh` read the same answers (`fcon_server.syncing.answers`). For now this works
 for a dataset fed by events whose source fetches by key, and for a polled dataset that declares
 `pushes=` or `compare=` and whose source fetches (#207).

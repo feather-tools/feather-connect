@@ -715,7 +715,12 @@ def _from_state(tx: Transaction, released: _Released, states: dict[UUID, dict[st
 
 
 def _forced_changes(tx: Transaction, delivery: Delivery, block: int, size: int) -> list[Change]:
-    """The changes of the forced delivery's block `block` of `size` keys: each record's current copy, with its own commit.
+    """The changes of the forced delivery's block `block` of `size` keys: each record's current copy.
+
+    Each carries the delivery's commit, or its own when newer: read as current when sent, it is as
+    new as every commit sealed before the force push. So a route that decided at a later commit to
+    send nothing of it (an old transform's `Delete()` in a restart) still gets it, and a copy of a
+    commit newer than the delivery's keeps that commit, so the route's check still compares it right.
 
     A record no longer present is left out, and one moved to another slice since, as its block is
     labelled with the delivery's slice: the move's own delivery carries it. Raises `RecordsGoneError` for one whose version is no
@@ -739,7 +744,8 @@ def _forced_changes(tx: Transaction, delivery: Delivery, block: int, size: int) 
         if found is None:  # pragma: no cover - record state names the version that changed the record
             raise LookupError(f"the record {copy.key} is not in the version that last changed it")
         number, row, record = found
-        change = _change(copy.key, record, key_field, (number, row), copy.commit_number)
+        commit = max(copy.commit_number, delivery.commit_number)  # as new as every commit sealed before it was made
+        change = _change(copy.key, record, key_field, (number, row), commit)
         changes.append(replace(change, origin=Origin(copy.version_id, delivery.id)))
     return changes
 
