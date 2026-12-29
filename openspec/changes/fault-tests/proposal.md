@@ -15,8 +15,11 @@ what can't be promised, and why; and, if the owner takes the optional part, numb
 Tests only. No product code changes.
 
 - **Real crashes, as scenarios anyone can read**: the server killed just before and just after it
-  answers a webhook; a worker killed while it fetches, reads, changes and sends orders; the database
-  killed and started again; a slow way to the database.
+  answers a webhook; a worker killed while it fetches, polls, changes and sends orders; a worker killed
+  half-way through a long comparison, and while the changes it found are being sent, with an event
+  arriving meanwhile; everything killed while a change waits for approval, and just after it is approved; the
+  database killed and started again; a slow way to the database. (The owner, 29-Dec-2026: not only the
+  inbox events, but the normal polls, holds and long comparisons too.)
 - **A kill after every single database write** of every kind of work not yet covered this way: planning,
   a poll, its seal, and deliveries of each sort, sent, approved, reversed and forced. This finds the
   gaps no one thinks of.
@@ -25,8 +28,8 @@ Tests only. No product code changes.
   work that kills its worker every time.
 - **A silent or cut connection to the database**, shorter and longer than a worker may hold a task unheard.
 - **Every way a destination recognises a repeat**, each killed between the destination's write and the hub's record of it.
-- **Optional, the owner's to take or leave: a long run that measures durability.** Under steady load it
-  kills, restarts and slows things at random for 20 minutes (an hour each week), then counts what was
+- **Optional, the owner's to take or leave: a long run that measures durability.** Under steady load of events,
+  polls, comparisons and approvals it kills, restarts and slows things at random for 30 minutes (an hour each week), then counts what was
   lost, doubled, delivered out of order, left stuck, sent again and retried, and how long each
   recovery took.
 
@@ -67,8 +70,8 @@ change that spec now, so its wording is corrected once #207 has merged (task 5.5
 - **Beside #207**, being built now: it changes the engine and `fault_kit.py`, so this change edits
   neither. Its tests are in files of their own and its scenarios in a capability of their own. Whichever
   merges second brings `main` in and runs these tests again. That also checks #207's new order of deliveries.
-- **CI**: about 10 minutes more of scenarios, spread over the merge queue's 8 machines, and about 4 more
-  of tests over its 4. These are estimates; the build measures them. No new library.
+- **CI**: about 22 minutes more of scenarios, spread over the merge queue's 8 machines, so about 3 more each, and
+  about 5 more of tests over its 4. These are estimates; the build measures them. No new library.
 - **Optional part**: `scripts/durability_run.py`, its tests, a weekly workflow, a runbook entry and one line in
   the release checklist.
 - Undoing it: remove the files.
