@@ -258,7 +258,8 @@ class SystemState:
         """Take up what the state file held of the system, or reset it when that no longer fits, saying so once.
 
         A file saved by an older version of the system (an entry of a shape its kind no longer
-        takes) would otherwise stop the simulator; the system starts from its starting set instead,
+        takes, or of a kind it no longer serves) would otherwise stop the simulator, or start it
+        with what it serves missing; the system starts from its starting set instead,
         as after a reset, and the other systems' data in the file stays.
         """
         try:
@@ -274,12 +275,18 @@ class SystemState:
             self.reset()
 
     def _take_up(self, saved: Saved) -> None:
-        """Take up what the state file held of the system; what it no longer declares is left out.
+        """Take up what the state file held of the system; a scenario it no longer declares is left out.
 
         The deletions it holds of a system that serves none are dropped, from memory and from the file.
 
-        An entry its kind no longer takes is a Refusal saying what does not fit.
+        An entry its kind no longer takes, or of a kind the system no longer serves, is a Refusal
+        saying what does not fit.
         """
+        undeclared = sorted(saved.entries.keys() - {kind.name for kind in self.system.serves})
+        if undeclared:
+            raise Refusal(
+                f"The state file holds entries of {', '.join(undeclared)}, which {self.system.title} no longer serves."
+            )
         self.mode = "automatic" if saved.mode == "automatic" else "manual"
         self.flaky = saved.flaky
         self.mix = Mix(**saved.mix) if saved.mix else Mix()

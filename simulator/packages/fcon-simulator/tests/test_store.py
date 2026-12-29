@@ -7,6 +7,7 @@ keeps values of its own; a file in use, or of another version, is refused.
 
 import logging
 import sqlite3
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
@@ -199,18 +200,44 @@ def test_two_systems_on_one_file_keep_their_own_state(shop: SimulatedSystem, sto
     assert SystemState(other, seed=7, clock=clock, store=store).keys("products") == ["X"]
 
 
-def test_what_a_system_no_longer_declares_is_left_out_when_the_file_is_read(
-    shop: SimulatedSystem, store: Store, clock: Clock, tmp_path: Path
+def test_a_scenario_a_system_no_longer_declares_is_left_out_when_the_file_is_read(
+    shop: SimulatedSystem, store: Store, clock: Clock
 ):
     SystemState(shop, seed=7, clock=clock, store=store).set_scenario("failed-call", Setting(on=True))
     with store.changes():
-        store.put_entry("shop", "gone", "G-1", Kept({"code": "G-1"}, clock(), 1))
         store.put_setting("shop", "gone-scenario", Setting(on=True))
 
     restarted = again(shop, store, clock)
 
     assert restarted.setting("failed-call") == Setting(on=True)
-    assert [kind.name for kind in shop.serves] == ["products"]
+
+
+def save_an_entry_of_a_kind_no_longer_declared(store: Store, clock: Clock) -> None:
+    """Write an entry of a kind the shop no longer serves, as an older simulator's file would hold it."""
+    with store.changes():
+        store.put_entry("shop", "invoices", "I-1", Kept({"invoice": "I-1"}, clock(), 1))
+
+
+def test_a_system_whose_saved_entries_are_of_a_kind_it_no_longer_declares_starts_from_its_starting_set(
+    shop: SimulatedSystem, store: Store, clock: Clock
+):
+    SystemState(shop, seed=7, clock=clock, store=store).add("products", {"code": "P-3", "name": "Mug", "price": "8"})
+    save_an_entry_of_a_kind_no_longer_declared(store, clock)
+
+    restarted = again(shop, store, clock)
+
+    assert restarted.keys("products") == ["P-1", "P-2"]
+    assert sorted(store.load("shop").entries) == ["products"]
+
+
+def test_a_system_whose_entries_were_all_deleted_stays_empty_after_a_restart(
+    shop: SimulatedSystem, store: Store, clock: Clock
+):
+    state = SystemState(shop, seed=7, clock=clock, store=store)
+    state.delete("products", "P-1")
+    state.delete("products", "P-2")
+
+    assert again(shop, store, clock).keys("products") == []
 
 
 def save_an_old_shaped_product(store: Store, clock: Clock) -> None:
@@ -233,11 +260,16 @@ def test_a_system_whose_saved_entries_no_longer_fit_starts_from_its_starting_set
     assert sorted(store.load("shop").entries["products"]) == ["P-1", "P-2"]
 
 
+@pytest.mark.parametrize("save_old_data", [save_an_old_shaped_product, save_an_entry_of_a_kind_no_longer_declared])
 def test_a_system_whose_saved_entries_no_longer_fit_says_so_once_in_the_log(
-    shop: SimulatedSystem, store: Store, clock: Clock, caplog: pytest.LogCaptureFixture
+    shop: SimulatedSystem,
+    store: Store,
+    clock: Clock,
+    caplog: pytest.LogCaptureFixture,
+    save_old_data: Callable[[Store, Clock], None],
 ):
     SystemState(shop, seed=7, clock=clock, store=store)
-    save_an_old_shaped_product(store, clock)
+    save_old_data(store, clock)
 
     with caplog.at_level(logging.WARNING, logger="fcon_simulator.state"):
         again(shop, store, clock)
