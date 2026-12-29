@@ -556,13 +556,13 @@ def waiting_for_lock(database_url: str, count: int) -> None:
     while time.monotonic() < deadline:
         with psycopg.connect(database_url) as connection:
             row = connection.execute(
-                b"SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND classid = %s",
-                [order.ORDER_LOCK_CLASS],
+                b"SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND classid = ANY(%s)",
+                [[order.ORDER_LOCK_CLASS, order.ROUTE_LOCK_CLASS]],
             ).fetchone()
         if row is not None and row[0] == count:
             return
         time.sleep(0.01)
-    pytest.fail("the racers never waited for the slice's lock")
+    pytest.fail("the racers never waited for the route's or the slice's lock")
 
 
 def test_a_held_delivery_that_failed_before_is_caught_up_when_skipped(warehouse: Ledger):

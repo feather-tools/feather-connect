@@ -114,21 +114,21 @@ class _Blocker:
     state: str
 
 
-# In its slice, an earlier delivery not done for ordering, or another one applying; ties at one commit go by
-# id. One applying already passed the first test when it started, so it resumes behind none but another
-# applying: a release made since at an earlier commit waits for it, crashed or not, never the two for each
-# other. Where slices apply one at a time (`one_at_a_time`), also one of another slice applying or reversing
-# (of two sending at once, only the later waits), and, for one not sending yet, an earlier one of another
-# slice waiting with nothing in front of it in its own slice: the next to go is the earliest that can.
-# Every wait is on an earlier delivery or one sending, and one sending never waits for one waiting, so no
-# two ever wait for each other (convention 19).
+# In its slice, an earlier delivery not done for ordering, or another one sending (applying or reversing);
+# ties at one commit go by id. One sending already passed the first test when it started (a reverse, when
+# it was allowed), so it resumes behind none but another sending: a release made since at an earlier
+# commit waits for it, crashed or not, never the two for each other. Where slices apply one at a time
+# (`one_at_a_time`), also one of another slice sending (of two sending at once, only the later waits),
+# and, for one not sending yet, an earlier one of another slice waiting with nothing in front of it in its
+# own slice: the next to go is the earliest that can. Every wait is on an earlier delivery or one sending,
+# and one sending never waits for one waiting, so no two ever wait for each other (convention 19).
 _BLOCKER = """
     SELECT d.id, d.state FROM fcon.delivery AS d
     WHERE d.tenant_id = %(tenant_id)s AND d.route_id = %(route_id)s AND d.id <> %(id)s
         AND ((d.partition_id = %(partition_id)s AND (
                 ((d.commit_number, d.id) < (%(commit_number)s, %(id)s) AND d.state <> ALL(%(done)s)
-                    AND %(is_applying)s IS FALSE)
-                OR d.state = 'applying'))
+                    AND %(is_sending)s IS FALSE)
+                OR d.state IN ('applying', 'reversing')))
             OR (%(one_at_a_time)s AND d.partition_id <> %(partition_id)s AND (
                 (d.state IN ('applying', 'reversing')
                     AND (%(is_sending)s IS FALSE OR (d.commit_number, d.id) < (%(commit_number)s, %(id)s)))
@@ -248,7 +248,6 @@ def waits_behind(tx: Transaction, delivery: Delivery) -> WaitingBehind | None:
         "partition_id": delivery.partition_id,
         "commit_number": delivery.commit_number,
         "done": sorted(DONE_FOR_ORDERING),
-        "is_applying": delivery.state == "applying",
         "is_sending": delivery.state in {"applying", "reversing"},
         "one_at_a_time": moves_records(tx, delivery.dataset_id),
     }

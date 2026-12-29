@@ -16,15 +16,17 @@ from uuid import UUID
 
 import pytest
 from psycopg.types.json import Jsonb
-from server_kit import Ledger, an_order
+from server_kit import Ledger, a_catalog, an_order
 
 from fcon_sdk.core.partitions import Field, Scheme
 from fcon_server.data.reading import start_read
 from fcon_server.data.versions import Dataset
 from fcon_server.delivery import ledger, operating, order, recording, resending, sending, starting
+from fcon_server.delivery.operating import OperationRefusedError
 from fcon_server.delivery.order import Started, WaitingBehind
 from fcon_server.delivery.sending import Change
-from fcon_server.store.transaction import Transaction
+from fcon_server.store.context import Context
+from fcon_server.store.transaction import Store, Transaction
 
 pytestmark = pytest.mark.database
 
@@ -548,3 +550,90 @@ def test_a_failed_replay_holds_up_no_other_slice(warehouse: Ledger):
     warehouse.apply(moved_again)
 
     assert isinstance(warehouse.start(warehouse.seal(an_order(1003, day=THIRD_DAY))), Started)
+
+
+# -- a reverse on a route whose slices apply one at a time (#207 round 6) ---------------------------------
+
+
+@pytest.fixture
+def reversible(store: Store, tenant: Context) -> Ledger:
+    """The route of a dataset by day whose destination can reverse."""
+    dataset_id, routes = a_catalog(store, tenant, {"warehouse": {"destination": {"can_reverse": True}}})
+    return Ledger(store, tenant, dataset_id, routes["warehouse"])
+
+
+def reverse(route: Ledger, delivery_id: UUID) -> None:
+    route.run(lambda tx: operating.reverse(tx, delivery_id, "sent in error"))
+
+
+def test_an_older_slices_delivery_is_not_reversed_while_a_delivery_of_another_slice_is_being_sent(reversible: Ledger):
+    """Its reverse would run beside the newer copy and could undo it at the destination."""
+    old_slice = reversible.seal(an_order(1001))
+    reversible.apply(old_slice)
+    moved = reversible.seal(an_order(1001, day=NEXT_DAY, amount="12.00"))
+    reversible.started(moved)
+
+    with pytest.raises(OperationRefusedError) as refused:
+        reverse(reversible, old_slice)
+
+    assert str(refused.value) == f"delivery {moved} (version 1) is being delivered"
+
+
+def test_an_older_slices_delivery_is_not_reversed_once_another_slice_applied_one_after_it(reversible: Ledger):
+    old_slice = reversible.seal(an_order(1001))
+    reversible.apply(old_slice)
+    moved = reversible.seal(an_order(1001, day=NEXT_DAY, amount="12.00"))
+    reversible.apply(moved)
+
+    with pytest.raises(OperationRefusedError) as refused:
+        reverse(reversible, old_slice)
+
+    assert str(refused.value) == f"delivery {moved} (version 1) was applied after this one was applied"
+
+
+def test_a_reverse_waits_for_no_retry_of_another_slice_cut_short(reversible: Ledger):
+    """A reverse, a replay and a retry would wait each for the next: the reverse is refused while one is in flight."""
+    reversible.apply(reversible.seal(an_order(1001)))
+    second = reversible.seal(an_order(1001, amount="11.00"))
+    reversible.apply(second)
+    other_slice = reversible.seal(an_order(1002, day=NEXT_DAY))
+    reversible.started(other_slice)  # cut short by a passing error, to be tried again
+
+    with pytest.raises(OperationRefusedError) as refused:
+        reverse(reversible, second)
+
+    assert str(refused.value) == f"delivery {other_slice} (version 1) is being delivered"
+
+
+def test_an_older_version_is_not_replayed_while_a_newer_one_of_its_slice_is_being_reversed(reversible: Ledger):
+    """Else the replay would wait for a slice in flight, the reverse for the replay, and a retry for the reverse."""
+    first = reversible.seal(an_order(1001))
+    reversible.apply(first)
+    second = reversible.seal(an_order(1001, amount="11.00"))
+    reversible.apply(second)
+    reverse(reversible, second)
+
+    with pytest.raises(OperationRefusedError) as refused:
+        reversible.run(lambda tx: operating.replay(tx, first, "the warehouse lost it"))
+
+    assert str(refused.value) == "version 2 of the slice is reversing"
+
+
+def test_a_reverse_waits_for_no_older_copy_sent_again_in_its_slice_behind_a_retry_of_another_slice(
+    reversible: Ledger,
+):
+    """The retry waits for the reverse, the resend for the retry: the reverse, sending, waits only for one sending."""
+    retried = reversible.seal(an_order(2002, day=NEXT_DAY))
+    reversible.move(retried, "applying", "failed")
+    set_aside = set_aside_by_the_destination(reversible, reversible.seal(an_order(1001)))
+    last = reversible.seal(an_order(1003))
+    reversible.apply(last)
+    reverse(reversible, last)
+    reversible.run(lambda tx: operating.retry(tx, retried))
+    resent = reversible.run(lambda tx: resending.resend(tx, set_aside))
+
+    assert (
+        isinstance(reversible.start(last), Started),
+        reversible.start(retried),
+        reversible.start(resent),
+    ) == (True, WaitingBehind(last, "reversing"), WaitingBehind(retried, "waiting"))
