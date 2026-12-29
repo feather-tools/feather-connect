@@ -1,0 +1,21 @@
+# Feather Connect's settings of this project, kept in git: the project's layer of each
+# connector's settings, over the code's defaults. An operator's value for an environment wins
+# over both. Never a secret's value: those go in fcon.local.toml, which git ignores, or in the
+# environment variable FCON_SECRET_<NAME>.
+#
+# These values point at ERP 1, the simulated ERP (`docker compose -f simulator/compose.yaml up` in
+# Feather Connect's checkout). The warehouse's DuckDB file is a full path on your machine, so it is
+# set in fcon.local.toml (README.md, step 6).
+# Point them at your own systems: for a local run here or in fcon.local.toml; on a server, as the
+# operator sets the connections "erp" and "warehouse".
+
+# The contract of the flow library this package is written for.
+contract = 1
+
+# The ERP's materials, read through the connection "erp": its address, its token address and the
+# client id. The client secret is the secret client-secret.
+[settings.materials]
+sign_in = "client_details"
+base_url = "http://127.0.0.1:8131/systems/erp-1/"
+token_url = "http://127.0.0.1:8131/systems/erp-1/oauth/token"
+client_id = "fcon-erp-1"

@@ -1,0 +1,34 @@
+[project]
+name = "table-to-warehouse"
+version = "0.1.0"
+description = "A Postgres table's rows copied into a DuckDB warehouse, by Feather Connect."
+requires-python = ">=3.14"
+dependencies = ["fcon-sdk", "fcon-connector-postgres", "fcon-connector-duckdb"]
+
+[dependency-groups]
+# The test kit (pytest and its fixtures) and the fcon command, for development only. The command
+# needs fcon-server: it is named here so uv takes it from Feather Connect's index too.
+dev = ["fcon-sdk[testing]", "fcon-cli", "fcon-server"]
+
+# Feather Connect's own packages come from its package index, and from it alone (explicit). Every
+# other library comes from PyPI.
+[[tool.uv.index]]
+name = "feather-connect"
+url = "https://feather-tools.github.io/feather-connect/simple/"
+explicit = true
+
+[tool.uv.sources]
+fcon-sdk = { index = "feather-connect" }
+fcon-server = { index = "feather-connect" }
+fcon-cli = { index = "feather-connect" }
+fcon-connector-postgres = { index = "feather-connect" }
+fcon-connector-duckdb = { index = "feather-connect" }
+
+[build-system]
+requires = ["uv_build>=0.13.8,<0.14"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+# The tests import the package from src/ without installing it.
+pythonpath = ["src"]
+testpaths = ["tests"]

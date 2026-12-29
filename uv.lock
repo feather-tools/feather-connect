@@ -15,8 +15,11 @@ members = [
     "fcon-connector-postgres",
     "fcon-sdk",
     "fcon-server",
+    "fcon-template-api-to-warehouse",
     "fcon-template-erp-materials-to-pos",
     "fcon-template-pos-sales-posting",
+    "fcon-template-table-to-warehouse",
+    "fcon-template-webhook-to-api",
     "fcon-workspace",
 ]
 
@@ -514,6 +517,11 @@ requires-dist = [
 ]
 
 [[package]]
+name = "fcon-template-api-to-warehouse"
+version = "0.1.0rc1"
+source = { editable = "packages/templates/fcon-template-api-to-warehouse" }
+
+[[package]]
 name = "fcon-template-erp-materials-to-pos"
 version = "0.1.0rc1"
 source = { editable = "packages/templates/fcon-template-erp-materials-to-pos" }
@@ -522,6 +530,16 @@ source = { editable = "packages/templates/fcon-template-erp-materials-to-pos" }
 name = "fcon-template-pos-sales-posting"
 version = "0.1.0rc1"
 source = { editable = "packages/templates/fcon-template-pos-sales-posting" }
+
+[[package]]
+name = "fcon-template-table-to-warehouse"
+version = "0.1.0rc1"
+source = { editable = "packages/templates/fcon-template-table-to-warehouse" }
+
+[[package]]
+name = "fcon-template-webhook-to-api"
+version = "0.1.0rc1"
+source = { editable = "packages/templates/fcon-template-webhook-to-api" }
 
 [[package]]
 name = "fcon-workspace"
@@ -540,8 +558,11 @@ dev = [
     { name = "fcon-connector-duckdb" },
     { name = "fcon-connector-http" },
     { name = "fcon-connector-postgres" },
+    { name = "fcon-template-api-to-warehouse" },
     { name = "fcon-template-erp-materials-to-pos" },
     { name = "fcon-template-pos-sales-posting" },
+    { name = "fcon-template-table-to-warehouse" },
+    { name = "fcon-template-webhook-to-api" },
     { name = "httpx2" },
     { name = "pyright", extra = ["nodejs"] },
     { name = "pytest" },
@@ -564,8 +585,11 @@ dev = [
     { name = "fcon-connector-duckdb", editable = "packages/connectors/fcon-connector-duckdb" },
     { name = "fcon-connector-http", editable = "packages/connectors/fcon-connector-http" },
     { name = "fcon-connector-postgres", editable = "packages/connectors/fcon-connector-postgres" },
+    { name = "fcon-template-api-to-warehouse", editable = "packages/templates/fcon-template-api-to-warehouse" },
     { name = "fcon-template-erp-materials-to-pos", editable = "packages/templates/fcon-template-erp-materials-to-pos" },
     { name = "fcon-template-pos-sales-posting", editable = "packages/templates/fcon-template-pos-sales-posting" },
+    { name = "fcon-template-table-to-warehouse", editable = "packages/templates/fcon-template-table-to-warehouse" },
+    { name = "fcon-template-webhook-to-api", editable = "packages/templates/fcon-template-webhook-to-api" },
     { name = "httpx2" },
     { name = "pyright", extras = ["nodejs"] },
     { name = "pytest" },
