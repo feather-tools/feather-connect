@@ -332,6 +332,19 @@ def test_switching_on_a_flow_waiting_for_another_packages_off_flow_names_it(
     )
 
 
+def test_a_comparisons_schedule_on_a_dataset_that_declares_none_says_where_it_comes_from(
+    database: str, capsys: pytest.CaptureFixture[str]
+):
+    """Several triggers, design decision 2."""
+    code, _, err = run(capsys, "set", ORDERS, "full-comparison-schedule", "0 3 * * *")
+
+    refused = (
+        "the dataset shop-flows.orders declares no full comparison: its code gives no compare=Compare(schedule=...)"
+    )
+    fix = "Give the dataset compare=Compare(schedule=...) in its code; a pushed dataset takes its flow's schedule."
+    assert (code, err.splitlines()) == (2, [f"error: {refused}.", f"  {fix}"])
+
+
 # -- a route's approval (approval-gate, design decision 5) -------------------
 
 TILLS = "shop-flows.tills"

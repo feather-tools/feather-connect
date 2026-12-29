@@ -74,7 +74,12 @@ def datasets_page(store: Store, caller: Caller, after: str | None = None) -> Dat
 
 @dataclass(frozen=True)
 class DatasetHead:
-    """What the pages of a dataset say of it: its flows, its source's connection, its routes, its key, what it is split by."""
+    """What the pages of a dataset say of it: its flows, its source's connection, its routes, its key, what it is split by.
+
+    How its changes are found, for its triggers (#207): `change_kind` its code's `change` (cursor,
+    full or events; None when it gives none), `pushes` whether it takes webhooks beside its poll,
+    `compares` whether it declares a full comparison of its own.
+    """
 
     id: UUID
     name: str
@@ -83,20 +88,29 @@ class DatasetHead:
     routes: list[str]
     key: str
     split_by: tuple[str, ...] = ()
+    change_kind: str | None = None
+    pushes: bool = False
+    compares: bool = False
 
 
 @dataclass(frozen=True)
 class _Declared:
-    """A dataset's entry, with what reads and sends it in the code."""
+    """A dataset's entry, with what reads and sends it in the code, and how its changes are found."""
 
     id: UUID
     flows: list[str]
     connection: str | None
     routes: list[str]
+    change_kind: str | None
+    pushes: bool
+    compares: bool
 
 
 _DATASET = """
     SELECT e.id, d.definition -> 'source' ->> 'connection' AS connection,
+        d.definition -> 'change' ->> 'kind' AS change_kind,
+        jsonb_typeof(d.definition -> 'pushes') IS NOT DISTINCT FROM 'object' AS pushes,
+        jsonb_typeof(d.definition -> 'compare') IS NOT DISTINCT FROM 'object' AS compares,
         ARRAY(SELECT o.name FROM fcon.catalog_entry o
             JOIN fcon.catalog_definition od ON od.tenant_id = %(tenant_id)s AND od.entry_id = o.id
                 AND od.package_version_id = o.package_version_id
@@ -121,7 +135,18 @@ def the_dataset(tx: Transaction, name: str) -> tuple[Dataset, DatasetHead]:
         raise NotFoundError
     dataset = dataset_of(tx, found.id)
     split_by = tuple(each.name for each in dataset.scheme.fields)
-    head = DatasetHead(found.id, name, found.flows, found.connection, found.routes, dataset.key_field, split_by)
+    head = DatasetHead(
+        found.id,
+        name,
+        found.flows,
+        found.connection,
+        found.routes,
+        dataset.key_field,
+        split_by,
+        found.change_kind,
+        found.pushes,
+        found.compares,
+    )
     return dataset, head
 
 

@@ -73,11 +73,13 @@ _DELAY = """
     WHERE tenant_id = %(tenant_id)s AND id = %(id)s
 """
 
-# The slice's open seal task of a kind: a run's, or an event seal (newest-version-wins, decision 5).
+# The slice's open seal task of a kind: a poll run's, a comparison run's, or an event seal
+# (newest-version-wins, decision 5; ADR 0061 point 3).
 _OPEN_SEAL_TASK = """
     SELECT id FROM fcon.task
     WHERE tenant_id = %(tenant_id)s AND kind = 'seal' AND partition_id = %(partition_id)s
-        AND is_hosted = %(is_hosted)s AND state IN ('queued', 'waiting')
+        AND is_hosted = %(is_hosted)s AND (trigger = 'comparison') = %(is_comparison)s
+        AND state IN ('queued', 'waiting')
 """
 
 
@@ -133,13 +135,19 @@ def _refuse_unless_open(tx: Transaction, run_id: UUID) -> None:
 def add_seal_task(tx: Transaction, task: NewTask) -> UUID:
     """Adds the seal task `task` unless its partition has one of its kind queued or waiting; gives the id of the open one.
 
-    A slice has one open seal task of each kind, a run's and an event seal (`is_hosted`), so
-    neither takes the other's work (newest-version-wins, design decision 5).
+    A slice has one open seal task of each kind, a poll run's, a comparison run's (its trigger
+    `comparison`) and an event seal (`is_hosted`), so none takes another's work, and a comparison's
+    seal, queued for as long as it reads, never holds up a poll's (newest-version-wins, design
+    decision 5; ADR 0061 point 3).
     """
     added = add_task(tx, task)
     if added is not None:
         return added
-    params = {"partition_id": task.partition_id, "is_hosted": task.is_hosted}
+    params = {
+        "partition_id": task.partition_id,
+        "is_hosted": task.is_hosted,
+        "is_comparison": task.trigger == "comparison",
+    }
     open_task = tx.fetch_one(_TaskId, _OPEN_SEAL_TASK, params)
     if open_task is None:  # pragma: no cover - the open one ended between the insert and this read
         raise StoreError("the partition's open seal task ended while another was asked for; ask again")

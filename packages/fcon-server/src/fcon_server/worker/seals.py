@@ -11,7 +11,9 @@ dataset's events have seal tasks of their own beside its comparison's (newest-ve
 5), so this one takes none of them. A record a seal was not sure of is asked for again by a trigger
 event stored in the seal's transaction, where the dataset's definition in force fetches by key; its
 slice's event seal is added in the next (and by the sweeper, should the worker die between)
-(newest-version-wins, decision 4). A database error,
+(newest-version-wins, decision 4). A polled dataset that no longer takes events by key can't ask
+again: its reads are cleaned up and the task fails, so its position stays and its next read reads
+those records again (#207). A database error,
 or a seal over its time limit, tries it again later; the reads stay open.
 """
 
@@ -19,7 +21,7 @@ from uuid import UUID
 
 from fcon_server.data.reading import clean_up_in
 from fcon_server.data.sealing import seal_in
-from fcon_server.data.versions import EmptySliceError
+from fcon_server.data.versions import AskAgainRefusedError, EmptySliceError
 from fcon_server.delivery.deliver_tasks import RouteWithoutFlowError
 from fcon_server.engine.attempts import LastingError, fail, finish
 from fcon_server.engine.barrier import reads_to_seal
@@ -56,6 +58,10 @@ def run_seal(store: Store, context: Context, task: RunningTask, time_limit_s: fl
         with store.transaction(context) as tx:
             _clean_up(tx, claimed, f"the read of {name} {err.reason}")
         ended = "failed"
+    except AskAgainRefusedError as err:
+        with store.transaction(context) as tx:
+            _clean_up(tx, claimed, str(err))
+        ended = "failed"
     except RouteWithoutFlowError as err:
         with store.transaction(context) as tx:
             _clean_up(tx, claimed, str(err))
@@ -80,12 +86,12 @@ def _seal(tx: Transaction, claimed: ClaimedTask) -> tuple[PushedDataset, list[UU
     lock_run(tx, _run_of(claimed))
     partition = partition_of(tx, claimed)
     dataset = dataset_of(partition.dataset_id, partition.definition, partition.package_version_id)
-    unsure: list[tuple[UUID, str]] = []
+    unsure: list[str] = []
     for read_id in reads_to_seal(tx, claimed).done:
-        unsure += [(each.partition_id, key) for each in seal_in(tx, dataset, read_id) for key in each.unsure]
+        unsure += [key for each in seal_in(tx, dataset, read_id) for key in each.unsure]
     asking = ask_again(tx, partition.dataset_name, unsure)
     finish(tx, claimed)
-    return None if asking is None else (asking, sorted({partition_id for partition_id, _ in unsure}))
+    return asking
 
 
 def _dataset_name(store: Store, context: Context, claimed: ClaimedTask) -> str:

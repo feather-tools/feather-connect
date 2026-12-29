@@ -1093,6 +1093,28 @@ Until then, and after, the routes keep the copy they had: no copy the hub wasn't
 - **When to escalate:** many records set aside this way at once, or a record set aside that hasn't
   changed at the source: send the log lines (never a record's content) to the developers.
 
+### A deployment took a dataset's webhooks or comparison away
+
+A version without `pushes=` and `compare=` stops the dataset taking events by key. What was in
+flight ends with a visible answer, never a wait:
+
+- Events still waiting are set aside, as "fetch failed", with the reason "the dataset no longer
+  takes events by key: sync the record again once its code takes them, or its next poll brings the
+  change". A poll whose seal wasn't sure of a record fails, unsealed: "the read of `<dataset>` found
+  records it could not settle, and the dataset no longer takes events by key to ask for them again:
+  its next read reads them again". Its position stays, so its next poll reads them.
+- Around such a deployment, a poll planned under the earlier version and a webhook's fetch or a
+  comparison take turns on a slice: the read or seal task waits with "another read holds a slice
+  of the dataset", then goes on by itself. A read left open by an event seal that no longer runs
+  is cleaned up by the read it holds back. Each such wait spends a try, so one behind a read that
+  never ends fails at last, saying so: look for a stuck worker holding that slice. A webhook's or a
+  sync's seal counts the try against its events instead: once the dataset's `retry-for` has passed
+  they are set aside, as "fetch failed", with the reason "a read of another way held its slice: sync
+  the record again once that read ends".
+- **What to do:** nothing, for the poll: its next run reads the records again. For the set-aside
+  records, if the change was a mistake, publish a version that puts the lines back, then dismiss the
+  set-aside records with a reason; their next change at the source comes with the next poll.
+
 ### A switch is refused because it takes `fetch` away
 
 A pushed dataset's events only name their record once its source can fetch a record by its key,
@@ -1159,6 +1181,47 @@ scheduled run's plan for good in the same words. Its events go on being sealed a
   publishes a new version. Nothing is lost meanwhile: the events carry the changes.
 - **When to escalate:** the refusal for a source that has `fetch`: send the flow's name and version
   to the developers.
+
+### A dataset's full comparison doesn't run, or runs at the wrong time
+
+A polled dataset that declares `compare=` is compared in full on its own schedule, the dataset
+setting `full-comparison-schedule` (#207). Its runs are marked "comparison" in `fcon runs` and on
+the flow's runs page, and are counted apart from the polls: a long comparison doesn't hold back the
+next poll, and a poll doesn't hold back a comparison.
+
+- **First checks:** the dataset's page, Triggers: the Full comparison row shows the schedule in
+  force, "Off" when it is switched off, and whether the dataset's code or an operator set it. The
+  flow's own `on` and `paused-until` stop its comparisons too. Then "A flow doesn't run on its
+  schedule" above.
+- **What to do:** set another schedule, or `none` to switch it off, on the dataset's Settings page
+  (or `fcon settings set <dataset> full-comparison-schedule "..." --reason "..."`); clear it to go
+  back to the code's.
+- **Refused: "the dataset `<dataset>` declares no full comparison".** Only a dataset whose code
+  gives `compare=Compare(schedule=...)` has this schedule; a pushed dataset is compared on its
+  flow's schedule. Clearing is always allowed.
+- **When to escalate:** comparison runs on a schedule the Triggers row doesn't show: send the
+  dataset's name and `fcon runs --flow <flow>` to the developers.
+
+### A check refuses `webhooks-without-fetch` or `comparison-without-list-or-fetch`
+
+A webhook on a polled dataset is only a notice to fetch the record by its id, and a full
+comparison lists every record and asks the source for those it no longer lists. `fcon check`
+refuses `pushes=` on a source without `fetch(ctx, keys)`, and `compare=` on one without `list_all`
+and `fetch`; a plan of a comparison run whose source lacks them fails for good in the same words.
+The developer adds the calls named, or takes `pushes=` or `compare=` away, and publishes again. The
+poll goes on meanwhile.
+
+### A check refuses `triggers-on-split`, or a poll fails "not built yet"
+
+Webhooks and a full comparison go on a polled dataset split by its key's hash only, or not split. On
+one split by a value, a day or a month, a record could move between slices; that is left for a later
+change (#250). So `fcon check` refuses `pushes=` or `compare=` there ("webhooks and a comparison go
+on a dataset split by its key's hash only"), and a poll of such a dataset fails its plan for good:
+"planning a dataset split by a day, a month or a value is not built yet; read it from a table, or
+split it by its key's hash".
+
+- **What to do:** the developer splits the dataset by `ByKeyHash(buckets)`, or leaves `partition=`
+  out, or reads it from a table of slices, and publishes again.
 
 ### A read fails: "the source's list is incomplete"
 

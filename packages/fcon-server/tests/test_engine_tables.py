@@ -353,3 +353,38 @@ def test_a_slice_holds_one_queued_event_seal_at_a_time(
 
     with pytest.raises(psycopg.errors.UniqueViolation):
         add_task(kind="seal", partition_id=partition_id, is_hosted=True, run_id=add_run(scheduled_at=LATER))
+
+
+# -- a comparison beside the poll (several-triggers, design decision 2; ADR 0061 point 3) --------------
+
+
+def test_a_comparison_scheduled_at_a_polls_time_gets_a_run_of_its_own(add_run: Insert):
+    add_run()
+
+    add_run(is_comparison=True)
+
+
+def test_a_comparison_scheduled_twice_at_one_time_is_refused(add_run: Insert):
+    add_run(is_comparison=True)
+
+    with pytest.raises(psycopg.errors.UniqueViolation):
+        add_run(is_comparison=True)
+
+
+def test_a_slice_holds_a_queued_comparison_seal_beside_a_queued_poll_seal(
+    add_task: Insert, add_run: Insert, new_partition: Callable[[Context], UUID], tenant: Context
+):
+    partition_id = new_partition(tenant)
+    add_task(kind="seal", partition_id=partition_id)
+
+    add_task(kind="seal", partition_id=partition_id, trigger="comparison", run_id=add_run(scheduled_at=LATER))
+
+
+def test_a_slice_holds_one_queued_comparison_seal_at_a_time(
+    add_task: Insert, add_run: Insert, new_partition: Callable[[Context], UUID], tenant: Context
+):
+    partition_id = new_partition(tenant)
+    add_task(kind="seal", partition_id=partition_id, trigger="comparison")
+
+    with pytest.raises(psycopg.errors.UniqueViolation):
+        add_task(kind="seal", partition_id=partition_id, trigger="comparison", run_id=add_run(scheduled_at=LATER))

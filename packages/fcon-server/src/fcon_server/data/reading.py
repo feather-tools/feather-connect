@@ -19,12 +19,12 @@ its next claim resumes it from its cursor (`resume_parked`; call-budgets, design
 """
 
 from collections import Counter
-from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from itertools import batched
-from typing import Any, cast
+from typing import Any, Protocol, cast
 from uuid import UUID
 
 from psycopg.types.json import Jsonb
@@ -42,6 +42,7 @@ from fcon_server.data.versions import (
     VERSION_COLUMNS,
     Dataset,
     NewBlock,
+    OtherWayInProgressError,
     ReadInProgressError,
     SliceTakenOverError,
     VersionKind,
@@ -150,7 +151,30 @@ _OPEN_OF_READS_LOCKED = f"""
     ORDER BY version.partition_id, version.id
     FOR UPDATE OF version
 """  # noqa: S608  # the text put in is the module's own
+# An open version of another way of one of the slices, where the opener's dataset takes no events by key
+# or that version's package version's definition does not (#207): such a read notes no tickets of what it
+# finds unchanged, so a read of another way beside it could leave an older copy last. Run once the
+# opener's versions are committed, so of two opened at once the later sees the earlier.
+_OTHER_WAY = """
+    SELECT version.id, version.partition_id FROM fcon.version AS version
+    WHERE version.tenant_id = %(tenant_id)s AND version.partition_id = ANY(%(partition_ids)s::uuid[])
+        AND version.state = 'open' AND version.way <> %(way)s
+        AND (%(is_pushed)s IS FALSE OR (version.package_version_id IS NOT NULL AND NOT EXISTS (
+            SELECT FROM fcon.catalog_definition AS definition
+            WHERE definition.tenant_id = %(tenant_id)s AND definition.package_version_id = version.package_version_id
+                AND definition.entry_id = version.dataset_id
+                AND definition.definition ->> 'event_kind' IN ('full', 'trigger'))))
+    ORDER BY version.id LIMIT 1
+"""
 _LEASE = "SELECT statement_timestamp() + make_interval(secs => %(seconds)s) AS at"
+
+
+@dataclass(frozen=True)
+class _OtherWay:
+    """An open version of another way, and its slice."""
+
+    id: UUID
+    partition_id: UUID
 
 
 @dataclass(frozen=True)
@@ -204,6 +228,22 @@ def _now(tx: Transaction) -> datetime:
     return cast(datetime, tx.stamp()["stamped_at"])
 
 
+class AskAgain(Protocol):
+    """How a read's own seals ask again for the records they were not sure of (newest-version-wins, decision 4).
+
+    `keep` stores the questions in the seal's transaction, so the seal never commits without them;
+    `follow_up` runs once that transaction is committed (adding their slices' seal tasks).
+    """
+
+    def keep(self, tx: Transaction, unsure: Sequence[str]) -> None:
+        """Stores a question for each key in `unsure`, inside the seal's transaction."""
+        ...
+
+    def follow_up(self) -> None:
+        """What follows the questions once the seal is committed."""
+        ...
+
+
 class Read:
     """One read of a dataset, from its start or its resumption to its seal or clean-up.
 
@@ -231,6 +271,10 @@ class Read:
         self.list_asked: int | None = None
         # Called first in each of the read's seals, part way or last, whose raise rolls it back: a command's check.
         self.seal_fence: Callable[[Transaction], object] | None = None
+        # How its own seals ask again for what they were not sure of: a read task's, as its run's seal does; None asks nothing.
+        self.asks_again: AskAgain | None = None
+        # Cleans up the read holding a version (its slice, its id) when no task will seal it; whether it did (a read task's).
+        self.frees: Callable[[UUID, UUID], bool] | None = None
         self._store = store
         self._context = context
         self._dataset = dataset
@@ -302,7 +346,8 @@ class Read:
             position = None
         rows = [self._record(fields) for fields in records]
         self._blocks += 1
-        with self._transaction() as tx:
+        held_before = set(self._held)
+        with self._freeing_met_slices(), self._transaction() as tx:
             if fence is not None:
                 fence(tx)
             slices = {each.partition_id: _SliceOfBlock(each) for each in self._still_held(tx)}
@@ -323,6 +368,9 @@ class Read:
                 part.blocks = self._new_blocks(part, answered)
             write_blocks(tx, [block for part in slices.values() for block in part.blocks])
             self._renew(tx, slices.values(), cursor, position, closed_through)
+        opened = [partition for version_id, partition in self._held.items() if version_id not in held_before]
+        if opened:  # a slice its records met, as those it opened first, before anything of it is sealed
+            self._refuse_other_ways(opened)
         self._candidates |= new_candidates
         self._records_read += sum(part.records_read for part in slices.values())
         self._unchanged += sum(part.unchanged for part in slices.values())
@@ -331,6 +379,24 @@ class Read:
         if not self._is_complete and len(self._candidates) >= self._settings.seal_every:
             self.results += self._seal(position, read_through=False)
         return refused
+
+    @property
+    def is_complete(self) -> bool:
+        """Whether the read is complete over its slices: a check of what its list lacked follows it."""
+        return self._is_complete
+
+    def ask_again(self, keys: Sequence[str], fence: Callable[[Transaction], object]) -> None:
+        """Asks the source again for `keys` through the read's `asks_again`, in a transaction fenced as for `add_block`.
+
+        For a delete a read reports where its source fetches by key: only the fetch's clear "not
+        there" deletes (convention 21). A read with no `asks_again` asks nothing.
+        """
+        if not keys or self.asks_again is None:
+            return
+        with self._transaction() as tx:
+            fence(tx)
+            self.asks_again.keep(tx, keys)
+        self.asks_again.follow_up()
 
     def add_deletes(
         self, keys: Sequence[str], fence: Callable[[Transaction], object] | None = None, *, counted: bool = True
@@ -344,11 +410,14 @@ class Read:
         slice (newest-version-wins, design decision 3), and for a key this read already has a
         candidate of, which the delete, its later answer, supersedes (decision 2). `fence` is as for `add_block`. Deletes the
         reader says itself, not the source (`delete_missing`), are not `counted` as records read.
+        A slice the deletes open is checked for a read of another way as a block's records' slices are
+        (`_refuse_other_ways`).
         """
         if not keys:
             return
         self._blocks += 1
-        with self._transaction() as tx:
+        held_before = set(self._held)
+        with self._freeing_met_slices(), self._transaction() as tx:
             if fence is not None:
                 fence(tx)
             slices = {each.partition_id: _SliceOfBlock(each) for each in self._still_held(tx)}
@@ -368,6 +437,9 @@ class Read:
                 part.blocks = self._new_blocks(part, answered)
             write_blocks(tx, [block for part in slices.values() for block in part.blocks])
             self._renew(tx, slices.values(), None, None, None)
+        opened = [partition for version_id, partition in self._held.items() if version_id not in held_before]
+        if opened:  # a slice its deletes met, checked as a block's records' are
+            self._refuse_other_ways(opened)
         self._candidates |= slice_by_key
         self._records_read += len(slice_by_key) if counted else 0
 
@@ -394,12 +466,13 @@ class Read:
                 tx.update(VERSION, {"id": version.id}, {"list_asked": self.asked}, version.row_version)
         self.list_asked = self.asked
 
-    def note_unanswered(self, keys: Sequence[str], fence: Callable[[Transaction], object]) -> None:
-        """Notes keys a check asked about that the source gave no answer for, for good: listed with no tickets.
+    def note_unanswered(self, keys: Sequence[str], fence: Callable[[Transaction], object]) -> list[str]:
+        """Notes keys a check asked about that the source gave no answer for, for good: listed with no tickets; gives those noted.
 
         Each goes into the key list of the read's version of the slice its record is in, set aside
         (no fingerprint), so it is not asked again, and its kept tickets stay (decision 7). `fence`
-        is as for `add_block`.
+        is as for `add_block`. A key whose slice the read has no version open of (one a fetch made
+        meanwhile) is not noted, so it is no progress: it is asked again, its tries counted (#207 round 8).
         """
         self._blocks += 1
         with self._transaction() as tx:
@@ -414,6 +487,7 @@ class Read:
                 part.blocks = [listed] if part.keys else []
             write_blocks(tx, [block for part in slices for block in part.blocks])
             self._renew(tx, slices, None, None, None)
+        return [key for part in slices for key, _ in part.keys]
 
     def _still_held(self, tx: Transaction, *, locked: bool = False) -> list[VersionRow]:
         """The read's open versions, `locked` for a seal; raises `SliceTakenOverError` when one it opened was cleaned up by another read.
@@ -483,6 +557,8 @@ class Read:
         when it started on every slice it sealed (#37 review C9), and a task's read opens its slice's
         next version in the same transaction, holding the slice to its last seal (design decision 5).
         On any error nothing is written: the versions stay open and record state as it was.
+        What the seal was not sure of is asked for again in its transaction (`asks_again`), so a seal
+        partway that moves the position on never leaves an update behind unasked.
         Raises `SliceTakenOverError` when another read cleaned up a version of this one.
         """
         sealed_before = [result.partition_id for result in self.results]
@@ -500,11 +576,15 @@ class Read:
                 slices_read=sealed_before,
                 closed_through=self.closed_through,
             )
+            if self.asks_again is not None:
+                self.asks_again.keep(tx, [key for result in results for key in result.unsure])
             self._held.clear()
             if not read_through and self.home is not None:
                 self._take_over(tx, [self._partition(tx, self.home)])
                 self._version_for(tx, self.home, {})
         self._candidates.clear()
+        if self.asks_again is not None:
+            self.asks_again.follow_up()
         return results
 
     def _record(self, fields: Mapping[str, object]) -> _Record:
@@ -535,6 +615,7 @@ class Read:
             self._take_over(tx, opening)
             for partition in opening:
                 self._open_version(tx, partition, "complete")
+        self._refuse_other_ways(opening)
 
     def open_changes(self, values: Values) -> None:
         """Opens the read's changes-only version of the slice of `values` now, before anything is read: its read lock.
@@ -547,6 +628,52 @@ class Read:
             partition = self._partition(tx, values)
             self._take_over(tx, [partition])
             self._open_version(tx, partition, "changes_only")
+        self._refuse_other_ways([partition])
+
+    @contextmanager
+    def _freeing_met_slices(self) -> Generator[None]:
+        """Lets a block's `ReadInProgressError` through, a slice it met held by a read of its way no task will seal cleaned up first.
+
+        Around every transaction that may open a slice mid-read: a block's records (`add_block`) and its
+        deletes (`add_deletes`). A seal partway reopens only the read's own slice, held till then.
+
+        Such a read, an event seal's left open, is only left by a deployment (#207): the next try then
+        opens the slice, where without this every try would meet it again (convention 19). A read still
+        going is waited for, spending no try, as before.
+        """
+        try:
+            yield
+        except ReadInProgressError as err:
+            if type(err) is ReadInProgressError and err.partition_id is not None and self.frees is not None:
+                self.frees(err.partition_id, err.version_id)
+            raise
+
+    def _refuse_other_ways(self, opened: Sequence[Partition]) -> None:
+        """Cleans up the read, raising `OtherWayInProgressError`, when a read of another way holds a slice it opened, one taking no events.
+
+        Either of the two takes no events by key in its own version (#207). Such a read notes no
+        tickets of what it finds unchanged, so a fetch or a comparison beside it could leave an older
+        copy last: a poll planned before a deployment gave its dataset webhooks, and a webhook's fetch
+        after it, take turns. Checked once the versions are committed, so of two reads opened at once
+        the later always sees the earlier; both may step back, and try again. A read no task will seal
+        (`frees`), such as a cancelled event seal's, is cleaned up first, once.
+        """
+        params = {"partition_ids": [each.id for each in opened], "way": self.way, "is_pushed": self._dataset.is_pushed}
+        found = self._other_way(params)
+        if found is not None and self.frees is not None and self.frees(found.partition_id, found.id):
+            found = self._other_way(params)
+        if found is None:
+            return
+        with self._transaction() as tx:  # only its own: a task's replacement may hold the same read id now
+            clean_up_in(tx, self.read_id, only=set(self._held))
+        partition = next(each for each in opened if each.id == found.partition_id)
+        name = business_name(self._dataset.scheme, partition.values, partition.labels)
+        raise OtherWayInProgressError(name, found.id, f'a read of another way holds the slice "{name}": {found.id}')
+
+    def _other_way(self, params: Mapping[str, object]) -> _OtherWay | None:
+        """The first open version of another way of the slices the read must not share (`_OTHER_WAY`); None for none."""
+        with self._transaction() as tx:
+            return tx.fetch_one(_OtherWay, _OTHER_WAY, params)
 
     def resume(self, tx: Transaction, versions: Sequence[VersionRow]) -> None:
         """Takes over the claimed open versions of a read whose worker died, renewing their leases.
@@ -588,7 +715,7 @@ class Read:
         found = tx.fetch_one(_Open, _OPEN_OF_PARTITION, {"partition_id": partition.id, "way": self.way})
         if found is not None:
             name = business_name(self._dataset.scheme, partition.values, partition.labels)
-            raise ReadInProgressError(name, found.id)
+            raise ReadInProgressError(name, found.id, partition_id=partition.id)
         dataset = self._dataset
         values: dict[str, Any] = {
             "dataset_id": dataset.id,
@@ -755,17 +882,21 @@ def clean_up_read(store: Store, context: Context, read_id: UUID) -> None:
         clean_up_in(tx, read_id)
 
 
-def clean_up_in(tx: Transaction, read_id: UUID) -> None:
+def clean_up_in(tx: Transaction, read_id: UUID, *, only: Collection[UUID] | None = None) -> None:
     """Cleans up the read `read_id`'s open versions and removes their blocks, in the caller's transaction.
 
     Its lookups' snapshot pins are let go, so a read that never seals keeps no state from
     compaction; a retry of it pins its lookups' commits again (route-transforms, decision 4).
+    Given `only`, just those of its versions: a worker that may have lost its task's lease cleans up
+    what it opened, never what the task's next claim opened under the same read id (#207 round 9).
     """
-    versions = open_versions(tx, read_id)
+    every = open_versions(tx, read_id)
+    versions = [each for each in every if only is None or each.id in only]
     remove_blocks(tx, [version.id for version in versions])
     for version in versions:
         move_state(tx, version, "cleaned_up", {"lease_expires_at": None})
-    lookups.release(tx, lookups.of_read(read_id))
+    if len(versions) == len(every):  # the pins stay while another claim's versions are open
+        lookups.release(tx, lookups.of_read(read_id))
 
 
 def park_read(tx: Transaction, read_id: UUID) -> None:

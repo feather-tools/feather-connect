@@ -299,6 +299,39 @@ def test_the_next_try_asks_again_only_what_has_no_answer(
     assert sorted(asked(recorded)) == ["2", "3", "3"]  # 2 said nothing, noted; 3 failed for now, asked again
 
 
+def test_a_key_said_nothing_of_whose_slice_the_read_has_no_version_open_is_no_progress_so_the_tries_run_out(
+    store: Store, tenant: Context, recorded: HostedCode, host: Host
+):
+    """Its marker can't be stored, so it would be asked again on every try; counted as progress, the tries never ran out (#207 round 8)."""
+    held_before(store, tenant, recorded, "fetched", (1, 2, 3))
+    unlisted: dict[str, object] = {"unlisted": True}
+    holds(
+        recorded, {"1": {"id": 1}, "2": {"id": 2, "silent": True} | unlisted, "3": {"id": 3, "busy": True} | unlisted}
+    )
+    with store.transaction(tenant) as tx:  # one key a batch; record 2 in a slice the read opened no version of
+        entry = tx.fetch_one(Id, _ENTRY, {"name": f"{recorded.hosted.package}.fetched"})
+        assert entry is not None
+        tx.insert(OPERATOR_SETTING, {"entry_id": entry.id, "setting": "fetch-batch-size", "value": "1"})
+        elsewhere = ensure_partition(tx, entry.id, parse_scheme("shop"), {"shop": 2})
+        tx.execute(
+            "UPDATE fcon.record_state SET partition_id = %(partition_id)s"
+            " WHERE tenant_id = %(tenant_id)s AND dataset_id = %(id)s AND key = '2'",
+            {"partition_id": elsewhere.id, "id": entry.id},
+        )
+    task = claimed_read(store, tenant, recorded, "fetched")
+    settings = default_settings()
+    runs = 0
+
+    while task is not None and runs <= settings.tries:
+        run_read(store, tenant, RunningTask(task, settings), host, recorded)
+        runs += 1
+        with store.transaction(tenant) as tx:
+            tx.execute(_READY, {"id": task.id})
+            task = claim(tx, settings, kinds=["read"])
+
+    assert (task, runs) == (None, settings.tries)  # the last try keeps what has no answer, and the read ends
+
+
 def test_a_check_whose_connection_gives_no_token_keeps_its_read_for_the_next_try(
     store: Store, tenant: Context, recorded: HostedCode, host: Host, monkeypatch: pytest.MonkeyPatch
 ):

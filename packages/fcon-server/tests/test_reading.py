@@ -6,7 +6,7 @@ Stored-versions design decisions 1 and 5, ADR 0024.
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from uuid import UUID
@@ -529,8 +529,8 @@ def test_a_read_resumed_after_waiting_for_its_budget_asks_anew(store: Store, ten
 # -- one open read per slice and way (newest-version-wins, design decision 5; ADR 0054) ---------------
 
 
-def test_a_slice_holds_an_open_read_of_each_way(store: Store, tenant: Context):
-    dataset = orders()
+def test_a_slice_of_a_dataset_taking_events_by_key_holds_an_open_read_of_each_way(store: Store, tenant: Context):
+    dataset = replace(orders(), is_pushed=True)
     start_read(store, tenant, dataset, [SHOP_12_ON_18_OCT], way="comparison")
     start_read(store, tenant, dataset, [SHOP_12_ON_18_OCT], way="fetch")
 
@@ -600,7 +600,7 @@ def test_a_command_with_a_slice_whose_lease_still_runs_is_not_taken_over(store: 
 
 
 def test_a_read_cleans_up_no_expired_read_of_another_way(store: Store, tenant: Context):
-    dataset = orders()
+    dataset = replace(orders(), is_pushed=True)  # only a dataset taking events by key is read in other ways
     other = start_read(store, tenant, dataset, [SHOP_12_ON_18_OCT], way="comparison")
     lease_runs_out(store, tenant, other.read_id)
 

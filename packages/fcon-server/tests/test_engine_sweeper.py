@@ -90,10 +90,13 @@ def a_run(
     flow_id: UUID,
     scheduled_at: datetime = SCHEDULED,
     slice_: dict[str, str] | None = None,
+    *,
+    is_comparison: bool = False,
 ) -> UUID:
-    """Adds a queued scheduled run of the flow (of one slice, when given) and gives its id."""
+    """Adds a queued scheduled run of the flow (of one slice, when given; a comparison) and gives its id."""
+    run = NewRun(flow_id, "schedule", scheduled_at=scheduled_at, slice=slice_, is_comparison=is_comparison)
     with store.transaction(tenant) as tx:
-        run_id = add_run(tx, NewRun(flow_id=flow_id, started_by="schedule", scheduled_at=scheduled_at, slice=slice_))
+        run_id = add_run(tx, run)
     assert run_id is not None
     return run_id
 
@@ -386,6 +389,23 @@ def test_only_the_oldest_queued_run_of_a_flow_is_woken(
     catch_missed_wakes(store, tenant)
 
     assert (read_task(store, tenant, oldest).state, read_task(store, tenant, next_one).state) == ("queued", "waiting")
+
+
+def test_a_queued_comparison_is_woken_while_a_poll_is_going(
+    store: Store, tenant: Context, flow_id: UUID, force_run: ForceTask
+):
+    """Polls and comparisons are counted apart (several-triggers, design decision 2)."""
+    force_run(tenant, a_run(store, tenant, flow_id, is_comparison=True), state="succeeded")
+    force_run(tenant, a_run(store, tenant, flow_id), state="running")
+    run_id = a_run(store, tenant, flow_id, SCHEDULED + timedelta(hours=1), is_comparison=True)
+    task = NewTask(kind="plan", flow_id=flow_id, package_version="1.0.0", run_id=run_id, waiting_reason="predecessor")
+    with store.transaction(tenant) as tx:
+        plan = add_task(tx, task)
+    assert plan is not None
+
+    catch_missed_wakes(store, tenant)
+
+    assert read_task(store, tenant, plan).state == "queued"
 
 
 def test_a_queued_run_of_a_slice_is_woken_while_another_slices_run_is_going(

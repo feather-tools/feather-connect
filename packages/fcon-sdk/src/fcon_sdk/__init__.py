@@ -10,7 +10,7 @@ the command line (ADR 0002).
 
 from fcon_sdk.approval import Approval, MassDelete, Rule
 from fcon_sdk.catalog import catalog_definitions, write_catalog
-from fcon_sdk.change_detection import Cursor, Events, Full
+from fcon_sdk.change_detection import Compare, Cursor, Events, Full
 from fcon_sdk.changes import Block, Change, ChangeBlock, Fail, Outcome, Outcomes, Retry, SourceChange
 from fcon_sdk.connectors import CheckNote, Context, Destination, Lookup, Source, implements
 from fcon_sdk.contract import CONTRACT, SUPPORTED_CONTRACTS, check_contract
@@ -34,6 +34,7 @@ __all__ = [
     "Change",
     "ChangeBlock",
     "CheckNote",
+    "Compare",
     "Context",
     "Cursor",
     "Dataset",

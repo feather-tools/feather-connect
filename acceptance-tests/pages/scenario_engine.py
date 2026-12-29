@@ -11,7 +11,12 @@ operator would, unless the scenario says one is off.
 
 Runs of a flow a scenario queues by hand go through support/engine_work.py
 (`queue-run`), as the deliveries' worker scenarios do; their tasks are read
-from the scenario's database.
+from the scenario's database. A full comparison of a polled dataset (#207) is
+queued the same way, marked as a comparison as the scheduler marks one; whether
+one started is read from the runs' `is_comparison`. A comparison the scheduler missed while
+the server was down (`past-start` of a comparison) makes one due at once: the scheduler catches
+up with it unless the comparison is switched off. Its schedule is set on the dataset's
+Settings page (pages/data_pages.py), as an operator does.
 
 Every setting name, environment and state the steps rely on lives here.
 """
@@ -37,6 +42,7 @@ ENDED_STATES = ("done", "failed", "cancelled")
 POLL_S = 1.0
 EVENTS_DUE_WITHIN_S = 30  # pushed events are sealed together a few seconds after the first
 CLAIMED_WITHIN_S = 120  # a worker's first start syncs uv's environment
+MISSED_WHILE_DOWN = "missed while down"  # what the seeded start of a comparison says it was skipped for
 
 _READ_TASK = """
     SELECT task.id, task.state FROM fcon.task AS task
@@ -60,6 +66,20 @@ _DELIVERED_AND_READ = """
 """
 
 _TASK_STATE = "SELECT state FROM fcon.task WHERE id = %(id)s"
+_NOW = "SELECT statement_timestamp()"
+# The flow's runs started by its schedule since a time, by state (several-triggers: the polls), and its comparisons.
+_SCHEDULED_SINCE = """
+    SELECT run.state FROM fcon.run AS run
+    JOIN fcon.catalog_entry AS flow ON flow.tenant_id = run.tenant_id AND flow.id = run.flow_id
+    WHERE flow.name = %(flow)s AND run.started_by = 'schedule' AND NOT run.is_comparison
+        AND run.created_at > %(since)s
+"""
+# The flow's comparisons made since a time, but the one the scenario seeded: started, or recorded skipped.
+_COMPARISONS_SINCE = """
+    SELECT run.started_by, run.skip_reason FROM fcon.run AS run
+    JOIN fcon.catalog_entry AS flow ON flow.tenant_id = run.tenant_id AND flow.id = run.flow_id
+    WHERE flow.name = %(flow)s AND run.is_comparison AND run.created_at > %(since)s AND run.id <> %(seeded)s
+"""
 _RUN_LOG = "SELECT message FROM fcon.task_log_line WHERE run_id = %(run_id)s ORDER BY logged_at"
 # The route's deliveries not yet settled: waiting, or being applied or reversed.
 _UNSETTLED = """
@@ -114,6 +134,10 @@ class ScenarioEngine:
 
     # -- the server and the worker ----------------------------------------------------
 
+    def server_running(self):
+        """The scenario's server, started now unless it runs, with no worker: for what the dashboard shows."""
+        self.server_commands.start(ENVIRONMENT)
+
     def running(self):
         """The server and a worker hosting the project's latest version, started now unless they run."""
         version = self.project.version_text()
@@ -146,6 +170,15 @@ class ScenarioEngine:
         run_id = self.workers.engine_work("queue-run", asked)["run_id"]
         self.workers.runs.append((flow, run_id))
         self.world.screen.note("a run of %s queued (run %s)" % (flow, run_id))
+        return run_id
+
+    def queue_comparison(self, flow):
+        """A run of the full comparison of the flow's dataset, queued by hand as the scheduler queues one: its id."""
+        self.running()
+        asked = {"package": dp.PACKAGE, "flow": flow, "version": self.running_version, "comparison": True}
+        run_id = self.workers.engine_work("queue-run", asked)["run_id"]
+        self.workers.runs.append((flow, run_id))
+        self.world.screen.note("a full comparison of %s queued (run %s)" % (flow, run_id))
         return run_id
 
     def queue_before_the_worker(self, flow):
@@ -204,6 +237,53 @@ class ScenarioEngine:
                 return "%d deliveries to %s still waiting or being applied after %d s" % (unsettled, route, within_s)
             time.sleep(POLL_S)
         return None
+
+    def now(self):
+        """The database's time now: what a later run's start is compared with."""
+        return self._rows(_NOW)[0][0]
+
+    def scheduled_poll_since(self, flow, since, within_s):
+        """Why no run of the flow (named in full) started by its schedule after `since`, not a comparison, succeeded
+        within_s, if none did."""
+        deadline = time.monotonic() + within_s
+        while "succeeded" not in (states := [row[0] for row in self._rows(_SCHEDULED_SINCE, flow=flow, since=since)]):
+            if time.monotonic() > deadline:
+                return "no poll of %s started by its schedule succeeded within %d s; its runs since: %r" % (
+                    flow, within_s, states)  # fmt: skip
+            time.sleep(POLL_S)
+        return None
+
+    def missed_comparison(self, flow, hours_ago):
+        """A start of the flow's full comparison at the top of the hour `hours_ago` back, recorded skipped as a
+        server that was down then would have left it: every start of its schedule since is due now, and the
+        scheduler catches up with the newest at its next tick, unless the comparison is off. The run's id."""
+        asked = {"package": dp.PACKAGE, "flow": flow, "hours_ago": hours_ago, "reason": MISSED_WHILE_DOWN,
+                 "comparison": True}  # fmt: skip
+        seeded = self.workers.engine_work("past-start", asked)
+        self.world.screen.note("the full comparison of %s last started %d hours ago" % (flow, hours_ago))
+        return seeded["run_id"]
+
+    def no_comparison_problem(self, flow, since, seeded, for_s):
+        """Why a full comparison of the flow (named in full) was made, started or recorded skipped, after `since`
+        and in the next for_s, but the seeded one, if one was."""
+        deadline = time.monotonic() + for_s
+        while time.monotonic() < deadline:
+            made = self._rows(_COMPARISONS_SINCE, flow=flow, since=since, seeded=seeded)
+            if made:
+                return "full comparisons of %s were made, (started by, skipped because): %r" % (flow, made)
+            time.sleep(POLL_S)
+        return None
+
+    def sealed_by_slice(self, dataset, field):
+        """{the slice's value of `field`: the records of its sealed versions} of the dataset (a local name)."""
+        asked = {"package": dp.PACKAGE, "dataset": dataset, "field": field}
+        return self.workers.engine_work("sealed-by-slice", asked)["slices"]
+
+    def sealed_records(self, dataset):
+        """The records of the dataset's (a local name) sealed versions, version by version."""
+        asked = {"package": dp.PACKAGE, "dataset": dataset, "state": "sealed",
+                 "database_url": self.world.scenario_database}  # fmt: skip
+        return self.workers.engine_work("stored", asked)["records"]
 
     def task_state(self, task_id):
         return self._rows(_TASK_STATE, id=task_id)[0][0]

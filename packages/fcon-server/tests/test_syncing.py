@@ -11,7 +11,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import timedelta
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 import psycopg
@@ -175,6 +175,19 @@ def test_a_dataset_whose_events_carry_their_records_is_refused(store: Store, ten
 
     with pytest.raises(SyncRefusedError, match="sync by id needs a dataset fed by events whose source fetches by key"):
         sync(store, tenant, full, "1001")
+
+
+@pytest.mark.parametrize("trigger", ["pushes", "compare"])
+def test_a_polled_dataset_that_takes_events_by_key_is_synced(
+    store: Store, tenant: Context, set_setting: SetSetting, trigger: Literal["pushes", "compare"]
+):
+    """A polled dataset whose webhooks or comparison take events by key is synced as a pushed one (#207 decision 6)."""
+    polled = a_pushed_catalog(store, tenant, event_kind="trigger", polled_with=trigger)
+    set_setting(tenant, polled.flows["orders-copy"], "on", "on")
+
+    started = sync(store, tenant, polled, "1001")
+
+    assert waiting(store, tenant, polled) == [Waiting(f"fcon-sync-{started.id}-1", "1001", "trigger", started.id)]
 
 
 # -- the force push ---------------------------------------------------------------------------------

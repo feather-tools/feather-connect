@@ -138,6 +138,57 @@ def test_an_event_seal_asked_for_beside_a_queued_comparison_seal_goes_in(
     assert event_seal != comparison
 
 
+def test_a_comparisons_seal_asked_for_beside_a_queued_poll_seal_goes_in(
+    store: Store, tenant: Context, flow_id: UUID, run_id: UUID, new_partition: Callable[[Context], UUID]
+):
+    """A slice has one open run seal for its polls and one for its comparisons (ADR 0061 point 3)."""
+    task = seal_task(run_id, flow_id, new_partition(tenant))
+    with store.transaction(tenant) as tx:
+        poll = add_seal_task(tx, task)
+
+    with store.transaction(tenant) as tx:
+        comparison = add_seal_task(tx, replace(task, trigger="comparison"))
+
+    assert comparison != poll
+
+
+def test_asking_for_a_second_comparisons_seal_gives_the_open_comparisons_seal(
+    store: Store, tenant: Context, flow_id: UUID, run_id: UUID, new_partition: Callable[[Context], UUID]
+):
+    task = seal_task(run_id, flow_id, new_partition(tenant))
+    with store.transaction(tenant) as tx:
+        add_seal_task(tx, task)
+        comparison = add_seal_task(tx, replace(task, trigger="comparison"))
+
+    with store.transaction(tenant) as tx:
+        again = add_seal_task(tx, replace(task, trigger="comparison"))
+
+    assert again == comparison
+
+
+def test_a_scheduled_comparison_at_a_polls_time_gets_a_run_of_its_own(store: Store, tenant: Context, flow_id: UUID):
+    poll = NewRun(flow_id=flow_id, started_by="schedule", scheduled_at=LATER)
+    with store.transaction(tenant) as tx:
+        add_run(tx, poll)
+
+        assert add_run(tx, replace(poll, is_comparison=True)) is not None
+
+
+def test_a_comparison_run_is_marked_as_one(store: Store, tenant: Context, flow_id: UUID):
+    with store.transaction(tenant) as tx:
+        run_id = add_run(tx, NewRun(flow_id=flow_id, started_by="schedule", scheduled_at=LATER, is_comparison=True))
+        marked = tx.fetch_one(
+            Marked, "SELECT is_comparison FROM fcon.run WHERE tenant_id = %(tenant_id)s AND id = %(id)s", {"id": run_id}
+        )
+
+    assert marked == Marked(is_comparison=True)
+
+
+@dataclass(frozen=True)
+class Marked:
+    is_comparison: bool
+
+
 def add_twice[T](store: Store, tenant: Context, add: Callable[..., T], new: object) -> tuple[T, T]:
     with store.transaction(tenant) as tx:
         first = add(tx, new)

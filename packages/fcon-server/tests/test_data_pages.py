@@ -16,8 +16,8 @@ import server_kit
 from bs4 import BeautifulSoup
 from data_kit import DAY_18, define_also, mark, name_of, refuse, slice_id_of
 from fastapi.testclient import TestClient
-from pages_kit import Site, a_site, alert_of, fact, form_of, page, press, row, signed_in, soup, words
-from server_kit import Ledger, a_catalog, an_order
+from pages_kit import Site, a_site, alert_of, fact, form_of, page, press, row, signed_in, soup, text_of, words
+from server_kit import Ledger, a_catalog, a_pushed_catalog, an_order
 
 from fcon_sdk.core.partitions import Field, Scheme
 from fcon_server import data_views
@@ -151,6 +151,69 @@ def test_an_operator_has_the_links_to_the_flow_and_the_routes(orders: Ledger, ol
     assert "No slice yet." in words(shown, "main")[0]
 
 
+# -- a dataset's triggers (#207) -----------------------------------------------------------------
+
+
+def triggers(shown: BeautifulSoup) -> list[list[str]]:
+    """The rows of the Triggers table, each its cells' words."""
+    [table] = [each for each in shown.select("table") if each.caption and text_of(each.caption) == "Triggers"]
+    return [[text_of(cell) for cell in line.select(":scope > th, :scope > td")] for line in table.select("tbody tr")]
+
+
+def test_a_polled_dataset_with_webhooks_and_a_comparison_shows_its_triggers(site: Site, olive: TestClient):
+    catalog = a_pushed_catalog(site.store, site.context, polled_with="pushes and compare", schedule="every 1m")
+    [flow] = catalog.flows
+
+    shown = page(olive, f"/data/{catalog.dataset}")
+
+    assert triggers(shown) == [
+        ["Poll", "every 1m", "the flow's code", "Change Poll"],
+        ["Webhook", "when the source sends one", "the dataset's code", ""],
+        ["Full comparison", "0 2 * * *", "the dataset's code", "Change Full comparison"],
+    ]
+    assert links(shown, "tbody a") == [  # the dataset has no slice yet: its triggers are the only table
+        f"/flows/{catalog.dataset.split('.')[0]}.{flow}?edit=schedule",
+        f"/data/{catalog.dataset}/settings?edit=full-comparison-schedule",
+    ]
+
+
+def test_a_comparison_set_by_an_operator_says_so(site: Site, vera: TestClient):
+    catalog = a_pushed_catalog(site.store, site.context, polled_with="compare", schedule="every 1m")
+    operator = site.as_role(Role.OPERATOR)
+    set_setting(site.store, operator, catalog.dataset, "full-comparison-schedule", "0 3 * * *", protected=False)
+
+    assert triggers(page(vera, f"/data/{catalog.dataset}")) == [
+        ["Poll", "every 1m", "the flow's code"],
+        ["Full comparison", "0 3 * * *", "an operator"],
+    ]
+
+
+def test_a_viewers_triggers_table_has_no_column_of_changes(site: Site, vera: TestClient):
+    catalog = a_pushed_catalog(site.store, site.context, polled_with="compare", schedule="every 1m")
+
+    shown = page(vera, f"/data/{catalog.dataset}")
+
+    [table] = [each for each in shown.select("table") if each.caption and text_of(each.caption) == "Triggers"]
+    assert [text_of(cell) for cell in table.select("thead th")] == ["Trigger", "Schedule", "Set by"]
+
+
+def test_a_pushed_dataset_shows_its_events_with_the_flows_schedule_as_their_comparison(site: Site, vera: TestClient):
+    catalog = a_pushed_catalog(site.store, site.context, schedule="every 1h")
+
+    assert triggers(page(vera, f"/data/{catalog.dataset}")) == [
+        ["Events", "when the source sends one; full comparison every 1h", "the flow's code"],
+    ]
+
+
+def test_a_dataset_no_flow_reads_shows_no_triggers(site: Site, vera: TestClient):
+    catalog = a_pushed_catalog(site.store, site.context, flows=())
+
+    assert words(page(vera, f"/data/{catalog.dataset}"), "caption") == []
+
+
+SLICES = 'table:has(> caption:-soup-contains("Slices")) tbody th'  # the slices' rows, not the triggers'
+
+
 def test_the_slices_go_on_a_page_at_a_time(orders: Ledger, vera: TestClient, monkeypatch: pytest.MonkeyPatch):
     orders.read_in(an_order(1001), an_order(1003, day="2026-10-19"))
     monkeypatch.setattr(browsing, "PAGE", 1)
@@ -158,7 +221,7 @@ def test_the_slices_go_on_a_page_at_a_time(orders: Ledger, vera: TestClient, mon
     first = page(vera, path_of(orders))
     second = page(vera, links(first, ".paging a")[0])
 
-    assert (words(first, "tbody th"), words(second, "tbody th")) == (["19 Oct 2026"], ["18 Oct 2026"])
+    assert (words(first, SLICES), words(second, SLICES)) == (["19 Oct 2026"], ["18 Oct 2026"])
     assert links(second, ".paging a") == [path_of(orders)]
 
 
@@ -490,10 +553,40 @@ def test_a_dataset_no_longer_in_the_code_shows_its_settings_and_changes_none(
     assert press(olive, read_before, "Save", value="8").status_code == 404
 
 
-def test_every_setting_of_a_dataset_can_be_changed(orders: Ledger, olive: TestClient):
-    shown = page(olive, f"{path_of(orders)}/settings")
+def test_every_setting_of_a_dataset_that_declares_a_comparison_can_be_changed(site: Site, olive: TestClient):
+    catalog = a_pushed_catalog(site.store, site.context, polled_with="compare", schedule="every 1m")
+
+    shown = page(olive, f"/data/{catalog.dataset}/settings")
 
     assert len(links(shown, "td.changes a")) == len(shown.select("tbody tr")) == len(data_views.EDITABLE)
+
+
+def test_a_dataset_that_declares_no_comparison_offers_no_edit_of_its_schedule(orders: Ledger, olive: TestClient):
+    shown = page(olive, f"{path_of(orders)}/settings?edit=full-comparison-schedule")
+
+    assert (row(shown, "full-comparison-schedule"), shown.select("#edit-value")) == (
+        ["full-comparison-schedule", "none", "default", ""],
+        [],
+    )
+
+
+def test_a_comparisons_schedule_left_by_an_operator_on_a_dataset_that_no_longer_declares_one_is_cleared(
+    site: Site, olive: TestClient
+):
+    catalog = a_pushed_catalog(site.store, site.context, polled_with="compare", schedule="every 1m")
+    operator = site.as_role(Role.OPERATOR)
+    set_setting(site.store, operator, catalog.dataset, "full-comparison-schedule", "0 3 * * *", protected=False)
+    with psycopg.connect(site.url) as connection:  # as a later version of its code without compare= says
+        connection.execute(
+            "UPDATE fcon.catalog_definition SET definition = definition - 'compare' #- '{settings,full-comparison-schedule}'"
+            " WHERE entry_id = (SELECT id FROM fcon.catalog_entry WHERE name = %s)",
+            [catalog.dataset],
+        )
+    path = f"/data/{catalog.dataset}/settings"
+
+    cleared = press(olive, page(olive, path), "Use the default for full-comparison-schedule")
+
+    assert (cleared.status_code, row(page(olive, path), "full-comparison-schedule")[1:3]) == (303, ["none", "default"])
 
 
 def test_a_change_from_a_page_read_before_anothers_is_refused(site: Site, orders: Ledger, olive: TestClient):
@@ -513,6 +606,19 @@ def test_a_value_that_is_not_one_is_refused_and_typed_again(orders: Ledger, oliv
     assert alert_of(refused)[0] == 400
     [field] = soup(refused.text).select("#edit-value")
     assert field["value"] == "lots"
+
+
+def test_a_comparisons_schedule_on_a_dataset_that_declares_none_is_refused_saying_what_to_do(
+    orders: Ledger, olive: TestClient
+):
+    path = f"{path_of(orders)}/settings"
+    change = {"change": "set", "value": "0 3 * * *", "version": "0", "csrf_token": csrf_of(page(olive, path))}
+
+    refused = olive.post(f"{path}/full-comparison-schedule", data=change)
+
+    why = f"The dataset {name_of(orders)} declares no full comparison: its code gives no compare=Compare(schedule=...)."
+    fix = "Give the dataset compare=Compare(schedule=...) in its code; a pushed dataset takes its flow's schedule."
+    assert alert_of(refused) == (409, f"{why} {fix}")
 
 
 def test_a_protected_environment_asks_for_a_reason(site: Site, orders: Ledger):
@@ -629,7 +735,7 @@ def test_a_slice_named_by_a_personal_field_is_named_without_it(
 def test_a_query_that_does_not_read_back_starts_from_the_first(orders: Ledger, vera: TestClient):
     orders.read_in(an_order(1001))
 
-    assert words(page(vera, f"{path_of(orders)}?after=x"), "tbody th") == ["18 Oct 2026"]
+    assert words(page(vera, f"{path_of(orders)}?after=x"), SLICES) == ["18 Oct 2026"]
     assert words(page(vera, f"{slice_path(orders)}?before=x"), "tbody th") == ["1"]
     assert row(page(vera, f"{path_of(orders)}/record?key=1001&start=x"), "1")
     assert words(page(vera, "/data?after=%00"), "tbody th") == [name_of(orders)]

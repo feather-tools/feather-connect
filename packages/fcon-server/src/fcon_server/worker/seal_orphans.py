@@ -2,8 +2,10 @@
 
 A hosted seal task holds its slice by an open version under its own id. One that failed, was
 cancelled or was returned with its read open would hold the slice for good: the next read of the
-slice in the same way (newest-version-wins, decision 5), an event seal or a comparison of a dataset
-that can't fetch, cleans such reads up and gives back the events they held, before taking the slice.
+slice it holds back cleans such reads up, whatever their way, and gives back the events they held,
+before taking the slice. Its own way's read waits for it (newest-version-wins, decision 5), and so
+does a read of any way once the dataset takes no events by key (#207): with no fetch to come, a
+fetch left open would otherwise hold every poll back for good (convention 19).
 """
 
 import logging
@@ -11,7 +13,6 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from fcon_server.data.reading import clean_up_in
-from fcon_server.data.versions import Way
 from fcon_server.events.claims import release_events
 from fcon_server.store.context import Context
 from fcon_server.store.transaction import Store
@@ -35,16 +36,16 @@ _ORPHANS = """
     SELECT version.read_id, task.claim_token FROM fcon.version AS version
     JOIN fcon.task AS task ON task.tenant_id = version.tenant_id AND task.id = version.read_id
     WHERE version.tenant_id = %(tenant_id)s AND task.tenant_id = %(tenant_id)s
-        AND version.partition_id = %(partition_id)s AND version.state = 'open' AND version.way = %(way)s
+        AND version.partition_id = %(partition_id)s AND version.state = 'open'
         AND task.kind = 'seal' AND task.is_hosted AND task.state <> 'claimed'
     FOR UPDATE OF task
 """
 
 
-def clean_up_seal_orphans(store: Store, context: Context, partition_id: UUID, way: Way) -> bool:
-    """Cleans up the reads of the `way` hosted seal tasks of the slice left open, gives back the events they held; whether any."""
+def clean_up_seal_orphans(store: Store, context: Context, partition_id: UUID) -> bool:
+    """Cleans up the reads, of any way, the hosted seal tasks of the slice left open, gives back the events they held; whether any."""
     with store.transaction(context) as tx:
-        found = tx.fetch_all(_Orphan, _ORPHANS, {"partition_id": partition_id, "way": way})
+        found = tx.fetch_all(_Orphan, _ORPHANS, {"partition_id": partition_id})
         for orphan in found:
             clean_up_in(tx, orphan.read_id)
             release_events(tx, partition_id, orphan.claim_token)

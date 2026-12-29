@@ -163,6 +163,12 @@ def test_the_runs_list_the_run_and_narrow_and_page(client: TestClient, site: Sit
     assert words(older, ".paging a") == ["Newest runs"]
 
 
+def test_a_full_comparison_is_marked_so_in_the_runs_list(client: TestClient, site: Site) -> None:
+    _force(site.url, "UPDATE fcon.run SET is_comparison = true WHERE id = %s", site.run_id)
+
+    assert words(page(client, "/runs"), "#runs tbody td:nth-child(3)") == ["hand, a full comparison"]
+
+
 def test_a_run_shows_its_plan_as_one_line_and_its_read_with_why(client: TestClient, site: Site) -> None:
     shown = page(client, f"/runs/{site.run_id}")
     assert words(shown, ".run-state .badge") == ["failed"]

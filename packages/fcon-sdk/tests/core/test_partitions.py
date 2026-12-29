@@ -177,3 +177,18 @@ def test_a_label_replaces_the_fields_name_and_value():
 
 def test_a_dataset_with_no_scheme_names_its_slice_all():
     assert business_name(Scheme(), {}) == "All"
+
+
+# -- the whole slice of a split dataset (several-triggers, design decisions 3 and 4) --------------------
+
+
+def test_the_whole_slice_of_a_split_dataset_is_named_all():
+    assert business_name(BY_SHOP_AND_DAY, {}) == "All"
+
+
+def test_the_whole_slice_is_named_all_whatever_its_labels():
+    assert business_name(BY_SHOP_AND_DAY, {}, {"shop": "Harbour Street"}) == "All"
+
+
+def test_the_whole_slice_of_a_split_by_day_has_no_bounds():
+    assert slice_bounds(BY_SHOP_AND_DAY, {}) == (None, None)

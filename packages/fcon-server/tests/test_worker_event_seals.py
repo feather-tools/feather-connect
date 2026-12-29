@@ -213,11 +213,22 @@ class Shop:
             )
 
     def claimed(self) -> ClaimedTask:
-        with self.store.transaction(self.tenant) as tx:
-            found = claim(tx, default_settings(), hosted=[(self.package, "1.0")], kinds=["seal"])
+        found = self.next_seal()
         assert found is not None
         assert found.is_hosted
         return found
+
+    def next_seal(self) -> ClaimedTask | None:
+        """Claims this shop's next seal task, or None; another tenant's left by a test before is passed over.
+
+        The engine claims across tenants, and plan and seal tasks whatever the worker hosts: in a
+        database other test files share, an unhosted seal task of theirs may come first.
+        """
+        while True:
+            with self.store.transaction(self.tenant) as tx:
+                found = claim(tx, default_settings(), hosted=[(self.package, "1.0")], kinds=["seal"])
+            if found is None or found.tenant_id == self.tenant.tenant_id:
+                return found
 
     def sealed(self, claimed: ClaimedTask | None = None) -> ClaimedTask:
         """Runs the next seal task, or the one given; gives it."""
@@ -1517,7 +1528,7 @@ def test_a_read_whose_seal_task_is_claimed_again_during_the_clean_up_is_left_to_
             {"tenant_id": shop.tenant.tenant_id, "id": returned.id},
         )
         cleaning = threading.Thread(
-            target=clean_up_seal_orphans, args=(shop.store, shop.tenant, _partition(shop, returned), "read")
+            target=clean_up_seal_orphans, args=(shop.store, shop.tenant, _partition(shop, returned))
         )
         cleaning.start()
         cleaning.join(timeout=2)  # long enough for a clean-up that does not wait to end
@@ -2040,8 +2051,7 @@ def seal_every_slice(shop: Shop) -> list[ClaimedTask]:
     """Runs each seal task ready to claim, until none is left; gives them in the order run."""
     run: list[ClaimedTask] = []
     while True:
-        with shop.store.transaction(shop.tenant) as tx:
-            task = claim(tx, default_settings(), hosted=[(shop.package, "1.0")], kinds=["seal"])
+        task = shop.next_seal()
         if task is None:
             return run
         run.append(shop.sealed(task))

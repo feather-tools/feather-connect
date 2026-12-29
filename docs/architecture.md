@@ -233,13 +233,25 @@ fetch found gone (a row "not there", shown on no page). Else a price that went 1
 again could see a comparison's 12 written over a fetch's newer 10. It costs a comparison two numbers
 written on every record it listed: about 100 s a million unchanged records on a laptop (task 3.14).
 
-**Asking again** (`fcon_server.events.inbox.ask_again`). A run's seal stores a trigger event in the
-inbox for each record it wasn't sure of, in its own transaction; the slice's event seal task is
+**Asking again** (`fcon_server.events.inbox.ask_again`). A run's seal, and a poll's seal partway
+through its read, stores a trigger event in the inbox for each record it wasn't sure of, in its own
+transaction; the slice's event seal task is
 added in the next (or by the sweeper). An event seal stores no new question: what it isn't sure of
 is its own event's, which waits for its next try, as a failed fetch does: 30 s, 2 min, 10 min, then
 every hour. Once the dataset's `retry-for` has passed (7 days by default), the record is set aside:
 "it kept changing while it was read: send its event again". Only a dataset whose definition in
-force has `fetch` asks again; for any other the copy is left out and counted.
+force has `fetch` asks again; for a pushed one the copy is left out and counted, and a polled one's
+read fails unsealed, its position kept, so its next poll reads the record again (a deployment took
+its `pushes=` and `compare=` away meanwhile). Events waiting when the dataset no longer takes events
+by key are set aside by their seal or the sweeper, saying so. A read of a version whose dataset
+takes no events by key notes no tickets of what it finds unchanged, so it and a read of another way
+never hold a slice together: whichever opened second, seeing the other once its own versions are
+committed, steps back and tries again, a slice met as the records come included; an event seal's
+read left open, of any way, is cleaned up by the read it holds back, a slice met mid-read too; a
+wait for a read of another way spends a try, so one that never ends gives a lasting failure (#207).
+An event seal's wait counts the try against its slice's events instead, its task ending: a seal task
+added again finds their tries, and once the dataset's `retry-for` has passed they are set aside,
+saying to sync the record again once that read ends.
 
 **Sync by id and force push** (`fcon_server.syncing`, ADR 0060). An operator's sync is stored as a
 request in `fcon.sync_request` (audited: who asked, the ids, a force push's reason, and the routes
@@ -252,11 +264,13 @@ answered "unchanged", the seal makes a `forced` delivery per ticked route and sl
 in `fcon.forced_record`. When sent, it reads each record's newest copy from the version that last
 changed it, through the route's approval rules and order. The answers page, the API and
 `fcon datasets refresh` read the same answers (`fcon_server.syncing.answers`). For now this works
-only for a dataset fed by events whose source fetches by key; polled datasets come with #207.
+for a dataset fed by events whose source fetches by key, and for a polled dataset that declares
+`pushes=` or `compare=` and whose source fetches (#207).
 
 **Which slice** (`fcon_sdk.core.partitions.slice_of`). One function gives a record's slice: from the
 record's own values when it has the record, and from the key alone only when the key decides it
-(no split, or the key's hash).
+(no split, or the key's hash); a dataset that takes events by key is split no other way. A read of
+a key-hash split holds its position in the *whole slice*, a partition with no values, named "All".
 
 **Ways** (`fcon.version.way`, ADR 0054). A slice has one open read of each way: `read` (a poll or
 batch read), `comparison` (a pushed dataset's full read) and `fetch` (an event seal's fetch by key).
@@ -300,7 +314,54 @@ go on. A switch, or recording, that takes `fetch` away from a pushed dataset who
 had it is refused (`fcon_server.catalog.fetch_kept`). `fcon data read` is refused for a dataset a
 flow reads. Where the source has no `fetch`, an event that itself says a record was deleted is
 trusted, as the source's own word. The in-memory engine asks the source by key the same way, and
-`fcon data read` of a whole file says its deletes itself.
+`fcon data read` of a whole file says its deletes itself. Where the source fetches, a delete a read's
+own blocks report is only a candidate (#207): a complete read leaves it to this check, and a poll of a
+dataset that takes events by key asks for it again through the inbox. A key-hash split's read of its
+whole slice is a read of the whole source: its deletes go the same way, and a comparison through it
+works out its missing records across every slice of the dataset.
+
+## Several triggers on one dataset
+
+A polled dataset can also take webhooks and a scheduled full comparison (#207, ADR 0061):
+
+```python
+fc.Dataset("orders", source=Shop(), key="order_id", change=fc.Cursor("updated_at"),
+           partition=fc.ByKeyHash(4),
+           pushes=fc.Events(secret=fc.Secret("shop_webhook"), signature="hmac-sha256"),
+           compare=fc.Compare(schedule="0 2 * * *"))
+```
+
+- **A webhook is a notice to fetch.** Such a dataset takes events by key (its catalog item's
+  `event_kind` is `trigger`), so its events go into the inbox and are fetched and sealed as a
+  pushed dataset's are, with tickets, so the newest copy wins whichever trigger brought it.
+  `fcon check` refuses `pushes=` whose source can't fetch (`webhooks-without-fetch`) and
+  `compare=` whose source can neither list nor fetch (`comparison-without-list-or-fetch`).
+- **The comparison's schedule is a dataset setting**, `full-comparison-schedule`: the code's
+  value is the default, an operator sets another or `none` on the dataset's Settings page or with
+  `fcon settings`, and clears it back. It is refused on a dataset that declares no comparison.
+  The scheduler (`fcon_server.engine.scheduler`) gives such a flow a second entry, whose runs are
+  marked `fcon.run.is_comparison` and counted apart from the polls, so a long comparison never
+  holds back the next poll. A slice has one open seal task of a comparison and one of anything
+  else, so polls are read and sealed while the comparison reads.
+- **Read once** (`fcon_server.worker.plans`, `fcon_server.worker.reads`). A dataset split by its
+  key's hash is read by one task on the whole slice, which holds the poll's position; the read
+  sorts each record into its bucket, opening a version there. A comparison is one read on the whole
+  slice, complete over every bucket, so its missing records and deletes are worked out across all of
+  them. A
+  complete read is refused as empty only when all its slices together kept nothing. A table of
+  slices still reads a row each.
+- **Splits by a value, a day or a month stay refused** (ADR 0061 point 4). `pushes=` and `compare=`
+  go on a dataset split by its key's hash only (`triggers-on-split`), and the plan of a poll of a
+  dataset split by a day, a month or a value fails for good, "not built yet". A record never changes
+  slice on what this reads, so each route's slices keep their own delivery lines side by side;
+  records moving between slices are designed in #250.
+- **Within a slice** (`fcon_server.delivery.order`), deliveries go as on a single trigger. Every
+  sender records a block through `recording.block_done`, told what it sent: a change sent that
+  nothing went out for (a delete with nothing to delete, the route's own `Delete()` or skip)
+  replaces the route's older set-aside and waiting records of its key, as a taken one does, so a
+  resend can't bring back an older copy (a test reads the code to keep every sender on that path).
+- **On the dashboard**, the dataset's page has a Triggers table: each trigger, its schedule in
+  force (or "Off") and who set it, with a link to change it for a role that may.
 
 ## The host boundary: package code apart from the database
 

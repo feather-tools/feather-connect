@@ -965,6 +965,10 @@ class Workers:
             time.sleep(POLL_S)
         return self.run_state(run_id)
 
+    def run_shown(self, run_id):
+        """The run as a failure message shows it, for another page object: its state, its tasks, the worker's output."""
+        return self._run_shown(run_id)
+
     def run_ended(self, run_id):
         """The run's state once it ended, succeeded or not, or once RUN_ENDS_WITHIN_S or the worker ran out."""
         return self._run_ended(run_id)

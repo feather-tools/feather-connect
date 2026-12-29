@@ -309,6 +309,28 @@ def test_a_failed_event_seal_whose_slice_has_a_comparisons_seal_queued_is_requeu
     assert read(store, tenant, task_id).state == "queued"
 
 
+def test_a_failed_seal_whose_slice_has_a_comparison_runs_seal_queued_is_requeued(
+    store: Store,
+    tenant: Context,
+    flow_id: UUID,
+    force_task: ForceTask,
+    force_run: ForceTask,
+    new_partition: Callable[[Context], UUID],
+):
+    """A slice has one open run seal for its polls and one for its comparisons (ADR 0061 point 3)."""
+    run_id = a_run(store, tenant, flow_id, "day")
+    force_run(tenant, run_id, state="running")
+    partition_id = new_partition(tenant)
+    task_id = failed_seal_task(store, tenant, run_id, partition_id, force_task, flow_id)
+    with store.transaction(tenant) as tx:  # a comparison run's seal of the slice
+        comparison = NewTask("seal", flow_id, "1.0.0", run_id=run_id, partition_id=partition_id, trigger="comparison")
+        add_task(tx, comparison)
+
+    retry_by_hand(store, tenant, task_id)
+
+    assert read(store, tenant, task_id).state == "queued"
+
+
 def test_a_retry_by_hand_starts_the_tasks_tries_again(
     store: Store, tenant: Context, flow_id: UUID, force_task: ForceTask
 ):

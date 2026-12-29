@@ -5,7 +5,11 @@ with a full list on a schedule: `fcon check` refuses such a flow (`comparisons_w
 and the hub's plan of one published earlier, or given a schedule by an operator, fails for good
 with the same words (`comparison_without_fetch`), while its events go on. A dataset read in full
 by such a source keeps what its list no longer has, so `fcon check` warns of it
-(`full_reads_without_fetch`, decision 7).
+(`full_reads_without_fetch`, decision 7). A polled dataset's webhooks need a source that fetches,
+and its full comparison one that lists every record and fetches: `fcon check` refuses either
+without them (`triggers_without_their_calls`, several-triggers decision 1); the hub's plan of a
+comparison run of one published earlier fails for good in the same words
+(`comparison_without_list_or_fetch`).
 """
 
 from collections.abc import Sequence
@@ -55,3 +59,40 @@ def full_reads_without_fetch(datasets: Sequence[Dataset]) -> list[FlowCodeError]
         for dataset in datasets
         if isinstance(dataset.change, Full) and not implements(dataset.first_source, "fetch")
     ]
+
+
+def triggers_without_their_calls(datasets: Sequence[Dataset]) -> list[FlowCodeError]:
+    """The refusal of each dataset's webhooks (`pushes=`) or comparison (`compare=`) its source lacks the calls for."""
+    refused: list[FlowCodeError] = []
+    for dataset in datasets:
+        source = dataset.first_source
+        if dataset.pushes is not None and not implements(source, "fetch"):
+            refused.append(
+                FlowCodeError(
+                    "webhooks-without-fetch",
+                    f"dataset {dataset.name}",
+                    f"webhooks on {dataset.name} need a source that fetches a record by its id",
+                    "Add fetch(ctx, keys) to the source, or take pushes= away.",
+                )
+            )
+        missing = [call for call in COMPARISON_CALLS if not implements(source, call)]
+        if dataset.compare is not None and missing:
+            refused.append(comparison_without_list_or_fetch(dataset.name, missing))
+    return refused
+
+
+COMPARISON_CALLS = ("list_all", "fetch")  # what a polled dataset's full comparison asks of its source
+_SPELLED = {"list_all": "list_all(ctx)", "fetch": "fetch(ctx, keys)"}
+
+
+def comparison_without_list_or_fetch(dataset: str, missing: Sequence[str]) -> FlowCodeError:
+    """The refusal of a comparison of `dataset` whose source lacks the `missing` calls of `COMPARISON_CALLS`.
+
+    `fcon check` gives it, and the hub's plan of a comparison run fails for good in its words.
+    """
+    return FlowCodeError(
+        "comparison-without-list-or-fetch",
+        f"dataset {dataset}",
+        f"a comparison of {dataset} needs a source that lists every record and fetches a record by its id",
+        f"Add {' and '.join(_SPELLED[call] for call in missing)} to the source, or take compare= away.",
+    )

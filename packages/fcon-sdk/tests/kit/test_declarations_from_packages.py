@@ -46,6 +46,31 @@ def test_a_pushed_datasets_own_key_is_refused_over_a_stream_that_fetches_by_its_
     assert refused.value.code == "key-not-the-streams"
 
 
+def test_a_polled_datasets_own_key_is_refused_with_webhooks_over_a_stream_that_fetches_by_its_key(
+    till: ConnectorPackage,
+):
+    stream = till.own_stream(Stream("invoices", FetchedInvoices, based_on="invoices"), connection="shop-till")
+
+    with pytest.raises(fc.FlowCodeError) as refused:
+        fc.Dataset("invoices", stream, key="invoice_number", change=fc.Cursor("updated_at"), pushes=fc.Events())
+
+    assert refused.value.code == "key-not-the-streams"
+
+
+def test_a_polled_datasets_own_key_is_refused_with_a_comparison_over_a_stream_that_fetches_by_its_key(
+    till: ConnectorPackage,
+):
+    """A comparison asks the source by key too: by another key a record would be "not there" (convention 21)."""
+    stream = till.own_stream(Stream("invoices", FetchedInvoices, based_on="invoices"), connection="shop-till")
+
+    with pytest.raises(fc.FlowCodeError) as refused:
+        fc.Dataset(
+            "invoices", stream, key="invoice_number", change=fc.Cursor("updated_at"), compare=fc.Compare("0 2 * * *")
+        )
+
+    assert refused.value.code == "key-not-the-streams"
+
+
 def test_a_datasets_own_change_and_shape_win_over_the_streams(till: ConnectorPackage):
     invoices = fc.Dataset(
         "invoices", till.stream("invoices", connection="shop-till"), change=fc.Full(), shape={"invoice_id": int}

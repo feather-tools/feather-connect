@@ -396,11 +396,18 @@ def task_state(store: Store, tenant: Context, task_id: UUID) -> TaskState:
     return row
 
 
-def queued_behind(
-    store: Store, tenant: Context, flow_id: UUID, at: datetime, slice_: dict[str, str] | None = None
+def queued_behind(  # the store, the flow, and which of its runs
+    store: Store,
+    tenant: Context,
+    flow_id: UUID,
+    at: datetime,
+    slice_: dict[str, str] | None = None,
+    *,
+    is_comparison: bool = False,
 ) -> UUID:
-    """Adds a scheduled run of the flow (of a slice) at `at`, queued behind a run still going; gives its plan task's id."""
-    run_id = added(store, tenant, NewRun(flow_id=flow_id, started_by="schedule", scheduled_at=at, slice=slice_))
+    """Adds a scheduled run of the flow (of a slice, a comparison) at `at`, queued behind a run still going; gives its plan task's id."""
+    run = NewRun(flow_id=flow_id, started_by="schedule", scheduled_at=at, slice=slice_, is_comparison=is_comparison)
+    run_id = added(store, tenant, run)
     plan = NewTask(kind="plan", flow_id=flow_id, package_version="1.0.0", run_id=run_id, waiting_reason="predecessor")
     with store.transaction(tenant) as tx:
         task_id = add_task(tx, plan)
@@ -462,6 +469,26 @@ def test_finishing_a_run_of_a_slice_wakes_only_the_run_of_that_slice_queued_behi
         finish(tx, claimed)
 
     assert (task_state(store, tenant, other_slice).state, task_state(store, tenant, same_slice).state) == (
+        "waiting",
+        "queued",
+    )
+
+
+def test_finishing_a_comparison_wakes_only_the_comparison_queued_behind_it(
+    store: Store, tenant: Context, flow_id: UUID, force_run: ForceTask
+):
+    """Polls and comparisons are counted apart (several-triggers, design decision 2)."""
+    earlier = added(store, tenant, NewRun(flow_id, "schedule", scheduled_at=SCHEDULED, is_comparison=True))
+    force_run(tenant, earlier, state="running")
+    task_of(store, tenant, earlier, flow_id, "read")
+    claimed = claim_one(store, tenant)
+    poll = queued_behind(store, tenant, flow_id, SCHEDULED.replace(hour=7))
+    comparison = queued_behind(store, tenant, flow_id, SCHEDULED.replace(hour=8), is_comparison=True)
+
+    with store.transaction(tenant) as tx:
+        finish(tx, claimed)
+
+    assert (task_state(store, tenant, poll).state, task_state(store, tenant, comparison).state) == (
         "waiting",
         "queued",
     )

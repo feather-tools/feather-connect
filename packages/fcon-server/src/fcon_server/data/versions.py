@@ -44,9 +44,9 @@ class Dataset:
     fingerprint covers; `allows_empty`, whether a complete read may empty a slice (R3.9);
     `package_version_id`, the package version whose code reads it, or None. `row_field`, for a
     dataset read from a table of slices, is the table's field, and `row_names` its rows: a key stays
-    the row's that holds it while that row is in the table (#94). `is_pushed`: the dataset is fed by
-    events, so its reads may overlap and its seals note the tickets of every answer
-    (newest-version-wins, design decision 3).
+    the row's that holds it while that row is in the table (#94). `is_pushed`: its reads may overlap,
+    as a pushed dataset's do, and a polled one's that takes events by key beside its cursor, so its
+    seals note the tickets of every answer (newest-version-wins, design decision 3; #207 decision 6).
     """
 
     id: UUID
@@ -147,10 +147,22 @@ class StateMoveError(Exception):
 class ReadInProgressError(Exception):
     """A slice already has an open read of the way; a second is refused at once (design decision 5)."""
 
-    def __init__(self, slice_name: str, version_id: UUID, message: str | None = None) -> None:
+    def __init__(
+        self, slice_name: str, version_id: UUID, message: str | None = None, *, partition_id: UUID | None = None
+    ) -> None:
         super().__init__(message or f'the slice "{slice_name}" is being read already: open version {version_id}')
         self.slice_name = slice_name
         self.version_id = version_id
+        self.partition_id = partition_id  # the slice's, where the read that met it knows it
+
+
+class OtherWayInProgressError(ReadInProgressError):
+    """A read of another way holds a slice, one of the two taking no events by key: they take turns (#207).
+
+    Only around a deployment that gave or took a dataset's webhooks or comparison. Unlike a read of
+    the same way, waiting for it spends a try, so one that never ends gives a lasting failure
+    (convention 19).
+    """
 
 
 class SliceTakenOverError(ReadInProgressError):
@@ -161,6 +173,22 @@ class SliceTakenOverError(ReadInProgressError):
 
     def __init__(self, slice_name: str, version_id: UUID) -> None:
         super().__init__(slice_name, version_id, "another read took the slice over: read again")
+
+
+class AskAgainRefusedError(Exception):
+    """A read's seal found records it could not settle, and its polled dataset no longer takes events by key to ask again.
+
+    A deployment took its `pushes=` and `compare=` away while the read was open (#207). Sealed, its
+    position would move past the updates it left out; so the read is cleaned up and its next
+    read, of the version in force, reads them again (convention 19).
+    """
+
+    def __init__(self, dataset: str) -> None:
+        super().__init__(
+            f"the read of {dataset} found records it could not settle, and the dataset no longer takes events"
+            " by key to ask for them again: its next read reads them again"
+        )
+        self.dataset = dataset
 
 
 class EmptySliceError(Exception):

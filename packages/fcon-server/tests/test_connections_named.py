@@ -124,6 +124,15 @@ def test_a_datasets_webhook_secret_is_a_secret_of_its_sources_connection():
     assert merged([("shop.orders", orders)])["shop-orders"].secrets == {"shop_webhook": "shop_webhook"}
 
 
+def test_a_polled_datasets_webhook_secret_from_its_pushes_is_a_secret_of_its_sources_connection():
+    orders = dataset("shop-orders") | {
+        "change": {"kind": "cursor", "field": "updated_at"},
+        "pushes": {"kind": "events", "secret": "shop_webhook", "signature": "hmac-sha256"},
+    }
+
+    assert merged([("shop.orders", orders)])["shop-orders"].secrets == {"shop_webhook": "shop_webhook"}
+
+
 def test_a_dataset_pushed_without_a_webhook_secret_adds_no_secret():
     orders = dataset("shop-orders") | {"change": {"kind": "events", "secret": None, "signature": None}}
 

@@ -193,9 +193,9 @@ _MISSED_TASK_WAKES = """
         )
 """
 
-# The sweeper's scan for the plan task of each flow's (and slice's) oldest queued run still waiting
-# for its predecessor run (the overlap queue), when no run of its flow and slice is running or
-# queued before it:
+# The sweeper's scan for the plan task of each flow's (and slice's, and kind's: polls and
+# comparisons queue apart) oldest queued run still waiting for its predecessor run (the overlap
+# queue), when no run of its flow, slice and kind is running or queued before it:
 # the earlier run's end missed waking it. Params: none.
 _MISSED_RUN_WAKES = """
     SELECT plan.tenant_id, plan.id, plan.kind, plan.run_id
@@ -206,7 +206,7 @@ _MISSED_RUN_WAKES = """
         AND NOT EXISTS (
             SELECT FROM fcon.run AS earlier
             WHERE earlier.tenant_id = run.tenant_id AND earlier.flow_id = run.flow_id
-                AND earlier.slice IS NOT DISTINCT FROM run.slice
+                AND earlier.slice IS NOT DISTINCT FROM run.slice AND earlier.is_comparison = run.is_comparison
                 AND (earlier.state = 'running'
                     OR (earlier.state = 'queued' AND (earlier.created_at, earlier.id) < (run.created_at, run.id)))
         )
@@ -227,19 +227,20 @@ _ENDED_DAY_RUNS = """
 # missing. A flow over a table of slices gives an entry per row (#94, design decision 5), its
 # `slice` the row's values and its schedule the row's own over the code's flow value, an
 # operator's over both; any other flow one entry, with no slice. A flow switched off is kept, so each of its starts is recorded as skipped.
+# A flow whose dataset declares a full comparison (its definition at the flow's package version has
+# `compare`) gives a comparison entry too, `is_comparison`, whose schedule is the dataset's
+# `full-comparison-schedule` in force, the operator's else the code's, in place of the flow's; the
+# flow's other settings apply to it, and it is there whatever the flow's own schedule
+# (several-triggers, design decision 2).
 # A flow that waits for its data (its definition's `ready`) is never an entry, whatever its schedule.
 # Params: none.
 _SCHEDULED_FLOWS = """
-    SELECT tenant_id, flow_id, package_version, chosen, slice
-    FROM (
-        SELECT flow.tenant_id, flow.id AS flow_id, version.version AS package_version,
-            -- Later wins: the code's flow settings, the row's own schedule, the operator's settings
-            -- (the owner, 13-Dec-2026: the table gives each store's default; an operator's overrides it).
-            coalesce(code.definition -> 'settings', '{}'::jsonb)
-                || CASE WHEN jsonb_typeof(row_.value -> 'schedule') = 'string'
-                    THEN jsonb_build_object('schedule', row_.value -> 'schedule') ELSE '{}'::jsonb END
-                || coalesce(operator.chosen, '{}'::jsonb) AS chosen,
-            row_.value -> 'values' AS slice, row_.ordinality
+    WITH flow AS (
+        SELECT flow.tenant_id, flow.id AS flow_id, flow.package_version_id, version.version AS package_version,
+            code.definition,
+            -- Later wins: the code's flow settings, the operator's
+            coalesce(code.definition -> 'settings', '{}'::jsonb) AS code_settings,
+            coalesce(operator.chosen, '{}'::jsonb) AS operator_settings
         FROM fcon.catalog_entry AS flow
         JOIN fcon.package_version AS version
             ON version.tenant_id = flow.tenant_id AND version.id = flow.package_version_id
@@ -251,14 +252,43 @@ _SCHEDULED_FLOWS = """
             FROM fcon.operator_setting AS setting
             WHERE setting.tenant_id = flow.tenant_id AND setting.entry_id = flow.id AND setting.value IS NOT NULL
         ) AS operator ON true
-        LEFT JOIN LATERAL jsonb_array_elements(
-            CASE WHEN jsonb_typeof(code.definition -> 'slices') = 'array' THEN code.definition -> 'slices' END
-        ) WITH ORDINALITY AS row_ (value, ordinality) ON true
         -- A flow that waits for its data runs when its period is ready, never on a schedule (review D19).
         WHERE flow.kind = 'flow' AND flow.is_in_code AND jsonb_typeof(code.definition -> 'ready') IS DISTINCT FROM 'object'
-    ) AS flows
+    ),
+    entry AS (
+        SELECT flow.tenant_id, flow.flow_id, flow.package_version,
+            -- The table gives each store's default; an operator's overrides it (the owner, 13-Dec-2026).
+            flow.code_settings
+                || CASE WHEN jsonb_typeof(row_.value -> 'schedule') = 'string'
+                    THEN jsonb_build_object('schedule', row_.value -> 'schedule') ELSE '{}'::jsonb END
+                || flow.operator_settings AS chosen,
+            row_.value -> 'values' AS slice, false AS is_comparison, row_.ordinality
+        FROM flow
+        LEFT JOIN LATERAL jsonb_array_elements(
+            CASE WHEN jsonb_typeof(flow.definition -> 'slices') = 'array' THEN flow.definition -> 'slices' END
+        ) WITH ORDINALITY AS row_ (value, ordinality) ON true
+        UNION ALL
+        SELECT flow.tenant_id, flow.flow_id, flow.package_version,
+            flow.code_settings || flow.operator_settings || jsonb_build_object(
+                'schedule', coalesce(comparison.value, dataset_code.definition -> 'settings' ->> 'full-comparison-schedule')
+            ) AS chosen,
+            NULL AS slice, true AS is_comparison, NULL AS ordinality
+        FROM flow
+        JOIN fcon.catalog_entry AS dataset
+            ON dataset.tenant_id = flow.tenant_id AND dataset.kind = 'dataset'
+                AND dataset.name = flow.definition ->> 'dataset'
+        JOIN fcon.catalog_definition AS dataset_code
+            ON dataset_code.tenant_id = flow.tenant_id AND dataset_code.package_version_id = flow.package_version_id
+                AND dataset_code.entry_id = dataset.id
+        LEFT JOIN fcon.operator_setting AS comparison
+            ON comparison.tenant_id = flow.tenant_id AND comparison.entry_id = dataset.id
+                AND comparison.setting = 'full-comparison-schedule' AND comparison.value IS NOT NULL
+        WHERE jsonb_typeof(dataset_code.definition -> 'compare') = 'object'
+    )
+    SELECT tenant_id, flow_id, package_version, chosen, slice, is_comparison
+    FROM entry
     WHERE coalesce(chosen ->> 'schedule', 'none') <> 'none'
-    ORDER BY tenant_id, flow_id, ordinality
+    ORDER BY tenant_id, flow_id, is_comparison, ordinality
 """
 
 # A worker's claim of a connection's test asked for on its page (run-actions, design decision 3):

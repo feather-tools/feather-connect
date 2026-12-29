@@ -24,7 +24,7 @@ type Kind = Literal["value", "day", "month", "bucket"]
 type Values = dict[str, Any]
 
 
-ALL = "All"  # the one slice of a dataset with no scheme
+ALL = "All"  # the one slice of a dataset with no scheme, and a split dataset's whole slice
 
 
 _JOIN = " · "
@@ -124,7 +124,12 @@ def _utc_midnight(day: date, zone: ZoneInfo) -> datetime:
 
 
 def slice_bounds(scheme: Scheme, values: Mapping[str, object]) -> tuple[datetime | None, datetime | None]:
-    """The slice's start and end in UTC, from its first day or month field; None and None without one."""
+    """The slice's start and end in UTC, from its first day or month field; None and None without one.
+
+    The dataset's whole slice, its values empty, spans every day: None and None too.
+    """
+    if not values:
+        return None, None
     zone = ZoneInfo(scheme.time_zone)
     for field in scheme.fields:
         if field.kind == "day":
@@ -153,8 +158,11 @@ def _part_name(field: Field, value: object) -> str:
 def business_name(scheme: Scheme, values: Mapping[str, object], labels: Mapping[str, str] | None = None) -> str:
     """The slice's name as a person reads it, its fields' parts in order: "Shop 12 · 18 Oct 2026".
 
-    A label from code for a field replaces that field's part; a dataset with no scheme has "All".
+    A label from code for a field replaces that field's part; a dataset with no scheme, and a split
+    dataset's whole slice (its values empty), have "All".
     """
+    if not values:
+        return ALL
     labels = labels or {}
     parts = [labels.get(field.name) or _part_name(field, values[field.name]) for field in scheme.fields]
     return _JOIN.join(parts) or ALL

@@ -4,7 +4,8 @@ The routes read through `fcon_server.data`'s `browsing`, `comparing` and `histor
 signed in (dashboard-pages, design decision 1), build the view (`fcon_server.data_views`) and
 render its template. An address that names nothing answers 404; two versions that can't be
 compared, or a key the dataset never had, the page asked from with the reason in words. A setting
-is changed as on a flow's page (`fcon_server.setting_forms`).
+is changed as on a flow's page (`fcon_server.setting_forms`). A dataset's page shows its triggers
+too (#207), from its settings in force and its flows' (`fcon_server.trigger_views`).
 """
 
 from typing import Annotated, Literal
@@ -17,7 +18,7 @@ from starlette.exceptions import HTTPException
 from fcon_server import data_views as views
 from fcon_server.catalog.in_force import shown_settings
 from fcon_server.catalog.known_settings import Kind
-from fcon_server.data.browsing import datasets_page, slices_page, versions_page
+from fcon_server.data.browsing import DatasetHead, datasets_page, slices_page, versions_page
 from fcon_server.data.comparing import Asked as Pair
 from fcon_server.data.comparing import Change, NoSuchVersionError, compare
 from fcon_server.data.history import NoSuchRecordError, follow_record, place_of
@@ -27,6 +28,7 @@ from fcon_server.run_views import AFTER_FIELD, BEFORE_FIELD, DATA_PATH, address
 from fcon_server.setting_forms import Pressed, answer_change, shown, write_setting
 from fcon_server.setting_views import CHANGED_FIELD, CLEAR_CHANGE, EDIT_FIELD, Asked, words_of
 from fcon_server.syncing.form import takes_syncs
+from fcon_server.trigger_views import TriggerLine, trigger_lines
 from fcon_server.users.rights import Action
 
 DATASET_PATH = DATA_PATH + "/{name}"
@@ -75,11 +77,20 @@ def may_sync(request: Request, name: str) -> bool:
     return who.may(Action.SYNC_RECORDS) and takes_syncs(store_of(request), caller_of(request), name)
 
 
+def _triggers(request: Request, head: DatasetHead) -> tuple[TriggerLine, ...]:
+    """The dataset's Triggers table, from its settings in force and those of each flow that reads it."""
+    store, caller = store_of(request), caller_of(request)
+    dataset = shown_settings(store, caller, head.name, Kind.DATASET)
+    flows = [shown_settings(store, caller, flow, Kind.FLOW) for flow in head.flows]
+    return trigger_lines(who_of(request), head, dataset, flows)
+
+
 def _dataset_page(request: Request, name: str, alert: str | None = None, status_code: int = 200) -> Response:
-    """A page of the dataset's slices, with a refusal's text if any."""
+    """A page of the dataset's slices and its triggers, with a refusal's text if any."""
     after = _id(_query(request, AFTER_FIELD))
     page = slices_page(store_of(request), caller_of(request), name, after)
-    view = views.dataset_view(who_of(request), page, after, alert, may_sync=may_sync(request, name))
+    triggers = _triggers(request, page.dataset)
+    view = views.dataset_view(who_of(request), page, after, alert, may_sync=may_sync(request, name), triggers=triggers)
     return render("dataset.html", view, status_code, request=request)
 
 
