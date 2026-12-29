@@ -243,6 +243,9 @@ never hold a slice together: whichever opened second, seeing the other once its 
 committed, steps back and tries again, a slice met as the records come included; an event seal's
 read left open, of any way, is cleaned up by the read it holds back, a slice met mid-read too; a
 wait for a read of another way spends a try, so one that never ends gives a lasting failure (#207).
+An event seal's wait counts the try against its slice's events instead, its task ending: a seal task
+added again finds their tries, and once the dataset's `retry-for` has passed they are set aside,
+saying to sync the record again once that read ends.
 
 **Sync by id and force push** (`fcon_server.syncing`, ADR 0060). An operator's sync is stored as a
 request in `fcon.sync_request` (audited: who asked, the ids, a force push's reason, and the routes
@@ -348,7 +351,11 @@ fc.Dataset("orders", source=Shop(), key="order_id", change=fc.Cursor("updated_at
   is the earliest by commit that could start in its own slice. No older copy is then ever in flight
   beside a newer one, and the destination's check (`sending.held_newer`) leaves out an older copy
   once a newer one is recorded, whatever made it: a move, a replay, a resend, a restart, a
-  supersede, a skip. A failure stops its own slice only. Such a start takes the route's lock
+  supersede, a skip. Every sender takes a block through that check (`sending.block_changes`) and
+  records it through `recording.block_done`, told what it sent: a change sent that nothing went out
+  for, of a key the route holds nothing of, notes its commit, so an older copy retried later is left
+  out too (a test reads the code to keep every sender on that path). A forced copy whose record moved
+  to another slice since is left out, for the move's own delivery. A failure stops its own slice only. Such a start takes the route's lock
   (`lock_route_of`) before its slice's, and so does an operator's retry. A route of a dataset split
   by key hash, or not split, keeps its slices side by side. A version still notes the slices its
   records moved from (`moved_from_partition_ids`), written by the seal into its blocks, so a slice's

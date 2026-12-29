@@ -123,8 +123,11 @@ reverse sends too: on such a route only the route's last applied delivery is rev
 another is sending, so a reverse never runs beside a newer copy; once reversing, it waits as one applying
 does, and a replay is refused while a newer delivery of its slice is reversed, so a reverse, a replay or
 resend and a retry never wait in a ring. The check before sending compares any piece of a record, since a
-transform may split it, and a confirmed delete with nothing at the destination still notes its commit for
-the key, so an older copy retried later is left out. Its page names the
+transform may split it, and a change sent that nothing went out for (a confirmed delete or the route's own
+`Delete()` with nothing at the destination, or a record the route skipped) still notes its commit for the key,
+so an older copy retried later is left out. Every sender (the worker, an approval, the command line) takes a
+block's changes through that check and records it through the one function that notes this. A forced copy
+whose record moved to another slice since is left out, for the move's own delivery. Its page names the
 delivery it waits behind, and that one's slice when it is another.
 
 *Owner, 29-Dec-2026:* this replaces per-slice waits behind the slices records moved from. Five review rounds
@@ -166,7 +169,9 @@ poll would rarely leave a gap for one):
   and a read of another way (a fetch, a comparison) never hold a slice together: whichever opened second
   steps back and tries again, as when a read of its own way holds it; a slice a read meets as its records come
   is checked as those it opened first, before anything of it is sealed; an event seal's read left open, of
-  any way, is cleaned up by the read it holds back;
+  any way, is cleaned up by the read it holds back; an event seal stepping back counts a try against its slice's
+  events, not its task, so a task added again finds their tries, and they are set aside once the dataset's
+  `retry-for` has passed;
 - a poll whose seal is unsure of a record, when the definition in force no longer takes events by key to ask
   for it again, fails without being sealed: its position stays, and its next poll reads the record again;
 - events waiting when the dataset no longer takes events by key are set aside, by their seal or by the

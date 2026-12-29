@@ -1208,7 +1208,10 @@ flight ends with a visible answer, never a wait:
   comparison take turns on a slice: the read or seal task waits with "another read holds a slice
   of the dataset", then goes on by itself. A read left open by an event seal that no longer runs
   is cleaned up by the read it holds back. Each such wait spends a try, so one behind a read that
-  never ends fails at last, saying so: look for a stuck worker holding that slice.
+  never ends fails at last, saying so: look for a stuck worker holding that slice. A webhook's or a
+  sync's seal counts the try against its events instead: once the dataset's `retry-for` has passed
+  they are set aside, as "fetch failed", with the reason "a read of another way held its slice: sync
+  the record again once that read ends".
 - **What to do:** nothing, for the poll: its next run reads the records again. For the set-aside
   records, if the change was a mistake, publish a version that puts the lines back, then dismiss the
   set-aside records with a reason; their next change at the source comes with the next poll.
