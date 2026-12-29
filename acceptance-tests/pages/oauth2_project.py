@@ -63,11 +63,10 @@ READ, WRITE = "read", "write"
 SETUP_REASON = "set up by the acceptance suite"
 LOCAL_FILE = "fcon.local.toml"
 
-# The token rows, as the audit log names them, and the hub's codes for a sign-in the system refused: in a
-# standard OAuth2 reason (POS 1 refusing its refresh token says `invalid_grant`), or in another ("refused").
+# The token rows, as the audit log names them, and the hub's code for a refresh token the system did not accept
+# (POS 1 refusing it answers the standard OAuth2 reason `invalid_grant`).
 TOKEN_TABLE = "fcon.connection_token"
-SYSTEM_REFUSALS = ("refused", "invalid_grant", "invalid_client", "invalid_scope", "unauthorized_client",
-                   "unsupported_grant_type", "invalid_request")  # fmt: skip
+REFRESH_TOKEN_NOT_ACCEPTED = "invalid_grant"
 
 # What a run's tasks and its delivery record.
 SUCCEEDED, FAILED = "succeeded", "failed"
@@ -586,17 +585,16 @@ class OAuth2Project:
         """The audit records of the token rows, oldest first."""
         return [record for record in self.connections.audit_log.records() if record.get("table_name") == TOKEN_TABLE]
 
-    def audit_failure_problem(self, side, failures=SYSTEM_REFUSALS):
-        """Why the audit log has no record of the side of "shop-pos" failing its sign-in for one of `failures`, if it
-        has none."""
+    def audit_failure_problem(self, side, failure=REFRESH_TOKEN_NOT_ACCEPTED):
+        """Why the audit log has no record of the side of "shop-pos" failing its sign-in for `failure`, if it has none."""
         for record in self._token_records():
             after = record.get("after") if isinstance(record.get("after"), dict) else {}
             text = json.dumps([record.get("row_key"), after], default=str)
             if (o2.POS_CONNECTION in text and '"%s"' % side in text and after.get("failed_at")
-                    and after.get("failure") in failures):  # fmt: skip
+                    and after.get("failure") == failure):  # fmt: skip
                 return None
-        return "no audit record of the %s side of %s failing its sign-in (one of %s)\n%s" % (
-            side, o2.POS_CONNECTION, ", ".join(failures), self.connections.audit_log._show(self.connections.audit_log.records()))  # fmt: skip
+        return "no audit record of the %s side of %s failing its sign-in (%s)\n%s" % (
+            side, o2.POS_CONNECTION, failure, self.connections.audit_log._show(self.connections.audit_log.records()))  # fmt: skip
 
     def audit_holds_secret_problem(self, access_tokens):
         """Why an audit record of the token rows holds a sign-in secret or one of `access_tokens`, if one does."""

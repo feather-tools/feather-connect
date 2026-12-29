@@ -505,7 +505,7 @@ def step_run_later_asks_again(context, minutes):
     assert calls, "the run %d minutes later did not ask POS 1 for a token" % minutes
 
 
-@then('the audit log shows the read side of "{name:AText}" failed its sign-in, the system having refused it')
+@then('the audit log shows the read side of "{name:AText}" failed its sign-in, its refresh token not accepted')
 def step_audit_shows_failure(context, name):
     _is(name, o2.POS_CONNECTION, "connection")
     _ok(_project(context).audit_failure_problem(op.READ))
