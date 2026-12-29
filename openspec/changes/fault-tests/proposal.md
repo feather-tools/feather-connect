@@ -8,7 +8,7 @@ moment an event arrives to the moment its destination has answered (the owner, 2
 it fails, it has to go to the next step. You shouldn't get lost, or you shouldn't do it in double").
 
 What people get: proof, repeated before every merge, that the work goes on after a crash; a plain list of
-what can't be promised, and why; and, if the owner takes the optional part, numbers for how durable the hub is.
+what can't be promised, and why; and numbers for how durable the hub is.
 
 ## What Changes
 
@@ -28,8 +28,8 @@ Tests only. No product code changes.
   work that kills its worker every time.
 - **A silent or cut connection to the database**, shorter and longer than a worker may hold a task unheard.
 - **Every way a destination recognises a repeat**, each killed between the destination's write and the hub's record of it.
-- **Optional, the owner's to take or leave: a long run that measures durability.** Under steady load of events,
-  polls, comparisons and approvals it kills, restarts and slows things at random for 30 minutes (an hour each week), then counts what was
+- **A long run that measures durability** (the owner, 29-Dec-2026: include it, at the longer length)**.** Under steady load of events,
+  polls, comparisons and approvals it kills, restarts and slows things at random for an hour, each week and before each release, then counts what was
   lost, doubled, delivered out of order, left stuck, sent again and retried, and how long each
   recovery took.
 
@@ -72,6 +72,6 @@ change that spec now, so its wording is corrected once #207 has merged (task 5.5
   merges second brings `main` in and runs these tests again. That also checks #207's new order of deliveries.
 - **CI**: about 22 minutes more of scenarios, spread over the merge queue's 8 machines, so about 3 more each, and
   about 5 more of tests over its 4. These are estimates; the build measures them. No new library.
-- **Optional part**: `scripts/durability_run.py`, its tests, a weekly workflow, a runbook entry and one line in
+- **The long run**: `scripts/durability_run.py`, its tests, a weekly workflow, a runbook entry and one line in
   the release checklist.
 - Undoing it: remove the files.

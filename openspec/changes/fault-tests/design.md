@@ -161,7 +161,7 @@ kit refuses one without. A fault that loses or doubles data in ordinary use (lev
 one runs no deliveries and #207 may change it. The scenarios are a capability
 of their own, so archiving never meets #207's.
 
-### 7. Optional: the long run, outside the merge queue
+### 7. The long run, outside the merge queue
 
 `scripts/durability_run.py`, like the restore drill, starts a Postgres in Docker, two servers and two workers,
 and the outside program of decision 2. The shop changes a fixed set of 500 orders in many slices, 5 changes a second by webhook and 1 a second more
@@ -172,9 +172,9 @@ that only a poll finds; each change carries the shop's own number. Beside them:
 - **Approvals:** 1 change in 100 doubles a price and waits. The program approves it after 10 seconds to 2 minutes, or
   rejects it (1 in 10), and newer changes of the same item wait behind it.
 
- About every 90 seconds one thing goes
+About every 90 seconds one thing goes
 wrong, drawn from a printed seed: a worker or server killed with its packages, the database killed, the connection slowed or
-cut. After 30 minutes, long enough for three comparisons, it stops the shop, the polls and the failures, runs one last comparison, decides what still waits for approval,
+cut. After an hour (a setting, for shorter tries), long enough for six comparisons, it stops the shop, the polls and the failures, runs one last comparison, decides what still waits for approval,
 and waits until no work is left or due. Then it compares what
 the shop sent with what the warehouse holds.
 
@@ -229,4 +229,4 @@ None: no product code, no database change.
 
 ## Open Questions
 
-- Whether to take the long run (decision 7). Recommended.
+None. The owner took the long run, an hour long (29-Dec-2026).

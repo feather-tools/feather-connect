@@ -27,7 +27,7 @@
 - [ ] 3.8 T6: the connection to the database cut in the middle of a read, a seal and a delivery; silent for 10 seconds, and for longer than a lease (D), while connecting, in mid-query and on the scheduler's own connection
 - [ ] 3.9 T9: each new test shown to fail when the rule it guards is broken by hand (the lease check, the unique block row, the event's id), noted here
 
-## 4. Optional: the long run that measures durability (design 7) — only if the owner takes it
+## 4. The long run that measures durability (design 7)
 
 - [ ] 4.1 `scripts/durability_run.py`: the load (events, polls, comparisons, approvals), the failures from a seed, the wait until quiet, the comparison and the report as text and JSON; its pure parts with tests of their own; one real run of 2 minutes marked `docker`
 - [ ] 4.2 `.github/workflows/durability.yml`: weekly for an hour, and by hand; the report kept with the run
