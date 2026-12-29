@@ -7,6 +7,7 @@ with the state (`state.keep`, so it lasts across a restart), when each bill's li
 """
 
 from collections import defaultdict
+from collections.abc import Iterable
 from datetime import datetime
 from decimal import Decimal
 from typing import cast
@@ -41,12 +42,19 @@ class BillTimes:
             state.change_listeners.append(self._heard)
             state.reset_listeners.append(self._learn_lines)
 
-    def changed_at(self, bill: str) -> datetime:
-        """When `bill` or one of its lines last changed (the state's lock is held by the caller or taken here)."""
+    def changed_at_each(self, bills: Iterable[str]) -> list[datetime]:
+        """When each of `bills` or one of its lines last changed (the state's lock is held by the caller or taken here).
+
+        The times kept of the lines are read once for them all, not once per bill.
+        """
         with self.state.lock:
-            own = self.state.changed_at("bills", bill)
-            touched = self.state.kept(TOUCHED).get(bill)
-            return max(own, datetime.fromisoformat(cast(str, touched))) if touched is not None else own
+            touched = self.state.kept(TOUCHED)
+            return [self._changed_at(bill, touched.get(bill)) for bill in bills]
+
+    def _changed_at(self, bill: str, touched: object) -> datetime:
+        """When `bill` last changed, or its lines did at `touched` (a kept time, None when they have not)."""
+        own = self.state.changed_at("bills", bill)
+        return max(own, datetime.fromisoformat(cast(str, touched))) if touched is not None else own
 
     def _learn_lines(self) -> None:
         """Note which bill each line names, as the state holds them now (made, taken up or reset)."""
@@ -74,7 +82,8 @@ def served_bills(state: SystemState, changed_since: datetime | None) -> list[dic
     times = bill_times(state)
     with state.lock:
         lines = _lines_by_bill(state)
-        dated = [(times.changed_at(str(bill["bill"])), bill) for bill in state.served("bills")]
+        bills = state.served("bills")
+        dated = list(zip(times.changed_at_each(str(bill["bill"]) for bill in bills), bills, strict=True))
     chosen = [(at, bill) for at, bill in dated if changed_since is None or at > changed_since]
     chosen.sort(key=lambda pair: pair[0])  # stable: bills changed at the same time stay in bill order
     return [bill_record(bill, lines[str(bill["bill"])], at) for at, bill in chosen]
@@ -85,7 +94,7 @@ def one_bill(state: SystemState, bill: str) -> dict[str, object]:
     times = bill_times(state)
     with state.lock:
         served = state.served_one("bills", bill)
-        return bill_record(served, _lines_by_bill(state)[bill], times.changed_at(bill))
+        return bill_record(served, _lines_by_bill(state)[bill], times.changed_at_each([bill])[0])
 
 
 def bill_record(bill: Entry, lines: list[Entry], changed_at: datetime) -> dict[str, object]:
