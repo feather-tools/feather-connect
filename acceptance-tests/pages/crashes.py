@@ -30,6 +30,7 @@ from pages import crash_project as cp
 from pages.approvals import Approvals
 from pages.delivery_commands import DeliveryCommands
 from pages.scheduling import ENVIRONMENT
+from pages.workers import WORKER_ID
 from pages.shop_webhook import CONTENT_TYPE, HOOKS_PATH, REPEATED, SIGNATURE_HEADER, TAKEN, TAKEN_STATUS, signature
 from support import docker, stack
 from support.scenario_database import ScenarioDatabase
@@ -111,7 +112,11 @@ class KillableDatabase:
             "database", docker.POSTGRES_IMAGE, settings, options=("--publish", "127.0.0.1:%d:5432" % port)
         )
         self.url = "postgresql://%s:%s@127.0.0.1:%d/%s" % (self.USER, self.PASSWORD, port, self.NAME)
-        self.wait_ready()
+        try:
+            self.wait_ready()
+        except BaseException:
+            self.drop()  # nothing else has it yet
+            raise
 
     def wait_ready(self):
         """Waits until it takes connections."""
@@ -161,6 +166,7 @@ class Crashes:
         self._closing = []  # what to end at the scenario's end, the last first
         self._workers = {}  # name -> process, of the workers running
         self._started = 0
+        self._seen = set()  # the ids of the workers that came up so far
         self._unanswered = None  # the event that got no answer: (its id, the order)
         self._item = None  # the item whose price waits for approval
 
@@ -199,9 +205,11 @@ class Crashes:
         deadline = time.monotonic() + stack.COMMAND_TIMEOUT_S
         while True:
             listing, result = self.workers.list_workers()
-            if listing is not None and len(self.workers.live(listing)) >= len(self._workers):
+            live = {each[WORKER_ID] for each in self.workers.live(listing)} if listing is not None else set()
+            if len(live - self._seen) >= count:  # one killed a moment ago still counts as live
+                self._seen |= live
                 return
-            assert time.monotonic() < deadline, "%d worker(s) did not start: %r" % (len(self._workers), result)
+            assert time.monotonic() < deadline, "%d worker(s) did not start: %r" % (count, result)
 
     # -- killing and starting again --------------------------------------------------------------
 
@@ -337,6 +345,10 @@ class Crashes:
         else:
             self._wait_held(kind)
         return self.project.last_doing(cp.TRANSFORM if kind is None else kind)
+
+    def hold_fetches(self):
+        """The shop answers for no order from now on, so none is read before the kill."""
+        self.outside.hold("fetch")
 
     def _wait_held(self, kind):
         try:

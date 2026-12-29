@@ -31,7 +31,8 @@ from urllib.parse import parse_qs, urlsplit
 type Order = dict[str, Any]
 type Kind = Literal["list", "fetch", "changes", "write", "find", "current", "reverse"]
 type Moment = Literal["before", "after"]  # before the request is acted on, or after, before its answer
-# How a route recognises a repeat: it writes the same values by key; it keeps idempotency keys; it refuses a second
+# How a route recognises a repeat: it writes the same values by key, under the idempotency key it saw before (the same
+# values sent anew take effect again, as an appending system would show); it keeps idempotency keys; it refuses a second
 # record of our id; it can only be searched first, by our id; or it recognises nothing, and every write takes effect.
 type Way = Literal["key", "idempotency_key", "our_id", "search", "nothing"]
 
@@ -312,7 +313,7 @@ class OutsideSystems:
             return our_id not in route.records and route.way != "nothing"
         match route.way:
             case "key":
-                return route.records.get(our_id) == change["record"]
+                return route.records.get(our_id) == change["record"] and str(change["idem_key"]) in route.posted
             case "idempotency_key":
                 return str(change["idem_key"]) in route.posted
             case "our_id":

@@ -34,10 +34,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
 
+import psycopg
 from durability_hub import COMPARED, ORDERS, PACKAGE, POLLED, SECRET, SWITCHED_OFF, Hub, HubError, HubFaults
 from durability_report import Change, Decision, Failure, Record, Shop, format_report, judged, report_json
 from outside_systems import OutsideSystems
 from restore_drill import DrillError
+
+from fcon_server.store.errors import StoreError
 
 SMALL_PRICE, BIG_PRICE = 100, 200  # the big one doubled, so it waits for approval
 SENDERS = 8  # requests of the shop under way at once
@@ -186,15 +189,15 @@ class ShopSide:
         system = self.systems[name]
         return system.records(name) == system.orders()
 
-    def result(self) -> dict[str, Shop]:
-        """What changed in each system and what became of it."""
+    def result(self, since: float) -> dict[str, Shop]:
+        """What changed in each system since then, and what became of it."""
         return {
             NAMES[name]: Shop(
-                tuple(self.changes[name]),
-                system.effects(),
+                tuple(each for each in self.changes[name] if each.at >= since),
+                [each for each in system.effects() if each.at >= since],
                 system.orders(),
                 system.records(name),
-                sum(len(each.keys) for each in system.requests("write")),
+                sum(len(each.keys) for each in system.requests("write") if each.at >= since),
             )
             for name, system in self.systems.items()
         }
@@ -232,9 +235,8 @@ class Approver:
         keys = [str(each["key"]) for each in shown["hold"]["changes"]]
         body = {"row_version": shown["hold"]["row_version"], "reason": "the durability run decided it"}
         self.decisions.append(Decision(frozenset(keys), time.time(), approves))
-        if self._hub.call("POST", f"/holds/{hold_id}/{'approve' if approves else 'reject'}", body) is None:
-            return
-        if not approves:
+        self._hub.call("POST", f"/holds/{hold_id}/{'approve' if approves else 'reject'}", body)
+        if not approves:  # with no answer too: the refusal may have been written before the server was killed
             self._shop.take_back(keys)
 
 
@@ -248,6 +250,7 @@ class DurabilityRun:
     load: Load
     seed: int
     clock: Clock = field(default_factory=Clock)
+    measured_from: float = 0.0  # when the first copy had ended
     failures: list[Failure] = field(default_factory=list[Failure])
     problem: BaseException | None = None  # what stopped a part of the run
 
@@ -304,7 +307,8 @@ class DurabilityRun:
         self.hub.start_run(COMPARED)
         if not self._wait(self._is_quiet, WARM_UP_S):
             raise HubError(f"the first copy of the shop did not end: {self.hub.work_left()}")
-        for name, changes in self.shop.changes.items():  # what follows is measured on its own
+        self.measured_from = time.time()
+        for name, changes in self.shop.changes.items():
             self.say(f"{len(changes)} orders of {name} copied")
         for dataset in (POLLED, COMPARED):
             self.hub.set(f"{dataset}-out", "on", "on")
@@ -319,10 +323,12 @@ class DurabilityRun:
             each.start()
         self.clock.stopped.wait(self.load.minutes * 60)
         self.clock.stopped.set()
-        for each in (*parts, *senders):
+        for each in parts:
             each.join()
-        if self.problem is not None:
+        if self.problem is not None:  # before the senders: with no server left, theirs would never end
             raise self.problem
+        for each in senders:
+            each.join()
 
     def _settle(self) -> dict[str, int]:
         """The last poll and comparison run, the last approvals given, and the work ends; what is left when it doesn't."""
@@ -355,7 +361,7 @@ class DurabilityRun:
         return Record(
             self.seed,
             self.load.minutes,
-            self.shop.result(),
+            self.shop.result(self.measured_from),
             self.approver.decisions,
             self.failures,
             left,
@@ -394,8 +400,8 @@ def main(argv: Sequence[str], runs: Callable[[Load, int, Path], Record] = run) -
         try:
             if args.logs is not None:
                 args.logs.mkdir(parents=True)
-            report = judged(runs(Load(minutes=args.minutes), args.seed, args.logs or Path(folder)))
-        except (HubError, DrillError, OSError, subprocess.SubprocessError) as problem:
+            report = judged(runs(Load(minutes=args.minutes), args.seed, (args.logs or Path(folder)).resolve()))
+        except (HubError, DrillError, OSError, subprocess.SubprocessError, psycopg.Error, StoreError) as problem:
             print(f"durability_run.py: {problem}", file=sys.stderr)
             return 2
     print(report_json(report) if args.json else format_report(report))

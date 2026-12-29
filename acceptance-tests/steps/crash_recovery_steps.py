@@ -56,15 +56,14 @@ def step_orders(context):
 @given('the hub has answered that it took the event "{event_id:KText}" with order {order_id:d}, status "{status:KText}"')
 def step_event_taken(context, event_id, order_id, status):
     _crashes(context).start_workers()
+    _crashes(context).hold_fetches()
     _crashes(context).order_event(event_id, order_id, status)
 
 
 @when("the server and the worker are killed at once, before the order is read, and started again")
 def step_all_killed_before_read(context):
-    crashes = _crashes(context)
-    crashes.kill_everything()
-    _ok(crashes.asked_at_most(0, "fetch", 1001))
-    crashes.start_everything_again()
+    _crashes(context).kill_everything()  # what the worker may have asked the shop by now never gets an answer
+    _crashes(context).start_everything_again()
 
 
 @given('the server was killed while the shop sent the event "{event_id:KText}" with order {order_id:d}, status '

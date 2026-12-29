@@ -24,6 +24,8 @@ from durability_report import Record, Shop, judged
 from durability_run import Approver, Clock, DurabilityRun, Load, ShopSide
 from restore_drill import DrillError
 
+from fcon_server.store.errors import StoreError
+
 SMALL = Load(orders=5, polled=3, compared=20, compared_changes=4, compared_removals=2, big_every=1)
 
 
@@ -103,7 +105,7 @@ def test_the_warehouse_is_in_step_once_it_holds_what_the_shop_does(opened: ExitS
     shop.change_an_order()
 
     assert not shop.is_in_step(ORDERS)
-    assert shop.result()["webhook"].arrived == {}
+    assert shop.result(0)["webhook"].arrived == {}
 
 
 class _Hook(http.server.BaseHTTPRequestHandler):
@@ -220,6 +222,16 @@ def test_a_refused_price_is_put_right_by_the_shop(opened: ExitStack):
     assert [(each.key, each.price) for each in shop.changes[ORDERS]] == [("1", 100), ("2", 100)]
 
 
+def test_a_refusal_with_no_answer_may_count_so_the_shop_puts_the_price_right(opened: ExitStack):
+    hub = FakeHub([WAITING])
+    hub.takes_decisions = False
+    approver, shop = _approver(opened, hub, rejects=True)
+
+    approver.look()
+
+    assert len(shop.changes[ORDERS]) == 2
+
+
 def test_a_hold_waits_its_time_but_not_at_the_end(opened: ExitStack):
     hub = FakeHub([WAITING])
     approver, _ = _approver(opened, hub, after_s=1000)
@@ -233,11 +245,10 @@ def test_a_hold_waits_its_time_but_not_at_the_end(opened: ExitStack):
 
 
 def test_nothing_is_decided_while_no_server_answers(opened: ExitStack):
-    unlisted, unshown, untaken = FakeHub(None), FakeHub([WAITING]), FakeHub([WAITING])
+    unlisted, unshown = FakeHub(None), FakeHub([WAITING])
     unshown.shown = None
-    untaken.takes_decisions = False
 
-    for hub in (unlisted, unshown, untaken):
+    for hub in (unlisted, unshown):
         approver, shop = _approver(opened, hub, rejects=True)
         approver.look()
         assert shop.changes[ORDERS] == []
@@ -356,6 +367,19 @@ def test_a_run_that_passes_ends_with_0(capsys: pytest.CaptureFixture[str], tmp_p
     assert (tmp_path / "logs").is_dir()
 
 
+def test_a_folder_of_logs_named_from_here_is_given_whole(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.chdir(tmp_path)
+    folders: list[Path] = []
+
+    def note(load: Load, seed: int, folder: Path) -> Record:
+        folders.append(folder)
+        return _nothing_happened(load, seed, folder)
+
+    durability_run.main(["--logs", "logs"], note)
+
+    assert folders == [tmp_path / "logs"]
+
+
 def test_a_run_that_lost_something_ends_with_1(capsys: pytest.CaptureFixture[str]):
     def lost(load: Load, seed: int, folder: Path) -> Record:
         empty = Shop((), (), {}, {}, 0)
@@ -367,9 +391,7 @@ def test_a_run_that_lost_something_ends_with_1(capsys: pytest.CaptureFixture[str
     assert json.loads(capsys.readouterr().out)["counts"]["Lost"] == 1
 
 
-@pytest.mark.parametrize(
-    "problem", [HubError("no hub"), DrillError("no hub"), OSError("no hub"), subprocess.SubprocessError("no hub")]
-)
+@pytest.mark.parametrize("problem", [HubError("no hub"), DrillError("no hub"), OSError("no hub"), StoreError("no hub")])
 def test_a_run_that_could_not_finish_ends_with_2(problem: Exception, capsys: pytest.CaptureFixture[str]):
     def stops(load: Load, seed: int, folder: Path) -> Record:
         raise problem

@@ -134,6 +134,19 @@ def test_an_answer_kept_back_arrives_once_restored(relay: Relay):
         assert asker.recv(1024) == b"HELLO"
 
 
+def test_an_answer_kept_back_never_arrives_once_cut(relay: Relay):
+    for _ in range(20):  # the race this guards against was lost every other time
+        relay.keep_back_answers()
+        with connected(relay) as asker:
+            asker.sendall(b"hello")
+            relay.wait_kept_back()
+
+            relay.cut()
+
+            assert is_ended(asker)
+        relay.restore()
+
+
 def test_a_wait_for_an_answer_that_never_comes_says_so(relay: Relay):
     with pytest.raises(AssertionError, match="no answer came to keep back within 0 s"):
         relay.wait_kept_back(timeout_s=0.01)

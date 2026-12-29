@@ -8,6 +8,7 @@ manager does. The package's code is here too: the shop's three systems, each fou
 
 import base64
 import contextlib
+import http.client
 import json
 import os
 import random
@@ -143,21 +144,25 @@ import fcon_sdk as fc
 fc.write_catalog(sys.argv[1], fc.import_declarations(sys.argv[2]), package=sys.argv[3], version=sys.argv[4])
 """
 
-# What is still to do or failed, by what it is. A poll or comparison that lost its worker three times is failed by
-# design, and the next one does its work: `_GIVEN_UP` counts those.
-_WORK_LEFT: LiteralString = """
-    SELECT kind || ' tasks ' || state AS what, count(*) FROM fcon.task
-    WHERE state IN ('queued', 'claimed', 'waiting')
-        OR state = 'failed' AND NOT (kind IN ('plan', 'read', 'seal') AND trigger IN ('poll', 'comparison'))
+# A poll or comparison that lost its worker three times is failed by design, and the next one does its work. A lost
+# worker writes no attempt, so one with an attempt that failed is an error of its own.
+_IS_GIVEN_UP: LiteralString = """
+    task.state = 'failed' AND task.kind IN ('plan', 'read', 'seal') AND task.trigger IN ('poll', 'comparison')
+    AND NOT EXISTS (
+        SELECT FROM fcon.task_attempt AS attempt
+        WHERE attempt.tenant_id = task.tenant_id AND attempt.task_id = task.id AND attempt.outcome = 'failed'
+    )
+"""
+# What is still to do or failed, by what it is, but for those.
+_WORK_LEFT: LiteralString = f"""
+    SELECT kind || ' tasks ' || state AS what, count(*) FROM fcon.task AS task
+    WHERE state IN ('queued', 'claimed', 'waiting', 'failed') AND NOT ({_IS_GIVEN_UP})
     GROUP BY kind, state
     UNION ALL SELECT 'events ' || state, count(*) FROM fcon.inbox_event WHERE state <> 'done' GROUP BY state
     UNION ALL SELECT 'deliveries ' || state, count(*) FROM fcon.delivery
     WHERE state IN ('waiting', 'applying', 'reversing', 'failed', 'held') GROUP BY state
-"""
-_GIVEN_UP: LiteralString = """
-    SELECT count(DISTINCT run_id) FROM fcon.task
-    WHERE state = 'failed' AND kind IN ('plan', 'read', 'seal') AND trigger IN ('poll', 'comparison')
-"""
+"""  # noqa: S608 - this file's own words
+_GIVEN_UP: LiteralString = f"SELECT count(DISTINCT run_id) FROM fcon.task AS task WHERE {_IS_GIVEN_UP}"  # noqa: S608 - as above
 _TRIES: LiteralString = "SELECT max(attempt) FROM fcon.task_attempt GROUP BY tenant_id, task_id HAVING max(attempt) > 1"
 
 
@@ -359,7 +364,7 @@ class Hub:
                     return json.loads(said.read())
             except urllib.error.HTTPError as refused:
                 refused.close()
-            except OSError, ValueError:
+            except OSError, ValueError, http.client.HTTPException:  # no server there, or killed as it answered
                 continue
         return None
 

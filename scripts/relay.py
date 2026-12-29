@@ -132,14 +132,15 @@ class Relay:
         """Passes what `source` sends on to `target` until it ends, then ends both."""
         with contextlib.suppress(OSError):  # either end broken: the same as ended
             while data := source.recv(CHUNK):
-                self._wait_to_pass(target, side)
+                if not self._wait_to_pass(target, side):
+                    break  # cut while it waited: what it carried never arrives
                 target.sendall(data)
         self._wait_to_pass(target, side)  # its end is news too: a silent network does not carry it
         _close(source)
         _close(target)
 
-    def _wait_to_pass(self, target: socket.socket, side: Side) -> None:
-        """Waits as the test told the relay to: the delay of an answer, or until what is kept may go, or was cut."""
+    def _wait_to_pass(self, target: socket.socket, side: Side) -> bool:
+        """Waits as the test told the relay to: the delay of an answer, or until what is kept may go; whether it may, not cut."""
         with self._changed:
             delay_s = self._delay_s if side == "answered" else 0.0
             blocked: set[Mode] = {"silent", "keeping back answers"} if side == "answered" else {"silent"}
@@ -150,6 +151,8 @@ class Relay:
                 self._kept_back -= side == "answered"
         if delay_s:
             time.sleep(delay_s)
+        with self._changed:
+            return target in self._open
 
 
 def _close(each: socket.socket) -> None:

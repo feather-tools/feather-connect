@@ -66,6 +66,10 @@ from fcon_server.worker.seals import run_seal
 SETTINGS = default_settings()
 TIME_LIMIT_S = 60.0  # a plan's, a seal's and an event seal's: no test comes near it
 STEPS = 200  # the most tasks `run_until_quiet` runs: work that goes on past it never ends (convention 19)
+# What a server's step in the test started for the tenants of earlier tests, whose flows are on: a claim reads them all.
+_CANCEL_OTHERS: LiteralString = (
+    "UPDATE fcon.task SET state = 'cancelled' WHERE tenant_id <> %(tenant_id)s AND state = 'queued'"
+)
 KINDS = ("plan", "read", "seal", "deliver")
 
 CODE = """
@@ -121,7 +125,7 @@ class Orders(fc.Source):
 class Changes(fc.Source):
     # What changed in the shop since the last read, by the shop's own number: a poll. Of the records of one
     # `kind`, when it names one; a call through the counted web client for each page, when it is `counted`; saying
-    # that all of the next day is in too, when it `closes`.
+    # that all of the next week is in too, when it `closes`.
 
     def __init__(self, kind=None, counted=False, closes=False):
         self.kind = kind
@@ -134,7 +138,7 @@ class Changes(fc.Source):
                 ctx.http.request("GET", URL + "/shop/changes?after=0&limit=0")
             wanted = [each for each in orders if self.kind in (None, each.get("kind"))]
             yield fc.Block(wanted, cursor=orders[-1]["version"] if orders else pos, last=last,
-                           closed_through=datetime.now(UTC) + timedelta(days=1) if self.closes and last else None)
+                           closed_through=datetime.now(UTC) + timedelta(days=7) if self.closes and last else None)
 
 
 class Warehouse(fc.Destination):
@@ -579,6 +583,7 @@ class CrashHub:
                 self.ready_now()
                 self.sweep()  # and what it adds starts a moment later
                 self.ready_now()
+            self.execute(_CANCEL_OTHERS)
             with self.store.transaction(self.tenant) as tx:
                 hosted = [(self.package, "1.0")]
                 found = claim(tx, SETTINGS, hosted, kinds, self.tenant.tenant_id)
@@ -692,14 +697,15 @@ class CrashHub:
         with self.store.transaction(self.tenant) as tx:
             return [row.state for row in tx.fetch_all(_State, queries[table])]
 
-    def settled(self, *routes: str, orders: Mapping[str, object] | None = None) -> None:
+    def settled(self, *routes: str, orders: Mapping[str, object] | None = None, forced: int = 0) -> None:
         """Checks what every crash test must end with, for these routes of the warehouse.
 
         Each change took effect at most once and none after a newer one; the warehouse holds what the shop does now
-        (or `orders`); and nothing is left to do.
+        (or `orders`); and nothing is left to do. `forced` is how many times a person asked for a change to be sent
+        anew: each of those takes effect once more, and only once.
         """
         effects = self.outside.effects()
-        assert not doubled(effects), f"took effect twice: {doubled(effects)}"
+        assert len(doubled(effects)) == forced, f"took effect twice, but for {forced} asked for: {doubled(effects)}"
         assert not backwards(effects), f"an older change landed on a newer one: {backwards(effects)}"
         assert not (left := self.left()), f"not done: {left}, {self.errors()}"
         expected = self.outside.orders() if orders is None else orders
@@ -782,6 +788,8 @@ def open_crash_hub(  # the store's parts, the tenant, where the code goes, and t
             outside.drop()
             for worker in hub.workers:
                 worker.close()
+            # Its flows are off again, or a later test's scheduling server would start their runs.
+            hub.execute("DELETE FROM fcon.operator_setting WHERE tenant_id = %(tenant_id)s")
 
 
 def _record(store: Store, tenant: Context, folder: Path, code: str) -> HostedCode:
