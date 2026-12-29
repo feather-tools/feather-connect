@@ -300,7 +300,10 @@ def claimed_read(
 def claim_again(store: Store, tenant: Context, claimed: ClaimedTask) -> ClaimedTask:
     """The task, tried again later, claimed again now."""
     with store.transaction(tenant) as tx:
-        tx.execute("UPDATE fcon.task SET not_before = statement_timestamp() WHERE tenant_id = %(tenant_id)s AND id = %(id)s", {"id": claimed.id})
+        tx.execute(
+            "UPDATE fcon.task SET not_before = statement_timestamp() WHERE tenant_id = %(tenant_id)s AND id = %(id)s",
+            {"id": claimed.id},
+        )
         again = claim(tx, default_settings())
     assert again is not None and again.id == claimed.id
     return again
