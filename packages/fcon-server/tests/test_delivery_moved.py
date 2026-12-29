@@ -350,10 +350,13 @@ def test_a_replay_of_the_old_slice_goes_once_the_newer_delivery_that_failed_is_s
     assert warehouse.run(lambda tx: operating.replay(tx, old_slice, "the warehouse lost it")) is not None
 
 
-def test_of_two_applying_at_once_in_a_slice_and_the_slice_its_records_moved_from_only_the_later_waits(
+def test_of_two_applying_at_once_in_a_slice_and_the_slice_its_records_moved_from_only_the_earlier_waits(
     warehouse: Ledger,
 ):
-    """As two could be once started side by side before slices applied one at a time: never each behind the other."""
+    """As two could be once started side by side before slices applied one at a time: never each behind the other.
+
+    Neither is live, so the earlier resumes after the later: the newer copy lands last (round 9's rule).
+    """
     old_slice = warehouse.seal(an_order(1001))
     new_slice = warehouse.seal(an_order(1001, day=NEXT_DAY, amount="12.00"))
     warehouse.move(old_slice, "applying")
@@ -362,7 +365,7 @@ def test_of_two_applying_at_once_in_a_slice_and_the_slice_its_records_moved_from
     def waits(delivery_id: UUID) -> WaitingBehind | None:
         return warehouse.run(lambda tx: order.waits_behind(tx, ledger.read(tx, delivery_id)))
 
-    assert (waits(old_slice), waits(new_slice)) == (None, WaitingBehind(old_slice, "applying"))
+    assert (waits(old_slice), waits(new_slice)) == (WaitingBehind(new_slice, "applying"), None)
 
 
 def test_a_later_version_in_the_new_slice_never_lands_before_the_old_slices_copy_in_flight_when_a_skip_is_asked(
@@ -792,3 +795,113 @@ def test_a_reverse_waits_for_no_older_copy_sent_again_in_its_slice_behind_a_retr
         reversible.start(retried),
         reversible.start(resent),
     ) == (True, WaitingBehind(last, "reversing"), WaitingBehind(retried, "waiting"))
+
+
+# -- the one rule, checked at every start (#207 round 9) -----------------------------------------------
+
+
+def expire_attempts(route: Ledger, delivery_id: UUID) -> None:
+    """The delivery's running attempts' leases ran out: its workers died."""
+    route.run(
+        lambda tx: tx.execute(
+            "UPDATE fcon.delivery_attempt SET lease_ends_at = statement_timestamp() - interval '1 minute'"
+            " WHERE tenant_id = %(tenant_id)s AND delivery_id = %(id)s AND state = 'running'",
+            {"id": delivery_id},
+        )
+    )
+
+
+def set_tasks(route: Ledger, delivery_id: UUID, force_task: Callable[..., None], state: str) -> None:
+    for task_id in tasks_of(route, delivery_id):
+        force_task(route.tenant, task_id, state=state)
+
+
+def test_a_replay_accepted_while_a_newer_delivery_was_applying_waits_at_its_start_once_that_one_failed_after_writing(
+    warehouse: Ledger,
+):
+    """Its request saw nothing in the way; its start sees the failure and sends nothing (finding 1)."""
+    destination: Destination = {}
+    old_slice = warehouse.seal(an_order(1001))
+    new_slice = warehouse.seal(an_order(1001, day=NEXT_DAY, amount="12.00"))
+    send_if_free(warehouse, destination, old_slice)
+    in_flight = warehouse.started(new_slice)
+    replayed = warehouse.run(lambda tx: operating.replay(tx, old_slice, "the warehouse lost it"))
+    destination["1001"] = "12.00"  # written; its answer is lost
+    warehouse.run(lambda tx: recording.fail(tx, in_flight, "lasting", "the connection dropped"))
+
+    assert warehouse.start(replayed) == WaitingBehind(new_slice, "failed")
+
+
+def test_a_stranded_delivery_retried_while_another_slice_sends_waits_for_it_whatever_their_commits(
+    warehouse: Ledger, force_task: Callable[..., None]
+):
+    """Its own lease ran out and its task failed; once retried it resumes behind the later one in flight (finding 2)."""
+    stranded = warehouse.seal(an_order(1001))
+    moved = warehouse.seal(an_order(1001, day=NEXT_DAY, amount="12.00"))
+    warehouse.started(stranded)
+    expire_attempts(warehouse, stranded)
+    set_tasks(warehouse, stranded, force_task, "failed")
+    warehouse.started(moved)
+    set_tasks(warehouse, stranded, force_task, "queued")
+
+    assert warehouse.start(stranded) == WaitingBehind(moved, "applying")
+
+
+def test_an_earlier_waiting_delivery_whose_task_failed_holds_up_only_its_own_slice(
+    warehouse: Ledger, force_task: Callable[..., None]
+):
+    """Its workers died before it started; nothing will start it, so another slice goes on (finding 3)."""
+    unstarted = warehouse.seal(an_order(1001))
+    other = warehouse.seal(an_order(1002, day=NEXT_DAY))
+    set_tasks(warehouse, unstarted, force_task, "failed")
+
+    assert isinstance(warehouse.start(other), Started)
+
+
+RULE = [  # the other slice's delivery: its state, whether it has an open task, before or after; whether it holds this one up
+    ("waiting", True, "earlier", True),
+    ("waiting", True, "later", False),
+    ("waiting", False, "earlier", False),
+    ("waiting", False, "later", False),
+    ("applying", True, "earlier", True),
+    ("applying", True, "later", True),
+    ("applying", False, "earlier", False),
+    ("applying", False, "later", False),
+    ("reversing", True, "earlier", True),
+    ("reversing", True, "later", True),
+    ("reversing", False, "earlier", False),
+    ("reversing", False, "later", False),
+]
+
+
+@pytest.mark.parametrize(
+    ("state", "has_task", "when", "holds_up"), RULE, ids=[f"{a}-{'task' if b else 'none'}-{c}" for a, b, c, _ in RULE]
+)
+def test_the_rule_of_another_slices_delivery_holding_up_a_delivery_not_started(
+    reversible: Ledger, force_task: Callable[..., None], state: str, has_task: bool, when: str, holds_up: bool
+):
+    """A delivery of another slice holds this one up only while it has an open task: sending now, or the earlier one waiting."""
+
+    def other_slice() -> UUID:
+        return reversible.seal(an_order(2001))
+
+    def this() -> UUID:
+        return reversible.seal(an_order(2002, day=NEXT_DAY))
+
+    if when == "earlier":
+        other, mine = other_slice(), this()
+    else:
+        mine, other = this(), other_slice()
+    set_tasks(reversible, mine, force_task, "cancelled")  # out of the way while the other one is set up
+    if state == "reversing":
+        reversible.apply(other)
+        reverse(reversible, other)
+    if state in {"applying", "reversing"}:
+        reversible.started(other)
+    if not has_task:
+        set_tasks(reversible, other, force_task, "failed")
+    set_tasks(reversible, mine, force_task, "queued")
+
+    answer = reversible.start(mine)
+
+    assert (answer == WaitingBehind(other, state)) if holds_up else isinstance(answer, Started)

@@ -122,10 +122,23 @@ start side by side unseen; an operator's retry or reverse of a delivery takes th
 reverse sends too: on such a route only the route's last applied delivery is reversed, and none while
 another is sending, so a reverse never runs beside a newer copy; once reversing, it waits as one applying
 does, and a replay is refused while a newer delivery of its slice is reversed, so a reverse, a replay or
-resend and a retry never wait in a ring. A retry or replay is also refused while a newer delivery that may have
-written with nothing recorded (failed, or waiting again after a try) is in its slice, or in any slice on such
-a route: the check before sending can't see that write. A delivery left sending with no open task (the
-sweeper failed its task) holds up only its own slice until its task is retried. The check before sending compares any piece of a record, since a
+resend and a retry never wait in a ring. 
+
+The whole rule is checked in one place, whenever a delivery starts or resumes, so no request made earlier
+(a replay, a retry) can go round it. A delivery has *started* once it is applying or reversing, or waiting
+again after a try; it is *live* while an attempt of it holds an unexpired lease; it is *kept going* while it
+has an open deliver task. In its own slice it waits behind an earlier delivery not done, unless it has
+started, and behind another one sending. In its own slice, and in every slice of such a route, it waits
+behind a later delivery that failed after a try: that one may have written with nothing recorded, which the
+check before sending can't see; the operator retries or skips it. On such a route it also waits behind a
+delivery of another slice that is kept going and is live, whatever its commit; or has started and is later,
+so its unrecorded write lands last; or, when this one has not started, is waiting, earlier and first in its
+own slice. One with no open task (its task failed) holds up only its own slice. No two wait for each other: a
+live one waits for none, a started one waits only for later ones, and only one not started waits for an
+earlier one waiting. A retry or replay requested while such a failure stands is refused at once, with the
+same words.
+
+ The check before sending compares any piece of a record, since a
 transform may split it, and a change sent that nothing went out for (a confirmed delete or the route's own
 `Delete()` with nothing at the destination, or a record the route skipped) still notes its commit for the key,
 so an older copy retried later is left out. Every sender (the worker, an approval, the command line) takes a
