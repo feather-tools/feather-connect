@@ -112,8 +112,12 @@ of two applying at once only the later waits, so two never wait for each other. 
 delivery that waits for one of another slice is refused until that one is done: skipped, it would no longer
 hold back the later deliveries of its slice. A delivery an operator makes of an older copy out of line, rare
 (a replay, or a set-aside record sent again), and a delivery of any other slice of the route wait for each
-other while one is applying (of two applying, the later waits): such an older copy names no move, nor does a later version once the move between was skipped. Its page names the delivery it
-waits behind.
+other while one is applying (of two applying, the later waits): such an older copy names no move, nor does a later version once the move between was skipped. While one waits for
+its turn, with nothing earlier of its own slice in front of it, later deliveries of the route's other slices
+wait behind it, so a busy route can't keep it waiting forever. A delivery of a slice's state names no move
+either (a route's start or catch-up, or a delivery that superseded a failed one): it and a delivery applying in
+another slice at an earlier commit wait for each other. At one commit a record is in one slice, so a route's
+starting deliveries never wait for each other. Its page names the delivery it waits behind.
 
 The seal, not the read, says where a record moved from: a read notes the slice it found the record held in,
 but another read sealed meanwhile may have moved it, and a delete noted in the whole slice did not know its
@@ -137,6 +141,18 @@ that takes events by key asks for it again through the inbox, so only the fetch'
 A split dataset's read of its whole slice reads the whole source, so its deletes are taken this way too, not
 refused as a slice's would be. A comparison through the whole slice works out its missing records across
 every slice of the dataset, a slice found after its slices were counted included.
+
+A deployment may add or take away `pushes=` and `compare=` while reads are open or events wait. Each read
+keeps what its own version says, and the edges between are closed, rather than a switch refused (a scheduled
+poll would rarely leave a gap for one):
+
+- a read of a version whose dataset takes no events by key notes no tickets of what it finds unchanged, so it
+  and a read of another way (a fetch, a comparison) never hold a slice together: whichever opened second
+  steps back and tries again, as when a read of its own way holds it;
+- a poll whose seal is unsure of a record, when the definition in force no longer takes events by key to ask
+  for it again, fails without being sealed: its position stays, and its next poll reads the record again;
+- events waiting when the dataset no longer takes events by key are set aside, by their seal or by the
+  sweeper, saying so: sync the record again once its code takes events, or its next poll brings the change.
 
 ## How it is undone
 

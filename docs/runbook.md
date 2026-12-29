@@ -1067,7 +1067,10 @@ it. So while the old slice is stuck behind a failed or held delivery, the new sl
   delivery then goes by itself, and it carries the newer copy. The waiting delivery itself can't be
   skipped meanwhile ("waits for delivery <id> ... in another slice"): settle the one it waits for
   first. A replay, or a set-aside record sent again, waits the same way for a delivery applying in
-  any other slice of its route, and they for it.
+  any other slice of its route, and they for it; while it waits, later deliveries of the route's
+  other slices wait behind it ("waiting behind delivery <id>, waiting"), so it gets its turn. A
+  route's start or catch-up, or a delivery that superseded a failed one, waits for a delivery
+  applying in another slice at an earlier commit.
 
 ### Changes wait for approval
 
@@ -1192,6 +1195,23 @@ Until then, and after, the routes keep the copy they had: no copy the hub wasn't
   to leave the changing field out in the dataset's transform.
 - **When to escalate:** many records set aside this way at once, or a record set aside that hasn't
   changed at the source: send the log lines (never a record's content) to the developers.
+
+### A deployment took a dataset's webhooks or comparison away
+
+A version without `pushes=` and `compare=` stops the dataset taking events by key. What was in
+flight ends with a visible answer, never a wait:
+
+- Events still waiting are set aside, as "fetch failed", with the reason "the dataset no longer
+  takes events by key: sync the record again once its code takes them, or its next poll brings the
+  change". A poll whose seal wasn't sure of a record fails, unsealed: "the read of `<dataset>` found
+  records it could not settle, and the dataset no longer takes events by key to ask for them again:
+  its next read reads them again". Its position stays, so its next poll reads them.
+- Around such a deployment, a poll planned under the earlier version and a webhook's fetch or a
+  comparison take turns on a slice: the read or seal task waits with "another read holds a slice
+  of the dataset", then goes on by itself.
+- **What to do:** nothing, for the poll: its next run reads the records again. For the set-aside
+  records, if the change was a mistake, publish a version that puts the lines back, then dismiss the
+  set-aside records with a reason; their next change at the source comes with the next poll.
 
 ### A switch is refused because it takes `fetch` away
 

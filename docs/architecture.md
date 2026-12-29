@@ -234,7 +234,13 @@ added in the next (or by the sweeper). An event seal stores no new question: wha
 is its own event's, which waits for its next try, as a failed fetch does: 30 s, 2 min, 10 min, then
 every hour. Once the dataset's `retry-for` has passed (7 days by default), the record is set aside:
 "it kept changing while it was read: send its event again". Only a dataset whose definition in
-force has `fetch` asks again; for any other the copy is left out and counted.
+force has `fetch` asks again; for a pushed one the copy is left out and counted, and a polled one's
+read fails unsealed, its position kept, so its next poll reads the record again (a deployment took
+its `pushes=` and `compare=` away meanwhile). Events waiting when the dataset no longer takes events
+by key are set aside by their seal or the sweeper, saying so. A read of a version whose dataset
+takes no events by key notes no tickets of what it finds unchanged, so it and a read of another way
+never hold a slice together: whichever opened second, seeing the other once its own versions are
+committed, steps back and tries again (#207).
 
 **Sync by id and force push** (`fcon_server.syncing`, ADR 0060). An operator's sync is stored as a
 request in `fcon.sync_request` (audited: who asked, the ids, a force push's reason, and the routes
@@ -340,7 +346,10 @@ fc.Dataset("orders", source=Shop(), key="order_id", change=fc.Cursor("updated_at
   new one; and a delivery of the old slice, a replay included, waits while such a delivery is
   applying. An operator can't skip a delivery while it waits for another slice. A replay or a
   set-aside record sent again (an older copy out of line) and a delivery of any other slice of the
-  route wait for each other while one is applying (its start takes the route's lock alone). The seal writes where each record moved from into its block,
+  route wait for each other while one is applying (its start takes the route's lock alone); while
+  one waits for its turn, later deliveries of other slices wait behind it. A delivery of a slice's
+  state (a start, a catch-up, a superseding delivery) names no move either: it and one applying in
+  another slice at an earlier commit wait for each other. The seal writes where each record moved from into its block,
   by record state under its lock, so a slice's snapshot follows the seal, not a stale read. A delete noted in the whole slice for a record held elsewhere moves the record there,
   so the same wait orders it. The delivery's page names what it waits behind and its slice.
 - **On the dashboard**, the dataset's page has a Triggers table: each trigger, its schedule in
