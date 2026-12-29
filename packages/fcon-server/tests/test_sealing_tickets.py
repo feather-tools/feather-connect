@@ -12,7 +12,6 @@ import psycopg
 import pytest
 
 from fcon_sdk.core.partitions import Field, Scheme
-from fcon_server.data import sealing
 from fcon_server.data.listing import record_now
 from fcon_server.data.reading import Read, start_read
 from fcon_server.data.versions import Counts, Dataset, Way
@@ -158,7 +157,7 @@ def test_a_newer_copy_written_by_another_slices_seal_meanwhile_is_kept_and_the_o
     execute = Transaction.execute
 
     def sync_sealed_first(tx: Transaction, query: LiteralString, params: Params | None = None) -> None:
-        if query is sealing._WRITE_STATE and newer.results == []:  # the moment the race needs
+        if "INSERT INTO fcon.record_state AS s" in query and newer.results == []:  # the seal's write of record state
             monkeypatch.setattr(Transaction, "execute", execute)
             newer.seal()
         execute(tx, query, params)
