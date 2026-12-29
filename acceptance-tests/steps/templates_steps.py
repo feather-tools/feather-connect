@@ -1,13 +1,16 @@
-"""Steps of the two example templates' capabilities (openspec/changes/light-simulator):
-erp-materials-to-pos-template and pos-sales-posting-template. A project started from a template,
-its example settings pointed at the scenario's simulator, shop database and sales report file, its
-flows run, and what reached POS 1, ERP 1, the shop's tables, the report and the price check
+"""Steps of the templates' capabilities: the two example templates (openspec/changes/light-simulator),
+erp-materials-to-pos-template and pos-sales-posting-template, and the three generic ones
+(openspec/changes/generic-templates), table-to-warehouse-template, api-to-warehouse-template and
+webhook-to-api-template. A project started from a template, its example settings pointed at the
+scenario's simulator, shop database and DuckDB file, its flows run or a signed webhook sent, and what
+reached POS 1, ERP 1, the shop's tables, the report, the warehouse and the price check
 (pages/template_project.py).
 
 Starting a project from a template and 'the developer runs the flow "..."' are steps of the
 project-commands scenarios (project_commands_steps.py), which hand a template's flow to the same
 page object. "The user" rings up a bill on POS 1's card of the control page
-(pages/pos_control_page.py) and changes a price on ERP 1's (pages/simulator_control_page.py).
+(pages/pos_control_page.py) and changes a price, or renames a material, on ERP 1's
+(pages/simulator_control_page.py).
 """
 
 from decimal import Decimal
@@ -15,7 +18,7 @@ from decimal import Decimal
 import parse
 from behave import given, register_type, then, when
 
-ERP_TEMPLATE, POS_TEMPLATE = "erp-materials-to-pos", "pos-sales-posting"
+ERP_TEMPLATE, POS_TEMPLATE, WEBHOOK_TEMPLATE = "erp-materials-to-pos", "pos-sales-posting", "webhook-to-api"
 FEED_FOLDER, SALES_FOLDER = "shop-feed", "shop-sales"  # the folders the scenarios' words name
 STARTING_BILLS = 5  # POS 1's starting set: B-0001 to B-0005
 
@@ -63,6 +66,28 @@ def step_example_settings_feed(context):
        "report file, whose tables it has made")  # fmt: skip
 def step_example_settings_sales(context):
     _template(context).keep_example_settings()
+
+
+@given("the project keeps the example settings it came with, pointing at the shop's database, whose sample orders it "
+       "has made, and at the warehouse it has made")  # fmt: skip
+def step_example_settings_table(context):
+    _template(context).keep_example_settings()
+
+
+@given("the project keeps the example settings it came with, pointing at ERP 1 and at the warehouse it has made")
+def step_example_settings_api(context):
+    _template(context).keep_example_settings()
+
+
+@given("the project runs on the hub, with the example settings it came with, pointing at ERP 1 and POS 1, and its "
+       "webhook's secret set")  # fmt: skip
+def step_webhook_on_hub(context):
+    _template(context).webhook_on_hub(WEBHOOK_TEMPLATE)
+
+
+@given('the user has renamed "{material:TText}" to "{name:TText}" in ERP 1')
+def step_user_renamed(context, material, name):
+    context.simulator_page.rename_material(material, name)
 
 
 @given('the developer has run the flow "{flow:TText}" of a project started from the template "{template:TText}"')
@@ -136,6 +161,11 @@ def step_run_again(context, flow):
     project.run(flow)
 
 
+@when('a webhook signed with the secret names "{material:TText}"')
+def step_webhook_names(context, material):
+    _template(context).send_webhook(material, WEBHOOK_TEMPLATE)
+
+
 @when("an approver approves the hold")
 def step_approve_hold(context):
     _template(context).approve_hold()
@@ -156,6 +186,12 @@ def step_pos_sent_items(context, count, material, name, amount):
     assert len(items) == count and (material, name) in items, "POS 1 was sent the items %r" % items
     prices = context.pos_api.prices_sent_for(material)
     assert prices == [amount], "POS 1 was sent the prices %r for %s" % (prices, material)
+
+
+@then('POS 1 was sent the item "{material:TText}" "{name:TText}"')
+def step_pos_sent_item(context, material, name):
+    _ok(_template(context).within(context.pos_api.items_sent, lambda items: None if (material, name) in items
+                                  else "POS 1 was sent the items %r" % items))  # fmt: skip
 
 
 @then('POS 1 was sent the price {amount:TMoney} rupees for "{material:TText}", and no other price again')
@@ -179,6 +215,24 @@ def step_erp_sent_no_sale_held(context, bill):
     _ok(project.hold_waits_with(bill))
     sent = context.erp_api.sales_sent(bill)
     assert sent == [], "ERP 1 was sent %r of %s" % (sent, bill)
+
+
+# -- Then: the warehouse -------------------------------------------------------------
+
+
+@then("the warehouse holds {count:d} orders, order {order:d} of {total:TMoney} among them")
+def step_warehouse_orders(context, count, order, total):
+    _ok(_template(context).runs_failed())
+    held = _template(context).warehouse_rows("orders", "order_id")
+    assert len(held) == count and str(order) in held and held[str(order)]["total"] == total, (
+        "the warehouse's orders are %r" % held)  # fmt: skip
+
+
+@then('the warehouse holds {count:d} materials, "{material:TText}" "{name:TText}" among them')
+def step_warehouse_materials(context, count, material, name):
+    _ok(_template(context).runs_failed())
+    held = _template(context).warehouse_rows("materials", "material")
+    assert len(held) == count and held.get(material, {}).get("name") == name, "the warehouse's materials are %r" % held
 
 
 # -- Then: the shop's database, the report, the price check ---------------------------

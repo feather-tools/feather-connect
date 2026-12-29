@@ -781,10 +781,12 @@ recorded code uses at that version is not found.
 
 Beside them, the built-in connector packages (`packages/connectors/`: HTTP, Postgres, DuckDB) and
 the templates (`packages/templates/`) are distributions of their own, which the three never import
-(see Connector packages above). The two templates are example flows on the built-in connectors
+(see Connector packages above). The templates are example flows on the built-in connectors
 only: `erp-materials-to-pos` sends ERP 1's materials and prices to POS 1 and into Postgres, and
 `pos-sales-posting` reads POS 1's bills once and sends them to ERP 1 as sales, into Postgres and
-into a DuckDB report. Ready-made connectors, each for one vendor's system, with their simulated
+into a DuckDB report; `table-to-warehouse` copies a Postgres table into DuckDB, `api-to-warehouse`
+a JSON web API's list, and `webhook-to-api` fetches each record a signed webhook names from one
+API and writes it to another (#59). Ready-made connectors, each for one vendor's system, with their simulated
 systems and templates, live in their own repository, fcon-ready-made-integrations, and install like
 any third-party package (ADR 0063).
 
