@@ -81,6 +81,14 @@ def test_an_entry_added_again_after_a_delete_is_no_longer_a_deletion(shop: Simul
     assert again(shop, store, clock).deletions("products", since=clock() - timedelta(1)) == []
 
 
+def test_a_received_entry_forgotten_is_gone_after_a_restart(shop: SimulatedSystem, store: Store, clock: Clock):
+    state = SystemState(shop, clock=clock, store=store)
+    state.receive("orders", {"code": "O-1", "quantity": 3})
+    state.forget_received("orders", "O-1")
+
+    assert again(shop, store, clock).received("orders") == []
+
+
 def test_what_was_sent_the_mode_the_scenarios_the_calls_and_the_count_made_are_there_after_a_restart(
     shop: SimulatedSystem, store: Store, clock: Clock
 ):

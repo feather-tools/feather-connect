@@ -704,6 +704,14 @@ class SystemState:
                 self.store.put_received(self.system.name, kind, key, entry)
         return dict(entry)
 
+    def forget_received(self, kind: str, key: str) -> None:
+        """Forget the entry of `kind` a program sent with the key `key`, if one is held (a sale's line no longer sent)."""
+        self.received_kind(kind)
+        with self.lock:
+            self._received[kind].pop(key, None)
+            if self.store is not None:
+                self.store.forget_received(self.system.name, kind, key)
+
     def received(self, kind: str) -> list[Entry]:
         """The entries of `kind` the system was sent, sorted by key."""
         entry_kind = self.received_kind(kind)

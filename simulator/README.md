@@ -210,7 +210,7 @@ A simulated system's module writes:
    against its `SystemState`: `state.served(kind, changed_since=...)` (with the data faults applied),
    `state.served_one(kind, key)` (one entry read alone, the same faults but duplicates; `NotFound`
    while late rows hold it back), `state.deletions(kind, since)`, `state.add`, `state.change`, `state.delete`,
-   `state.receive(kind, values)`, `state.entry(kind, key)`, and `state.hits("<scenario>")` for a
+   `state.receive(kind, values)`, `state.forget_received(kind, key)`, `state.entry(kind, key)`, and `state.hits("<scenario>")` for a
    scenario its routes apply themselves. `json_object(request)` and `parse_time(text)` check what a
    program sends; raising `Refusal` answers 422 (`NotFound` 404, `AlreadyThere` 409). A route may
    be `async def` or plain `def` (FastAPI runs those on a thread pool): every read and change of

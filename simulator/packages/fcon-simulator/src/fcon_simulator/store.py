@@ -243,6 +243,10 @@ class Store:
         """An entry the system was sent, in place of one sent before with the same key."""
         self._write("INSERT OR REPLACE INTO received VALUES (?, ?, ?, ?)", system, kind, key, json.dumps(dict(values)))
 
+    def forget_received(self, system: str, kind: str, key: str) -> None:
+        """Forget an entry the system was sent."""
+        self._write("DELETE FROM received WHERE system = ? AND kind = ? AND key = ?", system, kind, key)
+
     def put_setting(self, system: str, scenario: str, setting: Setting) -> None:
         """Whether a failure scenario is on, and for what share of calls."""
         self._write("INSERT OR REPLACE INTO setting VALUES (?, ?, ?, ?)", system, scenario, setting.on, setting.share)
