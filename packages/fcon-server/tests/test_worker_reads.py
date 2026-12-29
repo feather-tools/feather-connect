@@ -25,6 +25,7 @@ from fcon_server.data.partitions import ensure_partition, parse_scheme
 from fcon_server.data.reading import Read, ReadSettings, clean_up_in, start_read
 from fcon_server.data.sealing import seal_in
 from fcon_server.data.versions import Dataset, ReadInProgressError
+from fcon_server.data.versions import Way as ReadWay
 from fcon_server.engine.claims import ClaimedTask, claim
 from fcon_server.engine.runs import NewRun, add_run, start_run
 from fcon_server.engine.settings import default_settings
@@ -296,6 +297,15 @@ def claimed_read(
     return claimed
 
 
+def claim_again(store: Store, tenant: Context, claimed: ClaimedTask) -> ClaimedTask:
+    """The task, tried again later, claimed again now."""
+    with store.transaction(tenant) as tx:
+        tx.execute("UPDATE fcon.task SET not_before = statement_timestamp() WHERE tenant_id = %(tenant_id)s AND id = %(id)s", {"id": claimed.id})
+        again = claim(tx, default_settings())
+    assert again is not None and again.id == claimed.id
+    return again
+
+
 @dataclass(frozen=True)
 class Id:
     id: UUID
@@ -457,10 +467,12 @@ def fetch_of_an_event_seal_then_no_events(
     values: dict[str, object] | None = None,
     *,
     is_running: bool = False,
+    way: ReadWay = "fetch",
 ) -> None:
     """An event seal's fetch open on the slice of `values` of the dataset `name`; then a deployment took its compare= away.
 
-    The seal was cancelled, its worker dead, for a later seal; or, `is_running`, a fetch that goes on.
+    The seal was cancelled, its worker dead, for a later seal; or, `is_running`, a fetch that goes on. With
+    `way` "read", the seal of a dataset fed by events that can't fetch, a deployment since made a poll.
     """
     with store.transaction(tenant) as tx:
         flow = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.{name}-copy"})
@@ -473,7 +485,7 @@ def fetch_of_an_event_seal_then_no_events(
     assert seal_id is not None
     force_task(tenant, seal_id, state="cancelled")
     read_id = new_id() if is_running else seal_id  # a read of no task is never taken as left open
-    fetch = start_read(store, tenant, Dataset(dataset.id, "id", scheme, is_pushed=True), read_id=read_id, way="fetch")
+    fetch = start_read(store, tenant, Dataset(dataset.id, "id", scheme, is_pushed=True), read_id=read_id, way=way)
     fetch.open_changes(values or {})
     with store.transaction(tenant) as tx:
         tx.execute(
@@ -519,6 +531,21 @@ def test_a_poll_through_the_whole_slice_cleans_up_a_fetch_left_open_in_a_slice_i
     claimed = claimed_read(store, tenant, package, "parted", scheme="bucket:4")
 
     run_read(store, tenant, RunningTask(claimed, default_settings()), host, recorded)
+
+    assert tried(store, tenant, claimed.id) == Tried("done", 0)
+
+
+def test_a_poll_through_the_whole_slice_cleans_up_a_read_of_its_own_way_left_open_in_a_slice_it_meets(
+    store: Store, tenant: Context, recorded: HostedCode, host: Host, force_task: Callable[..., None]
+):
+    """Met mid-read, the orphan is cleaned up and the next try reads: else every try would meet it (convention 19)."""
+    package = recorded.hosted.package
+    fetch_of_an_event_seal_then_no_events(store, tenant, force_task, package, "parted", {"bucket": 2}, way="read")
+    claimed = claimed_read(store, tenant, package, "parted", scheme="bucket:4")
+    run_read(store, tenant, RunningTask(claimed, default_settings()), host, recorded)  # meets it, cleans it up
+    again = claim_again(store, tenant, claimed)
+
+    run_read(store, tenant, RunningTask(again, default_settings()), host, recorded)
 
     assert tried(store, tenant, claimed.id) == Tried("done", 0)
 

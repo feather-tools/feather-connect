@@ -147,10 +147,13 @@ class StateMoveError(Exception):
 class ReadInProgressError(Exception):
     """A slice already has an open read of the way; a second is refused at once (design decision 5)."""
 
-    def __init__(self, slice_name: str, version_id: UUID, message: str | None = None) -> None:
+    def __init__(
+        self, slice_name: str, version_id: UUID, message: str | None = None, *, partition_id: UUID | None = None
+    ) -> None:
         super().__init__(message or f'the slice "{slice_name}" is being read already: open version {version_id}')
         self.slice_name = slice_name
         self.version_id = version_id
+        self.partition_id = partition_id  # the slice's, where the read that met it knows it
 
 
 class OtherWayInProgressError(ReadInProgressError):

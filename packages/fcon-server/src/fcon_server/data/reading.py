@@ -347,7 +347,7 @@ class Read:
         rows = [self._record(fields) for fields in records]
         self._blocks += 1
         held_before = set(self._held)
-        with self._transaction() as tx:
+        with self._freeing_met_slices(), self._transaction() as tx:
             if fence is not None:
                 fence(tx)
             slices = {each.partition_id: _SliceOfBlock(each) for each in self._still_held(tx)}
@@ -624,6 +624,21 @@ class Read:
             self._open_version(tx, partition, "changes_only")
         self._refuse_other_ways([partition])
 
+    @contextmanager
+    def _freeing_met_slices(self) -> Generator[None]:
+        """Lets a block's `ReadInProgressError` through, a slice it met held by a read of its way no task will seal cleaned up first.
+
+        Such a read, an event seal's left open, is only left by a deployment (#207): the next try then
+        opens the slice, where without this every try would meet it again (convention 19). A read still
+        going is waited for, spending no try, as before.
+        """
+        try:
+            yield
+        except ReadInProgressError as err:
+            if type(err) is ReadInProgressError and err.partition_id is not None and self.frees is not None:
+                self.frees(err.partition_id, err.version_id)
+            raise
+
     def _refuse_other_ways(self, opened: Sequence[Partition]) -> None:
         """Cleans up the read, raising `OtherWayInProgressError`, when a read of another way holds a slice it opened, one taking no events.
 
@@ -691,7 +706,7 @@ class Read:
         found = tx.fetch_one(_Open, _OPEN_OF_PARTITION, {"partition_id": partition.id, "way": self.way})
         if found is not None:
             name = business_name(self._dataset.scheme, partition.values, partition.labels)
-            raise ReadInProgressError(name, found.id)
+            raise ReadInProgressError(name, found.id, partition_id=partition.id)
         dataset = self._dataset
         values: dict[str, Any] = {
             "dataset_id": dataset.id,
