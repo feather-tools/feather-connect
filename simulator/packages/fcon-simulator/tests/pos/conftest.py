@@ -1,8 +1,9 @@
-"""Fixtures of POS 1's inner tests: its state on a test's clock, and a program calling it."""
+"""Fixtures of POS 1's inner tests: its state on a clock a test moves, and a program calling it."""
 
 import pytest
 from fastapi.testclient import TestClient
-from pos_calls import Clock, Program
+from pos_calls import Program
+from shop_system import Clock
 
 from fcon_simulator.kit import SystemState
 from fcon_simulator.pos import system
@@ -19,13 +20,8 @@ def pos(clock: Clock) -> SystemState:
 
 
 @pytest.fixture
-def client(pos: SystemState) -> TestClient:
-    return TestClient(pos.system.app(pos))
-
-
-@pytest.fixture
-def program(client: TestClient) -> Program:
-    return Program(client)
+def program(pos: SystemState) -> Program:
+    return Program(TestClient(pos.system.app(pos)))
 
 
 @pytest.fixture
