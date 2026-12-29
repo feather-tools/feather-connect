@@ -25,7 +25,7 @@ from fcon_server.data.partitions import parse_scheme
 from fcon_server.data.reading import start_read
 from fcon_server.data.snapshot import SnapshotError
 from fcon_server.data.versions import Dataset
-from fcon_server.delivery import order
+from fcon_server.delivery import operating, order
 from fcon_server.delivery.ledger import StateMoveError
 from fcon_server.delivery.left_behind import ROUTE_LEFT
 from fcon_server.delivery.order import Started
@@ -929,3 +929,42 @@ def test_a_retried_task_takes_its_routes_lock_before_its_slices(
     starting.join()
 
     assert free
+
+
+def seal_by_shop(by_shop: Warehouse, *orders: dict[str, object]) -> UUID:
+    """Reads and seals the orders, split by shop; gives the newest delivery."""
+    read = start_read(by_shop.store, by_shop.tenant, Dataset(by_shop.entry("orders"), "id", parse_scheme("shop")))
+    read.add(list(orders))
+    read.seal()
+    return by_shop.ledger.deliveries()[-1]
+
+
+def deliver_all(by_shop: Warehouse, host: Host) -> None:
+    """Runs every deliver task that can be claimed, one after another, until none is left."""
+    while True:
+        with by_shop.store.transaction(by_shop.tenant) as tx:
+            found = claim(tx, ENGINE, hosted=[(by_shop.package, "1.0")], kinds=["deliver"])
+        if found is None:
+            return
+        deliver(by_shop, found, host)
+
+
+def test_a_delete_with_nothing_at_the_destination_keeps_an_older_copy_retried_later_from_being_sent(
+    by_shop: Warehouse, by_shop_host: Host
+):
+    """The delete's commit is noted for the key though no piece was sent, so the retry finds it newer (#207)."""
+    by_shop.switch("refuse")
+    first = seal_by_shop(by_shop, {"id": 1, "shop": 1, "amount": 0})
+    deliver_all(by_shop, by_shop_host)  # it fails, nothing written
+    by_shop.switch("refuse", on=False)
+    moved = seal_by_shop(by_shop, {"id": 1, "shop": 2, "amount": 0})
+    by_shop.ledger.run(lambda tx: operating.skip(tx, moved, "not wanted"))
+    gone = start_read(by_shop.store, by_shop.tenant, Dataset(by_shop.entry("orders"), "id", parse_scheme("shop")))
+    gone.add_deletes(["1"])  # the source says, by its id, order 1 is gone
+    gone.seal()
+    deliver_all(by_shop, by_shop_host)
+
+    by_shop.ledger.run(lambda tx: operating.retry(tx, first))
+    deliver_all(by_shop, by_shop_host)
+
+    assert [each for each in by_shop.received() if each["key"] == "1"] == []

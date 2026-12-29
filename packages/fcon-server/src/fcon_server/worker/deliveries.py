@@ -586,6 +586,7 @@ def _send_block(sending_: _Sending, block: sending.BlockToSend) -> DeliverEnding
         return None
     answers = outgoing.answers(changes, pieces, outcomes) + outgoing.undeleted_answers(changes, undeleted)
     with store.transaction(context) as tx:
+        answers += outgoing.nothing_to_delete_answers(tx, delivery, changes, answers)
         recording.block_done(tx, attempt, block.number, answers, replaced_before=of.replaced, mask=sending_.mask)
     return None
 
