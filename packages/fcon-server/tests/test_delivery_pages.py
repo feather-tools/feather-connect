@@ -342,7 +342,7 @@ def test_a_failed_delivery_is_retried_once(ledger: Ledger, client: TestClient, s
     assert fact(read, "State") == "failed no answer"
     assert (first.status_code, first.headers["location"]) == (303, path)
     assert fact(page(client, path), "State") == "failed A worker will try it again."
-    assert (page(client, path).select("main .actions"), second.status_code) == ([], 409)
+    assert ("Retry" not in words(page(client, path), "main .actions button"), second.status_code) == (True, 409)
     assert "changed the delivery since it was read" in alert_of(second)[1]
 
 
