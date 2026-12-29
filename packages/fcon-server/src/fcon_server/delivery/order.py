@@ -11,7 +11,7 @@ On a route of a dataset whose split can move a record between slices (by a value
 `moves_records`), deliveries apply in one slice at a time (several-triggers, design decision 5; ADR
 0061 point 4): a delivery does not start while one of another slice is applying or reversing, so an
 older copy of a record is never in flight beside a newer one, whatever made it (a move, a replay, a
-resend, a restart, a supersede, a skip); the destination's check (`sending.held_newer`) then
+resend, a restart, a supersede, a skip); the destination's check (`sending.block_changes`) then
 refuses an older copy once a newer one is recorded. So that a busy slice can't keep another
 waiting, the earliest delivery by commit that could start in its own slice goes first. Such a
 start takes the route's lock (`lock_route_of`) before its slice's, so two never start side by

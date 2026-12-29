@@ -20,7 +20,7 @@ from server_kit import Ledger, a_catalog, an_order
 from fcon_server.data import snapshot
 from fcon_server.data.reading import start_read
 from fcon_server.data.versions import Dataset
-from fcon_server.delivery import order, routes, sending
+from fcon_server.delivery import operating, order, recording, routes, sending
 from fcon_server.delivery.order import Started
 from fcon_server.delivery.sending import BlockToSend, Change, LeaseLostError, RecordsGoneError
 from fcon_server.store.context import Context
@@ -163,6 +163,28 @@ def test_a_delete_moved_to_the_whole_slice_is_sent_with_its_last_content_in_the_
     assert [(change.key, change.op, change.fields.get("amount")) for change in block.changes] == [
         ("1001", "delete", "12.00")
     ]
+
+
+def test_an_older_copy_retried_is_left_out_where_the_route_holds_any_piece_of_its_record_newer(warehouse: Ledger):
+    """A transform split the newer copy in two and only its second piece was taken: the older copy would overwrite it."""
+    older = warehouse.seal(an_order(1001))
+    warehouse.move(older, "applying", "failed")
+    newer = warehouse.started(warehouse.seal(an_order(1001, day="2026-10-19", amount="12.00")))
+
+    def split_answers(tx: Transaction) -> None:
+        change = sending.block_changes(tx, newer, 0).changes[0]
+        refused = replace(recording.Answer.to(change, "refused", reason="no room"), change_id="1001#0")
+        applied = replace(recording.Answer.to(change, "applied", dest_id="W-1001-1"), change_id="1001#1")
+        recording.block_done(tx, newer, 0, [refused, applied])
+        recording.finish(tx, newer)
+
+    warehouse.run(split_answers)
+    warehouse.run(lambda tx: operating.retry(tx, older))
+    retried = warehouse.started(older)
+
+    block = warehouse.run(lambda tx: sending.block_changes(tx, retried, 0))
+
+    assert ([change.key for change in block.changes], block.replaced) == ([], 1)
 
 
 def test_a_blocks_deletes_of_one_commit_read_only_their_keys_last_content_once(
