@@ -27,7 +27,7 @@ from fcon_server.data import history
 from fcon_server.data.blocks import BlockRecord, decode_records
 from fcon_server.data.history import History, NoSuchRecordError, Place, follow_record, place_of
 from fcon_server.data.masking import HIDDEN
-from fcon_server.delivery import recording
+from fcon_server.delivery import operating, recording
 from fcon_server.delivery.ledger import DeliveryState
 from fcon_server.delivery.starting import start_route
 from fcon_server.store.context import Context
@@ -316,6 +316,18 @@ def test_a_failed_deliverys_error_is_why_and_only_an_operator_sees_it(warehouse:
     [known] = followed(warehouse, caller=operator_of(warehouse)).routes
 
     assert (seen.outcome, seen.reason) == ("failed; its delivery waits for an operator", None)
+    assert known.reason == "the warehouse failed the slice"
+
+
+def test_a_failed_catch_up_says_its_error_not_why_it_was_made(warehouse: Ledger):
+    first = warehouse.seal(an_order(1002))
+    fail(warehouse, first, "down")
+    catch_up = warehouse.run(lambda tx: operating.skip(tx, first, "rebuilt"))
+    assert catch_up is not None
+    fail(warehouse, catch_up, "the warehouse failed the slice")
+
+    [known] = followed(warehouse, caller=operator_of(warehouse)).routes
+
     assert known.reason == "the warehouse failed the slice"
 
 

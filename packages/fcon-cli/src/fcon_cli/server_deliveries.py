@@ -103,12 +103,16 @@ def _retrying(retrying: Json) -> str:
 
 
 def _why(delivery: Json) -> str:
-    """Why a listed or shown delivery stands as it does: how far it is retried, its error, or its reason."""
+    """Why a listed or shown delivery stands as it does: how far it is retried, a failed one's error, else its reason.
+
+    The error first, since a catch-up or a replay keeps why it was made as its reason.
+    """
     if delivery.get("retrying"):
         return _retrying(delivery["retrying"])
     attempts = cast(list[Json], delivery.get("attempts", []))
     last_error = attempts[-1]["error"] if attempts and delivery["state"] == "failed" else None
-    return str(delivery.get("error") or delivery.get("reason") or last_error or "")
+    failed_with = delivery.get("error") if delivery["state"] == "failed" else None
+    return str(failed_with or last_error or delivery.get("reason") or "")
 
 
 def _route_path(route: str) -> str:
@@ -191,7 +195,11 @@ def _record_move(env: Environment, report: Report, args: argparse.Namespace) -> 
     route, record = args.ids
     found = _open_record(env, route, record)
     if found is None:
-        raise _used_wrongly(args, f"{route} has no open set-aside record {record}")
+        raise _used_wrongly(
+            args,
+            f"{route} has no open set-aside record {record} among its newest {MOST_PAGES} pages of open records: "
+            "if it is older, send it again or dismiss it on the dashboard",
+        )
     body: Json = {"row_version": found["row_version"], "reason": args.reason}
     answer = call(env, "POST", f"{_route_path(route)}/set-aside/{quote(record, safe='')}/{args.action}", body)
     report.data = answer

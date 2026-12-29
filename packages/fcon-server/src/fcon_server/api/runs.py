@@ -198,11 +198,20 @@ def retry(  # noqa: PLR0913  # who, where, which task at which version, and wher
     require(store, caller, Action.RETRY_TASKS)
     require_a_reason(store, caller, environment, (TASK, str(task_id)))
     with store.transaction(caller.context) as tx:
-        found = task_version(tx, task_id)
-        moved_to = None if found is None else version_to_run(found, on_switched_on_version=on_switched_on_version)
-        if found is not None and moved_to is not None:
-            check_runs_on(tx, task_id, found, moved_to)
-        retry_task(tx, task_id, row_version)
-        if moved_to is not None:
-            tx.update(TASK, {"id": task_id}, {"package_version": moved_to}, row_version + 1)
-        return _shown(tx, task_id)
+        return requeue(tx, task_id, row_version, on_switched_on_version=on_switched_on_version)
+
+
+def requeue(tx: Transaction, task_id: UUID, row_version: int, *, on_switched_on_version: bool = False) -> ShownTask:
+    """Requeues the failed task in the caller's transaction, as `retry` does once it has checked who may; gives it as it is now.
+
+    For a caller that checks more in the same transaction, such as a delivery's version
+    (`delivery.moves`). Raises as `retry` does, but for the rights and the reason.
+    """
+    found = task_version(tx, task_id)
+    moved_to = None if found is None else version_to_run(found, on_switched_on_version=on_switched_on_version)
+    if found is not None and moved_to is not None:
+        check_runs_on(tx, task_id, found, moved_to)
+    retry_task(tx, task_id, row_version)
+    if moved_to is not None:
+        tx.update(TASK, {"id": task_id}, {"package_version": moved_to}, row_version + 1)
+    return _shown(tx, task_id)

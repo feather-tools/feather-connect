@@ -487,9 +487,12 @@ def _of_newest(newest: _Newest) -> str:
 
 
 def _why(newest: _Newest) -> str | None:
-    """Why the delivery of the record's last change stands as it does: its reason, else the error a failed or retried try ended with."""
-    if newest.reason is None and (newest.state == "failed" or newest.is_retrying):
-        return newest.last_error
+    """Why the delivery of the record's last change stands as it does: the error a failed or retried try ended with, else its reason.
+
+    The error first, since a catch-up or a replay keeps why it was made as its reason.
+    """
+    if newest.state == "failed" or newest.is_retrying:
+        return newest.last_error or newest.reason
     return newest.reason
 
 

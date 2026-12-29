@@ -103,6 +103,16 @@ def test_an_applied_delivery_is_not_retried(warehouse: Ledger):
         moves.retry(warehouse.store, operator(warehouse), STAGING, read_of(warehouse, delivery_id))
 
 
+def test_a_held_delivery_is_not_retried_so_its_holds_stay(warehouse: Ledger):
+    delivery_id = warehouse.seal(an_order(1001))
+    warehouse.hold_whole(delivery_id)
+
+    with pytest.raises(ledger.StateMoveError, match="only a failed delivery is retried: this one is held"):
+        moves.retry(warehouse.store, operator(warehouse), STAGING, read_of(warehouse, delivery_id))
+
+    assert warehouse.read(delivery_id).state == "held"
+
+
 def test_a_retry_in_a_protected_environment_needs_a_reason(warehouse: Ledger):
     delivery_id = failed(warehouse)
 

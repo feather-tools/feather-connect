@@ -5,9 +5,10 @@ checks who may, and makes the ledger's own move (`delivery.operating`), the one 
 only while the delivery is still at that version (convention 13). The caller's context names who
 acted and carries the reason, which the audit records keep.
 
-- `retry`: requeues the delivery's failed task, as the page's Retry and `fcon retry` do; a failed
-  delivery whose task did not fail (one `fcon data deliver` tried, with no task) waits again with
-  fresh tries. A reason where the environment needs one (design decision 3).
+- `retry`: requeues the failed delivery's failed task, as the page's Retry and `fcon retry` do, in
+  the transaction that checked the delivery's version; a failed delivery whose task did not fail
+  (one `fcon data deliver` tried, with no task) waits again with fresh tries. Any other delivery is
+  refused. A reason where the environment needs one (design decision 3).
 - `skip` and `supersede` always need a reason: they stop the delivery for good. A missing one is
   refused and audited.
 """
@@ -88,11 +89,13 @@ def retry(store: Store, caller: Caller, environment: Environment, read: Delivery
     require_a_reason(store, caller, environment, (DELIVERY, str(read.id)))
     with store.transaction(caller.context) as tx:
         delivery = _held_as_read(tx, read)
+        if delivery.state != "failed":  # the ledger would also take a held one to waiting, letting its holds go
+            raise ledger.StateMoveError(f"only a failed delivery is retried: this one is {delivery.state}")
         task = tx.fetch_one(_Task, _LAST_TASK, {"id": read.id})
-        if task is None or task.state != "failed":
+        if task is not None and task.state == "failed":
+            runs.requeue(tx, task.id, task.row_version)
+        else:
             operating.retry(tx, delivery.id)
-            return
-    runs.retry(store, caller, environment, task.id, task.row_version)
 
 
 def skip(store: Store, caller: Caller, read: DeliveryRead) -> UUID | None:
