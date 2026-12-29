@@ -343,6 +343,7 @@ class Read:
             position = None
         rows = [self._record(fields) for fields in records]
         self._blocks += 1
+        held_before = set(self._held)
         with self._transaction() as tx:
             if fence is not None:
                 fence(tx)
@@ -364,6 +365,9 @@ class Read:
                 part.blocks = self._new_blocks(part, answered)
             write_blocks(tx, [block for part in slices.values() for block in part.blocks])
             self._renew(tx, slices.values(), cursor, position, closed_through)
+        opened = [partition for version_id, partition in self._held.items() if version_id not in held_before]
+        if opened:  # a slice its records met, as those it opened first, before anything of it is sealed
+            self._refuse_other_ways(opened)
         self._candidates |= new_candidates
         self._records_read += sum(part.records_read for part in slices.values())
         self._unchanged += sum(part.unchanged for part in slices.values())

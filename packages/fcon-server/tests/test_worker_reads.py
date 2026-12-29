@@ -868,16 +868,20 @@ _DEFINITIONS = """
 """
 
 
-def before_and_after(store: Store, tenant: Context, package: str) -> tuple[Dataset, Dataset]:
-    """The dataset "stale" as version 0.9 defines it, taking no events by key, and as 1.0 does, taking them."""
+def before_and_after(
+    store: Store, tenant: Context, package: str, name: str = "stale", scheme: str = ""
+) -> tuple[Dataset, Dataset]:
+    """The dataset `name`, split by `scheme`, as version 0.9 defines it, taking no events by key, and as 1.0 does."""
     plain_id = plain_version_before(store, tenant, package)
     with store.transaction(tenant) as tx:
         found = next(
             each
             for each in tx.fetch_all(Definition, _DEFINITIONS, {"package": package})
-            if each.name.endswith(".stale")
+            if each.name.endswith(f".{name}")
         )
-    after = Dataset(found.entry_id, "id", parse_scheme(""), package_version_id=found.package_version_id, is_pushed=True)
+    after = Dataset(
+        found.entry_id, "id", parse_scheme(scheme), package_version_id=found.package_version_id, is_pushed=True
+    )
     return replace(after, package_version_id=plain_id, is_pushed=False), after
 
 
@@ -904,6 +908,20 @@ def test_a_read_of_a_version_whose_dataset_takes_no_events_by_key_waits_for_a_fe
     with pytest.raises(ReadInProgressError):
         poll.open_changes({})
     assert states_of(store, tenant, poll.read_id) == ["cleaned_up"]
+
+
+def test_a_read_through_the_whole_slice_steps_back_from_a_slice_it_meets_a_fetch_in_once_its_version_takes_no_events(
+    store: Store, tenant: Context, recorded: HostedCode
+):
+    """The slice it opens as its records come is checked as those it opened first (#207)."""
+    before, after = before_and_after(store, tenant, recorded.hosted.package, "parted", "shop")
+    poll = start_read(store, tenant, before)
+    poll.open_changes({})
+    start_read(store, tenant, after, way="fetch").open_changes({"shop": 1})
+
+    with pytest.raises(ReadInProgressError):
+        poll.add_block([{"id": 1, "shop": 1, "at": 1}])
+    assert states_of(store, tenant, poll.read_id) == ["cleaned_up", "cleaned_up"]
 
 
 def states_of(store: Store, tenant: Context, read_id: UUID) -> list[str]:
