@@ -69,7 +69,7 @@ from fcon_sdk.values import JsonValue, Partition, is_count
 from fcon_server.budgets import MustWait
 from fcon_server.data.lookups import LookupFailedError
 from fcon_server.data.reading import Read
-from fcon_server.data.versions import Dataset, ReadInProgressError
+from fcon_server.data.versions import AskAgainRefusedError, Dataset, ReadInProgressError
 from fcon_server.engine.claims import ClaimedTask
 from fcon_server.engine.errors import LeaseLostError
 from fcon_server.engine.leases import renew
@@ -787,6 +787,8 @@ def run_read(  # noqa: PLR0913  # what one read task needs: the host, the claim,
             )
         except _Lasting as err:
             ending = _stopped(session, replace(session.done, outcome="lasting", reason=str(err), failing_key=err.key))
+        except AskAgainRefusedError as err:  # a seal partway that could not ask again: rolled back, position kept
+            ending = _stopped(session, replace(session.done, outcome="lasting", reason=str(err)))
         except ProtocolError as err:
             host.stop("protocol")
             ending = replace(session.done, outcome="lasting", reason=f"the package host broke the protocol: {err}")

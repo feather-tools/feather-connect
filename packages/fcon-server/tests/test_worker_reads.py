@@ -591,12 +591,13 @@ def test_a_comparison_over_every_slice_deletes_a_key_the_source_says_is_gone_and
 
 
 def poll_overtaken_by_a_fetch(
-    store: Store, tenant: Context, package: str, monkeypatch: pytest.MonkeyPatch
+    store: Store, tenant: Context, package: str, monkeypatch: pytest.MonkeyPatch, *, then_plain: bool = False
 ) -> ClaimedTask:
     """A poll of "shops", its flow on, sealed partway at each block, overtaken by a fetch of order 1 answered after it asked.
 
     The fetch asked before the poll and answered after it, with other content: the poll's seal
-    can't tell which copy is newer (newest-version-wins, decision 4).
+    can't tell which copy is newer (newest-version-wins, decision 4). `then_plain`: a deployment
+    then took the dataset's comparison away, so the definition in force takes no events.
     """
     with store.transaction(tenant) as tx:
         found = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.shops"})
@@ -610,12 +611,33 @@ def poll_overtaken_by_a_fetch(
         read = start_read(*args, **kwargs, settings=ReadSettings(seal_every=1))
         fetch.add([{"id": 1, "shop": 1, "at": 0}])
         fetch.seal()
+        if then_plain:
+            with store.transaction(tenant) as tx:
+                tx.execute(
+                    "UPDATE fcon.catalog_definition SET definition = definition - 'event_kind' - 'compare'"
+                    " WHERE tenant_id = %(tenant_id)s AND entry_id = %(id)s",
+                    {"id": found.id},
+                )
         return read
 
     monkeypatch.setattr("fcon_server.worker.reads.start_read", started)
     with store.transaction(tenant) as tx:  # the fetch's delivery runs not here
         tx.execute("DELETE FROM fcon.task WHERE tenant_id = %(tenant_id)s AND kind = 'deliver'", {})
     return claimed_read(store, tenant, package, "shops", scheme="shop")
+
+
+def test_a_poll_sealed_partway_that_can_no_longer_ask_again_fails_keeping_its_position(
+    store: Store, tenant: Context, recorded: HostedCode, host: Host, monkeypatch: pytest.MonkeyPatch
+):
+    """Its next poll reads the record again; sealed, the update it left out would be passed for good (#207)."""
+    package = recorded.hosted.package
+    claimed = poll_overtaken_by_a_fetch(store, tenant, package, monkeypatch, then_plain=True)
+
+    run_read(store, tenant, RunningTask(claimed, default_settings()), host, recorded)
+
+    with store.transaction(tenant) as tx:
+        ended = tx.fetch_one(Ended, _ENDED, {"id": claimed.id})
+    assert (ended is not None and ended.state, partition_of_task(store, tenant, claimed).position) == ("failed", None)
 
 
 _ASKED_AGAIN = """

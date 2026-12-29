@@ -28,6 +28,7 @@ from fcon_sdk.core.partitions import Field, Scheme, Values, slice_of_key, values
 from fcon_server.catalog.known_settings import Kind, setting_named
 from fcon_server.connections.named import connection_of, webhook_secret, webhook_signature
 from fcon_server.data.partitions import ensure_partition
+from fcon_server.data.versions import AskAgainRefusedError
 from fcon_server.engine import ENGINE
 from fcon_server.engine.runs import NewRun, add_run
 from fcon_server.engine.tasks import NewTask, add_seal_task
@@ -429,10 +430,17 @@ def ask_again(tx: Transaction, dataset_name: str, unsure: Sequence[str]) -> tupl
     definition in force fetches by key asks again: gives it then, with those slices, for their seal
     tasks to be added in the next transaction (an event seal locks its run before its slice, so
     adding them here, under the slice's lock, could lock both out). None, storing nothing, for any
-    other dataset, or when nothing was unsure: the copies are left out.
+    other pushed dataset, or when nothing was unsure: the copies are left out, as its events carry
+    their records. Raises `AskAgainRefusedError` for a polled dataset, whose position the seal
+    would move past them: a deployment took its webhooks and comparison away meanwhile.
     """
     found = tx.fetch_one(_Definition, _DATASET, {"name": dataset_name})
-    if not unsure or found is None or found.definition.get("event_kind") != "trigger":
+    if not unsure or found is None:
+        return None
+    if found.definition.get("event_kind") != "trigger":
+        change = cast(dict[str, Any] | None, found.definition.get("change")) or {}
+        if change.get("kind") != "events":
+            raise AskAgainRefusedError(dataset_name)
         return None
     dataset = pushed_dataset(tx, dataset_name)
     distinct = {values_key(values): values for values in (slice_of_key(dataset.scheme, key) for key in unsure)}

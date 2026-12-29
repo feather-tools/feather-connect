@@ -163,6 +163,22 @@ class SliceTakenOverError(ReadInProgressError):
         super().__init__(slice_name, version_id, "another read took the slice over: read again")
 
 
+class AskAgainRefusedError(Exception):
+    """A read's seal found records it could not settle, and its polled dataset no longer takes events by key to ask again.
+
+    A deployment took its `pushes=` and `compare=` away while the read was open (#207). Sealed, its
+    position would move past the updates it left out; so the read is cleaned up and its next
+    read, of the version in force, reads them again (convention 19).
+    """
+
+    def __init__(self, dataset: str) -> None:
+        super().__init__(
+            f"the read of {dataset} found records it could not settle, and the dataset no longer takes events"
+            " by key to ask for them again: its next read reads them again"
+        )
+        self.dataset = dataset
+
+
 class EmptySliceError(Exception):
     """A complete read returned nothing for a slice of a dataset that does not allow an empty one (R3.9).
 
