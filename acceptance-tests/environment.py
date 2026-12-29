@@ -20,6 +20,7 @@ from pages.connection_token import ConnectionTokens, GivenTokens
 from pages.connector_listing import ConnectorListing
 from pages.connector_project import ConnectorProject
 from pages.container_host import ContainerHost
+from pages.crashes import Crashes
 from pages.data_commands import DataCommands
 from pages.data_pages import DataPages
 from pages.database_commands import DatabaseCommands
@@ -100,6 +101,7 @@ SCREEN_FEATURES = (
     "Stored data",
     "Running Work",
     "Server Commands",
+    "Crash Recovery",
     "Deliveries",
     "Approvals",
     "Connections",
@@ -211,6 +213,8 @@ def before_scenario(context, scenario):
     context.secrets_key = SecretsKey(context.world, context.connections, context.audit_log)
     context.shop_webhook = ShopWebhook(context.world, context.events_project, context.scenario_engine,
                                        context.connections, context.event_commands, context.server_log)  # fmt: skip
+    context.crashes = Crashes(context.world, context.catalog, context.data_commands, context.workers,
+                              context.server_commands, context.connections)  # fmt: skip
     context.connector_project = ConnectorProject(context.world, context.catalog, context.workers, context.connections)
     context.postgres_project = PostgresProject(context.world, context.catalog, context.workers, context.connections)
     context.duckdb_project = DuckDBProject(context.world, context.catalog, context.workers, context.connections)
@@ -289,6 +293,9 @@ def after_scenario(context, scenario):
     workers = getattr(context, "workers", None)
     if workers is not None:
         workers.close()  # the scenario's workers, stopped, and its package folders
+    crashes = getattr(context, "crashes", None)
+    if crashes is not None:
+        crashes.close()  # the shop and the warehouse outside, and the scenario's package
     budget_project = getattr(context, "budget_project", None)
     if budget_project is not None:
         budget_project.close()  # the scenario's stub shop and its package's folder

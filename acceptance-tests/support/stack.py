@@ -373,6 +373,36 @@ def _stop(process):
         pass  # already gone
 
 
+def _descendants(pid):
+    """Every process started by this one, by those it started, and so on, whatever group or session they are in."""
+    listed = subprocess.run(["ps", "-e", "-o", "pid=,ppid="], capture_output=True, text=True, check=True).stdout
+    children = {}
+    for line in listed.splitlines():
+        child, parent = map(int, line.split())
+        children.setdefault(parent, []).append(child)
+    found, look = [], [pid]
+    while look:
+        started = children.get(look.pop(), [])
+        found += started
+        look += started
+    return found
+
+
+def kill_tree(process):
+    """Kills a process this run started and everything under it at once, with no warning, as a container's end
+    does: a worker's packages run in sessions of their own, which killing its group would miss."""
+    if sys.platform == "win32":
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], check=False, capture_output=True)
+    else:
+        for pid in [process.pid, *_descendants(process.pid)]:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass  # it ended by itself meanwhile
+    process.wait(timeout=15)
+    forget(process)
+
+
 def log_path(process):
     """Where a service started by this run writes its output."""
     for _service, child, path in _children:
