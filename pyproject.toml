@@ -21,8 +21,8 @@ fcon-cli = { workspace = true }
 fcon-connector-duckdb = { workspace = true }
 fcon-connector-http = { workspace = true }
 fcon-connector-postgres = { workspace = true }
-fcon-connector-sap-s4-cpi = { workspace = true }
-fcon-template-sap-product-feed = { workspace = true }
+fcon-template-erp-materials-to-pos = { workspace = true }
+fcon-template-pos-sales-posting = { workspace = true }
 
 [dependency-groups]
 # The built-in connector packages are in development's environment only, for their tests: the
@@ -31,8 +31,8 @@ dev = [
     "fcon-connector-duckdb",
     "fcon-connector-http",
     "fcon-connector-postgres",
-    "fcon-connector-sap-s4-cpi",
-    "fcon-template-sap-product-feed",
+    "fcon-template-erp-materials-to-pos",
+    "fcon-template-pos-sales-posting",
     "pytest",
     "pytest-cov",
     "ruff",
@@ -52,7 +52,6 @@ testpaths = [
     "packages/connectors/fcon-connector-duckdb/tests",
     "packages/connectors/fcon-connector-http/tests",
     "packages/connectors/fcon-connector-postgres/tests",
-    "packages/connectors/fcon-connector-sap-s4-cpi/tests",
     "tests",
 ]
 # The repo's own scripts (scripts/worktree_env.py) and the server tests' kit (server_kit.py) are imported by name.
@@ -67,7 +66,6 @@ addopts = [
     "--cov=fcon_connector_duckdb",
     "--cov=fcon_connector_http",
     "--cov=fcon_connector_postgres",
-    "--cov=fcon_connector_sap_s4_cpi",
     "--cov=scripts",
     "--cov-branch",
     "--cov-report=term-missing:skip-covered",
@@ -110,7 +108,7 @@ convention = "google"
 max-complexity = 10
 
 [tool.ruff.lint.isort]
-known-first-party = ["fcon_sdk", "fcon_server", "fcon_cli", "fcon_connector_duckdb", "fcon_connector_http", "fcon_connector_postgres", "fcon_connector_sap_s4_cpi", "worktree_env", "check_migrations", "product_index", "check_templates"]
+known-first-party = ["fcon_sdk", "fcon_server", "fcon_cli", "fcon_connector_duckdb", "fcon_connector_http", "fcon_connector_postgres", "worktree_env", "check_migrations", "product_index", "check_templates"]
 
 [tool.ruff.lint.per-file-ignores]
 # Tests assert, start the command they test, and use made-up passwords.
@@ -129,7 +127,8 @@ include = ["packages", "tests", "scripts", "conftest.py"]
 extraPaths = [
     "scripts",
     "packages/fcon-server/tests",
-    "packages/templates/fcon-template-sap-product-feed/src/fcon_template_sap_product_feed/project/src",
+    "packages/templates/fcon-template-erp-materials-to-pos/src/fcon_template_erp_materials_to_pos/project/src",
+    "packages/templates/fcon-template-pos-sales-posting/src/fcon_template_pos_sales_posting/project/src",
 ]
 
 [tool.vulture]

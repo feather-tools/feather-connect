@@ -52,13 +52,11 @@ from pages.package_switching import PackageSwitching
 from pages.own_product import OwnProduct
 from pages.postgres_project import PostgresProject
 from pages.price_project import PriceProject
-from pages.sap_project import SapProject
 from pages.route_pages import DeliveryPage, RoutePage, RoutesPage
 from pages.run_actions import RunActions
 from pages.run_monitoring import RunMonitoring
 from pages.duckdb_project import DuckDBProject
 from pages.erp_control_api import ErpControlApi
-from pages.erp_control_page import ErpControlPage
 from pages.erp_program import ErpProgram
 from pages.server_commands import ServerCommands
 from pages.scenario_engine import ScenarioEngine
@@ -85,7 +83,6 @@ from pages.pos_control_api import PosControlApi
 from pages.pos_control_page import PosControlPage
 from pages.pos_program import PosProgram
 from support import auth, captions, docker, run_database, stack, world
-from support.hub_receiver import HubReceiver
 from support.simulator import Simulator
 
 
@@ -110,17 +107,18 @@ SCREEN_FEATURES = (
     "Postgres Connector",
     "DuckDB Connector",
     "Call Budgets",
-    "SAP S4 CPI Connector",
     "http-connector",
     "Package Registry",
+    "ERP Materials To POS Template",
+    "POS Sales Posting Template",
     "Package Install",
     "Package Switch",
     "Host Isolation",
     # The simulator's own: most of their scenarios drive its control API alone; a control-page
     # scenario records its page beside this one.
     "Simulator",
-    "ERP 1 simulator",
-    "POS 1 simulator",
+    "ERP Simulator",
+    "POS Simulator",
 )
 
 
@@ -255,21 +253,18 @@ def before_scenario(context, scenario):
     context.simulator_api = SimulatorControlApi(context.simulator)
     context.erp_api = ErpControlApi(context.simulator)
     context.erp_program = ErpProgram(context.simulator)
-    context.erp_page = ErpControlPage(context.world, context.simulator, context.accessibility)
-    context.hub_receiver = HubReceiver()
     context.pos_program = PosProgram(context.simulator)
     context.pos_api = PosControlApi(context.simulator)
     context.pos_page = PosControlPage(context.world, context.simulator, context.accessibility)
     context.connection_tokens = ConnectionTokens(context.world)
     context.given_tokens = GivenTokens(context.simulator)
     context.oauth2_project = OAuth2Project(context.world, context.catalog, context.workers, context.connections,
-                                           context.simulator, context.connection_tokens, context.given_tokens,
-                                           context.pos_program)  # fmt: skip
+                                           context.simulator, context.connection_tokens, context.given_tokens)  # fmt: skip
     context.budget_project = BudgetProject(context.world, context.workers, context.catalog, context.server_commands)
     context.budgets = BudgetCommands(context.world, context.server_commands, context.audit_log)
-    context.sap_project = SapProject(context.world, context.catalog, context.workers, context.connections,
-                                     context.simulator, context.server_commands)  # fmt: skip
-    context.template_project = TemplateProject(context.world, context.project_commands, context.simulator)
+    context.template_project = TemplateProject(context.world, context.project_commands, context.simulator,
+                                               context.workers, context.connections, context.server_commands,
+                                               context.data_commands, context.given_tokens)  # fmt: skip
     if scenario.feature.name in SCREEN_FEATURES:
         context.world.screen.open()  # VIDEO=1 only: these scenarios open no web page
 
@@ -326,9 +321,6 @@ def after_scenario(context, scenario):
     oauth2_project = getattr(context, "oauth2_project", None)
     if oauth2_project is not None:
         oauth2_project.close()  # the scenario's connector packages, flow packages and token addresses
-    sap_project = getattr(context, "sap_project", None)
-    if sap_project is not None:
-        sap_project.close()  # the scenario's flow package and its folder
     postgres_project = getattr(context, "postgres_project", None)
     if postgres_project is not None:
         postgres_project.close()  # the scenario's flow package, and its shop database with its users
@@ -353,9 +345,6 @@ def after_scenario(context, scenario):
     simulator = getattr(context, "simulator", None)
     if simulator is not None:
         simulator.close()  # its HTTP client; the World stops it after the pages close
-    hub_receiver = getattr(context, "hub_receiver", None)
-    if hub_receiver is not None:
-        hub_receiver.close()  # the stand-in for the hub lets go of its port
     standard_setup = getattr(context, "standard_setup", None)
     container_host = getattr(context, "container_host", None)
     try:

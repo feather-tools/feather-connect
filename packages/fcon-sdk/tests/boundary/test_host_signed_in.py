@@ -74,7 +74,7 @@ package = ConnectorPackage(
         client_secret="client_secret",
         refresh_token="refresh_token",
         base_url="base_url",
-        auth_scheme="Zoho-oauthtoken",
+        auth_scheme="Shop-oauthtoken",
     ),
 )
 """
@@ -185,7 +185,7 @@ def handed(api: _Api) -> dict[str, object]:
     return {
         "settings": {"environment": {"base_url": address(api)}},
         "secrets": {"access_token": TOKEN},
-        "sign_in": {"scheme": "Zoho-oauthtoken", "origin": address(api), "allow_http": True},
+        "sign_in": {"scheme": "Shop-oauthtoken", "origin": address(api), "allow_http": True},
     }
 
 
@@ -218,7 +218,7 @@ def test_a_read_signs_in_with_the_access_token_it_is_handed(install: Install, ap
 
     end = ending(host(read_task(flows, api), ACK))
 
-    assert (end["outcome"], api.authorizations) == ("done", [f"Zoho-oauthtoken {TOKEN}"])
+    assert (end["outcome"], api.authorizations) == ("done", [f"Shop-oauthtoken {TOKEN}"])
 
 
 def test_a_read_whose_token_is_turned_down_ends_token_rejected(install: Install, api: _Api):
@@ -233,7 +233,7 @@ def test_a_delivery_signs_in_with_the_access_token_it_is_handed(install: Install
 
     host(deliver_task(flows, api))
 
-    assert api.authorizations == [f"Zoho-oauthtoken {TOKEN}"]
+    assert api.authorizations == [f"Shop-oauthtoken {TOKEN}"]
 
 
 def test_a_delivery_whose_token_is_turned_down_ends_token_rejected(install: Install, api: _Api):

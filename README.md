@@ -12,7 +12,9 @@ product must do, milestone by milestone, is in [`docs/requirements.md`](docs/req
 - **Flows in plain Python**, built with the `fcon-sdk` library: read from a source, shape the
   data, deliver it to several destinations.
 - **Connectors in packages of their own:** a flow uses a connector package's streams and
-  operations by name, and someone else's package works like a built-in one.
+  operations by name, and someone else's package works like a built-in one. The built-in ones
+  speak JSON web APIs, Postgres and DuckDB; ready-made connectors for one vendor's system live in
+  a repository of their own and install like any other package.
 - **One dashboard** to see every flow, run, slice and delivery, find what failed and why, and put
   it right without a command line.
 - **Safe by default:** every record carries its tenant, every change is audited, and a failed

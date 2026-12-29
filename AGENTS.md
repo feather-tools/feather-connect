@@ -127,7 +127,8 @@ release, its report on the release's pull request (`docs/runbook.md`, How durabl
 **Making a release** (owner, 28-Dec-2026, #235; ADR 0062). Only the owner tags.
 
 1. In a pull request, `uv run scripts/release.py set-version 0.2.0rc1` for a trial, or `0.2.0`. The
-   simulator, the SAP connector and its template keep their own versions: they are not released.
+   templates are released with the product (`RELEASED` in `scripts/release.py`); only the simulator
+   keeps its own version: it is not released.
 2. After its merge, the owner tags the merge commit on `main` and pushes the tag:
    `git tag v0.2.0rc1 && git push origin v0.2.0rc1`. "Publish a release" (`publish.yml`) does the rest.
    Started by hand on `main` instead, it is a dry run: it builds and tests, and publishes nothing.
@@ -149,8 +150,9 @@ release, its report on the release's pull request (`docs/runbook.md`, How durabl
 7. Database calls are sync, through psycopg, with plain SQL in the store layer.
 8. Tests that need a database are marked as such, and never skip.
 9. Examples and names are generic: no real organisation, customer, vendor system or site. The
-   exception is a built-in connector package, simulator or template, which names the system it
-   connects to or simulates under `docs/requirements.md` R13.17. Checked by review.
+   exception is a ready-made connector package, its simulated system or template, which names the
+   system it connects to or simulates under `docs/requirements.md` R13.17; it lives in
+   fcon-ready-made-integrations, not here. Checked by review.
 10. Technical names use `fcon`: the packages, imports, the command, `FCON_*` settings, and
     anything new such as the database schema, loggers, cookies and images. Text people read says
     Feather Connect.

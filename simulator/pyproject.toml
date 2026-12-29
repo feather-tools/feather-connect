@@ -118,6 +118,4 @@ ignore_names = [
     "every_action",
     "scenarios_action",
     "flaky_problem",
-    "do_POST",  # http.server calls it for each POST a test's receiver gets (test_webhook.py)
-    "redirect_request",  # urllib calls it on a redirect; the webhook's push follows none (webhook.py)
 ]

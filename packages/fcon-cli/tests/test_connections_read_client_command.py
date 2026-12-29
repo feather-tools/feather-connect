@@ -1,4 +1,4 @@
-"""`fcon connections` for a connection whose write side takes the read side's client (spec: sap-s4-cpi-connector; issue 218).
+"""`fcon connections` for a connection whose write side takes the read side's client (issue 218).
 
 write-side-read-client design decisions 1, 2 and 4. "shop-flows" posts its sales through
 "shop-erp", its read side set in full and its write side's addresses only (`read_client_kit`):

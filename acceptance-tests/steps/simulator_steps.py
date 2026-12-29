@@ -1,5 +1,6 @@
 """Steps of the simulator capability (openspec/changes/simulator-app): the
-simulator app, shown with ERP 1's products and prices and POS 1's items.
+simulator app, shown with ERP 1's materials and prices and POS 1's items
+(openspec/changes/light-simulator).
 
 "The user" is a person on the control page (pages/simulator_control_page.py),
 "a test" drives the control API (pages/simulator_control_api.py), "a
@@ -17,12 +18,11 @@ from decimal import Decimal
 import parse
 from behave import given, register_type, then, when
 
-from pages.erp_program import AMOUNT, MATERIAL, OK, PRODUCT, RECORD, amount_of
+from pages.erp_program import MATERIALS, NOT_FOUND, OK, PRICES, SERVER_ERROR, TOO_MANY_CALLS
 from pages.simulator_control_api import share_of
 
-TOO_MANY_CALLS, FAILED, NOT_FOUND = 429, 500, 404
 SIGN_IN_PATH = "/oauth/token"
-PRICES_SET = "A_SlsPrcgCndnRecdValidity"
+PRICES_PATH = "/api/prices"  # the read of the prices list, as ERP 1's description names it
 
 
 @parse.with_pattern(r"\d+\.\d{2}")
@@ -38,25 +38,14 @@ def _start(context):
     context.erp_api.start()
 
 
-def _prices(answer):
-    """The prices a read got, as sorted (condition record, product, amount) rows, amounts as Decimals."""
-    return sorted((price.get(RECORD), price.get(MATERIAL), amount_of(price.get(AMOUNT))) for price in answer.results())
+def _has_price(read, material, amount):
+    """Whether a read of the prices got `material` at `amount` ("129.00")."""
+    return Decimal(amount) in read.amounts_of(material)
 
 
-def _has_price(answer, product, amount):
-    """Whether a read of the prices got `product` at `amount` ("129.00")."""
-    wanted = Decimal(amount)
-    return any(row[1] == product and row[2] == wanted for row in _prices(answer))
-
-
-def _price_count(answer, product):
-    """How many of the prices a read got are `product`'s."""
-    return sum(1 for _record, row_product, _amount in _prices(answer) if row_product == product)
-
-
-def _products(answer):
-    """The product numbers a read of the products got, sorted."""
-    return sorted(product.get(PRODUCT) for product in answer.results())
+def _materials(read):
+    """The material numbers a read of the materials got, sorted."""
+    return sorted(read.materials())
 
 
 # -- the simulator, started ------------------------------------------------
@@ -115,11 +104,11 @@ def step_shows_system(context):
     assert mode == "manual", "expected manual mode, the page shows %r" % mode
 
 
-@then('it shows ERP 1\'s prices, among them "{product}" at {price:Price}')
-def step_shows_price(context, product, price):
+@then('it shows ERP 1\'s prices, among them "{material}" at {price:Price}')
+def step_shows_price(context, material, price):
     context.simulator_page.open_at_prices()
-    amounts = context.simulator_page.prices_of(product)
-    assert amounts == [price], "expected %s at %s, the page shows it at %r" % (product, price, amounts)
+    amounts = context.simulator_page.prices_of(material)
+    assert amounts == [price], "expected %s at %s, the page shows it at %r" % (material, price, amounts)
 
 
 @then("it shows ERP 1 with {count:d} failure scenario on")
@@ -129,28 +118,28 @@ def step_shows_scenarios_on(context, count):
     assert shown == count, "expected ERP 1's card to say %d failure scenarios on, it says %d" % (count, shown)
 
 
-@given('the user has deleted the product "{product}"')
-@when('the user deletes the product "{product}" on the control page')
-def step_user_deletes(context, product):
+@given('the user has deleted the material "{material}"')
+@when('the user deletes the material "{material}" on the control page')
+def step_user_deletes(context, material):
     _start(context)
-    context.simulator_page.delete_product(product)
+    context.simulator_page.delete_material(material)
 
 
-@when('the user changes the price of "{product}" to {price:Price} on the control page')
-def step_user_changes_price(context, product, price):
-    context.simulator_page.change_price(product, price)
+@when('the user changes the price of "{material}" to {price:Price} on the control page')
+def step_user_changes_price(context, material, price):
+    context.simulator_page.change_price(material, price)
 
 
-@then('within {seconds:d} seconds the open page shows "{product}" at {price:Price}, without being reloaded')
-def step_open_page_shows(context, seconds, product, price):
-    shown, amounts = context.simulator_page.shows_price_within(product, price, seconds)
-    assert shown, "expected %s at %s within %d s, the page shows it at %r" % (product, price, seconds, amounts)
+@then('within {seconds:d} seconds the open page shows "{material}" at {price:Price}, without being reloaded')
+def step_open_page_shows(context, seconds, material, price):
+    shown, amounts = context.simulator_page.shows_price_within(material, price, seconds)
+    assert shown, "expected %s at %s within %d s, the page shows it at %r" % (material, price, seconds, amounts)
     assert context.simulator_page.was_not_reloaded(), "the page was reloaded; it should have updated itself"
 
 
 @then('the control page shows the item "{name}" among what POS 1 was sent')
 def step_page_shows_item_sent(context, name):
-    names = [shown for shown, _sku in context.pos_page.items_sent()]
+    names = [shown for _material, shown in context.pos_page.items_sent()]
     assert name in names, "expected the item %r among what POS 1 was sent, the page shows %r" % (name, names)
 
 
@@ -167,7 +156,7 @@ def step_page_lists_refused_read(context):
 
 @when("a test puts ERP 1 in automatic mode, adding {adds:d} entries of each kind every second")
 def step_test_puts_automatic(context, adds):
-    context.noted_products = _products(context.erp_program.read_products_signing_in())
+    context.noted_materials = _materials(context.erp_program.read_signing_in(MATERIALS))
     context.simulator_api.put_in_automatic_mode(adds=adds, interval_s=1)
 
 
@@ -182,10 +171,10 @@ def step_test_puts_manual(context):
     context.simulator_api.put_in_manual_mode()
 
 
-@when('a test changes the price of "{product}" to {price:Price}')
-@given('the test has then changed the price of "{product}" to {price:Price}')
-def step_test_changes_price(context, product, price):
-    context.simulator_api.change_price(product, price)
+@when('a test changes the price of "{material}" to {price:Price}')
+@given('the test has then changed the price of "{material}" to {price:Price}')
+def step_test_changes_price(context, material, price):
+    context.simulator_api.change_price(material, price)
 
 
 @when("a test switches on {scenario}, for {share} of ERP 1")
@@ -244,14 +233,14 @@ def step_scenario_still_on(context, scenario, share):
 
 @then('a test reading what POS 1 was sent gets the item "{name}"')
 def step_test_reads_item_sent(context, name):
-    names = [sent for sent, _sku in context.pos_api.items_sent()]
+    names = [sent for _material, sent in context.pos_api.items_sent()]
     assert name in names, "expected the item %r among what POS 1 was sent, the test read %r" % (name, names)
 
 
-@given('a test has deleted the product "{product}" from ERP 1')
-def step_test_has_deleted(context, product):
+@given('a test has deleted the material "{material}" from ERP 1')
+def step_test_has_deleted(context, material):
     _start(context)
-    context.simulator_api.delete_product(product)
+    context.simulator_api.delete_material(material)
 
 
 @when("a test resets ERP 1")
@@ -264,9 +253,9 @@ def step_test_has_reset_and_noted(context, rounds):
     _start(context)
     context.simulator_api.reset()
     context.simulator_api.make_rounds(rounds)
-    answer = context.erp_program.read_prices_signing_in()
-    assert answer.status == OK, "the prices could not be read to note them: %r" % answer
-    context.noted_prices = _prices(answer)
+    read = context.erp_program.read_signing_in(PRICES)
+    assert read.status == OK, "the prices could not be read to note them: %r" % read
+    context.noted_prices = read.prices()
 
 
 @when("the test resets it again and makes {rounds:d} rounds of automatic changes")
@@ -288,9 +277,9 @@ def step_describes_sign_in_and_prices(context):
     paths = context.description.get("paths", {})
     operations = [(method.upper(), path) for path, item in paths.items() for method in item]
     signs_in = [path for method, path in operations if method == "POST" and path.endswith(SIGN_IN_PATH)]
-    reads_prices = [path for method, path in operations if method == "GET" and path.endswith(PRICES_SET)]
+    reads_prices = [path for method, path in operations if method == "GET" and path.endswith(PRICES_PATH)]
     assert signs_in, "expected a call that signs in (POST ...%s), it describes %r" % (SIGN_IN_PATH, operations)
-    assert reads_prices, "expected a read of the prices (GET ...%s), it describes %r" % (PRICES_SET, operations)
+    assert reads_prices, "expected a read of the prices (GET ...%s), it describes %r" % (PRICES_PATH, operations)
     assert len(operations) > 2, "expected other calls besides, it describes only %r" % operations
 
 
@@ -299,73 +288,72 @@ def step_describes_sign_in_and_prices(context):
 
 @when("a program reads the prices at ERP 1's address")
 def step_program_reads_prices(context):
-    context.erp_program.read_prices_signing_in()
+    context.erp_program.read_signing_in(PRICES)
 
 
-@then('it gets the prices the page shows, among them "{product}" at {price:Price}')
-def step_gets_prices_the_page_shows(context, product, price):
+@then('it gets the prices the page shows, among them "{material}" at {price:Price}')
+def step_gets_prices_the_page_shows(context, material, price):
     read = context.erp_program.last
-    assert _has_price(read, product, price), "expected %s at %s, the program got %r" % (product, price, read)
-    shown = [(record, shown, Decimal(amount)) for record, shown, amount in context.simulator_page.prices()]
-    assert _prices(read) == shown, "the program got %r, the page shows %r" % (_prices(read), shown)
+    assert _has_price(read, material, price), "expected %s at %s, the program got %r" % (material, price, read)
+    shown = [(material, Decimal(amount)) for material, amount in context.simulator_page.prices()]
+    assert read.prices() == shown, "the program got %r, the page shows %r" % (read.prices(), shown)
 
 
-@then('a program reading the prices gets "{product}" at {price:Price}')
-@then('a program reading the prices at ERP 1\'s address gets "{product}" at {price:Price}')
-def step_program_gets_price(context, product, price):
-    read = context.erp_program.read_prices_signing_in()
-    assert _has_price(read, product, price), "expected %s at %s, the program got %r" % (product, price, read)
+@then('a program reading the prices gets "{material}" at {price:Price}')
+@then('a program reading the prices at ERP 1\'s address gets "{material}" at {price:Price}')
+def step_program_gets_price(context, material, price):
+    read = context.erp_program.read_signing_in(PRICES)
+    assert _has_price(read, material, price), "expected %s at %s, the program got %r" % (material, price, read)
 
 
-@then('a program reading the products at ERP 1\'s address no longer gets "{product}"')
-@then('a program reading the products does not get "{product}"')
-def step_program_does_not_get_product(context, product):
-    read = context.erp_program.read_products_signing_in()
-    assert read.status == OK, "the products could not be read: %r" % read
-    assert product not in _products(read), "expected no %s, the program got %r" % (product, _products(read))
+@then('a program reading the materials at ERP 1\'s address no longer gets "{material}"')
+@then('a program reading the materials does not get "{material}"')
+def step_program_does_not_get_material(context, material):
+    read = context.erp_program.read_signing_in(MATERIALS)
+    assert read.status == OK, "the materials could not be read: %r" % read
+    assert material not in _materials(read), "expected no %s, the program got %r" % (material, _materials(read))
 
 
-@then('a program reading the products gets "{product}"')
-def step_program_gets_product(context, product):
-    read = context.erp_program.read_products_signing_in()
-    assert product in _products(read), "expected %s, the program got %r" % (product, read)
+@then('a program reading the materials gets "{material}"')
+def step_program_gets_material(context, material):
+    read = context.erp_program.read_signing_in(MATERIALS)
+    assert material in _materials(read), "expected %s, the program got %r" % (material, read)
 
 
 @when("a program reads the {name}'s price alone")
 def step_program_reads_price_alone(context, name):
-    record = context.simulator_api.price_record_of(context.erp_api.product_named(name))
     context.erp_program.try_to_sign_in()
-    context.erp_program.read_price(record)
+    context.erp_program.read_one(PRICES, context.erp_api.material_named(name))
 
 
 @then("it is told the price is not there")
 def step_told_price_not_there(context):
-    read = context.erp_program.last
-    assert read.status == NOT_FOUND and read.error_message(), (
-        "expected to be told the price is not there (404, in ERP 1's error), the program got %r" % read
+    answer = context.erp_program.last
+    assert answer.status == NOT_FOUND and answer.error(), (
+        "expected to be told the price is not there (404, with what is wrong), the program got %r" % answer
     )
 
 
-@then('a program reading the prices does not get the price of "{product}"')
-def step_program_does_not_get_price(context, product):
-    read = context.erp_program.read_prices_signing_in()
+@then('a program reading the prices does not get the price of "{material}"')
+def step_program_does_not_get_price(context, material):
+    read = context.erp_program.read_signing_in(PRICES)
     assert read.status == OK, "the prices could not be read: %r" % read
-    count = _price_count(read, product)
-    assert count == 0, "expected no price of %s, the program got it %d times: %r" % (product, count, read)
+    count = len(read.amounts_of(material))
+    assert count == 0, "expected no price of %s, the program got it %d times: %r" % (material, count, read)
 
 
-@then('a program reading the prices gets the price of "{product}" twice')
-def step_program_gets_price_twice(context, product):
-    read = context.erp_program.read_prices_signing_in()
-    count = _price_count(read, product)
-    assert count == 2, "expected %s's price twice, the program got it %d times: %r" % (product, count, read)
+@then('a program reading the prices gets the price of "{material}" twice')
+def step_program_gets_price_twice(context, material):
+    read = context.erp_program.read_signing_in(PRICES)
+    count = len(read.amounts_of(material))
+    assert count == 2, "expected %s's price twice, the program got it %d times: %r" % (material, count, read)
 
 
 @then("a program reading the prices is told it made too many calls, and when it may try again")
 def step_program_told_too_many(context):
-    read = context.erp_program.read_prices_signing_in()
+    read = context.erp_program.read_signing_in(PRICES)
     assert read.status == TOO_MANY_CALLS, "expected to be told too many calls (429), the program got %r" % read
-    retry_after = read.header("Retry-After")
+    retry_after = read.last.header("Retry-After")
     assert retry_after and retry_after.strip().isdigit(), (
         "expected when it may try again (Retry-After in seconds), got %r" % retry_after
     )
@@ -373,58 +361,56 @@ def step_program_told_too_many(context):
 
 @then("a program reading the prices is told the call failed")
 def step_program_told_failed(context):
-    read = context.erp_program.read_prices_signing_in()
-    assert read.status == FAILED, "expected to be told the call failed (500), the program got %r" % read
+    read = context.erp_program.read_signing_in(PRICES)
+    assert read.status == SERVER_ERROR, "expected to be told the call failed (500), the program got %r" % read
 
 
 @then(
-    "after {seconds:d} seconds a program reading the products gets at least {more:d} more products than at the "
-    'start, "{product}" among them'
+    "after {seconds:d} seconds a program reading the materials gets at least {more:d} more materials than at the "
+    'start, "{material}" among them'
 )
-def step_program_gets_more_after(context, seconds, more, product):
-    at_start = len(context.noted_products)
+def step_program_gets_more_after(context, seconds, more, material):
+    at_start = len(context.noted_materials)
     time.sleep(seconds)  # the spec's own wait: what automatic mode adds in that time
-    read = context.erp_program.read_products_signing_in()
-    got = _products(read)
-    assert read.status == OK, "the products could not be read: %r" % read
-    assert len(got) >= at_start + more, "expected at least %d products (%d at the start), the program got %d" % (
+    read = context.erp_program.read_signing_in(MATERIALS)
+    got = _materials(read)
+    assert read.status == OK, "the materials could not be read: %r" % read
+    assert len(got) >= at_start + more, "expected at least %d materials (%d at the start), the program got %d" % (
         at_start + more,
         at_start,
         len(got),
     )
-    assert product in got, "expected %s among the products, the program got %r" % (product, got)
+    assert material in got, "expected %s among the materials, the program got %r" % (material, got)
 
 
-@then("a program reading the products twice, {seconds:d} seconds apart, gets the same products both times")
+@then("a program reading the materials twice, {seconds:d} seconds apart, gets the same materials both times")
 def step_program_reads_twice_apart(context, seconds):
-    first = context.erp_program.read_products_signing_in()
+    first = _materials(context.erp_program.read_signing_in(MATERIALS))
+    status = context.erp_program.last.status
     time.sleep(seconds)  # the spec's own wait: long enough for automatic mode to have changed something
-    second = context.erp_program.read_products_signing_in()
-    assert first.status == OK and second.status == OK, "the products could not be read: %r, %r" % (first, second)
-    assert _products(first) == _products(second), "the products changed between the reads: %r, then %r" % (
-        _products(first),
-        _products(second),
-    )
+    read = context.erp_program.read_signing_in(MATERIALS)
+    assert status == OK and read.status == OK, "the materials could not be read: %r" % read
+    assert first == _materials(read), "the materials changed between the reads: %r, then %r" % (first, _materials(read))
 
 
-@then('of {reads:d} reads of the prices by a program, some fail and some get "{product}" at {price:Price}')
-def step_some_reads_fail(context, reads, product, price):
-    results = [context.erp_program.read_prices_signing_in() for _ in range(reads)]
+@then('of {reads:d} reads of the prices by a program, some fail and some get "{material}" at {price:Price}')
+def step_some_reads_fail(context, reads, material, price):
+    results = [context.erp_program.read_signing_in(PRICES) for _ in range(reads)]
     failed = [read for read in results if read.status != OK]
-    got = [read for read in results if read.status == OK and _has_price(read, product, price)]
+    got = [read for read in results if read.status == OK and _has_price(read, material, price)]
     assert failed, "expected some of the %d reads to fail, none did" % reads
-    assert got, "expected some of the %d reads to get %s at %s, none did: %r" % (reads, product, price, failed[:3])
+    assert got, "expected some of the %d reads to get %s at %s, none did: %r" % (reads, material, price, failed[:3])
     assert len(failed) + len(got) == reads, "every read should either fail or get %s at %s: %r" % (
-        product,
+        material,
         price,
-        [read for read in results if read.status == OK and not _has_price(read, product, price)][:3],
+        [read for read in results if read.status == OK and not _has_price(read, material, price)][:3],
     )
 
 
 @then("a program reading the prices gets the same prices as noted")
 def step_program_gets_noted(context):
-    read = context.erp_program.read_prices_signing_in()
-    assert _prices(read) == context.noted_prices, "expected the prices noted %r, the program got %r" % (
+    read = context.erp_program.read_signing_in(PRICES)
+    assert read.prices() == context.noted_prices, "expected the prices noted %r, the program got %r" % (
         context.noted_prices,
-        _prices(read),
+        read.prices(),
     )

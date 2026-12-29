@@ -35,7 +35,8 @@ from product_index import build_wheels
 ROOT = Path(__file__).resolve().parent.parent
 PRODUCT = ("fcon-sdk", "fcon-server", "fcon-cli")
 CONNECTORS = ("fcon-connector-duckdb", "fcon-connector-http", "fcon-connector-postgres")
-RELEASED = (*PRODUCT, *CONNECTORS)
+TEMPLATES = ("fcon-template-erp-materials-to-pos", "fcon-template-pos-sales-posting")
+RELEASED = (*PRODUCT, *CONNECTORS, *TEMPLATES)
 IMAGE = "ghcr.io/feather-tools/fcon"
 REPOSITORY = "https://github.com/feather-tools/feather-connect"
 PACKAGE_INDEX = "https://feather-tools.github.io/feather-connect/simple/"
@@ -75,8 +76,9 @@ class Change:
 
 
 def package_folder(root: Path, name: str) -> Path:
-    """The folder of the workspace's package `name`."""
-    return root / "packages" / ("connectors" if name in CONNECTORS else "") / name
+    """The folder of the workspace's package `name`: the product's under packages/, the others in a folder of their kind."""
+    kind = "connectors" if name in CONNECTORS else "templates" if name in TEMPLATES else ""
+    return root / "packages" / kind / name
 
 
 def version_of(tag: str) -> str:

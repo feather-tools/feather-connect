@@ -193,42 +193,36 @@ def test_the_command_keeps_its_state_in_the_file_the_setting_names(tmp_path: Pat
     path = tmp_path / "state" / "simulator.sqlite3"
     path.parent.mkdir()
     environ = {"FCON_SIMULATOR_SYSTEMS": "erp-1", "FCON_SIMULATOR_DATABASE": str(path)}
-    products: list[str] = []
+    materials: list[str] = []
 
     def delete_the_espresso_machine(app: FastAPI, settings: Settings) -> None:
         with TestClient(app, base_url=LOCAL) as client:
-            client.delete("/api/systems/erp-1/entries/products/FG-1001")
+            client.delete("/api/systems/erp-1/entries/materials/FG-1001")
 
-    def read_products(app: FastAPI, settings: Settings) -> None:
+    def read_materials(app: FastAPI, settings: Settings) -> None:
         with TestClient(app, base_url=LOCAL) as client:
-            served = client.get("/api/systems/erp-1").json()["serves"]["products"]
-            products.extend(product["Product"] for product in served)
+            served = client.get("/api/systems/erp-1").json()["serves"]["materials"]
+            materials.extend(material["material"] for material in served)
 
     run(environ, delete_the_espresso_machine)
-    run(environ, read_products)  # the file is free again once the first run has stopped
+    run(environ, read_materials)  # the file is free again once the first run has stopped
 
-    assert products[:2] == ["FG-1002", "FG-1003"]
-    assert "FG-1001" not in products
+    assert materials[:2] == ["FG-1002", "FG-1003"]
+    assert "FG-1001" not in materials
 
 
-def test_the_command_refuses_a_state_file_holding_an_entry_a_system_no_longer_takes(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-):
+def test_the_command_starts_with_a_state_file_holding_an_entry_a_system_no_longer_takes(tmp_path: Path):
     path = str(tmp_path / "simulator.sqlite3")
     environ = {"FCON_SIMULATOR_SYSTEMS": "pos-1", "FCON_SIMULATOR_DATABASE": path}
     run(environ, lambda app, settings: None)
     store = Store(path)
     with store.changes():
-        store.put_entry("pos-1", "invoices", "1", Kept({"invoice_id": "1", "total": "dear"}, START, 1))
+        store.put_entry("pos-1", "bill-lines", "B-0001-1", Kept({"line_id": "B-0001-1", "quantity": "many"}, START, 1))
     store.close()
 
     code = run(environ, lambda app, settings: None)
 
-    assert code == 2
-    assert capsys.readouterr().err.startswith(
-        "error: The state file holds an entry of POS 1's invoices that it no longer takes:"
-    )
-    Store(path).close()  # closed again after the refusal
+    assert code == 0
 
 
 def test_the_command_refuses_a_state_file_another_simulator_has_open(

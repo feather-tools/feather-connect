@@ -274,7 +274,7 @@ The system SHALL copy a template, a complete project ready to change, into an em
 
 ```gherkin
 Given an empty folder named "shop-feed"
-When the developer starts a project from the template "sap-product-feed" in it
+When the developer starts a project from the template "erp-materials-to-pos" in it
 Then the project's tests pass
 ```
 
@@ -284,9 +284,9 @@ The system SHALL make the copy the developer's own package, named after its fold
 #### Scenario: The copy's flows carry the folder's name
 
 ```gherkin
-Given the developer has started a project from the template "sap-product-feed" in an empty folder named "shop-feed"
+Given the developer has started a project from the template "erp-materials-to-pos" in an empty folder named "shop-feed"
 When the developer checks the project
-Then the check passes, listing the flows "products-feed" and "prices-feed" of the package "shop-feed"
+Then the check passes, listing the flows "materials-feed" and "prices-feed" of the package "shop-feed"
 ```
 
 ### Requirement: An unknown template is named, with the templates there are
@@ -296,8 +296,8 @@ The system SHALL refuse a template it does not have, name the templates it has, 
 
 ```gherkin
 Given an empty folder named "shop-feed"
-When the developer starts a project from the template "sap-products" in it
-Then the command says there is no template "sap-products", and lists "sap-product-feed"
+When the developer starts a project from the template "erp-materials" in it
+Then the command says there is no template "erp-materials", and lists "erp-materials-to-pos" and "pos-sales-posting"
 And the folder is left empty
 ```
 
@@ -308,7 +308,7 @@ The system SHALL refuse to start a project from a template in a folder that alre
 
 ```gherkin
 Given the developer has started the flow "orders-sync" in an empty folder named "shop-feed"
-When the developer starts a project from the template "sap-product-feed" in it
+When the developer starts a project from the template "erp-materials-to-pos" in it
 Then the command says the folder already holds the project "shop-feed"
 And the folder's files are as they were
 ```

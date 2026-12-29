@@ -275,6 +275,15 @@ def test_an_entry_sent_again_takes_the_place_of_the_one_before(state: SystemStat
     assert state.received("orders") == [{"code": "O-1", "quantity": 5}]
 
 
+def test_an_entry_forgotten_is_no_longer_received(state: SystemState):
+    state.receive("orders", {"code": "O-1", "quantity": 3})
+    state.receive("orders", {"code": "O-2", "quantity": 4})
+
+    state.forget_received("orders", "O-1")
+
+    assert state.received("orders") == [{"code": "O-2", "quantity": 4}]
+
+
 def test_an_entry_sent_with_a_bad_value_is_refused(state: SystemState):
     with pytest.raises(Refusal, match="Quantity must be a whole number"):
         state.receive("orders", {"code": "O-1", "quantity": "many"})

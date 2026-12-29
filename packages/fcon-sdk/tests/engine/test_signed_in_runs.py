@@ -72,7 +72,7 @@ PACKAGE = ConnectorPackage(
         client_secret="client_secret",
         refresh_token="refresh_token",
         base_url="base_url",
-        auth_scheme="Zoho-oauthtoken",
+        auth_scheme="Shop-oauthtoken",
     ),
 )
 
@@ -175,19 +175,19 @@ def test_a_connectors_context_has_the_shared_web_client():
 @pytest.mark.usefixtures("installed")
 def test_a_run_signed_in_calls_with_the_access_token_it_was_given(api: _Api):
     values = {"invoices": {"base_url": _address(api) + "/api"}}
-    sign_in = SignIn(TOKEN, "Zoho-oauthtoken", _address(api), allow_http=True)
+    sign_in = SignIn(TOKEN, "Shop-oauthtoken", _address(api), allow_http=True)
     engine = MemoryEngine(settings=EngineSettings(values=values, sign_ins={"invoices": sign_in}))
 
     result = engine.run(_flow())
 
-    assert (result.read_failure, api.authorizations) == (None, [f"Zoho-oauthtoken {TOKEN}"])
+    assert (result.read_failure, api.authorizations) == (None, [f"Shop-oauthtoken {TOKEN}"])
 
 
 @pytest.mark.usefixtures("installed")
 def test_a_connector_that_signs_in_is_never_given_the_sign_ins_fields(api: _Api):
     values = {"invoices": {"base_url": _address(api) + "/api", "client_id": "shop-client"}}
     secrets = {"client-secret": "cl13nt-s3cr3t", "refresh-token": "r3fr3sh-t0k3n"}
-    sign_in = SignIn(TOKEN, "Zoho-oauthtoken", _address(api), allow_http=True)
+    sign_in = SignIn(TOKEN, "Shop-oauthtoken", _address(api), allow_http=True)
     engine = MemoryEngine(settings=EngineSettings(values=values, secrets=secrets, sign_ins={"invoices": sign_in}))
 
     result = engine.run(_flow())

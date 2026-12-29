@@ -1,98 +1,74 @@
-"""POS 1's own API, the calls a connector makes, under `/systems/pos-1/` (design decisions 1, 2, 4 to 7).
+"""POS 1's own API, the calls a connector makes, under `/systems/pos-1/` (light-simulator, design decisions 2 and 4).
 
-`POST /oauth/v2/token` trades the refresh token for an access token; every call under `/api/v1/`
-carries that token, names the organization, and is answered in the POS's format (answers.py): the
-invoices read, one invoice read alone with its line items (lines.py), an item created or changed.
+`POST /oauth/token` trades POS 1's refresh token for a bearer token (tokens.py); every call under
+`/api/` needs it. The bills are read with their lines, a page at a time and changed since a time,
+or one alone (bills.py); an item or a price is sent by material number, a repeat replacing it.
+Every refusal is answered `{"error": ...}` (json_api.py).
 """
+
+from collections.abc import Mapping
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from fcon_simulator.kit import SystemState
-from fcon_simulator.pos.answers import PosRefusal, day_limit, no_such_organization, success
-from fcon_simulator.pos.invoices import invoices_page, invoices_query, one_invoice
-from fcon_simulator.pos.items import change_item, create_item, item_body
-from fcon_simulator.pos.lines import lines_of, listen
-from fcon_simulator.pos.scenarios import DAY_LIMIT_REACHED
-from fcon_simulator.pos.tokens import SignIn
+from fcon_simulator.json_api import error_answer, list_query, page_of
+from fcon_simulator.kit import Entry, Refusal, SystemState, json_object
+from fcon_simulator.pos.bills import bill_times, one_bill, served_bills
+from fcon_simulator.tokens import TokenDesk, add_token_route, token_desk
 
-ORGANIZATION = "60001"  # the one organization POS 1 has
+REFRESH_TOKEN = "pos-1-refresh-token"  # noqa: S105  # made up, not a secret: the one refresh token POS 1 takes
+RECEIVED = {"items": "item", "prices": "price"}  # each kind it is sent, and the name its answer gives one
 
 
 def routes(state: SystemState) -> APIRouter:
-    """POS 1's routes, on its state: the token address, the invoices and the items; its invoices' lines kept."""
+    """POS 1's routes, on its state: the token address, the bills, and the items and prices it is sent."""
     router = APIRouter()
-    sign_in = SignIn(state)
-    listen(state)
+    desk = token_desk(state, REFRESH_TOKEN)
+    bill_times(state)  # hears the lines' changes from the start
+    add_token_route(router, desk)
 
-    @router.post("/oauth/v2/token")
-    async def token(request: Request) -> JSONResponse:
-        """An access token for the refresh token the form carries."""
-        return sign_in.trade(await request.form())
+    @router.get("/api/bills")
+    async def read_bills(request: Request) -> JSONResponse:
+        """The page of bills changed since a time that the query asks for, each with its lines."""
+        try:
+            desk.admit(request.headers.get("Authorization"))
+            query = list_query(request.query_params)
+            bills, has_more = page_of(served_bills(state, query.changed_since), query)
+        except Refusal as refusal:
+            return error_answer(refusal)
+        return JSONResponse({"bills": bills, "has_more": has_more})
 
-    _invoice_routes(router, state, sign_in)
-    _item_routes(router, state, sign_in)
+    @router.get("/api/bills/{bill}")
+    async def read_bill(request: Request, bill: str) -> JSONResponse:
+        """One bill, with its lines."""
+        try:
+            desk.admit(request.headers.get("Authorization"))
+            record = one_bill(state, bill)
+        except Refusal as refusal:
+            return error_answer(refusal)
+        return JSONResponse(record)
+
+    for kind, one in RECEIVED.items():
+        _received_route(router, state, desk, kind, one)
     return router
 
 
-def admit(state: SystemState, sign_in: SignIn, request: Request, organization_id: str | None) -> None:
-    """Refuse a call under `/api/v1/` without a current access token, naming another organization, or past the daily limit."""
-    sign_in.check(request.headers.get("Authorization"))
-    if organization_id != ORGANIZATION:
-        raise no_such_organization()
-    if state.hits(DAY_LIMIT_REACHED.name):
-        raise day_limit(state.clock())
+def _received_route(router: APIRouter, state: SystemState, desk: TokenDesk, kind: str, one: str) -> None:
+    """`PUT /api/<kind>/{material}`: keep what a program sends of `kind`, in place of what it sent before."""
 
-
-def _invoice_routes(router: APIRouter, state: SystemState, sign_in: SignIn) -> None:
-    """The read of the invoices, changed since a time and a page at a time, and of one invoice alone."""
-
-    @router.get("/api/v1/invoices")
-    async def read_invoices(
-        request: Request,
-        organization_id: str | None = None,
-        last_modified_time: str | None = None,
-        page: str | None = None,
-        per_page: str | None = None,
-    ) -> JSONResponse:
-        """The page of invoices changed since a time that the query asks for."""
+    @router.put(f"/api/{kind}/{{material}}")
+    async def send(request: Request, material: str) -> JSONResponse:
+        """Keep the entry the body gives, under the address's material number."""
         try:
-            admit(state, sign_in, request, organization_id)
-            query = invoices_query(last_modified_time, page, per_page)
-        except PosRefusal as refusal:
-            return refusal.answer()
-        return JSONResponse(success("success", **invoices_page(state, query)))
-
-    @router.get("/api/v1/invoices/{invoice_id}")
-    async def read_invoice(request: Request, invoice_id: str, organization_id: str | None = None) -> JSONResponse:
-        """One invoice, with its line items."""
-        try:
-            admit(state, sign_in, request, organization_id)
-            invoice = one_invoice(state, invoice_id)
-        except PosRefusal as refusal:
-            return refusal.answer()
-        return JSONResponse(success("success", invoice={**invoice, "line_items": lines_of(state, invoice_id)}))
+            desk.admit(request.headers.get("Authorization"))
+            entry = _receive(state, kind, material, await json_object(request))
+        except Refusal as refusal:
+            return error_answer(refusal)
+        return JSONResponse({one: entry})
 
 
-def _item_routes(router: APIRouter, state: SystemState, sign_in: SignIn) -> None:
-    """The item calls: one item created or changed a call."""
-
-    @router.post("/api/v1/items")
-    async def add_item(request: Request, organization_id: str | None = None) -> JSONResponse:
-        """Create an item: kept as an item POS 1 was sent."""
-        try:
-            admit(state, sign_in, request, organization_id)
-            item = create_item(state, await item_body(request, state))
-        except PosRefusal as refusal:
-            return refusal.answer()
-        return JSONResponse(success("The item has been added.", item=item), status_code=201)
-
-    @router.put("/api/v1/items/{item_id}")
-    async def update_item(request: Request, item_id: str, organization_id: str | None = None) -> JSONResponse:
-        """Change an item: kept as an item POS 1 was sent, and a change of its rate as a price."""
-        try:
-            admit(state, sign_in, request, organization_id)
-            item = change_item(state, item_id, await item_body(request, state))
-        except PosRefusal as refusal:
-            return refusal.answer()
-        return JSONResponse(success("Item information has been updated.", item=item))
+def _receive(state: SystemState, kind: str, material: str, body: Mapping[str, object]) -> Entry:
+    """Keep `body` as an entry of `kind` under `material`; Refusal (422) when it names another material or cannot be kept."""
+    if str(body.get("material", material)) != material:
+        raise Refusal(f"The body's material, {body['material']!r}, is not the address's {material!r}.", "material")
+    return state.receive(kind, {**body, "material": material})

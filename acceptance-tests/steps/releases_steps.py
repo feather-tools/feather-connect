@@ -61,7 +61,7 @@ def step_release_version(context, version):
     assert _rehearsal(context).release("v%s" % version), _rehearsal(context).refusal
 
 
-@then("the release holds the flow library, the server, the command line and each built-in connector, "
+@then("the release holds the flow library, the server, the command line, each built-in connector and each template, "
       'all at version "{version:Code}"')  # fmt: skip
 def step_holds(context, version):
     _ok(_rehearsal(context).holds_problem(version))

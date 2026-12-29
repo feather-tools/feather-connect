@@ -25,8 +25,8 @@ COPY packages/fcon-cli/pyproject.toml packages/fcon-cli/README.md packages/fcon-
 COPY packages/connectors/fcon-connector-duckdb/pyproject.toml packages/connectors/fcon-connector-duckdb/README.md packages/connectors/fcon-connector-duckdb/
 COPY packages/connectors/fcon-connector-http/pyproject.toml packages/connectors/fcon-connector-http/README.md packages/connectors/fcon-connector-http/
 COPY packages/connectors/fcon-connector-postgres/pyproject.toml packages/connectors/fcon-connector-postgres/README.md packages/connectors/fcon-connector-postgres/
-COPY packages/connectors/fcon-connector-sap-s4-cpi/pyproject.toml packages/connectors/fcon-connector-sap-s4-cpi/README.md packages/connectors/fcon-connector-sap-s4-cpi/
-COPY packages/templates/fcon-template-sap-product-feed/pyproject.toml packages/templates/fcon-template-sap-product-feed/README.md packages/templates/fcon-template-sap-product-feed/
+COPY packages/templates/fcon-template-erp-materials-to-pos/pyproject.toml packages/templates/fcon-template-erp-materials-to-pos/README.md packages/templates/fcon-template-erp-materials-to-pos/
+COPY packages/templates/fcon-template-pos-sales-posting/pyproject.toml packages/templates/fcon-template-pos-sales-posting/README.md packages/templates/fcon-template-pos-sales-posting/
 RUN uv sync --locked --no-dev --no-editable --no-install-workspace
 
 # Then the three packages, installed as built wheels.

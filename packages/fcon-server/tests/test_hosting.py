@@ -1220,7 +1220,7 @@ class TestACompleteReadsSetAsideRecords:
         assert result.counts.deleted == 0
 
 
-SIGN_IN = {"scheme": "Zoho-oauthtoken", "origin": "https://pos.example.test", "allow_http": False}
+SIGN_IN = {"scheme": "Shop-oauthtoken", "origin": "https://pos.example.test", "allow_http": False}
 REJECTED: tuple[dict[str, object], bytes] = (
     {"type": "end", "outcome": "token_rejected", "reason": "the system turned down the access token"},
     b"",
