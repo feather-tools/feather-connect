@@ -266,6 +266,10 @@ ignore_names = [
     "is_refreshed",
     "slug",
     "cards",
+    "daemon_threads",  # scripts/outside_systems.py: read by socketserver, as the next is
+    "request_queue_size",
+    "keep_back_answers",  # scripts/relay.py: called by the acceptance suite, outside vulture's paths
+    "wait_kept_back",
     "close_connection",  # a test web server's handler: read by http.server to end the connection after an answer
     # The Administration pages' fields that only their templates print (dashboard-pages, issue 176).
     "add_href",

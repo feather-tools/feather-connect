@@ -12,6 +12,7 @@ need a state no move makes yet, or a time the database's clock can't be moved to
 operator's value of an entry's setting, for the ledger's tests.
 `token_server` and `token_address`: a stub token address, one per test module, set afresh for each test
 (`token_address_kit`).
+`opens`: an opener of a hub for the crash tests, with the flows a test names (`crash_kit`).
 `api`: a client of the whole app, the environment "staging", on the session's database; `make_token`, the maker of
 API tokens, is the repo's own (the root `conftest.py`).
 """
@@ -20,11 +21,13 @@ import secrets
 import sys
 import threading
 from collections.abc import Callable, Iterator, Mapping
+from contextlib import AbstractContextManager
 from pathlib import Path
 from uuid import UUID
 
 import psycopg
 import pytest
+from crash_kit import CrashHub, Opens, open_crash_hub
 from fastapi.testclient import TestClient
 from psycopg import sql
 from psycopg.types.json import Jsonb
@@ -40,7 +43,7 @@ from fcon_server.signing import SecretKeys
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
 from fcon_server.store.tables import CATALOG_ENTRY, OPERATOR_SETTING, PACKAGE_VERSION, PARTITION
-from fcon_server.store.transaction import Store
+from fcon_server.store.transaction import ConnectionSource, Store
 from fcon_server.users.rights import Caller, Role
 from fcon_server.worker.heartbeats import Hosted
 from fcon_server.worker.hosts import HostedCode
@@ -200,6 +203,17 @@ def empty_queue(database_url: str) -> None:
             "UPDATE fcon.install_request SET state = 'done', claim_token = NULL, lease_ends_at = NULL"
             " WHERE state <> 'done'"
         )
+
+
+@pytest.fixture
+def opens(store: Store, store_source: ConnectionSource, tenant: Context, database_url: str, tmp_path: Path) -> Opens:
+    """An opener of the test's hub, its package declaring the flows named, each switched on."""
+
+    def make(*flows: str) -> AbstractContextManager[CrashHub]:
+        """Opens the hub."""
+        return open_crash_hub(store, store_source, tenant, database_url, tmp_path, flows)
+
+    return make
 
 
 KEYS = SecretKeys("a-test-secret-key-of-32-characters-or-more")

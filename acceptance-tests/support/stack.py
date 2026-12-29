@@ -27,6 +27,10 @@ from psycopg import conninfo, sql
 
 ACCEPTANCE = Path(__file__).resolve().parents[1]
 REPO_ROOT = ACCEPTANCE.parent
+sys.path.append(str(REPO_ROOT / "scripts"))
+
+import process_tree  # noqa: E402 - the repo's own script, shared with the durability run
+
 LOGS = ACCEPTANCE / "reports" / "logs"
 
 PORT = int(os.environ.get("ACCEPTANCE_PORT", "8030"))
@@ -371,6 +375,14 @@ def _stop(process):
             os.killpg(process.pid, signal.SIGKILL)  # the group, as above: not only its leader
     except (ProcessLookupError, PermissionError):
         pass  # already gone
+
+
+def kill_tree(process):
+    """Kills a process this run started and everything under it at once, with no warning, as a container's end
+    does: a worker's packages run in sessions of their own, which killing its group would miss."""
+    process_tree.kill_tree(process.pid)
+    process.wait(timeout=15)
+    forget(process)
 
 
 def log_path(process):
