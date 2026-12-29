@@ -1,8 +1,9 @@
 """ERP 1's kinds of entry: the materials and prices it serves, the sales it is sent (light-simulator, task 3.2).
 
 A material is keyed by its material number; a price is the one current price of a material, in
-rupees; a sale is kept flat, by bill number, with the count of its lines (an entry holds no list;
-the sale's lines are checked when it is posted, sales.py). Automatic mode's makers number a new
+rupees; a sale is kept by bill number, with the count of its lines, and each of its lines as a
+sale line keyed `<bill>-<line>` (an entry holds no list; sales.py keeps the two together).
+Automatic mode's makers number a new
 material after the FG- materials held, and price a material held, one without a price first, from
 the seeded random numbers.
 """
@@ -67,5 +68,19 @@ SALES = EntryKind(
         Field("currency", "Currency"),
         Field("total", "Total", kind="decimal"),
         Field("lines", "Lines", kind="integer"),
+    ),
+)
+SALE_LINES = EntryKind(
+    name="sale-lines",
+    label="Sale lines",
+    key="line_id",
+    fields=(
+        Field("line_id", "Line id"),
+        Field("bill", "Bill"),
+        Field("line", "Line", kind="integer"),
+        Field("material", "Material"),
+        Field("quantity", "Quantity", kind="integer"),
+        Field("price", "Price", kind="decimal"),
+        Field("amount", "Amount", kind="decimal"),
     ),
 )

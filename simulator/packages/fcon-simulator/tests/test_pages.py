@@ -425,7 +425,7 @@ def test_a_card_has_a_tab_per_kind_of_entry_then_received_sent_flaky_and_api(cli
 @pytest.mark.parametrize(
     ("system", "title", "kinds"),
     [
-        (erp_system, "ERP 1", ["Materials", "Prices", "Sales"]),
+        (erp_system, "ERP 1", ["Materials", "Prices", "Sales", "Sale"]),
         (pos_system, "POS 1", ["Bills", "Bill", "Items", "Prices"]),
     ],
     ids=["erp-1", "pos-1"],

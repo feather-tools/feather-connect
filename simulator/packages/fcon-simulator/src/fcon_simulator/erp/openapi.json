@@ -560,7 +560,7 @@
     "/api/sales/{bill}": {
       "put": {
         "operationId": "postSale",
-        "summary": "Post a sale with its lines, by bill number; posting it again replaces it",
+        "summary": "Post a sale with its lines, by bill number; posting it again replaces the sale and its lines whole",
         "parameters": [
           {
             "name": "bill",
@@ -815,6 +815,7 @@
           },
           "lines": {
             "type": "array",
+            "description": "Each line with its own line number",
             "minItems": 1,
             "items": {
               "$ref": "#/components/schemas/SaleLine"
