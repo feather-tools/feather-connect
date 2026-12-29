@@ -26,14 +26,6 @@ same for tables kept for reports and analysis: in a DuckDB file on the worker's 
 host running the flow opens only while it writes a block or takes a read's rows out (ADR 0058), or in
 a MotherDuck database, reached over https with an access token. The file is the operator's too.
 
-The SAP S4 CPI connector (`packages/connectors/fcon-connector-sap-s4-cpi`, #124) reads SAP
-S/4HANA's products and selling prices through one pass-through integration flow (iFlow) in the
-customer's SAP Integration Suite (CPI), which passes calls on its allow-list to SAP's standard
-APIs and refuses the rest (ADR 0047). The worker signs in at CPI's token address with the read
-side's client details (ADR 0044); the package's code calls only the iFlow's read entry point,
-`/http/fcon/read`. The package ships the iFlow's source and builds the archive the customer
-imports into CPI; the iFlow and its technical users are the customer's.
-
 The HTTP connector (`packages/connectors/fcon-connector-http`, #210) reads and writes the records
 of any system that answers JSON over a web API, with no connector written for it. The flow
 describes the API: the path, where the records are and their key, how pages follow, how to ask for
@@ -787,9 +779,14 @@ recorded code uses at that version is not found.
 | `fcon-server` | The web app, the store (database access), users and sessions, the catalog and operator settings, stored data, the engine, the supervisor's side of the host boundary; imports the flow library's core and boundary | is imported by flow code |
 | `fcon-cli` | The `fcon` command | holds business rules of its own |
 
-Beside them, the connector packages (`packages/connectors/`) and the templates
-(`packages/templates/`) are distributions of their own, which the three never import (see
-Connector packages above).
+Beside them, the built-in connector packages (`packages/connectors/`: HTTP, Postgres, DuckDB) and
+the templates (`packages/templates/`) are distributions of their own, which the three never import
+(see Connector packages above). The two templates are example flows on the built-in connectors
+only: `erp-materials-to-pos` sends ERP 1's materials and prices to POS 1 and into Postgres, and
+`pos-sales-posting` reads POS 1's bills once and sends them to ERP 1 as sales, into Postgres and
+into a DuckDB report. Ready-made connectors, each for one vendor's system, with their simulated
+systems and templates, live in their own repository, fcon-ready-made-integrations, and install like
+any third-party package (ADR 0063).
 
 ## The simulator: simulated systems for development and tests
 
@@ -811,8 +808,12 @@ flowchart LR
 | `fcon-simulator` | The app: the control page at `/`, the control API under `/api/`, each simulated system at `/systems/<name>/`; its state kept in a SQLite file across a restart, reset to a starting set |
 | `fcon_simulator.kit` | What a simulated system's module is written with: entry kinds, starting set, routes, scenarios; `SimulatedSystem.app()` serves one system alone, for a connector's own tests |
 | `fcon_simulator.<system>` | One module of `fcon-simulator` per simulated system (R13.21), each listed under the entry point group `fcon_simulator.systems` in that package's own `pyproject.toml`: ERP 1 is `fcon_simulator.erp`, POS 1 `fcon_simulator.pos`, each with its `openapi.json` |
-| `fcon_simulator.erp` | ERP 1, modelled on an SAP S/4HANA reached through SAP Integration Suite (#132): sign-in, the read and write iFlows before SAP's product, sales price, sales order and material document APIs (OData V2); products and prices read and changed, sales orders and material documents (goods movements) posted with their items and read back; a webhook pushing each price change to the hub |
-| `fcon_simulator.pos` | POS 1, imitating Zakya POS (#133): a refresh token traded for access tokens, the invoices it serves with their line items, the items and prices it is sent, its own refusals and daily limit |
+| `fcon_simulator.erp` | ERP 1, a light, generic ERP (ADR 0063): behind OAuth2 client credentials, it serves materials and prices as plain JSON, a page at a time and by what changed, and takes the sales the POS made |
+| `fcon_simulator.pos` | POS 1, a light, generic point of sale (ADR 0063): behind OAuth2 with a refresh token, it takes items and prices, and serves bills and their lines, a page at a time and by what changed |
+
+A simulated system may also come from another package through the entry point group
+`fcon_simulator.systems`, as the ready-made repository's do; this simulator holds only the generic
+ones.
 
 How to run it and how to write a simulated system: [`simulator/README.md`](../simulator/README.md).
 
