@@ -29,5 +29,5 @@
 - [x] 4.2 Run the change's scenarios by name: every one passes, zero pending/undefined steps
 - [x] 4.3 Every end-of-change check of the Python column passes for the files the change touches, deptry per package
 - [x] 4.4 Codex review (`codex review --base main`), at most three rounds, its findings triaged
-- [ ] 4.5 Review videos of the new and changed scenarios, copied to `D:\AS-WS1\Demos\feather-connect\issue-243-light-simulator\`; the owner watches them
-- [ ] 4.6 Sync the specs and archive the change as the branch's last commit; then, in the main specs, the six scenario titles the deltas could not rename (materials, bills) and the Purpose of erp-simulator and pos-simulator rewritten for the light systems
+- [x] 4.5 Review videos of the new and changed scenarios, copied to `D:\AS-WS1\Demos\feather-connect\issue-243-light-simulator\`; the owner watches them
+- [x] 4.6 Sync the specs and archive the change as the branch's last commit; then, in the main specs, the six scenario titles the deltas could not rename (materials, bills) and the Purpose of erp-simulator and pos-simulator rewritten for the light systems
