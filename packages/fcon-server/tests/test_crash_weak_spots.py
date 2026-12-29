@@ -11,40 +11,25 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import AbstractContextManager
 from dataclasses import replace
 from datetime import timedelta
-from pathlib import Path
 
 import psycopg
 import pytest
-from crash_kit import SETTINGS, CrashHub, known_fault, must, open_crash_hub
+from crash_kit import SETTINGS, CrashHub, Opens, known_fault, must
 from outside_systems import backwards, doubled
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from relay import Relay
 
 from fcon_server.engine.leader import Leadership
 from fcon_server.store.clock import SystemClock
-from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
 from fcon_server.store.migrate import upgrade
 from fcon_server.store.pool import OneConnectionEach
-from fcon_server.store.transaction import ConnectionSource, Store
+from fcon_server.store.transaction import Store
 from fcon_server.worker.renewal import Renewal
 
 pytestmark = [pytest.mark.database, pytest.mark.usefixtures("empty_queue")]
-
-type Opens = Callable[..., AbstractContextManager[CrashHub]]
-
-
-@pytest.fixture
-def opens(store: Store, store_source: ConnectionSource, tenant: Context, database_url: str, tmp_path: Path) -> Opens:
-    """An opener of the test's hub with the flows it names."""
-
-    def make(*flows: str) -> AbstractContextManager[CrashHub]:
-        return open_crash_hub(store, store_source, tenant, database_url, tmp_path, flows)
-
-    return make
 
 
 def killed_after_a(kind: str, hub: CrashHub) -> Callable[[], bool]:

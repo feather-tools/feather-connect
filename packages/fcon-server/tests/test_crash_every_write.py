@@ -5,41 +5,26 @@ whatever the moment, another worker finishes it, every change took effect once, 
 A write added to the product later is covered with no new test.
 """
 
-from collections.abc import Callable
-from contextlib import AbstractContextManager
 from itertools import count, cycle
-from pathlib import Path
-from uuid import UUID
 
 import pytest
-from crash_kit import CrashHub, Worker, kill_around_each_write, open_crash_hub, operator
+from crash_kit import CrashHub, Opens, Worker, kill_around_each_write, operator
 
+from fcon_sdk.core.partitions import Field, Scheme
 from fcon_server.api.environment import Environment
 from fcon_server.budgets import NewLimits, set_limits
 from fcon_server.catalog.operator_settings import set_setting
+from fcon_server.data.reading import start_read
+from fcon_server.data.versions import Dataset
 from fcon_server.delivery.deciding import decide
 from fcon_server.delivery.operating import reverse
 from fcon_server.delivery.parts import Part
 from fcon_server.delivery.resending import resend
-from fcon_server.store.context import Context
-from fcon_server.store.transaction import ConnectionSource, Store
 from fcon_server.syncing import SyncAsked, sync_records
 
 pytestmark = [pytest.mark.database, pytest.mark.usefixtures("empty_queue")]
 
 NO_MASS_DELETE = {"mass_delete_number": "none", "mass_delete_share": "none"}  # any number of deletes goes
-
-type Opens = Callable[..., AbstractContextManager[CrashHub]]
-
-
-@pytest.fixture
-def opens(store: Store, store_source: ConnectionSource, tenant: Context, database_url: str, tmp_path: Path) -> Opens:
-    """An opener of the test's hub with the flows it names."""
-
-    def make(*flows: str) -> AbstractContextManager[CrashHub]:
-        return open_crash_hub(store, store_source, tenant, database_url, tmp_path, flows)
-
-    return make
 
 
 def test_an_events_fetch_seal_and_delivery(opens: Opens):
@@ -177,21 +162,25 @@ def test_a_child_that_waits_for_its_parent(opens: Opens):
 
 def test_a_record_that_moves_to_another_slice(opens: Opens):
     with opens("regions-copy") as hub:
+        by_region = Dataset(hub.entry("regions"), "id", Scheme((Field("region", "value", "region"),)))
         regions = cycle(("north", "south"))
 
         def begin() -> None:
             region = next(regions)
-            hub.outside.change({"id": 1, "region": region}, {"id": 2, "region": region})
-            hub.start("regions-copy")
+            read = start_read(hub.store, hub.tenant, by_region)
+            read.add(hub.outside.change({"id": 1, "region": region}, {"id": 2, "region": region}))
+            read.seal()
 
-        kill_around_each_write(hub, begin, lambda: hub.settled("regions-out"))
+        killed = kill_around_each_write(hub, begin, lambda: hub.settled("regions-out"))
+
+        assert killed.called_out >= 1
 
 
 def test_a_routes_first_delivery(opens: Opens):
     with opens("orders-copy") as hub:
 
         def switch(value: str) -> None:
-            set_setting(hub.store, operator(hub), f"{hub.package}.warehouse", "on", value, environment=Environment("test"))
+            set_setting(hub.store, operator(hub), f"{hub.package}.warehouse", "on", value, protected=False)
 
         def begin() -> None:
             switch("off")
@@ -267,12 +256,6 @@ def held_prices(hub: CrashHub) -> None:
     worker.close()
 
 
-def holds_waiting(hub: CrashHub) -> list[UUID]:
-    return hub.ids(
-        "SELECT id FROM fcon.hold WHERE tenant_id = %(tenant_id)s AND state = 'waiting' ORDER BY created_at, id"
-    )
-
-
 def test_a_change_that_is_held_for_approval(opens: Opens):
     with opens("orders-judged") as hub:
         held_prices(hub)  # the first of each order, which nothing holds
@@ -280,7 +263,7 @@ def test_a_change_that_is_held_for_approval(opens: Opens):
 
         def check() -> None:
             hub.settled("judged", orders=before)
-            [hold] = holds_waiting(hub)
+            [hold] = hub.holds_waiting()
             decide(hub.store, operator(hub), hold, approve=False, reason="the crash test")
 
         def begin() -> None:
@@ -298,14 +281,14 @@ def test_an_approved_change_is_sent(opens: Opens, part: Part):
 
         def begin() -> None:
             held_prices(hub)
-            [hold] = holds_waiting(hub)
+            [hold] = hub.holds_waiting()
             decide(hub.store, operator(hub), hold, part, approve=True, reason="the crash test")
 
         def check() -> None:
             sent = {"1": hub.outside.orders()["1"]}
             assert hub.outside.records("judged").items() >= sent.items()
             hub.settled()
-            for hold in holds_waiting(hub):  # the rest of one approved in part
+            for hold in hub.holds_waiting():  # the rest of one approved in part
                 decide(hub.store, operator(hub), hold, approve=True, reason="the crash test")
                 rest = hub.worker()
                 hub.run_until_quiet(rest)
@@ -313,3 +296,24 @@ def test_an_approved_change_is_sent(opens: Opens, part: Part):
             hub.settled("judged")
 
         kill_around_each_write(hub, begin, check)
+
+
+def test_an_event_whose_worker_loses_the_database_for_a_moment(opens: Opens):
+    with opens("orders-copy") as hub:
+
+        def begin() -> None:
+            hub.outside.change({"id": 1}, {"id": 2})
+            hub.push(1, 2)
+
+        kill_around_each_write(hub, begin, lambda: hub.settled("warehouse"), lives_on=True)
+
+
+def test_a_poll_whose_worker_loses_the_database_for_a_moment(opens: Opens):
+    with opens("polled-copy") as hub:
+        hub.set("polled-out", batch_size="2")
+
+        def begin() -> None:
+            hub.outside.change(*({"id": each} for each in range(1, 4)))
+            hub.start("polled-copy")
+
+        kill_around_each_write(hub, begin, lambda: hub.settled("polled-out"), lives_on=True)

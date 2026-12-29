@@ -26,7 +26,7 @@ import subprocess
 import sys
 import threading
 from collections.abc import Callable, Generator, Mapping, Sequence
-from contextlib import contextmanager, suppress
+from contextlib import AbstractContextManager, contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -69,11 +69,13 @@ STEPS = 200  # the most tasks `run_until_quiet` runs: work that goes on past it 
 KINDS = ("plan", "read", "seal", "deliver")
 
 CODE = """
+import importlib
 import json
 import os
 import signal
 import urllib.request
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import fcon_sdk as fc
@@ -118,18 +120,21 @@ class Orders(fc.Source):
 
 class Changes(fc.Source):
     # What changed in the shop since the last read, by the shop's own number: a poll. Of the records of one
-    # `kind`, when it names one; a call through the counted web client for each page, when it is `counted`.
+    # `kind`, when it names one; a call through the counted web client for each page, when it is `counted`; saying
+    # that all of the next day is in too, when it `closes`.
 
-    def __init__(self, kind=None, counted=False):
+    def __init__(self, kind=None, counted=False, closes=False):
         self.kind = kind
         self.counted = counted
+        self.closes = closes
 
     def read(self, ctx, pos, partition=None):
         for orders, last in paged("changes", pos or 0):
             if self.counted:
                 ctx.http.request("GET", URL + "/shop/changes?after=0&limit=0")
             wanted = [each for each in orders if self.kind in (None, each.get("kind"))]
-            yield fc.Block(wanted, cursor=orders[-1]["version"] if orders else pos, last=last)
+            yield fc.Block(wanted, cursor=orders[-1]["version"] if orders else pos, last=last,
+                           closed_through=datetime.now(UTC) + timedelta(days=1) if self.closes and last else None)
 
 
 class Warehouse(fc.Destination):
@@ -174,6 +179,7 @@ orders = fc.Dataset("orders", source=Orders(), key="id", change=fc.Events(), par
 polled = fc.Dataset("polled", source=Changes(), key="id", change=fc.Cursor("version"))
 regions = fc.Dataset("regions", source=Changes(), key="id", change=fc.Cursor("version"), partition=fc.ByValue("region"))
 counted = fc.Dataset("counted", source=Changes(counted=True), key="id", change=fc.Cursor("version"), budget="shop-api")
+closing = fc.Dataset("closing", source=Changes(closes=True), key="id", change=fc.Cursor("version"))
 parents = fc.Dataset("parents", source=Changes("parent"), key="id", change=fc.Cursor("version"))
 children = fc.Dataset("children", source=Changes("child"), key="id", change=fc.Cursor("version"))
 
@@ -193,9 +199,14 @@ FLOWS = {  # each flow by name, with the setting-up it needs, added to the code 
     "orders-keyed": 'fc.Flow("orders-keyed", orders, to=[Warehouse("keyed", "idempotency_key")])',
     "orders-ours": 'fc.Flow("orders-ours", orders, to=[Warehouse("ours", "external_id")])',
     "orders-searched": 'fc.Flow("orders-searched", orders, to=[Warehouse("searched", "search_first")])',
+    "orders-logged": 'fc.Flow("orders-logged", orders, to=[fc.Route(importlib.import_module("fcon_connector_duckdb")'
+    '.package.operation("append", connection="log-file", table="order_log", key="id"), name="logged",'
+    ' write_mode="append", dedupe_key="id")])',
     "polled-copy": 'fc.Flow("polled-copy", polled, to=[Warehouse("polled-out")], schedule="*/5 * * * *")',
     "regions-copy": 'fc.Flow("regions-copy", regions, to=[Warehouse("regions-out")])',
     "counted-copy": 'fc.Flow("counted-copy", counted, to=[Warehouse("counted-out")])',
+    "closing-copy": 'fc.Flow("closing-copy", closing, to=[Warehouse("closing-out")])',
+    "report": 'fc.Flow("report", polled, to=[Warehouse("report-out")], when_ready=fc.Ready([closing], period="hour"))',
     "parents-copy": 'fc.Flow("parents-copy", parents, to=[Warehouse("parents-out")])',
     "children-copy": 'fc.Flow("children-copy", children, to=[fc.Route(Warehouse("children-out"),'
     ' parent=fc.ParentRoute(parents, "parents-out", "parent_id"))])',
@@ -240,6 +251,25 @@ class Kill:
     is_before_next: bool = False
 
 
+@dataclass(frozen=True)
+class LostAnswer:
+    """The connection breaks as the `write`-th transaction commits: it is written, and the process, which lives on, is told it failed."""
+
+    write: int
+
+
+@dataclass(frozen=True)
+class NoConnection:
+    """The database can't be reached for the `write`-th transaction, once: nothing of it is written, and the process lives on."""
+
+    write: int
+
+
+type Fault = (
+    Kill | LostAnswer | NoConnection | Callable[[], bool]
+)  # or killed before the first write that finds it true
+
+
 class Killable:
     """The connections of one process, which end at its kill: from then on it writes nothing, on any thread.
 
@@ -247,11 +277,11 @@ class Killable:
     when it comes, and would make the same kill fall somewhere else each time.
     """
 
-    def __init__(self, source: ConnectionSource, kill: Kill | Callable[[], bool] | None = None) -> None:
+    def __init__(self, source: ConnectionSource, kill: Fault | None = None) -> None:
         self._source = source
         self._thread = threading.current_thread()
         self.kill = kill
-        self.writes = 0  # transactions ended so far
+        self.writes: int = 0  # transactions ended so far
         self.is_dead = False
         self.after_each: Callable[[int], None] | None = None  # told the number of each transaction as it ends
         self.requests: Callable[[], int] = lambda: 0  # how many requests the systems outside got so far
@@ -266,6 +296,9 @@ class Killable:
             if self.requests() != self._requests_then:
                 self.called_out.append(self.writes)
             self.is_dead = self.is_dead or self._dies_before_the_next()
+            if self.kill == NoConnection(self.writes + 1):
+                self.kill = None
+                raise psycopg.OperationalError("the database can't be reached")
         self._end_if_dead(is_counted=is_counted)
         with self._source.connection() as connection:
             yield connection
@@ -275,7 +308,9 @@ class Killable:
         self._requests_then = self.requests()
         if self.after_each is not None:
             self.after_each(self.writes)
-        if isinstance(self.kill, Kill) and not self.kill.is_before_next and self.writes == self.kill.write:
+        if self.kill == LostAnswer(self.writes):
+            raise psycopg.OperationalError("the connection broke as the transaction was committed")
+        if self.kill == Kill(self.writes):
             self.is_dead = True
         self._end_if_dead(is_counted=True)
 
@@ -286,7 +321,7 @@ class Killable:
     def _dies_before_the_next(self) -> bool:
         if isinstance(self.kill, Kill):
             return self.kill.is_before_next and self.writes == self.kill.write
-        return self.kill is not None and self.kill()
+        return callable(self.kill) and self.kill()
 
     def _end_if_dead(self, *, is_counted: bool) -> None:
         if not self.is_dead:
@@ -344,9 +379,7 @@ _LEFT: dict[str, LiteralString] = {
 class Worker:
     """One worker's process: its own connections, its own clock, its own package host, and its kill."""
 
-    def __init__(
-        self, hub: CrashHub, kill: Kill | Callable[[], bool] | None = None, clock: Clock | None = None
-    ) -> None:
+    def __init__(self, hub: CrashHub, kill: Fault | None = None, clock: Clock | None = None) -> None:
         self.hub = hub
         self.connections = hub.killable(kill)
         self.store = Store(self.connections, clock or SystemClock(), new_id)
@@ -379,6 +412,7 @@ class Worker:
     def close(self) -> None:
         """Ends its package host."""
         if self._host is not None:
+            self._host.stop("worker_stopping")  # it may wait for an answer that never comes
             self._host.close()
             self._host = None
 
@@ -515,7 +549,7 @@ class CrashHub:
 
     # -- its work ----------------------------------------------------------------------------------------
 
-    def worker(self, kill: Kill | Callable[[], bool] | None = None, clock: Clock | None = None) -> Worker:
+    def worker(self, kill: Fault | None = None, clock: Clock | None = None) -> Worker:
         """A new worker, killed at `kill` when given one: around a write, or before the first one that finds it true."""
         made = Worker(self, kill, clock)
         self.workers.append(made)
@@ -527,7 +561,7 @@ class CrashHub:
         self.workers.append(made)
         return made
 
-    def killable(self, kill: Kill | Callable[[], bool] | None = None) -> Killable:
+    def killable(self, kill: Fault | None = None) -> Killable:
         """The connections of one process, killed at `kill` when given one."""
         made = Killable(self.source, kill)
         made.requests = lambda: len(self.outside.requests())
@@ -538,9 +572,14 @@ class CrashHub:
         self.execute(*_READY)
 
     def claimed(self, kinds: Sequence[str] = KINDS) -> ClaimedTask | None:
-        """The tenant's next task of these kinds, claimed; when nothing else is left the waits run out, and the sweeper looks."""
+        """The tenant's next task of these kinds, claimed.
+
+        When nothing else is left the waits run out, a delivery's lease with them (a minute passes and nobody
+        renews it), and the sweeper looks.
+        """
         for is_waited in (False, True):
             if is_waited:
+                self.expire_deliveries()
                 self.ready_now()
                 self.sweep()  # and what it adds starts a moment later
                 self.ready_now()
@@ -612,6 +651,21 @@ class CrashHub:
         with self.store.transaction(self.tenant) as tx:
             return [row.id for row in tx.fetch_all(_Id, query)]
 
+    def holds_waiting(self) -> list[UUID]:
+        """The tenant's holds nobody has decided, oldest first."""
+        return self.ids(
+            "SELECT id FROM fcon.hold WHERE tenant_id = %(tenant_id)s AND state = 'waiting' ORDER BY created_at, id"
+        )
+
+    def errors(self) -> list[str]:
+        """What the tries of the tenant's tasks said went wrong, oldest first."""
+        query: LiteralString = (
+            "SELECT error_message AS state FROM fcon.task_attempt WHERE tenant_id = %(tenant_id)s"
+            " AND error_message IS NOT NULL ORDER BY created_at, id"
+        )
+        with self.store.transaction(self.tenant) as tx:
+            return [row.state for row in tx.fetch_all(_State, query)]
+
     def left(self) -> dict[str, int]:
         """What is not done, by what it is; empty once all is."""
         with self.store.transaction(self.tenant) as tx:
@@ -619,10 +673,11 @@ class CrashHub:
         return {name: found.count for name, found in counts.items() if found is not None and found.count}
 
     def states(self, table: str) -> list[str]:
-        """The states of the tenant's tasks or deliveries, oldest first."""
+        """The states of the tenant's tasks, deliveries, runs or events, oldest first."""
         queries: dict[str, LiteralString] = {
             "task": "SELECT state FROM fcon.task WHERE tenant_id = %(tenant_id)s ORDER BY created_at, id",
             "delivery": "SELECT state FROM fcon.delivery WHERE tenant_id = %(tenant_id)s ORDER BY created_at, id",
+            "run": "SELECT state FROM fcon.run WHERE tenant_id = %(tenant_id)s ORDER BY created_at, id",
             "event": "SELECT state FROM fcon.inbox_event WHERE tenant_id = %(tenant_id)s ORDER BY created_at, id",
         }
         with self.store.transaction(self.tenant) as tx:
@@ -637,7 +692,7 @@ class CrashHub:
         effects = self.outside.effects()
         assert not doubled(effects), f"took effect twice: {doubled(effects)}"
         assert not backwards(effects), f"an older change landed on a newer one: {backwards(effects)}"
-        assert not (left := self.left()), f"not done: {left}"
+        assert not (left := self.left()), f"not done: {left}, {self.errors()}"
         expected = self.outside.orders() if orders is None else orders
         for route in routes:
             held = self.outside.records(route)
@@ -646,10 +701,9 @@ class CrashHub:
 
 @dataclass
 class Killed:
-    """What killing a piece of work around each of its writes came to: its writes, the kills, and those after a request."""
+    """What killing a piece of work around each of its writes came to: how many writes it has, and how many come after a request outside."""
 
     writes: int
-    kills: list[Kill]
     called_out: int
 
 
@@ -658,12 +712,15 @@ def kill_around_each_write(
     begin: Callable[[], None],
     check: Callable[[], None],
     work: Callable[[Worker], None] | None = None,
+    *,
+    lives_on: bool = False,
 ) -> Killed:
     """Does a piece of work once whole to count its writes, then once more for each kill around one of them.
 
     `begin` makes the work; a worker does it (`work`, or all there is), dying at the kill; another finishes it, and
     `check` sees what became of it. A kill comes right after each write, and just before the next one where a system
-    outside was asked in between, which is the moment no database can settle.
+    outside was asked in between, which is the moment no database can settle. With `lives_on`, the worker is not killed:
+    its connection breaks once instead, at each write, before it is made and just after (`NoConnection`, `LostAnswer`).
     """
     does = work or hub.run_until_quiet
     begin()
@@ -672,14 +729,17 @@ def kill_around_each_write(
     whole.close()
     check()
     writes, called_out = whole.connections.writes, whole.connections.called_out
-    kills = [Kill(each) for each in range(1, writes + 1)] + [Kill(each, is_before_next=True) for each in called_out]
+    every = range(1, writes + 1)
+    kills: list[Fault] = [*map(Kill, every), *(Kill(each, is_before_next=True) for each in called_out)]
+    if lives_on:
+        kills = [*map(LostAnswer, every), *map(NoConnection, every)]
     next_one = hub.worker()
     for kill in kills:
         begin()
         dying = hub.worker(kill)
         try:
             does(dying)
-            assert dying.is_dead, f"the work ended before its write {kill.write}"
+            assert dying.is_dead is not lives_on, "the work ended before the kill"
             hub.take_over()
             does(next_one)
             check()
@@ -687,7 +747,7 @@ def kill_around_each_write(
             raise AssertionError(f"killed at {kill} of {writes}: {err}") from err
         finally:
             dying.close()
-    return Killed(writes, kills, len(called_out))
+    return Killed(writes, len(called_out))
 
 
 @contextmanager
@@ -731,6 +791,19 @@ def _record(store: Store, tenant: Context, folder: Path, code: str) -> HostedCod
             del sys.modules[name]
     record(store, Caller(tenant, Role.OPERATOR), read_definitions(definitions))
     return HostedCode(Hosted(package, "1.0"), folder, module)
+
+
+type Opens = Callable[..., AbstractContextManager[CrashHub]]  # the fixture `opens`: a hub with the flows it is given
+
+
+def blocked_by(database_url: str, holding: psycopg.Connection[tuple[object, ...]]) -> bool:
+    """Whether another session waits for a lock that this connection holds."""
+    with psycopg.connect(database_url) as connection:
+        found = connection.execute(
+            "SELECT 1 FROM pg_stat_activity WHERE %(pid)s = ANY(pg_blocking_pids(pid))",
+            {"pid": holding.info.backend_pid},
+        ).fetchone()
+    return found is not None
 
 
 def operator(hub: CrashHub) -> Caller:
