@@ -13,12 +13,10 @@ members = [
     "fcon-connector-duckdb",
     "fcon-connector-http",
     "fcon-connector-postgres",
-    "fcon-connector-sap-s4-cpi",
     "fcon-sdk",
     "fcon-server",
     "fcon-template-erp-materials-to-pos",
     "fcon-template-pos-sales-posting",
-    "fcon-template-sap-product-feed",
     "fcon-workspace",
 ]
 
@@ -457,17 +455,6 @@ requires-dist = [
 ]
 
 [[package]]
-name = "fcon-connector-sap-s4-cpi"
-version = "0.2.0"
-source = { editable = "packages/connectors/fcon-connector-sap-s4-cpi" }
-dependencies = [
-    { name = "fcon-sdk" },
-]
-
-[package.metadata]
-requires-dist = [{ name = "fcon-sdk", editable = "packages/fcon-sdk" }]
-
-[[package]]
 name = "fcon-sdk"
 version = "0.1.0rc1"
 source = { editable = "packages/fcon-sdk" }
@@ -537,11 +524,6 @@ version = "0.1.0rc1"
 source = { editable = "packages/templates/fcon-template-pos-sales-posting" }
 
 [[package]]
-name = "fcon-template-sap-product-feed"
-version = "0.1.0"
-source = { editable = "packages/templates/fcon-template-sap-product-feed" }
-
-[[package]]
 name = "fcon-workspace"
 version = "0"
 source = { virtual = "." }
@@ -558,10 +540,8 @@ dev = [
     { name = "fcon-connector-duckdb" },
     { name = "fcon-connector-http" },
     { name = "fcon-connector-postgres" },
-    { name = "fcon-connector-sap-s4-cpi" },
     { name = "fcon-template-erp-materials-to-pos" },
     { name = "fcon-template-pos-sales-posting" },
-    { name = "fcon-template-sap-product-feed" },
     { name = "httpx2" },
     { name = "pyright", extra = ["nodejs"] },
     { name = "pytest" },
@@ -584,10 +564,8 @@ dev = [
     { name = "fcon-connector-duckdb", editable = "packages/connectors/fcon-connector-duckdb" },
     { name = "fcon-connector-http", editable = "packages/connectors/fcon-connector-http" },
     { name = "fcon-connector-postgres", editable = "packages/connectors/fcon-connector-postgres" },
-    { name = "fcon-connector-sap-s4-cpi", editable = "packages/connectors/fcon-connector-sap-s4-cpi" },
     { name = "fcon-template-erp-materials-to-pos", editable = "packages/templates/fcon-template-erp-materials-to-pos" },
     { name = "fcon-template-pos-sales-posting", editable = "packages/templates/fcon-template-pos-sales-posting" },
-    { name = "fcon-template-sap-product-feed", editable = "packages/templates/fcon-template-sap-product-feed" },
     { name = "httpx2" },
     { name = "pyright", extras = ["nodejs"] },
     { name = "pytest" },

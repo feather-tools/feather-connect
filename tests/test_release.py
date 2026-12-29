@@ -19,8 +19,6 @@ import pytest
 import release
 
 CHECKOUT = Path(__file__).parents[1]
-# In the workspace but never released: they move to a private repository (#243), and a published version stays public.
-HELD_BACK = {"fcon-connector-sap-s4-cpi", "fcon-template-sap-product-feed"}
 DIGEST = "sha256:" + "ab" * 32
 
 
@@ -56,11 +54,11 @@ class Runner:
 # --- what is released ---------------------------------------------------------------------------
 
 
-def test_every_package_of_the_workspace_is_released_or_held_back():
+def test_every_package_of_the_workspace_is_released():
     globs = tomllib.loads((CHECKOUT / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["uv"]["workspace"]
     members = {path.parent.name for each in globs["members"] for path in CHECKOUT.glob(f"{each}/pyproject.toml")}
 
-    assert members == {*release.RELEASED, *HELD_BACK}
+    assert members == set(release.RELEASED)
 
 
 def test_a_new_project_takes_every_released_package_from_the_index():

@@ -1,4 +1,4 @@
-"""Tests of `fcon new --template <name>`: the copy of a template's project, renamed, and the refusals (template-sap-product-feed, design 1 and 2).
+"""Tests of `fcon new --template <name>`: the copy of a template's project, renamed, and the refusals.
 
 Most tests copy a small template of their own, `demo-feed`, given to `from_template` as a folder;
 the tests through the command line use the templates installed beside `fcon`.
@@ -234,7 +234,7 @@ def test_new_takes_a_template_or_a_kind_and_a_name(
     assert list(folder.iterdir()) == []
 
 
-@pytest.mark.parametrize("name", ["erp-materials-to-pos", "pos-sales-posting", "sap-product-feed"])
+@pytest.mark.parametrize("name", ["erp-materials-to-pos", "pos-sales-posting"])
 def test_an_installed_template_becomes_the_folders_own_package(
     folder: Path, monkeypatch: pytest.MonkeyPatch, fcon: Fcon, name: str
 ) -> None:
