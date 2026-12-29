@@ -120,7 +120,9 @@ class _Blocker:
 # commit waits for it, crashed or not, never the two for each other. Where slices apply one at a time
 # (`one_at_a_time`), also one of another slice sending (of two sending at once, only the later waits),
 # and, for one not sending yet, an earlier one of another slice waiting with nothing in front of it in its
-# own slice: the next to go is the earliest that can. Every wait is on an earlier delivery or one sending,
+# own slice: the next to go is the earliest that can. One of another slice sending with no open task
+# (the sweeper failed it after its workers died with no recorded end) holds up only its own slice
+# until its task is retried: nothing sends it meanwhile. Every wait is on an earlier delivery or one sending,
 # and one sending never waits for one waiting, so no two ever wait for each other (convention 19).
 _BLOCKER = """
     SELECT d.id, d.state FROM fcon.delivery AS d
@@ -131,7 +133,11 @@ _BLOCKER = """
                 OR d.state IN ('applying', 'reversing')))
             OR (%(one_at_a_time)s AND d.partition_id <> %(partition_id)s AND (
                 (d.state IN ('applying', 'reversing')
-                    AND (%(is_sending)s IS FALSE OR (d.commit_number, d.id) < (%(commit_number)s, %(id)s)))
+                    AND (%(is_sending)s IS FALSE OR (d.commit_number, d.id) < (%(commit_number)s, %(id)s))
+                    AND EXISTS (
+                        SELECT FROM fcon.task AS task
+                        WHERE task.tenant_id = %(tenant_id)s AND task.delivery_id = d.id
+                            AND task.state IN ('queued', 'waiting', 'claimed')))
                 OR (d.state = 'waiting' AND %(is_sending)s IS FALSE
                     AND (d.commit_number, d.id) < (%(commit_number)s, %(id)s)
                     AND NOT EXISTS (

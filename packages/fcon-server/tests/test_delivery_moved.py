@@ -19,14 +19,18 @@ from psycopg.types.json import Jsonb
 from server_kit import Ledger, a_catalog, an_order
 
 from fcon_sdk.core.partitions import Field, Scheme
+from fcon_server.api import runs
+from fcon_server.api.environment import Environment
 from fcon_server.data.reading import start_read
 from fcon_server.data.versions import Dataset
 from fcon_server.delivery import ledger, operating, order, recording, resending, sending, starting
 from fcon_server.delivery.operating import OperationRefusedError
 from fcon_server.delivery.order import Started, WaitingBehind
 from fcon_server.delivery.sending import Change
+from fcon_server.engine.errors import StateMoveError
 from fcon_server.store.context import Context
 from fcon_server.store.transaction import Store, Transaction
+from fcon_server.users.rights import Caller, Role
 
 pytestmark = pytest.mark.database
 
@@ -137,6 +141,43 @@ def test_a_delivery_of_another_slice_applying_holds_up_a_moved_records_delivery(
     assert warehouse.start(new_slice) == WaitingBehind(in_old_slice, "applying")
 
 
+def tasks_of(warehouse: Ledger, delivery_id: UUID) -> list[UUID]:
+    found = warehouse.run(
+        lambda tx: tx.fetch_all(
+            TaskRow,
+            "SELECT id, row_version FROM fcon.task WHERE tenant_id = %(tenant_id)s AND delivery_id = %(id)s",
+            {"id": delivery_id},
+        )
+    )
+    return [each.id for each in found]
+
+
+def test_a_delivery_left_applying_by_a_task_the_sweeper_failed_holds_up_only_its_own_slice(
+    warehouse: Ledger, force_task: Callable[..., None]
+):
+    """Its workers died three times with no recorded end; nothing sends it, so another slice goes on (#207 round 8)."""
+    stranded = warehouse.seal(an_order(1001))
+    other = warehouse.seal(an_order(1002, day=NEXT_DAY))
+    warehouse.started(stranded)
+    for task_id in tasks_of(warehouse, stranded):
+        force_task(warehouse.tenant, task_id, state="failed")
+
+    assert isinstance(warehouse.start(other), Started)
+
+
+def test_a_delivery_left_applying_holds_up_another_slice_again_once_its_task_is_retried(
+    warehouse: Ledger, force_task: Callable[..., None]
+):
+    stranded = warehouse.seal(an_order(1001))
+    other = warehouse.seal(an_order(1002, day=NEXT_DAY))
+    warehouse.started(stranded)
+    [task_id] = tasks_of(warehouse, stranded)
+    force_task(warehouse.tenant, task_id, state="failed")
+    force_task(warehouse.tenant, task_id, state="queued")
+
+    assert warehouse.start(other) == WaitingBehind(stranded, "applying")
+
+
 def test_a_delivery_waits_while_another_slice_of_its_route_applies_even_with_no_record_moved(warehouse: Ledger):
     """Whatever made it, an older copy is never in flight beside a newer one: no need to know what moved."""
     applying = warehouse.seal(an_order(1001))
@@ -230,6 +271,71 @@ def test_a_replay_is_refused_while_a_newer_delivery_of_its_slice_failed_after_it
 
     with pytest.raises(OperationRefusedError, match="may have written"):
         warehouse.run(lambda tx: operating.replay(tx, first, "the warehouse lost it"))
+
+
+def test_a_retry_of_the_old_slice_is_refused_while_a_newer_delivery_of_another_slice_failed_after_it_may_have_written(
+    warehouse: Ledger,
+):
+    """The same shape through a retry: retry the newer one first, and the older copy is then left out (#207 round 8)."""
+    destination: Destination = {}
+    old_slice = warehouse.seal(an_order(1001))
+    new_slice = warehouse.seal(an_order(1001, day=NEXT_DAY, amount="12.00"))
+    attempt = warehouse.started(old_slice)
+    warehouse.run(lambda tx: recording.fail(tx, attempt, "lasting", "the warehouse is down"))
+    written_then_answer_lost(warehouse, destination, new_slice)
+
+    with pytest.raises(OperationRefusedError, match="may have written"):
+        warehouse.run(lambda tx: operating.retry(tx, old_slice))
+    warehouse.run(lambda tx: operating.retry(tx, new_slice))
+    send_all(warehouse, destination)
+    warehouse.run(lambda tx: operating.retry(tx, old_slice))
+    send_all(warehouse, destination)
+
+    assert destination == {"1001": "12.00"}
+
+
+@dataclass(frozen=True)
+class TaskRow:
+    id: UUID
+    row_version: int
+
+
+def test_a_retry_of_the_old_slices_task_is_refused_too_while_a_newer_delivery_of_another_slice_may_have_written(
+    warehouse: Ledger, force_task: Callable[..., None]
+):
+    """An operator's retry of the failed task, as the run's page and `fcon retry` ask, is the same move (#207 round 8)."""
+    destination: Destination = {}
+    old_slice = warehouse.seal(an_order(1001))
+    new_slice = warehouse.seal(an_order(1001, day=NEXT_DAY, amount="12.00"))
+    attempt = warehouse.started(old_slice)
+    warehouse.run(lambda tx: recording.fail(tx, attempt, "lasting", "the warehouse is down"))
+    written_then_answer_lost(warehouse, destination, new_slice)
+    task = warehouse.run(
+        lambda tx: tx.fetch_one(
+            TaskRow,
+            "SELECT id, row_version FROM fcon.task WHERE tenant_id = %(tenant_id)s AND delivery_id = %(id)s",
+            {"id": old_slice},
+        )
+    )
+    assert task is not None
+    force_task(warehouse.tenant, task.id, state="failed")
+    row_version = warehouse.run(
+        lambda tx: tx.fetch_one(
+            TaskRow,
+            "SELECT id, row_version FROM fcon.task WHERE tenant_id = %(tenant_id)s AND id = %(id)s",
+            {"id": task.id},
+        )
+    )
+    assert row_version is not None
+
+    with pytest.raises(StateMoveError, match="may have written"):
+        runs.retry(
+            warehouse.store,
+            Caller(warehouse.tenant, Role.OPERATOR),
+            Environment("staging"),
+            task.id,
+            row_version.row_version,
+        )
 
 
 def test_a_replay_of_the_old_slice_goes_once_the_newer_delivery_that_failed_is_skipped(warehouse: Ledger):

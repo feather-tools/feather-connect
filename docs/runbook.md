@@ -1068,7 +1068,11 @@ overwrite it. A route of a dataset split by key hash, or not split, sends its sl
   delivery stops its own slice only; settle it as the section above says. If a route waits long
   behind one delivery being sent, look at that delivery: a slow destination, or a budget it waits
   for. A failed delivery retried later never overwrites a newer copy sent meanwhile: the sender
-  leaves out what the route holds newer.
+  leaves out what the route holds newer. A delivery left "applying" whose deliver task failed (its
+  workers stopped three times with no recorded end) holds up only its own slice: retry its task
+  once the cause is found. While a newer delivery of the route failed, or waits again after a try,
+  it may have written at the destination with nothing recorded, so a retry or replay of an older
+  one is refused, naming it: retry that one first, or check the destination and skip it.
 
 ### Changes wait for approval
 

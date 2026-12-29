@@ -122,9 +122,10 @@ start side by side unseen; an operator's retry or reverse of a delivery takes th
 reverse sends too: on such a route only the route's last applied delivery is reversed, and none while
 another is sending, so a reverse never runs beside a newer copy; once reversing, it waits as one applying
 does, and a replay is refused while a newer delivery of its slice is reversed, so a reverse, a replay or
-resend and a retry never wait in a ring. A replay is also refused while a newer delivery that may have
+resend and a retry never wait in a ring. A retry or replay is also refused while a newer delivery that may have
 written with nothing recorded (failed, or waiting again after a try) is in its slice, or in any slice on such
-a route: the check before sending can't see that write. The check before sending compares any piece of a record, since a
+a route: the check before sending can't see that write. A delivery left sending with no open task (the
+sweeper failed its task) holds up only its own slice until its task is retried. The check before sending compares any piece of a record, since a
 transform may split it, and a change sent that nothing went out for (a confirmed delete or the route's own
 `Delete()` with nothing at the destination, or a record the route skipped) still notes its commit for the key,
 so an older copy retried later is left out. Every sender (the worker, an approval, the command line) takes a
