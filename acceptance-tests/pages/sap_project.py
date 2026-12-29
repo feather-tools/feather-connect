@@ -74,8 +74,8 @@ from xml.etree import ElementTree
 
 import psycopg
 from pages import data_commands as dc
-from pages import erp_control_api as api
-from pages import erp_program as erp
+from pages import sap_erp_control_api as api
+from pages import sap_erp_program as erp
 from pages import shop_webhook as sw
 from pages.connector_project import FIRST_VERSION, MODULE, PACKAGE, ConnectorProject
 from pages.database_commands import Result

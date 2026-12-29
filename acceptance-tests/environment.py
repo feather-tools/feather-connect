@@ -57,7 +57,6 @@ from pages.run_actions import RunActions
 from pages.run_monitoring import RunMonitoring
 from pages.duckdb_project import DuckDBProject
 from pages.erp_control_api import ErpControlApi
-from pages.erp_control_page import ErpControlPage
 from pages.erp_program import ErpProgram
 from pages.server_commands import ServerCommands
 from pages.scenario_engine import ScenarioEngine
@@ -117,8 +116,8 @@ SCREEN_FEATURES = (
     # The simulator's own: most of their scenarios drive its control API alone; a control-page
     # scenario records its page beside this one.
     "Simulator",
-    "ERP 1 simulator",
-    "POS 1 simulator",
+    "ERP Simulator",
+    "POS Simulator",
 )
 
 
@@ -251,7 +250,6 @@ def before_scenario(context, scenario):
     context.simulator_api = SimulatorControlApi(context.simulator)
     context.erp_api = ErpControlApi(context.simulator)
     context.erp_program = ErpProgram(context.simulator)
-    context.erp_page = ErpControlPage(context.world, context.simulator, context.accessibility)
     context.hub_receiver = HubReceiver()
     context.pos_program = PosProgram(context.simulator)
     context.pos_api = PosControlApi(context.simulator)
@@ -259,8 +257,7 @@ def before_scenario(context, scenario):
     context.connection_tokens = ConnectionTokens(context.world)
     context.given_tokens = GivenTokens(context.simulator)
     context.oauth2_project = OAuth2Project(context.world, context.catalog, context.workers, context.connections,
-                                           context.simulator, context.connection_tokens, context.given_tokens,
-                                           context.pos_program)  # fmt: skip
+                                           context.simulator, context.connection_tokens, context.given_tokens)  # fmt: skip
     context.budget_project = BudgetProject(context.world, context.workers, context.catalog, context.server_commands)
     context.budgets = BudgetCommands(context.world, context.server_commands, context.audit_log)
     context.sap_project = SapProject(context.world, context.catalog, context.workers, context.connections,

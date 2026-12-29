@@ -13,7 +13,8 @@ It answers the token calls the hub makes, as a scenario has set it to answer (`a
 - BUSY: 503, as a busy accounts server answers.
 - SHORT_LIVED: as FORWARD, the access token said to last 300 seconds.
 - CLIENT_REFUSED: 400 `{"error": "invalid_client"}`, the client not accepted.
-- REFUSED: 400 `{"error": "invalid_code"}`, as POS 1 refuses a refresh token.
+- REFUSED: 400 `{"error": "invalid_code"}`, a refusal in a code no standard names, which the hub
+  shows as "the system refused the sign-in".
 - ACCOUNTS: its own accounts server, for a system that has none (support/json_shop.py): an access token
   of its own making for the client details and refresh token named with `signs_in`, sent in a
   basic header or in the form; 400 `{"error": "invalid_client"}` or `invalid_grant` for any other.
@@ -35,8 +36,8 @@ import urllib.request
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-TOKEN_PATH = "/oauth/v2/token"  # the path of its token address; any path is answered and kept
-PAGE_PATH = "/elsewhere/api/v1/invoices"  # the page a package's code may be made to ask for at it
+TOKEN_PATH = "/oauth/token"  # the path of its token address; any path is answered and kept
+PAGE_PATH = "/elsewhere/api/bills"  # the page a package's code may be made to ask for at it
 FORWARD, ROTATING, BUSY, SHORT_LIVED = "forward", "rotating", "busy", "short-lived"
 CLIENT_REFUSED, REFUSED, TURNED_DOWN = "client-refused", "refused", "turned-down"
 ACCOUNTS = "accounts"
@@ -98,7 +99,7 @@ class TokenAddress:
     # -- where it answers ------------------------------------------------------------------
 
     def address(self):
-        """Its token address (`http://127.0.0.1:<port>/oauth/v2/token`); starts it if needed."""
+        """Its token address (`http://127.0.0.1:<port>/oauth/token`); starts it if needed."""
         return self._origin() + TOKEN_PATH
 
     def page_address(self):
@@ -145,7 +146,7 @@ class TokenAddress:
     @staticmethod
     def _made_up():
         """An answer giving an access token of its own making."""
-        made_up = "1000.%s.%s" % (secrets.token_hex(16), secrets.token_hex(16))
+        made_up = "made-up-%s" % secrets.token_urlsafe(32)
         return {"access_token": made_up, "expires_in": TOKEN_LIFETIME_S, "token_type": "Bearer"}
 
     def _answer(self, form, authorization=None):
@@ -165,7 +166,7 @@ class TokenAddress:
         if status == 200 and self.mode == SHORT_LIVED:
             answer["expires_in"] = SHORT_LIFETIME_S
         if status == 200 and self.mode == ROTATING:
-            given = "1000.rotated-%s" % secrets.token_hex(12)
+            given = "rotated-%s" % secrets.token_hex(12)
             self.takes(given)
             answer["refresh_token"] = given
         return status, answer, given
@@ -210,9 +211,9 @@ class TokenAddress:
                 self._send(status, answer)
 
             def do_GET(self):
-                """Any other page: kept, and answered with an empty list of invoices."""
+                """Any other page: kept, and answered with an empty list of bills."""
                 stand_in._keep(TokenCall("GET", self.path, status=200))
-                self._send(200, {"code": 0, "invoices": []})
+                self._send(200, {"bills": [], "has_more": False})
 
             def _send(self, status, answer):
                 body = json.dumps(answer).encode("utf-8")

@@ -25,8 +25,8 @@ import parse
 from behave import given, register_type, then, when
 
 from pages import connection_commands as cc
-from pages import erp_control_api as api
-from pages import erp_program as erp
+from pages import sap_erp_control_api as api
+from pages import sap_erp_program as erp
 from pages import sap_project as sp
 from pages.connection_token import ERP_SYSTEM
 from support import world

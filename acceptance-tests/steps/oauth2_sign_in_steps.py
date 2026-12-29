@@ -60,8 +60,8 @@ register_type(AText=_text, ASide=_side, AClock=_clock, AMoney=_money)
 REFUSED_REFRESH_TOKEN = "the refresh token being refused"  # POS 1's failure scenario, by the spec's words
 NEW_CLIENT_SECRET = "acceptance-secret-renewed"  # what an operator replaces a client secret with; POS 1 takes any
 SECRET_REASON = "a new client secret"  # the reason an operator gives when the words give none
-WRITE_SIDE_REFRESH_TOKEN = "1000.write-side-refresh-token"  # a refresh token of the write side's own
-READ_SIDE_REFRESH_TOKEN = "1000.read-side-refresh-token"
+WRITE_SIDE_REFRESH_TOKEN = "write-side-refresh-token"  # a refresh token of the write side's own
+READ_SIDE_REFRESH_TOKEN = "read-side-refresh-token"
 WAITS_FOR_S = 20  # how long a run put off for a token is watched
 
 
@@ -90,13 +90,14 @@ def _last_run(context):
 
 
 def _fail_sign_in(context, side=op.READ):
-    """As setup: the side set, and its sign-in refused once by POS 1, as a run found it; POS 1 then takes the refresh
-    token again, but the failure stands until the operator changes the side."""
+    """As setup: the side set, and its sign-in refused once at its token address (in a reason the hub shows as "the
+    system refused the sign-in"), as a run found it; the token address then passes calls on to POS 1's again, but the
+    failure stands until the operator changes the side."""
     project = _project(context)
     project.ensure_side(side)
-    context.pos_api.switch_on(REFUSED_REFRESH_TOKEN)
+    project.stand_in(side).answer_as(REFUSED)
     project.run()
-    context.pos_api.switch_off(REFUSED_REFRESH_TOKEN)
+    project.stand_in(side).answer_as(FORWARD)
     _ok(context.connection_tokens.has_failed(o2.POS_CONNECTION, side))
 
 
@@ -128,7 +129,7 @@ def step_package_own_access_token(context):
     _project(context).describe_package(o2.OWN_ACCESS_TOKEN)
 
 
-@given('"{package_version:AText}" has been recorded, reading invoices from POS 1 through the connection "{name:AText}"')
+@given('"{package_version:AText}" has been recorded, reading bills from POS 1 through the connection "{name:AText}"')
 def step_recorded_reading_pos(context, package_version, name):
     _is((package_version, name), ("%s %s" % (op.PACKAGE, op.FIRST_VERSION), o2.POS_CONNECTION), "flow package and connection")
     _project(context).ensure_recorded()
@@ -137,7 +138,7 @@ def step_recorded_reading_pos(context, package_version, name):
 @when('the developer records "{package_version:AText}", which reads the stream "{stream:AText}" of that package '
       'through the connection "{name:AText}"')  # fmt: skip
 def step_records_reading(context, package_version, stream, name):
-    _is((stream, name), (o2.INVOICES, o2.POS_CONNECTION), "stream and connection")
+    _is((stream, name), (o2.BILLS, o2.POS_CONNECTION), "stream and connection")
     _project(context).record(package_version)
 
 
@@ -200,14 +201,14 @@ def step_erp_read_side(context, name):
     _project(context).set_erp_read_side()
 
 
-@when('two runs of the flow that reads the invoices of "{name:AText}" end, one on each worker')
+@when('two runs of the flow that reads the bills of "{name:AText}" end, one on each worker')
 def step_two_runs_two_workers(context, name):
     _is(name, o2.POS_CONNECTION, "connection")
     for version in (op.FIRST_VERSION, op.SECOND_VERSION):
-        _project(context).run(op.INVOICES_FLOW, version)
+        _project(context).run(op.BILLS_FLOW, version)
 
 
-@when('the operator tests the connection "{name:AText}", and then a run of the flow that reads the invoices of '
+@when('the operator tests the connection "{name:AText}", and then a run of the flow that reads the bills of '
       '"{other:AText}" ends')  # fmt: skip
 def step_test_then_read(context, name, other):
     _is((name, other), (o2.POS_CONNECTION, o2.POS_CONNECTION), "connections")
@@ -222,8 +223,8 @@ def step_two_erp_runs(context, name):
         _project(context).run(op.ERP_PRICES_FLOW)
 
 
-@then("both runs read the {count:d} invoices")
-def step_both_runs_read_invoices(context, count):
+@then("both runs read the {count:d} bills")
+def step_both_runs_read_bills(context, count):
     for run_id in _project(context).runs[-2:]:
         _ok(_project(context).read_problem(run_id, count))
 
@@ -281,9 +282,9 @@ def step_no_token_in_plain(context, name):
 @then("the read held an access token from POS 1")
 def step_read_held_token(context):
     _ok(_project(context).read_problem(_last_run(context)))
-    calls = context.given_tokens.invoices_calls()
+    calls = context.given_tokens.bills_calls()
     assert context.given_tokens.tokens_given(POS_SYSTEM) >= 1, "POS 1 gave no access token"
-    assert calls and all(call["status"] == OK for call in calls), "POS 1's invoices calls: %r" % calls
+    assert calls and all(call["status"] == OK for call in calls), "POS 1's bills calls: %r" % calls
 
 
 @then("the read was never given the client secret or the refresh token")
@@ -330,14 +331,14 @@ def step_rotating_token_address(context, name):
     _project(context).set_side(op.READ, ROTATING)
 
 
-@when('a run of the flow that reads the invoices of "{name:AText}" ends')
+@when('a run of the flow that reads the bills of "{name:AText}" ends')
 def step_read_run_ends(context, name):
     _is(name, o2.POS_CONNECTION, "connection")
     _project(context).ensure_side(op.READ)
     _project(context).run()
 
 
-@when('two runs of the flow that reads the invoices of "{name:AText}" end, the second after the first run\'s token '
+@when('two runs of the flow that reads the bills of "{name:AText}" end, the second after the first run\'s token '
       "has run out")  # fmt: skip
 def step_two_runs_token_runs_out(context, name):
     _is(name, o2.POS_CONNECTION, "connection")
@@ -346,7 +347,7 @@ def step_two_runs_token_runs_out(context, name):
     _project(context).run()
 
 
-@then("the run read the {count:d} invoices with a new access token")
+@then("the run read the {count:d} bills with a new access token")
 def step_read_with_new_token(context, count):
     _ok(_project(context).read_problem(_last_run(context), count))
     given_ = context.given_tokens.token_calls(POS_SYSTEM)
@@ -355,11 +356,11 @@ def step_read_with_new_token(context, count):
 
 @then("the read never sent the old one")
 def step_never_sent_old_token(context):
-    turned_down = [call for call in context.given_tokens.invoices_calls() if call["status"] == NOT_AUTHORIZED]
+    turned_down = [call for call in context.given_tokens.bills_calls() if call["status"] == NOT_AUTHORIZED]
     assert not turned_down, "POS 1 turned down a token the read sent: %r" % turned_down
 
 
-@then("the run read the {count:d} invoices with the token it held")
+@then("the run read the {count:d} bills with the token it held")
 def step_read_with_held_token(context, count):
     _ok(_project(context).read_problem(_last_run(context), count))
     given_ = context.given_tokens.token_calls(POS_SYSTEM)
@@ -398,9 +399,6 @@ def step_refresh_token_still_set(context, name):
 def step_token_then_expired(context, side, name):
     _is(name, o2.POS_CONNECTION, "connection")
     project = _project(context)
-    if side == op.WRITE:
-        project.ensure_recorded()
-        project.create_item()
     project.signed_in(side)
     context.pos_api.expire_access_tokens_now()
 
@@ -419,8 +417,8 @@ def step_price_run_ends(context, price, sku, name):
     _project(context).deliveries()
 
 
-@then("the run read the {count:d} invoices")
-def step_run_read_invoices(context, count):
+@then("the run read the {count:d} bills")
+def step_run_read_bills(context, count):
     _ok(_project(context).read_problem(_last_run(context), count))
 
 
@@ -433,7 +431,9 @@ def step_read_spent_no_try(context):
 def step_pos_sent_price_once(context, price, sku):
     _project(context).deliveries()
     sent = context.pos_api.prices_sent_for(sku)
-    assert sent == [price], "POS 1 was sent these prices for %s: %r" % (sku, sent)
+    kept = context.given_tokens.prices_kept(sku)
+    assert sent == [price], "POS 1 holds these prices for %s: %r" % (sku, sent)
+    assert kept == 1, "POS 1 kept a price of %s %d times" % (sku, kept)
 
 
 @then("the delivery spent no try")
@@ -484,10 +484,10 @@ def step_client_refused(context, name):
     _project(context).set_side(op.READ, CLIENT_REFUSED)
 
 
-@then("POS 1 was asked for its invoices no time")
-def step_no_invoices_call(context):
-    calls = context.given_tokens.invoices_calls()
-    assert not calls, "POS 1 was asked for its invoices: %r" % calls
+@then("POS 1 was asked for its bills no time")
+def step_no_bills_call(context):
+    calls = context.given_tokens.bills_calls()
+    assert not calls, "POS 1 was asked for its bills: %r" % calls
 
 
 @then("POS 1 was asked for no new token")
@@ -530,7 +530,7 @@ def step_called_busy(context, name, calls, first, last):
     context.busy_calls_at = [_minutes("00:00", first) + round(step * each) for each in range(calls)]
 
 
-@when('a run of the flow that reads the invoices of "{name:AText}" starts at {start:AClock}')
+@when('a run of the flow that reads the bills of "{name:AText}" starts at {start:AClock}')
 def step_read_run_starts_at(context, name, start):
     _is(name, o2.POS_CONNECTION, "connection")
     project, tokens = _project(context), context.connection_tokens
@@ -538,7 +538,7 @@ def step_read_run_starts_at(context, name, start):
     tokens.called_busy(o2.POS_CONNECTION, op.READ, [start_minute - at for at in context.busy_calls_at])
     context.run_started_at, context.start_minute = tokens.now(), start_minute
     context.token_calls_before = len(project.stand_in(op.READ).token_calls())
-    run_id = project.queue(op.INVOICES_FLOW)
+    run_id = project.queue(op.BILLS_FLOW)
     project.wait_until_rescheduled(run_id, WAITS_FOR_S)
 
 
@@ -664,7 +664,7 @@ def step_replaces_client_secret(context, reason):
     assert result.ended_well(), "replacing the client secret did not work: %r" % result
 
 
-@when('the operator replaces the read side\'s client secret, and a run of the flow that reads the invoices of '
+@when('the operator replaces the read side\'s client secret, and a run of the flow that reads the bills of '
       '"{name:AText}" ends')  # fmt: skip
 def step_replaces_client_secret_then_read(context, name):
     _is(name, o2.POS_CONNECTION, "connection")
@@ -687,7 +687,7 @@ def step_sets_same_refresh_token(context, name):
         op.WRITE, o2.REFRESH_TOKEN_NAME, pos.REFRESH_TOKEN, SECRET_REASON)  # fmt: skip
 
 
-@then('the next run of the flow that reads the invoices of "{name:AText}" reads the {count:d} invoices')
+@then('the next run of the flow that reads the bills of "{name:AText}" reads the {count:d} bills')
 def step_next_run_reads(context, name, count):
     _is(name, o2.POS_CONNECTION, "connection")
     _ok(_project(context).read_problem(_project(context).run(), count))
@@ -699,7 +699,7 @@ def step_secrets_not_set(context, name):
         _ok(context.connections.shows_side_secret(name, op.READ, secret, is_set=False))
 
 
-@then('the next run of the flow that reads the invoices of "{name:AText}" fails before any call with "{message:AText}"')
+@then('the next run of the flow that reads the bills of "{name:AText}" fails before any call with "{message:AText}"')
 def step_next_run_fails_before_any_call(context, name, message):
     _is(name, o2.POS_CONNECTION, "connection")
     project = _project(context)
@@ -733,13 +733,13 @@ def step_local_settings(context, name):
     _project(context).local_settings()
 
 
-@when('the developer runs the flow that reads the invoices of "{name:AText}" locally')
+@when('the developer runs the flow that reads the bills of "{name:AText}" locally')
 def step_runs_locally(context, name):
     _is(name, o2.POS_CONNECTION, "connection")
     _project(context).run_locally(context.project_commands)
 
 
-@then("the run reads the {count:d} invoices")
+@then("the run reads the {count:d} bills")
 def step_local_run_reads(context, count):
     _ok(_project(context).local_read_problem(count))
 

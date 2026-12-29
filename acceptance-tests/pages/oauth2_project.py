@@ -1,4 +1,4 @@
-"""The oauth2-sign-in scenarios' project: the flow package "shop-flows", which reads POS 1's invoices
+"""The oauth2-sign-in scenarios' project: the flow package "shop-flows", which reads POS 1's bills
 through the connection "shop-pos", ERP 1's prices through "shop-erp", and sends a price to POS 1
 through the write side of "shop-pos", with the connector packages of pages/oauth2_packages.py,
 which sign in with OAuth2 (openspec/changes/oauth2-tokens).
@@ -51,22 +51,23 @@ MODULE = "shop_flows"
 FIRST_VERSION, SECOND_VERSION = "1.0", "1.1"
 OTHER_PACKAGE = "stock-flows"  # signs in to "shop-pos" another way
 OTHER_MODULE = "stock_flows"
-INVOICES = "invoices"
-INVOICES_FLOW = "invoices-in"  # reads the invoices of "shop-pos" into a copy of its own
+BILLS = "bills"
+BILLS_FLOW = "bills-in"  # reads the bills of "shop-pos" into a copy of its own
 ERP_PRICES = "erp-prices"
 ERP_PRICES_FLOW = "prices-in"  # reads the prices of "shop-erp" into a copy of its own
 PRICE_LIST = "price-list"  # the shop's own price list, written in the flow's code
 PRICES_FLOW = "prices-to-pos"  # sends it through the write side of "shop-pos"
 PRICES_ROUTE = "%s.%s" % (PACKAGE, o2.PRICES)
-POS_INVOICES = 5  # the invoices POS 1 starts with (openspec/specs/pos-simulator)
-ITEM_NAME, ITEM_SKU, ITEM_PRICE = "Masala tea", "TEA-001", "120.00"  # the item a price is sent for, created first
+POS_BILLS = 5  # the bills POS 1 starts with (openspec/changes/light-simulator, pos-simulator)
 READ, WRITE = "read", "write"
 SETUP_REASON = "set up by the acceptance suite"
 LOCAL_FILE = "fcon.local.toml"
 
-# The token rows, as the audit log names them, and the hub's code for a sign-in the system refused.
+# The token rows, as the audit log names them, and the hub's codes for a sign-in the system refused: in a
+# standard OAuth2 reason (POS 1 refusing its refresh token says `invalid_grant`), or in another ("refused").
 TOKEN_TABLE = "fcon.connection_token"
-REFUSED_CODE = "refused"
+SYSTEM_REFUSALS = ("refused", "invalid_grant", "invalid_client", "invalid_scope", "unauthorized_client",
+                   "unsupported_grant_type", "invalid_request")  # fmt: skip
 
 # What a run's tasks and its delivery record.
 SUCCEEDED, FAILED = "succeeded", "failed"
@@ -105,11 +106,11 @@ from fcon_sdk.testing import MemoryDestination
 
 from %(pos)s import package as pos
 '''
-_INVOICES = '''
-invoices = fc.Dataset("%(invoices)s", source=pos.stream("%(invoices)s", connection="%(connection)s"))
-invoices_in = fc.Flow("%(flow)s", invoices, to=[MemoryDestination("invoice-copies")])
+_BILLS = '''
+bills = fc.Dataset("%(bills)s", source=pos.stream("%(bills)s", connection="%(connection)s"))
+bills_in = fc.Flow("%(flow)s", bills, to=[MemoryDestination("bill-copies")])
 '''
-_OTHER_INVOICES = '\ninvoices = fc.Dataset("%(invoices)s", source=pos.stream("%(invoices)s", connection="%(connection)s"))\n'
+_OTHER_BILLS = '\nbills = fc.Dataset("%(bills)s", source=pos.stream("%(bills)s", connection="%(connection)s"))\n'
 _ERP_PRICES = '''
 from %(erp)s import package as erp
 
@@ -119,7 +120,7 @@ prices_in = fc.Flow("%(flow)s", erp_prices, to=[MemoryDestination("price-copies"
 _PRICE_LIST = '''
 
 class PriceList(fc.Source):
-    """The shop's own price list, written in the flow's code: one price, for the item POS 1 holds."""
+    """The shop's own price list, written in the flow's code: one price, of a material POS 1 sells."""
 
     def read(self, ctx, pos_, partition=None):
         """The one price, in one block."""
@@ -150,7 +151,7 @@ except fc.FlowCodeError as err:
 class OAuth2Project:
     """The scenario's connector packages, its flow packages, its connections' sides, and its runs."""
 
-    def __init__(self, world, catalog, workers, connections, simulator, tokens, given_tokens, pos_program):
+    def __init__(self, world, catalog, workers, connections, simulator, tokens, given_tokens):
         self.world = world
         self.catalog = catalog
         self.workers = workers
@@ -158,12 +159,10 @@ class OAuth2Project:
         self.simulator = simulator
         self.tokens = tokens  # the token rows (pages/connection_token.py)
         self.given_tokens = given_tokens  # what the simulated systems gave
-        self.pos_program = pos_program  # a test's own program, which creates the item a price is sent for
         self._parent = None
         self.variant = o2.AS_POS_ASKS  # the POS 1 package as the words describe it
         self.described = False  # whether the scenario's words described the POS 1 package
         self.with_erp = False
-        self.item_id = None  # the id of the item POS 1 holds, once a test created it
         self.price_record = None  # the price the flow's own price list holds, once a scenario sends one
         self.recorded = []  # (package, version) recorded, in order
         self.refusal = None  # the message of the latest recording refused
@@ -246,29 +245,19 @@ class OAuth2Project:
 
     # -- what the developer declares, and the price it sends --------------------------------
 
-    def create_item(self):
-        """POS 1 holds the item a price is sent for, created by a test's own program: its id is kept."""
-        self.simulator_address()
-        answer = self.pos_program.create_item(ITEM_NAME, ITEM_SKU, ITEM_PRICE)
-        self.item_id = self.pos_program.item_ids.get(ITEM_SKU)
-        if self.item_id is None:
-            raise AssertionError("POS 1 did not create the item %s: %r" % (ITEM_SKU, answer))
-
-    def send_price(self, sku, price):
-        """The flow's own price list holds `price` for `sku` (the item POS 1 holds), in the second version of the flow
-        package, recorded; a run of the flow sending it through the write side of "shop-pos", to its end."""
-        if sku != ITEM_SKU or self.item_id is None:
-            raise AssertionError("the scenario's POS 1 holds the item %s, created first; not %s" % (ITEM_SKU, sku))
-        self.price_record = {o2.PRICE_KEY: sku, o2.ITEM_ID: str(self.item_id), o2.PRICE: price}
+    def send_price(self, material, amount):
+        """The flow's own price list holds `amount` ("135.00") for `material`, in the second version of the flow package,
+        recorded; a run of the flow sending it through the write side of "shop-pos", to its end."""
+        self.price_record = {o2.PRICE_KEY: material, o2.AMOUNT: amount}
         return self.run(PRICES_FLOW, SECOND_VERSION)
 
     def _flows_code(self, package, version):
-        names = {"version": version, "pos": o2.POS_MODULE, "invoices": INVOICES, "connection": o2.POS_CONNECTION,
-                 "flow": INVOICES_FLOW}  # fmt: skip
+        names = {"version": version, "pos": o2.POS_MODULE, "bills": BILLS, "connection": o2.POS_CONNECTION,
+                 "flow": BILLS_FLOW}  # fmt: skip
         code = _FLOWS_HEAD % names
         if package == OTHER_PACKAGE:
-            return code + _OTHER_INVOICES % names
-        code += _INVOICES % names
+            return code + _OTHER_BILLS % names
+        code += _BILLS % names
         if self.with_erp:
             code += _ERP_PRICES % {"erp": o2.ERP_MODULE, "dataset": ERP_PRICES, "stream": o2.ERP_PRICES,
                                    "connection": o2.ERP_CONNECTION, "flow": ERP_PRICES_FLOW}  # fmt: skip
@@ -364,9 +353,9 @@ class OAuth2Project:
         return row[0]
 
     def shows_sign_in(self, grant):
-        """Why the catalog does not show the invoices' connection signing in with `grant`, at the token address a
+        """Why the catalog does not show the bills' connection signing in with `grant`, at the token address a
         setting of the connection gives, if it does not."""
-        source = self.definition(INVOICES).get("source") or {}
+        source = self.definition(BILLS).get("source") or {}
         sign_in = source.get("sign_in") or {}
         properties = (source.get("settings_schema") or {}).get("properties") or {}
         token_field = sign_in.get("token_url")
@@ -466,7 +455,7 @@ class OAuth2Project:
         self.runs.append(run_id)
         return run_id
 
-    def run(self, flow=INVOICES_FLOW, version=FIRST_VERSION):
+    def run(self, flow=BILLS_FLOW, version=FIRST_VERSION):
         """A run of the flow at that version, to its end (or the workers' time limit): the run's id."""
         run_id = self.queue(flow, version)
         self.workers.run_ended(run_id)
@@ -497,7 +486,7 @@ class OAuth2Project:
             return "expected the run (%s) put off, no try spent; its read tasks: %r" % (state, tasks)
         return None
 
-    def read_problem(self, run_id, count=POS_INVOICES):
+    def read_problem(self, run_id, count=POS_BILLS):
         """Why the run did not succeed reading `count` records, if it did not."""
         why = self.workers.run_succeeded(run_id)
         if why is not None:
@@ -551,17 +540,17 @@ class OAuth2Project:
         """The project's local settings hold the client details and refresh token POS 1 takes, for the read side."""
         self.ensure_recorded()
         text = ('[settings.%s]\n%s = "%s"\n\n[secrets]\n%s = "%s"\n%s = "%s"\n'
-                % (INVOICES, o2.CLIENT_ID, pos.CLIENT_ID, o2.CLIENT_SECRET_NAME, pos.CLIENT_SECRET,
+                % (BILLS, o2.CLIENT_ID, pos.CLIENT_ID, o2.CLIENT_SECRET_NAME, pos.CLIENT_SECRET,
                    o2.REFRESH_TOKEN_NAME, pos.REFRESH_TOKEN))  # fmt: skip
         (self.folder() / LOCAL_FILE).write_text(text, encoding="utf-8")
 
     def run_locally(self, project_commands):
-        """`fcon run invoices-in --json` in the flow package's folder, as the developer runs it."""
+        """`fcon run bills-in --json` in the flow package's folder, as the developer runs it."""
         project_commands.folder = self.folder()
-        self.local_answer = project_commands.fcon("run", INVOICES_FLOW, "--json")
+        self.local_answer = project_commands.fcon("run", BILLS_FLOW, "--json")
         return self.local_answer
 
-    def local_read_problem(self, count=POS_INVOICES):
+    def local_read_problem(self, count=POS_BILLS):
         """Why the local run did not end well reading `count` records, if it did not."""
         answer = self.local_answer
         try:
@@ -597,16 +586,17 @@ class OAuth2Project:
         """The audit records of the token rows, oldest first."""
         return [record for record in self.connections.audit_log.records() if record.get("table_name") == TOKEN_TABLE]
 
-    def audit_failure_problem(self, side, failure=REFUSED_CODE):
-        """Why the audit log has no record of the side of "shop-pos" failing its sign-in for `failure`, if it has none."""
+    def audit_failure_problem(self, side, failures=SYSTEM_REFUSALS):
+        """Why the audit log has no record of the side of "shop-pos" failing its sign-in for one of `failures`, if it
+        has none."""
         for record in self._token_records():
             after = record.get("after") if isinstance(record.get("after"), dict) else {}
             text = json.dumps([record.get("row_key"), after], default=str)
             if (o2.POS_CONNECTION in text and '"%s"' % side in text and after.get("failed_at")
-                    and after.get("failure") == failure):  # fmt: skip
+                    and after.get("failure") in failures):  # fmt: skip
                 return None
-        return "no audit record of the %s side of %s failing its sign-in (%s)\n%s" % (
-            side, o2.POS_CONNECTION, failure, self.connections.audit_log._show(self.connections.audit_log.records()))  # fmt: skip
+        return "no audit record of the %s side of %s failing its sign-in (one of %s)\n%s" % (
+            side, o2.POS_CONNECTION, ", ".join(failures), self.connections.audit_log._show(self.connections.audit_log.records()))  # fmt: skip
 
     def audit_holds_secret_problem(self, access_tokens):
         """Why an audit record of the token rows holds a sign-in secret or one of `access_tokens`, if one does."""
