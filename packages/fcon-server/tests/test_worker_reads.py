@@ -13,17 +13,18 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from functools import partial
-from typing import Any
+from typing import Any, cast
 from uuid import UUID
 
 import pytest
+from psycopg.types.json import Jsonb
 
 from fcon_server.catalog import operator_settings
 from fcon_server.data.blocks import decode_records
 from fcon_server.data.partitions import ensure_partition, parse_scheme
 from fcon_server.data.reading import Read, ReadSettings, start_read
 from fcon_server.data.sealing import seal_in
-from fcon_server.data.versions import Dataset
+from fcon_server.data.versions import Dataset, ReadInProgressError
 from fcon_server.engine.claims import ClaimedTask, claim
 from fcon_server.engine.runs import NewRun, add_run, start_run
 from fcon_server.engine.settings import default_settings
@@ -33,7 +34,7 @@ from fcon_server.hosting.session import ReadEnding
 from fcon_server.store.context import Context
 from fcon_server.store.errors import StoreError
 from fcon_server.store.ids import new_id
-from fcon_server.store.tables import OPERATOR_SETTING
+from fcon_server.store.tables import CATALOG_DEFINITION, OPERATOR_SETTING, PACKAGE_VERSION
 from fcon_server.store.transaction import Store
 from fcon_server.users.rights import Caller, Role
 from fcon_server.worker.definitions import partition_of
@@ -797,6 +798,99 @@ def test_a_poll_whose_block_says_a_record_was_deleted_asks_the_source_for_it_aga
         asked = tx.fetch_all(Key, _ASKED_AGAIN, {"id": dataset.id})
 
     assert (is_held(store, tenant, dataset, "1"), asked) == (True, [Key("1")])
+
+
+def plain_version_before(store: Store, tenant: Context, package: str) -> UUID:
+    """Version 0.9 of the package, recorded as if before 1.0: its datasets take no events by key (no pushes=, compare=).
+
+    So a read of it reads as one planned before a deployment gave its dataset webhooks or a comparison.
+    """
+    with store.transaction(tenant) as tx:
+        version_id = tx.insert(PACKAGE_VERSION, {"package": package, "version": "0.9", "checksum": "test"})["id"]
+        for each in tx.fetch_all(Definition, _DEFINITIONS, {"package": package}):
+            plain = {
+                key: value for key, value in each.definition.items() if key not in ("event_kind", "pushes", "compare")
+            }
+            tx.insert(
+                CATALOG_DEFINITION,
+                {
+                    "package_version_id": version_id,
+                    "entry_id": each.entry_id,
+                    "name": each.name,
+                    "definition": Jsonb(plain),
+                },
+            )
+    return cast(UUID, version_id)
+
+
+@dataclass(frozen=True)
+class Definition:
+    entry_id: UUID
+    name: str
+    definition: dict[str, Any]
+    package_version_id: UUID
+
+
+_DEFINITIONS = """
+    SELECT d.entry_id, d.name, d.definition, d.package_version_id FROM fcon.catalog_definition d
+    JOIN fcon.package_version v ON v.tenant_id = d.tenant_id AND v.id = d.package_version_id
+    WHERE d.tenant_id = %(tenant_id)s AND v.tenant_id = %(tenant_id)s AND v.package = %(package)s AND v.version = '1.0'
+"""
+
+
+def before_and_after(store: Store, tenant: Context, package: str) -> tuple[Dataset, Dataset]:
+    """The dataset "stale" as version 0.9 defines it, taking no events by key, and as 1.0 does, taking them."""
+    plain_id = plain_version_before(store, tenant, package)
+    with store.transaction(tenant) as tx:
+        found = next(
+            each
+            for each in tx.fetch_all(Definition, _DEFINITIONS, {"package": package})
+            if each.name.endswith(".stale")
+        )
+    after = Dataset(found.entry_id, "id", parse_scheme(""), package_version_id=found.package_version_id, is_pushed=True)
+    return replace(after, package_version_id=plain_id, is_pushed=False), after
+
+
+def test_a_fetch_waits_for_a_read_open_of_a_version_whose_dataset_took_no_events_by_key(
+    store: Store, tenant: Context, recorded: HostedCode
+):
+    """That read notes no tickets of what it found unchanged: an older fetched copy beside it could win (#207)."""
+    before, after = before_and_after(store, tenant, recorded.hosted.package)
+    start_read(store, tenant, before).open_changes({})
+    fetch = start_read(store, tenant, after, way="fetch")
+
+    with pytest.raises(ReadInProgressError):
+        fetch.open_changes({})
+    assert states_of(store, tenant, fetch.read_id) == ["cleaned_up"]
+
+
+def test_a_read_of_a_version_whose_dataset_takes_no_events_by_key_waits_for_a_fetch_open(
+    store: Store, tenant: Context, recorded: HostedCode
+):
+    before, after = before_and_after(store, tenant, recorded.hosted.package)
+    start_read(store, tenant, after, way="fetch").open_changes({})
+    poll = start_read(store, tenant, before)
+
+    with pytest.raises(ReadInProgressError):
+        poll.open_changes({})
+    assert states_of(store, tenant, poll.read_id) == ["cleaned_up"]
+
+
+def states_of(store: Store, tenant: Context, read_id: UUID) -> list[str]:
+    with store.transaction(tenant) as tx:
+        return [
+            row.state
+            for row in tx.fetch_all(
+                VersionState,
+                "SELECT state FROM fcon.version WHERE tenant_id = %(tenant_id)s AND read_id = %(id)s",
+                {"id": read_id},
+            )
+        ]
+
+
+@dataclass(frozen=True)
+class VersionState:
+    state: str
 
 
 @dataclass(frozen=True)

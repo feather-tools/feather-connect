@@ -150,7 +150,30 @@ _OPEN_OF_READS_LOCKED = f"""
     ORDER BY version.partition_id, version.id
     FOR UPDATE OF version
 """  # noqa: S608  # the text put in is the module's own
+# An open version of another way of one of the slices, where the opener's dataset takes no events by key
+# or that version's package version's definition does not (#207): such a read notes no tickets of what it
+# finds unchanged, so a read of another way beside it could leave an older copy last. Run once the
+# opener's versions are committed, so of two opened at once the later sees the earlier.
+_OTHER_WAY = """
+    SELECT version.id, version.partition_id FROM fcon.version AS version
+    WHERE version.tenant_id = %(tenant_id)s AND version.partition_id = ANY(%(partition_ids)s::uuid[])
+        AND version.state = 'open' AND version.way <> %(way)s
+        AND (%(is_pushed)s IS FALSE OR (version.package_version_id IS NOT NULL AND NOT EXISTS (
+            SELECT FROM fcon.catalog_definition AS definition
+            WHERE definition.tenant_id = %(tenant_id)s AND definition.package_version_id = version.package_version_id
+                AND definition.entry_id = version.dataset_id
+                AND definition.definition ->> 'event_kind' IN ('full', 'trigger'))))
+    ORDER BY version.id LIMIT 1
+"""
 _LEASE = "SELECT statement_timestamp() + make_interval(secs => %(seconds)s) AS at"
+
+
+@dataclass(frozen=True)
+class _OtherWay:
+    """An open version of another way, and its slice."""
+
+    id: UUID
+    partition_id: UUID
 
 
 @dataclass(frozen=True)
@@ -578,6 +601,7 @@ class Read:
             self._take_over(tx, opening)
             for partition in opening:
                 self._open_version(tx, partition, "complete")
+        self._refuse_other_ways(opening)
 
     def open_changes(self, values: Values) -> None:
         """Opens the read's changes-only version of the slice of `values` now, before anything is read: its read lock.
@@ -590,6 +614,24 @@ class Read:
             partition = self._partition(tx, values)
             self._take_over(tx, [partition])
             self._open_version(tx, partition, "changes_only")
+        self._refuse_other_ways([partition])
+
+    def _refuse_other_ways(self, opened: Sequence[Partition]) -> None:
+        """Cleans up the read, raising `ReadInProgressError`, when a read of another way holds a slice it opened, one taking no events.
+
+        Either of the two takes no events by key in its own version (#207). Such a read notes no tickets of what it finds unchanged, so a fetch or a comparison beside it
+        could leave an older copy last: a poll planned before a deployment gave its dataset webhooks,
+        and a webhook's fetch after it, take turns. Checked once the versions are committed, so of
+        two reads opened at once the later always sees the earlier; both may step back, and try again.
+        """
+        params = {"partition_ids": [each.id for each in opened], "way": self.way, "is_pushed": self._dataset.is_pushed}
+        with self._transaction() as tx:
+            found = tx.fetch_one(_OtherWay, _OTHER_WAY, params)
+            if found is None:
+                return
+            clean_up_in(tx, self.read_id)
+        partition = next(each for each in opened if each.id == found.partition_id)
+        raise ReadInProgressError(business_name(self._dataset.scheme, partition.values, partition.labels), found.id)
 
     def resume(self, tx: Transaction, versions: Sequence[VersionRow]) -> None:
         """Takes over the claimed open versions of a read whose worker died, renewing their leases.
