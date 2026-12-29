@@ -14,7 +14,9 @@ to the simulator's systems (openspec/changes/oauth2-tokens, design decisions 1 a
   token address and the base address, by default the scenario's ERP 1; the client id; the secret
   "client-secret"), signing in with its client details in a basic header, the access token sent
   as `Bearer <token>`; the stream "prices" (key `material`, read whole from `api/prices`, a page at
-  a time).
+  a time) and the operation "sales" (key `bill`: each sale put to `api/sales/<bill>`). Its write side
+  signs in with the read side's client unless the operator sets its own (the kit's
+  `write_uses_read_client`, issue 218), so one client may serve both sides.
 
 Every call is a signed-in call (`ctx.http.signed_in`): the package's code never holds a token.
 Each task notes, in the scenario's notes folder (`given.jsonl`), what it was given of each of its
@@ -69,6 +71,8 @@ ERP_VERSION = "1.0"
 ERP_CONNECTION = "shop-erp"
 ERP_PRICES = "prices"
 ERP_PRICE_KEY = "material"
+ERP_SALES = "sales"
+ERP_SALE_KEY = "bill"
 
 # -- the notes the packages' code leaves -----------------------------------------------------
 
@@ -76,6 +80,7 @@ GIVEN_FILE = "given.jsonl"  # one line per task: {"task": ..., "given": {field: 
 SWITCHES_FILE = "switches.json"
 ASK_ELSEWHERE = "ask_elsewhere"  # the address the bills read first asks for a page at
 READ_BILLS, WRITE_PRICE, CHECK_SIGN_IN, READ_PRICES = "read bills", "write price", "check", "read prices"
+WRITE_SALE = "write sale"
 PAGE_SIZE = 200  # the largest page the light systems give
 
 _POS_MODULE = '''"""The connector for POS 1, written by the acceptance suite: version %(version)s.
@@ -200,8 +205,9 @@ package = ConnectorPackage(
 _ERP_MODULE = '''"""The connector for ERP 1, written by the acceptance suite: version %(version)s.
 
 The hub signs in for it with OAuth2, by its client details in a basic header, and sends ERP 1
-the access token as `Bearer <token>`; every call is signed in. Each task notes, in the suite's
-notes folder, the SHA-256 digest of what it was given of each field of its connection.
+the access token as `Bearer <token>`; every call is signed in. The write side signs in with the
+read side's client unless the operator sets its own. Each task notes, in the suite's notes folder,
+the SHA-256 digest of what it was given of each field of its connection.
 """
 
 import hashlib
@@ -209,7 +215,7 @@ import json
 from pathlib import Path
 
 import fcon_sdk as fc
-from fcon_sdk.kit import Capabilities, ConnectorPackage, OAuth2, Stream
+from fcon_sdk.kit import Capabilities, ConnectorPackage, OAuth2, Operation, Stream
 
 NOTES = Path(%(notes)r)
 
@@ -256,12 +262,29 @@ class Prices(fc.Source):
         yield fc.Block([{name: each.get(name) for name in kept} for each in prices], last=True)
 
 
+class Sales(fc.Destination):
+    """ERP 1's sales: each record put whole to its bill's sale."""
+
+    repeat_safe = "update_by_key"
+
+    def write_each(self, ctx, change):
+        """Puts the sale to ERP 1 by its bill number."""
+        _note(ctx, "%(write_sale)s")
+        url = ctx.settings.base_url.rstrip("/") + "/api/sales/%%s" %% change.record["%(sale_key)s"]
+        body = json.dumps(change.record).encode("utf-8")
+        answer = ctx.http.signed_in("PUT", url, headers={"Content-Type": "application/json"}, body=body)
+        if answer.status != 200:
+            raise fc.Fail("ERP 1 answered %%d" %% answer.status)
+        return fc.Outcome("applied")
+
+
 package = ConnectorPackage(
     "%(package)s",
     system="%(system)s",
     connection=ErpConnection,
-    capabilities=Capabilities(read_modes=("full",)),
+    capabilities=Capabilities(read_modes=("full",), repeat_safe="update_by_key"),
     streams=[Stream("%(prices)s", Prices, key="%(price_key)s", change=fc.Full())],
+    operations=[Operation("%(sales)s", Sales, key="%(sale_key)s")],
     sign_in=OAuth2(
         grant="%(grant)s",
         token_url="token_url",
@@ -270,6 +293,7 @@ package = ConnectorPackage(
         client_auth="basic",
         auth_scheme="Bearer",
         base_url="base_url",
+        write_uses_read_client=True,
     ),
 )
 '''
@@ -303,7 +327,7 @@ def erp_code(simulator_address, notes_folder):
         "base_url": simulator_address + erp.ADDRESS, "client_secret_name": CLIENT_SECRET_NAME,
         "given_file": GIVEN_FILE, "read_prices": READ_PRICES, "page_size": PAGE_SIZE,
         "package": ERP_PACKAGE, "system": ERP_SYSTEM, "prices": ERP_PRICES, "price_key": ERP_PRICE_KEY,
-        "grant": CLIENT_GRANT,
+        "grant": CLIENT_GRANT, "write_sale": WRITE_SALE, "sales": ERP_SALES, "sale_key": ERP_SALE_KEY,
     }  # fmt: skip
     return _ERP_MODULE % names
 

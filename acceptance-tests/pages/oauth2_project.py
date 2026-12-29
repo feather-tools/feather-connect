@@ -10,7 +10,12 @@ into its `src` with `uv pip install --target`, as pages/connector_project.py doe
 The flow library writes the version's definitions and `fcon catalog record` records them; a
 refusal by either is kept, as its message. "stock-flows 1.0" is a second flow package reading
 POS 1 through "shop-pos" with a version of the POS 1 package that keeps its token address in
-another setting.
+another setting. For the connections scenario of one client by the package's choice, "shop-flows"
+also posts a sale of its own to ERP 1 through the write side of "shop-erp" (the flow
+"sales-to-erp"), so the connection has a write side; the ERP 1 package's write side signs in with
+the read side's client unless the operator sets its own. Those sides are set when the connection is
+first tested, the read side first, as the scenario's words said: with ERP 1's client details, or
+with ERP 1's addresses only.
 
 The connection's sides are set as an operator sets them (`fcon connections set` and
 `set-secret`, through pages/connection_commands.py): the client details and refresh token POS 1
@@ -58,6 +63,12 @@ ERP_PRICES_FLOW = "prices-in"  # reads the prices of "shop-erp" into a copy of i
 PRICE_LIST = "price-list"  # the shop's own price list, written in the flow's code
 PRICES_FLOW = "prices-to-pos"  # sends it through the write side of "shop-pos"
 PRICES_ROUTE = "%s.%s" % (PACKAGE, o2.PRICES)
+SALE_LIST = "sale-list"  # the shop's own sale, written in the flow's code
+SALES_FLOW = "sales-to-erp"  # posts it through the write side of "shop-erp"
+SALE = {"bill": "B-0090", "sold_at": "2027-01-04T09:30:00Z", "currency": "INR", "total": "120.00",
+        "lines": [{"line": 1, "material": "TEA-001", "quantity": 1, "price": "120.00", "amount": "120.00"}]}
+# How the operator sets a side of "shop-erp": with ERP 1's client details, or with its addresses only.
+ERP_CLIENT_DETAILS, ERP_ADDRESSES_ONLY = "client details", "addresses only"
 POS_BILLS = 5  # the bills POS 1 starts with (openspec/changes/light-simulator, pos-simulator)
 READ, WRITE = "read", "write"
 SETUP_REASON = "set up by the acceptance suite"
@@ -129,6 +140,19 @@ class PriceList(fc.Source):
 price_list = fc.Dataset("%(dataset)s", source=PriceList(), key="%(key)s", change=fc.Full())
 prices_to_pos = fc.Flow("%(flow)s", price_list, to=[pos.operation("%(operation)s", connection="%(connection)s")])
 '''
+_ERP_SALES = '''
+
+class SaleList(fc.Source):
+    """The shop's own sale, written in the flow's code: one bill, posted to ERP 1."""
+
+    def read(self, ctx, pos_, partition=None):
+        """The one sale, in one block."""
+        yield fc.Block([%(record)r], last=True)
+
+
+sale_list = fc.Dataset("%(dataset)s", source=SaleList(), key="%(key)s", change=fc.Full())
+sales_to_erp = fc.Flow("%(flow)s", sale_list, to=[erp.operation("%(operation)s", connection="%(connection)s")])
+'''
 
 # The flow library's side, run with the workspace's Python: write a version's definitions.
 _LIBRARY_SCRIPT = """
@@ -162,6 +186,9 @@ class OAuth2Project:
         self.variant = o2.AS_POS_ASKS  # the POS 1 package as the words describe it
         self.described = False  # whether the scenario's words described the POS 1 package
         self.with_erp = False
+        self.erp_writes = False  # whether "shop-flows" posts a sale to ERP 1 through the write side of "shop-erp"
+        self.erp_sides = {}  # {side: how the operator sets it}, for the sides of "shop-erp" set when first tested
+        self.erp_sides_set = False
         self.price_record = None  # the price the flow's own price list holds, once a scenario sends one
         self.recorded = []  # (package, version) recorded, in order
         self.refusal = None  # the message of the latest recording refused
@@ -260,6 +287,9 @@ class OAuth2Project:
         if self.with_erp:
             code += _ERP_PRICES % {"erp": o2.ERP_MODULE, "dataset": ERP_PRICES, "stream": o2.ERP_PRICES,
                                    "connection": o2.ERP_CONNECTION, "flow": ERP_PRICES_FLOW}  # fmt: skip
+        if self.erp_writes:
+            code += _ERP_SALES % {"record": SALE, "dataset": SALE_LIST, "key": o2.ERP_SALE_KEY, "flow": SALES_FLOW,
+                                  "operation": o2.ERP_SALES, "connection": o2.ERP_CONNECTION}  # fmt: skip
         if self.price_record is not None:
             code += _PRICE_LIST % {"record": self.price_record, "dataset": PRICE_LIST, "key": o2.PRICE_KEY,
                                    "flow": PRICES_FLOW, "operation": o2.PRICES, "connection": o2.POS_CONNECTION}  # fmt: skip
@@ -408,9 +438,37 @@ class OAuth2Project:
         """As setup: the read side of "shop-erp" set by the operator with ERP 1's client details."""
         self.uses_erp()
         self.ensure_recorded()
+        self._set_erp_side(READ, ERP_CLIENT_DETAILS)
+
+    def use_erp_side(self, side, how):
+        """The side of "shop-erp" is to be set by the operator as `how` says (ERP_CLIENT_DETAILS or ERP_ADDRESSES_ONLY)
+        when the connection is first tested; a write side brings the flow that posts a sale to ERP 1."""
+        self.uses_erp()
+        if side == WRITE:
+            self.erp_writes = True
+        self.erp_sides[side] = how
+
+    def _set_erp_side(self, side, how):
+        """As the operator: the side of "shop-erp" set with ERP 1's client details, or with its addresses only."""
         commands, name = self.connections, o2.ERP_CONNECTION
-        commands.has_set_side_setting(name, READ, o2.CLIENT_ID, erp.CLIENT_ID)
-        commands.has_set_side_secret(name, READ, o2.CLIENT_SECRET_NAME, erp.CLIENT_SECRET)
+        if how == ERP_ADDRESSES_ONLY:
+            address = self.simulator_address()
+            commands.has_set_side_setting(name, side, o2.BASE_URL, address + erp.ADDRESS)
+            commands.has_set_side_setting(name, side, o2.TOKEN_URL, address + erp.TOKEN_PATH)
+            return
+        commands.has_set_side_setting(name, side, o2.CLIENT_ID, erp.CLIENT_ID)
+        commands.has_set_side_secret(name, side, o2.CLIENT_SECRET_NAME, erp.CLIENT_SECRET)
+
+    def _ensure_erp_sides(self):
+        """The sides of "shop-erp" the scenario's words set, set once the flow package is recorded, the read side first:
+        the write side may sign in with its client."""
+        if self.erp_sides_set:
+            return
+        self.ensure_recorded()
+        for side in (READ, WRITE):
+            if side in self.erp_sides:
+                self._set_erp_side(side, self.erp_sides[side])
+        self.erp_sides_set = True
 
     def set_side_secret(self, side, secret, value, reason):
         """The operator sets the side's secret of "shop-pos": the command's result."""
@@ -421,7 +479,10 @@ class OAuth2Project:
         return self.connections.set_side_setting(o2.POS_CONNECTION, side, setting, value, reason=reason)
 
     def test(self, name=o2.POS_CONNECTION):
-        """The operator tests the connection with the flow package's code."""
+        """The operator tests the connection with the flow package's code ("shop-erp"'s sides set first, as the words
+        said)."""
+        if name == o2.ERP_CONNECTION and self.erp_sides:
+            self._ensure_erp_sides()
         return self.connections.test(name, folder=self.folder())
 
     def signed_in(self, side=READ):
