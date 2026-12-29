@@ -34,7 +34,18 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
 
-from durability_hub import COMPARED, ORDERS, PACKAGE, POLLED, SECRET, SWITCHED_OFF, Hub, HubError, HubFaults
+from durability_hub import (
+    COMPARED,
+    ORDERS,
+    PACKAGE,
+    POLLED,
+    SECRET,
+    SWITCHED_OFF,
+    Hub,
+    HubError,
+    HubFaults,
+    RefusedError,
+)
 from durability_report import Change, Decision, Failure, Record, Shop, format_report, judged, report_json
 from outside_systems import OutsideSystems
 
@@ -235,8 +246,12 @@ class Approver:
             return
         keys = [str(each["key"]) for each in shown["hold"]["changes"]]
         body = {"row_version": shown["hold"]["row_version"], "reason": "the durability run decided it"}
-        self.decisions.append(Decision(frozenset(keys), time.time(), approves))
-        self._hub.call("POST", f"/holds/{hold_id}/{'approve' if approves else 'reject'}", body)
+        sent_at = time.time()
+        try:
+            self._hub.call("POST", f"/holds/{hold_id}/{'approve' if approves else 'reject'}", body)
+        except RefusedError:
+            return  # not decided: the hold changed since it was shown, and is decided again at the next look
+        self.decisions.append(Decision(frozenset(keys), sent_at, approves))
         if not approves:  # with no answer too: the refusal may have been written before the server was killed
             self._shop.take_back(keys)
 

@@ -18,6 +18,7 @@ import http.client
 import json
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 
 import psycopg
@@ -156,7 +157,7 @@ class Crashes:
         self.server = server_commands
         self.connections = connections
         self.data = data
-        self.outside = OutsideSystems()
+        self.outside = None  # the shop and the warehouse, made once the scenario declares its hub: most scenarios never do
         self.project = None  # pages/crash_project.py, once the scenario declared it
         self.approvals = None
         self.answer = None  # the hub's latest answer to the shop: (status, body), or None when none came
@@ -174,6 +175,7 @@ class Crashes:
 
     def declare(self, route=cp.WAREHOUSE, slices=16, database=None):
         """The package recorded and its flow on, the webhook's secret set, and the server started; no worker yet."""
+        self.outside = OutsideSystems()
         self._serving = self.outside.running()
         self._serving.__enter__()
         if database is not None:
@@ -224,12 +226,11 @@ class Crashes:
 
     def kill_everything(self):
         """The server and every worker killed at once."""
-        killing = [threading.Thread(target=self.kill_worker, args=(name,)) for name in list(self._workers)]
-        for each in killing:
-            each.start()
-        self.kill_server()
-        for each in killing:
-            each.join()
+        with ThreadPoolExecutor() as killers:
+            killing = [killers.submit(self.kill_worker, name) for name in list(self._workers)]
+            self.kill_server()
+            for each in killing:
+                each.result()  # a worker not killed fails the scenario, before anything starts again
         self.outside.drop()  # what was on its way to a system outside never arrives
 
     def start_everything_again(self):

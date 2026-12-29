@@ -65,6 +65,7 @@ class Effect:
     version: int | None  # None for a delete, which carries no record
     request: int  # the number of the request that made it
     at: float
+    removed: int | None = None  # for a delete, the shop's number for the order's removal, when the shop removed it
 
 
 @dataclass
@@ -97,6 +98,7 @@ class OutsideSystems:
         self._changed = threading.Condition()  # guards everything below
         self._orders: dict[str, Order] = {}
         self._version = 0
+        self._removed: dict[str, int] = {}  # each order the shop removed: the number of its removal, after its changes'
         self._requests: list[Request] = []
         self._effects: list[Effect] = []
         self._routes: defaultdict[str, _Route] = defaultdict(_Route)
@@ -139,6 +141,8 @@ class OutsideSystems:
         with self._changed:
             for key in keys:
                 del self._orders[str(key)]
+                self._version += 1
+                self._removed[str(key)] = self._version
 
     def orders(self) -> dict[str, Order]:
         """What the shop holds now, by key."""
@@ -330,10 +334,10 @@ class OutsideSystems:
 
     def _note(self, name: str, change: Mapping[str, Any], number: int) -> None:
         """Notes a change that took effect."""
-        record = cast(Order, change.get("record") or {}) if change["op"] == "upsert" else {}
-        self._effects.append(
-            Effect(name, str(change["key"]), str(change["op"]), record.get("version"), number, time.time())
-        )
+        key, op = str(change["key"]), str(change["op"])
+        record = cast(Order, change.get("record") or {}) if op == "upsert" else {}
+        removed = self._removed.get(key) if op == "delete" else None
+        self._effects.append(Effect(name, key, op, record.get("version"), number, time.time(), removed))
 
 
 def doubled(effects: Iterable[Effect]) -> list[Effect]:
@@ -351,13 +355,18 @@ def doubled(effects: Iterable[Effect]) -> list[Effect]:
 
 
 def backwards(effects: Iterable[Effect]) -> list[Effect]:
-    """The changes that took effect after a newer one of the same order in the same route."""
+    """The changes that took effect after a newer one of the same order in the same route.
+
+    A delete counts as the shop's removal: a change older than it that takes effect after it brings back what was removed.
+    """
     newest: dict[tuple[str, str], int] = {}
     found: list[Effect] = []
     for each in effects:
+        order = (each.route, each.key)
+        if each.removed is not None:
+            newest[order] = max(each.removed, newest.get(order, 0))
         if each.version is None:
             continue
-        order = (each.route, each.key)
         if each.version < newest.get(order, 0):
             found.append(each)
         newest[order] = max(each.version, newest.get(order, 0))

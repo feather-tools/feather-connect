@@ -20,7 +20,7 @@ from typing import Any, ClassVar, cast
 import durability_hub
 import durability_run
 import pytest
-from durability_hub import COMPARED, ORDERS, POLLED, Hub, HubError, HubFaults
+from durability_hub import COMPARED, ORDERS, POLLED, Hub, HubError, HubFaults, RefusedError
 from durability_report import Record, Shop, judged
 from durability_run import Approver, Clock, DurabilityRun, Load, ShopSide
 
@@ -110,12 +110,13 @@ class _Hook(http.server.BaseHTTPRequestHandler):
     """The hub's webhook: takes an event once `refuses` is used up, noting each event's id."""
 
     refuses = 0
+    refused_with = 503
     ids: ClassVar[list[str]] = []
 
     def do_POST(self) -> None:
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         type(self).ids.append(body["id"])
-        self.send_response(503 if type(self).refuses else 202)
+        self.send_response(type(self).refused_with if type(self).refuses else 202)
         type(self).refuses = max(0, type(self).refuses - 1)
         self.end_headers()
 
@@ -127,7 +128,7 @@ class _Hook(http.server.BaseHTTPRequestHandler):
 def hook() -> Iterator[http.server.HTTPServer]:
     server = http.server.HTTPServer(("127.0.0.1", 0), _Hook)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    _Hook.ids, _Hook.refuses = [], 0
+    _Hook.ids, _Hook.refuses, _Hook.refused_with = [], 0, 503
     yield server
     server.shutdown()
     server.server_close()
@@ -170,6 +171,7 @@ class FakeHub:
         self.holds = holds
         self.shown: dict[str, Any] | None = {"hold": {"row_version": 3, "changes": [{"key": "1"}, {"key": "2"}]}}
         self.takes_decisions = True
+        self.refuses_decisions = False
         self.done: list[str] = []
         self.relay = self
 
@@ -180,6 +182,8 @@ class FakeHub:
             return self.shown
         assert body is not None
         self.done.append(f"{path} at {body['row_version']}")
+        if self.refuses_decisions:
+            raise RefusedError(f"{method} {path}: 409")
         return {} if self.takes_decisions else None
 
     def kill(self, name: str) -> None:
@@ -240,6 +244,17 @@ def test_a_refusal_with_no_answer_may_count_so_the_shop_puts_the_price_right(ope
     approver.look()
 
     assert len(shop.changes[ORDERS]) == 2
+
+
+@pytest.mark.parametrize("rejects", [False, True])
+def test_a_decision_a_server_refused_counts_for_nothing(opened: ExitStack, rejects: bool):
+    hub = FakeHub([WAITING])
+    hub.refuses_decisions = True
+    approver, shop = _approver(opened, hub, rejects=rejects)
+
+    approver.look()
+
+    assert (approver.decisions, len(shop.changes[ORDERS])) == ([], 0)
 
 
 def test_a_hold_waits_its_time_but_not_at_the_end(opened: ExitStack):
@@ -373,12 +388,21 @@ def test_the_approver_gets_no_answer_while_every_server_is_down(opened: ExitStac
     assert not hub.is_ready("server-1")
 
 
-def test_a_refusal_is_no_answer(opened: ExitStack, tmp_path: Path, hook: http.server.HTTPServer):
+def test_a_failure_of_the_server_is_no_answer(opened: ExitStack, tmp_path: Path, hook: http.server.HTTPServer):
     _Hook.refuses = 1
     hub = _hub(opened, tmp_path)
     hub.server_ports = {"server-1": hook.server_address[1]}
 
     assert hub.call("POST", "/holds/h1/approve", {"id": "h1"}) is None
+
+
+def test_a_refusal_of_what_was_asked_is_said(opened: ExitStack, tmp_path: Path, hook: http.server.HTTPServer):
+    _Hook.refuses, _Hook.refused_with = 1, 409
+    hub = _hub(opened, tmp_path)
+    hub.server_ports = {"server-1": hook.server_address[1]}
+
+    with pytest.raises(RefusedError, match="409"):
+        hub.call("POST", "/holds/h1/approve", {"id": "h1"})
 
 
 def _nothing_happened(load: Load, seed: int, folder: Path) -> Record:

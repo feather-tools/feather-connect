@@ -8,6 +8,7 @@ import json
 import threading
 import urllib.request
 from collections.abc import Iterator
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -127,6 +128,15 @@ class TestTheWarehouse:
 
         assert said == [{"1#0": "applied"}, {"1#0": "repeat"}]
         assert outside.records("till") == {}
+
+    def test_a_delete_of_an_order_the_shop_removed_carries_its_removal(self, outside: OutsideSystems):
+        [order] = outside.change({"id": 1})
+        ask(outside, "/warehouse/till/write", changes=[an_upsert(1, order["version"])])
+        outside.remove(1)
+
+        ask(outside, "/warehouse/till/write", changes=[a_delete(1)])
+
+        assert [each.removed for each in outside.effects()] == [None, order["version"] + 1]
 
     def test_a_search_finds_what_was_posted_unless_it_shows_late(self, outside: OutsideSystems):
         outside.recognises("sap", "search", shows_late=True)
@@ -260,3 +270,10 @@ def test_a_change_after_a_newer_one_of_its_order_went_backwards():
     effects = [an_effect("1", 2), an_effect("2", 1), an_effect("1", None), an_effect("1", 1), an_effect("1", 3)]
 
     assert backwards(effects) == [effects[3]]
+
+
+def test_a_change_older_than_a_removal_that_lands_after_its_delete_went_backwards():
+    removal = replace(an_effect("1", None), removed=5)
+    effects = [an_effect("1", 3), removal, an_effect("1", 4), an_effect("1", 6)]
+
+    assert backwards(effects) == [effects[2]]
