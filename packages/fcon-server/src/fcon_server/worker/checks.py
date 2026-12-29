@@ -295,8 +295,7 @@ class _Checking:
                 )
                 set_aside(tx, self.checks.partition.dataset_id, key, (FETCH_FAILED, why))
 
-        self.read.note_unanswered(keys, fenced_set_aside)
-        self.answers.unanswered.update(keys)
+        self.answers.unanswered.update(self.read.note_unanswered(keys, fenced_set_aside))
         log.warning(
             "read task %s of tenant %s: %d records it lacked got no answer for good; set aside",
             self.checks.claimed.id,

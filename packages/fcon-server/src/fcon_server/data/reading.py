@@ -461,12 +461,13 @@ class Read:
                 tx.update(VERSION, {"id": version.id}, {"list_asked": self.asked}, version.row_version)
         self.list_asked = self.asked
 
-    def note_unanswered(self, keys: Sequence[str], fence: Callable[[Transaction], object]) -> None:
-        """Notes keys a check asked about that the source gave no answer for, for good: listed with no tickets.
+    def note_unanswered(self, keys: Sequence[str], fence: Callable[[Transaction], object]) -> list[str]:
+        """Notes keys a check asked about that the source gave no answer for, for good: listed with no tickets; gives those noted.
 
         Each goes into the key list of the read's version of the slice its record is in, set aside
         (no fingerprint), so it is not asked again, and its kept tickets stay (decision 7). `fence`
-        is as for `add_block`.
+        is as for `add_block`. A key whose slice the read has no version open of (one a fetch made
+        meanwhile) is not noted, so it is no progress: it is asked again, its tries counted (#207 round 8).
         """
         self._blocks += 1
         with self._transaction() as tx:
@@ -481,6 +482,7 @@ class Read:
                 part.blocks = [listed] if part.keys else []
             write_blocks(tx, [block for part in slices for block in part.blocks])
             self._renew(tx, slices, None, None, None)
+        return [key for part in slices for key, _ in part.keys]
 
     def _still_held(self, tx: Transaction, *, locked: bool = False) -> list[VersionRow]:
         """The read's open versions, `locked` for a seal; raises `SliceTakenOverError` when one it opened was cleaned up by another read.
