@@ -32,7 +32,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "uv run --no-project python .claude/hooks/format_edited_file.py"
+            "command": "cd \"$CLAUDE_PROJECT_DIR\" && uv run --no-project python .claude/hooks/format_edited_file.py"
           }
         ]
       }
