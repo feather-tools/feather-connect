@@ -116,8 +116,18 @@ the administrator, who publishes and installs it under **Packages**, then sets t
 | `pos` | `write.token_url` | its token address, such as `http://simulator:8131/systems/pos-1/oauth/token` |
 | `pos` | `write.client_id`, secrets `write.client-secret` and `write.refresh-token` | the client's details and the refresh token |
 
-A worker that signs in to the simulator over plain http needs `FCON_SIGN_IN_ALLOW_HTTP=true` in
-`deploy/.env`, for a trial only. Then switch the version on, test the connections, and switch the
+A trial on the simulator signs in over plain http, which the server and the worker must both
+allow, for a trial only: `FCON_SIGN_IN_ALLOW_HTTP=true` in `deploy/.env` reaches the worker, and a
+file beside `compose.yaml`, such as `compose.http.yaml`, gives it to the server, so the connection's
+page takes the simulator's addresses (name both files in every `docker compose` command):
+
+```yaml
+services:
+  server:
+    environment:
+      FCON_SIGN_IN_ALLOW_HTTP: "true"
+```
+ Then switch the version on, test the connections, and switch the
 flow on under **Flows**.
 
 **7. Change a material.** On the simulator's control page, rename ERP 1's `TEA-001` to "Masala chai".

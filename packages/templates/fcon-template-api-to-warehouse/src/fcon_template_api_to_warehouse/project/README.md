@@ -126,6 +126,16 @@ under **Connections**:
 | `warehouse` | `write.database` | the DuckDB file's full path on the worker's machine (`docs/deploy.md`, "A DuckDB file"), or `md:<name>` |
 | `warehouse` | secret `write.motherduck-token` | MotherDuck's access token, for `md:` only |
 
-A worker that signs in to the simulator over plain http needs `FCON_SIGN_IN_ALLOW_HTTP=true` in
-`deploy/.env`, for a trial only. Then switch the version on, test the connections, and switch the
+A trial on the simulator signs in over plain http, which the server and the worker must both
+allow, for a trial only: `FCON_SIGN_IN_ALLOW_HTTP=true` in `deploy/.env` reaches the worker, and a
+file beside `compose.yaml`, such as `compose.http.yaml`, gives it to the server, so the connection's
+page takes the simulator's addresses (name both files in every `docker compose` command):
+
+```yaml
+services:
+  server:
+    environment:
+      FCON_SIGN_IN_ALLOW_HTTP: "true"
+```
+ Then switch the version on, test the connections, and switch the
 flow on under **Flows**: it runs every 15 minutes, the code's schedule.
