@@ -425,8 +425,8 @@ def test_a_card_has_a_tab_per_kind_of_entry_then_received_sent_flaky_and_api(cli
 @pytest.mark.parametrize(
     ("system", "title", "kinds"),
     [
-        (erp_system, "ERP 1", ["Products", "Prices", "Sales", "Material", "Sales", "Sales", "Material"]),
-        (pos_system, "POS 1", ["Invoices", "Items", "Prices"]),
+        (erp_system, "ERP 1", ["Materials", "Prices", "Sales"]),
+        (pos_system, "POS 1", ["Bills", "Bill", "Items", "Prices"]),
     ],
     ids=["erp-1", "pos-1"],
 )
@@ -448,7 +448,7 @@ def test_a_tab_link_keeps_the_tab_every_other_card_shows(two: TestClient):
     soup = page(two, "/?shop=flaky&erp-1=prices")
 
     assert tab_hrefs(card(soup))["API"] == "/?erp-1=prices&shop=api"
-    assert tab_hrefs(card(soup, "ERP 1"))["Products"] == "/?shop=flaky"
+    assert tab_hrefs(card(soup, "ERP 1"))["Materials"] == "/?shop=flaky"
 
 
 @pytest.mark.parametrize(
@@ -457,7 +457,7 @@ def test_a_tab_link_keeps_the_tab_every_other_card_shows(two: TestClient):
 def test_an_address_naming_no_known_system_or_tab_shows_the_first_tabs(two: TestClient, query: str):
     soup = page(two, "/" + query)
 
-    assert (shown_tab(card(soup)), shown_tab(card(soup, "ERP 1"))) == ("Products 2", "Products 5")
+    assert (shown_tab(card(soup)), shown_tab(card(soup, "ERP 1"))) == ("Products 2", "Materials 5")
 
 
 def test_the_flaky_tab_count_warns_while_a_scenario_is_in_effect(client: TestClient):
@@ -814,7 +814,7 @@ def test_the_knobs_are_grouped_every_system_then_this_system_only(two: TestClien
     shown = panel(two, "?erp-1=flaky", "ERP 1")
 
     assert [legend.get_text(strip=True) for legend in shown.find_all("legend")] == ["Every system", "This system only"]
-    assert "Stale ETag" in shown.find_all("fieldset")[1].get_text()
+    assert "Access tokens expired" in shown.find_all("fieldset")[1].get_text()
     assert [legend.get_text(strip=True) for legend in panel(two).find_all("legend")] == ["Every system"]
 
 
@@ -901,13 +901,13 @@ def test_a_system_without_a_description_says_it_describes_no_calls(client: TestC
     assert (text(shown), shown.find("table")) == ("Shop describes no calls.", None)
 
 
-def test_the_api_tab_shortens_a_long_path_keeping_its_ends(two: TestClient):
+def test_the_api_tab_lists_a_systems_calls_by_path(two: TestClient):
     calls = table(panel(two, "?erp-1=api", "ERP 1"), "Calls a program can make")
 
     paths = [row[1] for row in rows(calls)]
 
     assert "/oauth/token" in paths
-    assert "/http/fcon/read/…/API_PRODUCT_SRV/A_Product" in paths
+    assert "/api/materials/{material}" in paths
 
 
 # -- the parts that refresh themselves ---------------------------------------------------------
@@ -979,8 +979,8 @@ def test_an_edit_address_that_names_nothing_opens_no_row(client: TestClient):
 )
 def test_the_page_never_names_the_vendor_systems_it_imitates(clock: Clock, query: str):
     with TestClient(build_app([erp_system(), pos_system()], clock=clock), base_url=BASE_URL) as client:
-        client.post("/systems/erp-1/oauth/token", data={"grant_type": "client_credentials"}, auth=("a", "b"))
-        client.get("/systems/erp-1/http/fcon/read/sap/opu/odata/sap/API_PRODUCT_SRV/A_Product")
+        token = client.post("/systems/erp-1/oauth/token", data={"grant_type": "client_credentials"}, auth=("a", "b"))
+        client.get("/systems/erp-1/api/materials", headers={"Authorization": f"Bearer {token.json()['access_token']}"})
         shown = page(client, "/" + query).get_text()
 
     assert re.search(r"\b(sap|zakya|zoho|cpi|s/4)\b", shown, re.IGNORECASE) is None
