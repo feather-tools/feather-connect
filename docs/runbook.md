@@ -1052,21 +1052,6 @@ only there (other routes and slices go on).
 - **When to escalate:** a delivery that fails again after a retry, with an error that names the
   product rather than the destination, goes to the developers with its attempts' output.
 
-### A newer delivery failed after a try, and an older one waits or is refused
-
-A delivery that failed after a try may have written at the destination with nothing recorded (the
-destination took the change, but its answer was lost). An older delivery of the same slice sent
-after it could then overwrite the newer copy, so it waits behind it, and a replay or retry asked
-meanwhile is refused, naming it.
-
-- **First checks:** the waiting delivery's page shows "Waits behind" with the failed one's version,
-  and the deliver task's waiting reason, `waiting behind delivery <id>, failed`, names it too. A
-  refused `fcon data replay` or `fcon data retry` says "version N of the slice is failed and may have
-  written at the destination".
-- **What to do:** retry the failed one first; once it is applied, the older copies are left out.
-  If it can't go again, check at the destination what it holds of the records, then skip it with a
-  reason; the older one goes then.
-
 ### Changes wait for approval
 
 A route's approval gate holds unusual changes for a person and sends the rest (issue #171;
@@ -1532,9 +1517,7 @@ each route before the workers start, with the destination's owner when in doubt:
 - **The tools:** `fcon data deliveries <route>` lists a route's deliveries; `fcon data skip
   <delivery> --reason "..."` stops one that must not go again; `fcon data replay <delivery>
   --reason "..."` sends a kept version again to a destination that lost it (refused while a newer
-  version of the slice is waiting, applying, applied or being undone there, and while a newer one
-  failed, or waiting again after a try, may have written there with nothing recorded. Retry that
-  one, or check the destination and skip it, then replay); `fcon data reverse <delivery>
+  version of the slice is waiting, applying or applied there); `fcon data reverse <delivery>
   --reason "..."` undoes an applied delivery, on a route whose destination can undo it. No command
   decides this for you.
 - **Lost versions** (R6.9): a version whose stored data a restore took away should be marked

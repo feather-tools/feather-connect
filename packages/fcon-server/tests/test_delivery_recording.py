@@ -334,6 +334,23 @@ def test_a_set_aside_record_is_replaced_when_a_newer_version_is_applied(warehous
     assert [record[-1] for record in set_aside(warehouse)] == ["replaced"]
 
 
+def test_a_set_aside_record_is_replaced_when_a_newer_version_is_sent_with_nothing_going_out(warehouse: Ledger):
+    """Nothing went out for the newer version, yet the older set-aside record is replaced.
+
+    A delete with nothing to delete, or the route's own `Delete()` or skip, sends nothing; a resend of the older
+    record would bring back a copy older than the route's decision (convention 20; #207).
+    """
+    first = warehouse.started(warehouse.seal(an_order(1001)))
+    done(warehouse, first, [Answer.to(change, "refused") for change in changes_of(warehouse, first)])
+    warehouse.run(lambda tx: recording.finish(tx, first))
+    second = warehouse.started(warehouse.seal(an_order(1001, amount="12.00")))
+    sent = changes_of(warehouse, second)
+
+    warehouse.run(lambda tx: recording.block_done(tx, second, 0, [], sent=sent))
+
+    assert [record[-1] for record in set_aside(warehouse)] == ["replaced"]
+
+
 def test_finishing_applies_the_delivery(warehouse: Ledger):
     delivery_id = warehouse.seal(an_order(1001))
     attempt = warehouse.started(delivery_id)

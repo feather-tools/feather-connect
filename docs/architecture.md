@@ -256,13 +256,8 @@ seal: fetch, tickets, seal. When an event is marked done, it keeps its answer (`
 unchanged, deleted, not found) from the record state its seal settled. For each id of a force push
 answered "unchanged", the seal makes a `forced` delivery per ticked route and slice. Its keys are
 in `fcon.forced_record`. When sent, it reads each record's newest copy from the version that last
-changed it, through the route's approval rules and order. That copy carries the forced delivery's
-commit, or its own when newer: read as current, it is as new as every commit sealed before the force
-push, so a later decision of the route to send nothing of it (an old transform's `Delete()` in a
-restart) doesn't keep it out (#207). The answers page, the API and
-`fcon datasets refresh` read the same answers (`fcon_server.syncing.answers`); once a delivery is
-applied, its own recorded answers say whether each id was sent, refused, or left out by the route's
-check ("not sent"), never the delivery's state alone. For now this works
+changed it, through the route's approval rules and order. The answers page, the API and
+`fcon datasets refresh` read the same answers (`fcon_server.syncing.answers`). For now this works
 for a dataset fed by events whose source fetches by key, and for a polled dataset that declares
 `pushes=` or `compare=` and whose source fetches (#207).
 
@@ -354,14 +349,11 @@ fc.Dataset("orders", source=Shop(), key="order_id", change=fc.Cursor("updated_at
   dataset split by a day, a month or a value fails for good, "not built yet". A record never changes
   slice on what this reads, so each route's slices keep their own delivery lines side by side;
   records moving between slices are designed in #250.
-- **Within a slice** (`fcon_server.delivery.order`). Each start and resume checks the slice's
-  order: an earlier delivery not done, another one applying or reversing, and a later one that
-  failed after a try (it may have written with nothing recorded); a replay or retry asked while
-  such a failure stands is refused at once in the same words. Every sender takes a block through
-  the destination's check (`sending.block_changes`, by record key) and records it through
-  `recording.block_done`, told what it sent: a change sent that nothing went out for, of a key the
-  route holds nothing of, notes its commit, so an older copy sent later is left out too (a test
-  reads the code to keep every sender on that path).
+- **Within a slice** (`fcon_server.delivery.order`), deliveries go as on a single trigger. Every
+  sender records a block through `recording.block_done`, told what it sent: a change sent that
+  nothing went out for (a delete with nothing to delete, the route's own `Delete()` or skip)
+  replaces the route's older set-aside and waiting records of its key, as a taken one does, so a
+  resend can't bring back an older copy (a test reads the code to keep every sender on that path).
 - **On the dashboard**, the dataset's page has a Triggers table: each trigger, its schedule in
   force (or "Off") and who set it, with a link to change it for a role that may.
 

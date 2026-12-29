@@ -95,29 +95,24 @@ dataset is made, on a dataset split by anything but its key's hash (`triggers-on
 poll of a dataset split by a day, a month or a value fails for good, "not built yet". So such a dataset takes
 no events, no sync by id and no comparison, and every record keeps one slice for good.
 
-### 5. Deliveries of a slice, and what a check at the start covers
+### 5. Deliveries of a slice stay as on a single trigger
 
 A record never changes slice on the datasets this change reads, so each route's slices keep their own lines,
-side by side, as before. Within a slice the commit order stays, and the start checks it every time a delivery
-starts or resumes. A delivery waits behind an earlier one of its slice not done, unless it has started, and
-behind another one sending: applying, or reversing, as a reverse sends too. It also waits behind a later
-delivery of its slice that failed after a try: that one may have written with nothing recorded, which the
-check before sending can't see, so the operator retries it or skips it. A replay or retry requested while such
-a failure stands is refused at once in the same words, and a replay while a newer delivery of the slice is
-reversed.
+side by side, and their order, as on main: a delivery waits behind an earlier one of its slice not done, or
+another one applying.
 
-The check before sending compares any piece of a record, since a transform may split it, and a change sent
-that nothing went out for (a confirmed delete or the route's own `Delete()` with nothing at the destination,
-or a record the route skipped) still notes its commit for the key. Every sender (the worker, an approval, the
-command line) takes a block's changes through that check and records it through the one function that notes
-this; a test reads the code so that no sender goes round it. A forced copy carries the forced delivery's
-commit, or its own when newer: read as current when sent, it is as new as every commit sealed before the force
-push, so a later note that the route sent nothing of it never keeps it out.
+One gap on main is closed, in a single slice: a change sent that nothing went out for (a confirmed delete
+with nothing at the destination, or the route's own `Delete()` or skip) left an older set-aside or waiting
+record of its key open, so a resend could bring back a copy older than the route's decision. It now replaces
+them as a taken change does. Every sender (the worker, an approval, the command line) records through the one
+function that does this, told what it sent; a test reads the code so that no sender goes round it.
 
 *Owner, 29-Dec-2026:* the first build of this change made a route whose records can move apply one slice at
 a time; ten review rounds kept finding orderings across slices it did not close (writes still in flight past
 an expired lease, whole-slice replacement, failed tasks with unrecorded writes). That rule and everything it
-needed left with the splits, for #250.
+needed left with the splits, for #250: the checks across slices, the start's rules for a later failed
+delivery and for a reverse, the replay and retry refusals, the check by record key, the forced copy's commit
+and the sync answers read from what was sent.
 
 ### 6. Sync by id on a polled dataset that takes events by key
 

@@ -1,9 +1,9 @@
 """Every sender takes a block's changes from `sending.block_changes` and records it through `recording.block_done`.
 
-The stale-copy check is in the first and the nothing-held mark in the second, which every sender
-tells what it sent (#207 rounds 6 and 7):
-a sender that went round either would let an older copy overwrite a newer one, or bring back a
-record a newer delete removed. These tests read the code itself, so a new sender (or a new way to
+The stale-copy check is in the first; the second, which every sender tells what it sent, replaces
+the route's older set-aside and waiting records of a key it sent but nothing went out for (#207):
+a sender that went round either would let an older copy overwrite a newer one, or leave a resend
+able to bring back a record a newer delete removed. These tests read the code itself, so a new sender (or a new way to
 write the route's cross-references) that goes round them fails here.
 """
 
@@ -57,7 +57,7 @@ def block_done_calls(path: Path) -> list[ast.Call]:
     ]
 
 
-def test_every_sender_tells_the_recording_what_it_sent_so_a_change_no_answer_came_for_is_marked():
+def test_every_sender_tells_the_recording_what_it_sent_so_a_change_no_answer_came_for_replaces_older_records():
     calls = [(path.name, call) for path in modules() for call in block_done_calls(path)]
 
     assert calls, "no call found: the test no longer reads the code it guards"

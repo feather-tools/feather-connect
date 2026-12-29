@@ -24,7 +24,7 @@ from fcon_server.connections.tokens import WaitForSignIn
 from fcon_server.data.reading import start_read
 from fcon_server.data.snapshot import SnapshotError
 from fcon_server.data.versions import Dataset
-from fcon_server.delivery import operating, order
+from fcon_server.delivery import order
 from fcon_server.delivery.ledger import StateMoveError
 from fcon_server.delivery.left_behind import ROUTE_LEFT
 from fcon_server.delivery.order import Started
@@ -78,6 +78,8 @@ class Warehouse(fc.Destination):
     def write(self, ctx, block):
         if _switched("refuse"):
             raise fc.Fail("the warehouse is closed")
+        if _switched("decline"):
+            return fc.Outcomes({each.change_id: fc.Outcome("refused", reason="unknown order") for each in block.changes})
         if _switched("busy"):
             raise fc.Retry(reason="the warehouse is busy")
         if _switched("crash"):
@@ -872,22 +874,24 @@ def test_an_unreadable_slice_of_a_delivery_moved_meanwhile_only_queues_the_task(
     assert (warehouse.task(claimed.id).state, warehouse.task(claimed.id).tries_spent) == ("queued", 0)
 
 
-# -- a change sent that nothing went out for notes its commit for the key (#207) --------------------------
+# -- a change sent that nothing went out for replaces the older set-aside record of its key (#207) ---------
+
+
+def set_aside_states(warehouse: Warehouse) -> list[str]:
+    with warehouse.store.transaction(warehouse.tenant) as tx:
+        return [
+            row.state
+            for row in tx.fetch_all(
+                SetAsideState,
+                "SELECT state FROM fcon.set_aside_record WHERE tenant_id = %(tenant_id)s ORDER BY created_at",
+                {},
+            )
+        ]
 
 
 @dataclass(frozen=True)
-class Mark:
-    is_deleted: bool
-    applied_commit: int
-
-
-def marks_of(warehouse: Warehouse, key: str) -> list[Mark]:
-    with warehouse.store.transaction(warehouse.tenant) as tx:
-        return tx.fetch_all(
-            Mark,
-            "SELECT is_deleted, applied_commit FROM fcon.cross_reference WHERE tenant_id = %(tenant_id)s AND key = %(key)s",
-            {"key": key},
-        )
+class SetAsideState:
+    state: str
 
 
 def deliver_all(warehouse: Warehouse, host: Host) -> None:
@@ -900,35 +904,35 @@ def deliver_all(warehouse: Warehouse, host: Host) -> None:
         deliver(warehouse, found, host)
 
 
-def test_a_delete_with_nothing_at_the_destination_notes_its_commit_for_the_key(warehouse: Warehouse, host: Host):
-    """No piece was sent, so an older copy sent later is left out as held newer."""
-    warehouse.switch("refuse")
-    first = warehouse.seal(1)
-    deliver_all(warehouse, host)  # it fails, nothing written
-    warehouse.switch("refuse", on=False)
-    warehouse.ledger.run(lambda tx: operating.skip(tx, first, "not wanted"))
+def declined(warehouse: Warehouse, host: Host, record: dict[str, object]) -> None:
+    """The warehouse refuses the record, so the route sets it aside."""
+    warehouse.switch("decline")
+    read = start_read(warehouse.store, warehouse.tenant, Dataset(warehouse.entry("orders"), "id"))
+    read.add([record])
+    read.seal()
+    deliver_all(warehouse, host)
+    warehouse.switch("decline", on=False)
+
+
+def test_a_delete_with_nothing_at_the_destination_replaces_the_older_set_aside_record(warehouse: Warehouse, host: Host):
+    """Nothing went out for the delete; a resend of the older record would bring the order back."""
+    declined(warehouse, host, {"id": 1, "amount": 10})
     gone = start_read(warehouse.store, warehouse.tenant, Dataset(warehouse.entry("orders"), "id"))
     gone.add_deletes(["1"])  # the source says, by its id, order 1 is gone
     gone.seal()
-    deleted = warehouse.ledger.deliveries()[-1]
 
     deliver_all(warehouse, host)
 
-    assert marks_of(warehouse, "1") == [Mark(True, warehouse.ledger.read(deleted).commit_number)]
+    assert (warehouse.received(), set_aside_states(warehouse)) == ([], ["replaced"])
 
 
-def test_a_routes_own_delete_with_nothing_at_the_destination_notes_its_commit_for_the_key(
-    warehouse: Warehouse, host: Host
-):
-    """The route deletes an inactive order it never sent: its commit is noted all the same (#207 round 7)."""
+def test_a_routes_own_delete_replaces_the_older_set_aside_record(warehouse: Warehouse, host: Host):
+    """The route deletes the order, now inactive, that it never sent: the older record is replaced all the same."""
+    declined(warehouse, host, {"id": 1, "amount": 10})
     read = start_read(warehouse.store, warehouse.tenant, Dataset(warehouse.entry("orders"), "id"))
     read.add([{"id": 1, "amount": 0, "inactive": True}])
     read.seal()
-    inactive = warehouse.ledger.deliveries()[-1]
 
     deliver_all(warehouse, host)
 
-    assert (warehouse.received(), marks_of(warehouse, "1")) == (
-        [],
-        [Mark(True, warehouse.ledger.read(inactive).commit_number)],
-    )
+    assert (warehouse.received(), set_aside_states(warehouse)) == ([], ["replaced"])

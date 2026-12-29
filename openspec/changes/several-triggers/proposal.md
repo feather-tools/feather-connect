@@ -51,7 +51,8 @@ key's hash can then be read too, once, with each record sorted into its bucket.
 ## Impact
 
 - Code: `fcon_sdk` (the declarations, the catalog item, `fcon check`'s rules), the server's plan, read and
-  seal tasks, the inbox, the scheduler, the delivery order within a slice, the dataset's page and its settings.
+  seal tasks, the inbox, the scheduler, a delivery's recording of a change nothing went out for, the dataset's
+  page and its settings.
 - Database: one migration that only adds a column to runs, and replaces two unique indexes with wider ones.
 - Docs: `adr/0061`, `docs/architecture.md`, `docs/runbook.md`, `docs/requirements.md` § 7 (R3.3, R3.4,
   R3.21, R3.35, R5.14).

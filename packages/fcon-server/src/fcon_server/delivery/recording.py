@@ -121,11 +121,10 @@ def block_done(  # noqa: PLR0913  # the count left out and the masker are option
 
     Every sender records through it (the worker, an approval, the command line; a replay, a force
     push and a route's own `Delete()` alike). `sent` are the changes the sender gave the route's
-    transforms and destination, none waiting for approval or a parent: for each no answer came for
-    (a delete with nothing to delete, the route's own `Delete()` or skip of a record never sent) whose
-    key the route holds no piece of, the change's commit is noted as a deleted cross-reference.
-    Nothing is at the destination as of that commit, so `block_changes` leaves an older copy retried
-    later out as held newer (convention 20; #207 rounds 6 and 7).
+    transforms and destination, none waiting for approval or a parent: one no answer came for (a
+    delete with nothing to delete, the route's own `Delete()` or skip) replaces the route's older
+    set-aside and waiting records of its key as a taken one does, or a resend would bring back a copy
+    older than the route's decision (convention 20; #207).
     `replaced_before` counts the changes `block_changes` left out because the route holds them newer.
     On a parent route, the children waiting for the keys it took are released (`parents`); a released
     delivery settles the set-aside records it retried (`resending`).
@@ -156,7 +155,6 @@ def block_done(  # noqa: PLR0913  # the count left out and the masker are option
     # finds its waiting row (design point 4); taken after, the two would lock in opposite orders.
     parent_keys = parents.children_to_release(tx, delivery.route_id, [a.key for a in taken if a.op != "delete"])
     _write_cross_references(tx, delivery, taken)
-    _note_nothing_held(tx, delivery, sent, {answer.key for answer in cleaned})
     refused = [answer for answer in cleaned if answer.outcome == "refused"]
     if delivery.kind == "released":
         pairs = [(answer.key, answer.reason or REFUSED) for answer in refused]
@@ -165,7 +163,9 @@ def block_done(  # noqa: PLR0913  # the count left out and the masker are option
     not_kept = sum(not _set_aside(tx, delivery, answer) for answer in refused)
     counted = [answer for answer in cleaned if answer.change_id not in newer]
     _add_counts(tx, delivery, counted, len(newer) + replaced_before, not_kept)
-    _replace_older(tx, delivery, {answer.key: _commit(delivery, answer) for answer in taken})
+    answered = {answer.key for answer in cleaned}
+    silent = {change.key: change.commit_number for change in sent if change.key not in answered}
+    _replace_older(tx, delivery, silent | {answer.key: _commit(delivery, answer) for answer in taken})
     parents.release_children(tx, delivery.route_id, parent_keys)
     return True
 
@@ -275,34 +275,6 @@ def _write_cross_references(tx: Transaction, delivery: Delivery, taken: list[Ans
     params = {"route_id": delivery.route_id, "dataset_id": delivery.dataset_id, "delivery_id": delivery.id}
     tx.execute(_KEEP_TAKEN, {**params, **tx.stamp()})
     tx.execute("DELETE FROM pg_temp.taken_change")
-
-
-@dataclass(frozen=True)
-class _Key:
-    """A key, as a query gives it."""
-
-    key: str
-
-
-# The keys of which the route holds a piece not deleted.
-_HELD_KEYS = """
-    SELECT DISTINCT key FROM fcon.cross_reference
-    WHERE tenant_id = %(tenant_id)s AND route_id = %(route_id)s AND key = ANY(%(keys)s::text[]) AND NOT is_deleted
-"""
-
-
-def _note_nothing_held(tx: Transaction, delivery: Delivery, changes: Sequence[Change], answered: set[str]) -> None:
-    """Notes a deleted cross-reference at its commit for each change sent no answer came for, of a key the route holds nothing of."""
-    silent = {change.key: change for change in changes if change.key not in answered}
-    if not silent:
-        return
-    held = {row.key for row in tx.fetch_all(_Key, _HELD_KEYS, {"route_id": delivery.route_id, "keys": list(silent)})}
-    marks = [
-        Answer(change.change_id, key, "delete", None, "already_current", commit_number=change.commit_number)
-        for key, change in silent.items()
-        if key not in held
-    ]
-    _write_cross_references(tx, delivery, marks)
 
 
 def _set_aside(tx: Transaction, delivery: Delivery, answer: Answer) -> bool:
