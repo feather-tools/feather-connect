@@ -181,7 +181,6 @@ class OneByOne(Warehouse):
 
 orders = fc.Dataset("orders", source=Orders(), key="id", change=fc.Events(), partition=fc.ByKeyHash(1))
 polled = fc.Dataset("polled", source=Changes(), key="id", change=fc.Cursor("version"))
-regions = fc.Dataset("regions", source=Changes(), key="id", change=fc.Cursor("version"), partition=fc.ByValue("region"))
 counted = fc.Dataset("counted", source=Changes(counted=True), key="id", change=fc.Cursor("version"), budget="shop-api")
 closing = fc.Dataset("closing", source=Changes(closes=True), key="id", change=fc.Cursor("version"))
 parents = fc.Dataset("parents", source=Changes("parent"), key="id", change=fc.Cursor("version"))
@@ -207,7 +206,6 @@ FLOWS = {  # each flow by name, with the setting-up it needs, added to the code 
     '.package.operation("append", connection="log-file", table="order_log", key="id"), name="logged",'
     ' write_mode="append", dedupe_key="id")])',
     "polled-copy": 'fc.Flow("polled-copy", polled, to=[Warehouse("polled-out")], schedule="*/5 * * * *")',
-    "regions-copy": 'fc.Flow("regions-copy", regions, to=[Warehouse("regions-out")])',
     "counted-copy": 'fc.Flow("counted-copy", counted, to=[Warehouse("counted-out")])',
     "closing-copy": 'fc.Flow("closing-copy", closing, to=[Warehouse("closing-out")])',
     "report": 'fc.Flow("report", polled, to=[Warehouse("report-out")], when_ready=fc.Ready([closing], period="hour"))',
@@ -539,14 +537,16 @@ class CrashHub:
             store_events(tx, pushed_dataset(tx, f"{self.package}.orders"), events)
 
     def start(self, flow: str) -> None:
-        """Starts a scheduled run of the flow: its poll, or a pushed flow's comparison."""
+        """Starts a run of the flow's own schedule, as the scheduler does: its poll, or a pushed flow's comparison.
+
+        The plan task is the poll's, as the scheduler adds it for a flow's schedule; the plan of a pushed flow
+        reads it whole with the comparison's trigger all the same (several-triggers, decision 2).
+        """
         flow_id = self.entry(flow)
-        is_pushed = flow.startswith("orders")
         with self.store.transaction(self.tenant) as tx:
             run_id = add_run(tx, NewRun(flow_id, "schedule", scheduled_at=datetime.now(UTC)))
             assert run_id is not None
-            trigger = "comparison" if is_pushed else "poll"
-            add_task(tx, NewTask("plan", flow_id, "1.0", run_id=run_id, trigger=trigger))
+            add_task(tx, NewTask("plan", flow_id, "1.0", run_id=run_id))
 
     # -- its work ----------------------------------------------------------------------------------------
 

@@ -1,21 +1,18 @@
-"""A kill around every database write of what is delivered: a budget's wait, parents, slices, reversals (fault-tests, T1).
+"""A kill around every database write of what is delivered: a budget's wait, parents, reversals (fault-tests, T1).
 
 Each test does one piece of work whole, counting its writes, then again for each kill (`crash_kit.kill_around_each_write`):
 whatever the moment, another worker finishes it, every change took effect once, the newest last, and nothing is left.
 A write added to the product later is covered with no new test.
 """
 
-from itertools import count, cycle
+from itertools import count
 
 import pytest
 from crash_kit import Opens, Worker, kill_around_each_write, operator
 
-from fcon_sdk.core.partitions import Field, Scheme
 from fcon_server.api.environment import Environment
 from fcon_server.budgets import NewLimits, set_limits
 from fcon_server.catalog.operator_settings import set_setting
-from fcon_server.data.reading import start_read
-from fcon_server.data.versions import Dataset
 from fcon_server.delivery.operating import reverse
 from fcon_server.delivery.resending import resend
 
@@ -64,22 +61,6 @@ def test_a_child_that_waits_for_its_parent(opens: Opens):
                 assert hub.outside.records(route) == there, route
 
         kill_around_each_write(hub, begin, check)
-
-
-def test_a_record_that_moves_to_another_slice(opens: Opens):
-    with opens("regions-copy") as hub:
-        by_region = Dataset(hub.entry("regions"), "id", Scheme((Field("region", "value", "region"),)))
-        regions = cycle(("north", "south"))
-
-        def begin() -> None:
-            region = next(regions)
-            read = start_read(hub.store, hub.tenant, by_region)
-            read.add(hub.outside.change({"id": 1, "region": region}, {"id": 2, "region": region}))
-            read.seal()
-
-        killed = kill_around_each_write(hub, begin, lambda: hub.settled("regions-out"))
-
-        assert killed.called_out >= 1
 
 
 def test_a_routes_first_delivery(opens: Opens):

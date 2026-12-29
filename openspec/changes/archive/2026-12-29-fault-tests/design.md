@@ -44,7 +44,7 @@ S10 and S11 the long comparison (reading, sending), S12 and S13 an approval (bef
 | 5 | A long comparison: every record listed, then each one missing asked for by its key | Worker killed while it lists, or while it asks | The list starts over, since only a whole list shows what is gone; events go on meanwhile | Simulated, one order | S10, T1 |
 | 6 | Fetch the record an event names | Worker killed while the source is asked | Asked again; the newest answer wins | Simulated | S4, T2 |
 | 7 | Seal: the version and its deliveries, in one write | Worker killed before or after | All of it or none; deliveries made once | Simulated, an event's and a comparison's seal | T1, T2 |
-| 7 | A route's first delivery; a record that moved to another slice; a sync by id | Worker killed around it | Made once, with its seal | No crash test | T1 |
+| 7 | A route's first delivery; a sync by id (a record that moved to another slice waits for #250, which builds such moves again) | Worker killed around it | Made once, with its seal | No crash test | T1 |
 | 8 | The route's transform | Worker killed | Runs again; nothing has left the hub yet | A crash of the package only | S6 |
 | 9 | A change held for approval | Everything killed while it waits, or as it is being held | Still waits, held once; nothing of it is sent | No crash test | S12, T1 |
 | 9 | Its decision: approved, approved in part, rejected | Server killed around the decision, worker killed around the sending | Sent once, or never; what waited behind it goes next | No crash test | S13, T1 |
