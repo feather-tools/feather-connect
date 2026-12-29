@@ -78,6 +78,7 @@ from fcon_server.events.claims import (
     kept_marks,
     mark_sealed,
     next_wait,
+    refused_by_other_way,
     release_earlier_claims,
     release_events,
     set_aside_no_longer_pushed,
@@ -227,12 +228,33 @@ def _started(
     dataset = dataset_of(partition.dataset_id, partition.definition, partition.package_version_id)
     try:
         read = start_task_read(store, context, dataset, claimed, cast(Values, partition.values), complete=None, way=way)
-    except ReadInProgressError as err:
-        spends_try = isinstance(err, OtherWayInProgressError)  # a read of another way may never end (convention 19)
+    except OtherWayInProgressError:
+        _end_refused(store, context, task, partition)
+        return None
+    except ReadInProgressError as err:  # another seal of the slice: no failure
         with store.transaction(context) as tx:
-            retry(tx, claimed, task.settings, PassingError(str(err), spends_try=spends_try))
+            retry(tx, claimed, task.settings, PassingError(str(err)))
         return None
     return read, fetches
+
+
+def _end_refused(store: Store, context: Context, task: RunningTask, partition: PartitionDefinition) -> None:
+    """Ends the task done, its read refused by a read of another way, a try counted against the slice's events.
+
+    That read may never end, so the events hold the bound, not the task: the slice's next seal task,
+    or one the sweeper adds, waits their wait and finds their tries (convention 19; #207 round 7).
+    """
+    partition_id = _partition_id(task.claimed.partition_id)
+    with store.transaction(context) as tx:
+        finish(tx, task.claimed)
+        ended = refused_by_other_way(tx, partition_id, fetch_settings(tx, partition.dataset_id).retry_for)
+        _next_task(tx, partition.dataset_name, partition_id)
+    log.warning(
+        "event seal task %s of tenant %s: a read of another way holds its slice; %d events set aside",
+        task.claimed.id,
+        task.claimed.tenant_id,
+        ended,
+    )
 
 
 def _fetches_or_ended(store: Store, context: Context, task: RunningTask, partition: PartitionDefinition) -> bool | None:

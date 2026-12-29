@@ -8,17 +8,22 @@ in the whole slice. The package's code runs in a real host, as in `test_worker_e
 
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
+from typing import Any, cast
 from uuid import UUID
 
 import pytest
-from test_worker_event_seals import Shop, seal_every_slice
+from psycopg.types.json import Jsonb
+from test_worker_event_seals import Shop, seal_every_slice, task_state
 
 from fcon_sdk.core.partitions import Field, Scheme
 from fcon_server.data.listing import record_now
+from fcon_server.data.partitions import parse_scheme
+from fcon_server.data.reading import start_read
 from fcon_server.data.versions import Dataset
 from fcon_server.engine.sweeper import add_missing_seal_tasks
 from fcon_server.events.inbox import Event
 from fcon_server.store.context import Context
+from fcon_server.store.tables import CATALOG_DEFINITION, PACKAGE_VERSION
 from fcon_server.store.transaction import Store
 from fcon_server.syncing import SyncAsked, sync_records
 from fcon_server.users.rights import Caller, Role
@@ -240,3 +245,79 @@ def test_an_event_waiting_with_no_seal_when_the_dataset_stops_taking_events_is_s
     add_missing_seal_tasks(shop.store, shop.tenant)
 
     assert event_states(shop) == [EventState("set_aside", GONE_AWAY)]
+
+
+# -- an event seal refused by a read of another way: the event holds the bound, not the task (convention 19) --
+
+
+def plain_read_open_on_the_whole_slice(shop: Shop) -> None:
+    """A poll of version 0.9, recorded as if before 1.0 with no pushes=, holds the whole slice open, its tickets unnoted."""
+    with shop.store.transaction(shop.tenant) as tx:
+        plain = tx.insert(PACKAGE_VERSION, {"package": shop.package, "version": "0.9", "checksum": "test"})["id"]
+        rows = tx.fetch_all(
+            Definition,
+            "SELECT d.entry_id, d.name, d.definition FROM fcon.catalog_definition d WHERE d.tenant_id = %(tenant_id)s"
+            " AND d.entry_id = %(id)s",
+            {"id": shop.entry("orders")},
+        )
+        for each in rows:
+            definition = {key: value for key, value in each.definition.items() if key not in ("event_kind", "pushes")}
+            values = {"package_version_id": plain, "entry_id": each.entry_id, "name": each.name}
+            tx.insert(CATALOG_DEFINITION, values | {"definition": Jsonb(definition)})
+    dataset = Dataset(shop.entry("orders"), "order_id", parse_scheme("shop"), package_version_id=cast(UUID, plain))
+    start_read(shop.store, shop.tenant, dataset).open_changes({})
+
+
+@dataclass(frozen=True)
+class Definition:
+    entry_id: UUID
+    name: str
+    definition: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class Tried:
+    state: str
+    tries: int
+
+
+def tried(shop: Shop) -> list[Tried]:
+    with shop.store.transaction(shop.tenant) as tx:
+        return tx.fetch_all(
+            Tried,
+            "SELECT state, tries FROM fcon.inbox_event WHERE tenant_id = %(tenant_id)s AND dataset_id = %(id)s",
+            {"id": shop.entry("orders")},
+        )
+
+
+def test_an_event_seal_refused_by_a_read_of_another_way_counts_a_try_against_its_events(shop: Shop):
+    shop.holds({"1001": order(1001, "A", "paid")})
+    shop.push("orders", Event("evt-1", key="1001"))
+    plain_read_open_on_the_whole_slice(shop)
+
+    seal = shop.sealed()
+
+    assert (tried(shop), task_state(shop, seal.id)) == ([Tried("waiting", 1)], "done")
+
+
+def test_a_seal_task_the_sweeper_adds_again_gets_no_fresh_tries_and_the_event_ends_set_aside_at_its_retry_for(
+    shop: Shop,
+):
+    """The bound is the event's own: a replacement task can't reset it, however many come (convention 19)."""
+    shop.holds({"1001": order(1001, "A", "paid")})
+    shop.push("orders", Event("evt-1", key="1001"))
+    plain_read_open_on_the_whole_slice(shop)
+    shop.sealed()
+    with shop.store.transaction(shop.tenant) as tx:  # its next seal task gone
+        tx.execute("DELETE FROM fcon.task WHERE tenant_id = %(tenant_id)s AND kind = 'seal' AND state = 'queued'", {})
+    shop.set_setting(shop.tenant, shop.entry("orders"), "retry-for", "0s")  # its retry-for has passed
+    shop.ready_now()  # the event's wait has passed
+    add_missing_seal_tasks(shop.store, shop.tenant)
+    shop.ready_now()
+
+    shop.sealed()
+
+    assert tried(shop) == [Tried("set_aside", 2)]
+    assert [each.reason for each in event_states(shop)] == [
+        "the record could not be fetched for 0s: a read of another way held its slice: sync the record again once that read ends"
+    ]
