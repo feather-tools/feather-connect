@@ -1,0 +1,89 @@
+"""POS 1's kinds of entry: the bills and bill lines it serves, the items and prices it is sent (task 3.3).
+
+A bill and a bill line are each added with the control page's ordinary form (design decision 4);
+a line names its bill, and a bill is served with its lines (bills.py). Items and prices are kept by
+material number, the ERP's number for the item. Automatic mode's makers number a new bill after the
+B- bills held, sold today, and add a line, of one of CATALOGUE's materials, to a bill held.
+"""
+
+import random
+import re
+
+from fcon_simulator.kit import EntryKind, Field, Making, Refusal
+
+CURRENCY = "INR"  # every amount is in rupees
+BILL_NUMBER = re.compile(r"B-([0-9]{1,9})")  # B-0001 and on: the numbers made bills take
+MOST_QUANTITY = 5  # a made line sells from 1 to this many
+OPENING_HOUR, CLOSING_HOUR = 9, 20  # a made bill is sold between these hours, UTC
+# The materials a made line sells: material number, name, price in rupees (the ERP's starting set).
+CATALOGUE = (
+    ("FG-1001", "Espresso machine", "349.00"),
+    ("FG-1002", "Coffee grinder", "129.00"),
+    ("FG-1003", "Milk frother", "59.00"),
+    ("TEA-001", "Masala tea", "120.00"),
+    ("TEA-002", "Ginger tea", "110.00"),
+)
+
+
+def make_bill(rng: random.Random, _number: int, making: Making) -> dict[str, object]:
+    """A new bill, numbered after the B- bills held, sold today on the system's clock."""
+    numbers = [int(found.group(1)) for key in making.held["bills"] if (found := BILL_NUMBER.fullmatch(key))]
+    hour, minute = rng.randint(OPENING_HOUR, CLOSING_HOUR - 1), rng.randint(0, 59)
+    sold_at = f"{making.today.isoformat()}T{hour:02d}:{minute:02d}:00Z"
+    return {"bill": f"B-{max(numbers, default=0) + 1:04d}", "sold_at": sold_at, "currency": CURRENCY}
+
+
+def make_bill_line(rng: random.Random, _number: int, making: Making) -> dict[str, object]:
+    """A new line of a bill held, numbered after its lines; Refusal while no bill is held, so automatic mode goes on."""
+    bills = making.held["bills"]
+    if not bills:
+        raise Refusal("POS 1 holds no bill to add a line to.")
+    bill = rng.choice(bills)
+    taken = [key.removeprefix(f"{bill}-") for key in making.held["bill-lines"] if key.startswith(f"{bill}-")]
+    line = max((int(number) for number in taken if number.isdigit()), default=0) + 1
+    material, name, price = rng.choice(CATALOGUE)
+    return {
+        "line_id": f"{bill}-{line}",
+        "bill": bill,
+        "line": line,
+        "material": material,
+        "name": name,
+        "quantity": rng.randint(1, MOST_QUANTITY),
+        "price": price,
+    }
+
+
+BILLS = EntryKind(
+    name="bills",
+    label="Bills",
+    key="bill",
+    fields=(Field("bill", "Bill"), Field("sold_at", "Sold at"), Field("currency", "Currency")),
+    seeing_maker=make_bill,
+)
+BILL_LINES = EntryKind(
+    name="bill-lines",
+    label="Bill lines",
+    key="line_id",
+    fields=(
+        Field("line_id", "Line id"),
+        Field("bill", "Bill"),
+        Field("line", "Line", kind="integer"),
+        Field("material", "Material"),
+        Field("name", "Name"),
+        Field("quantity", "Quantity", kind="integer"),
+        Field("price", "Price", kind="decimal"),
+    ),
+    seeing_maker=make_bill_line,
+)
+ITEMS = EntryKind(
+    name="items",
+    label="Items",
+    key="material",
+    fields=(Field("material", "Material"), Field("name", "Name"), Field("unit", "Unit")),
+)
+PRICES = EntryKind(
+    name="prices",
+    label="Prices",
+    key="material",
+    fields=(Field("material", "Material"), Field("amount", "Amount", kind="decimal"), Field("currency", "Currency")),
+)
