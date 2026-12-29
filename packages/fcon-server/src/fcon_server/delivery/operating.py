@@ -48,8 +48,34 @@ def _locked(tx: Transaction, delivery_id: UUID) -> Delivery:
 
 
 def retry(tx: Transaction, delivery_id: UUID) -> None:
-    """Sends a failed delivery again: failed → waiting, its tries counted afresh."""
-    ledger.move(tx, _locked(tx, delivery_id), "waiting")
+    """Sends a failed delivery again: failed → waiting, its tries counted afresh.
+
+    Raises `OperationRefusedError` while a newer delivery that may have written at the destination
+    with nothing recorded is failed or waiting again after a try (`refuse_if_written`).
+    """
+    delivery = _locked(tx, delivery_id)
+    refuse_if_written(tx, delivery)
+    ledger.move(tx, delivery, "waiting")
+
+
+def refuse_if_written(tx: Transaction, delivery: Delivery) -> None:
+    """Refuses to send the delivery's older copies while a newer delivery may have written with nothing recorded.
+
+    One failed, or waiting again after a try, in the slice or, on a route whose records can move, in
+    any slice: the check before sending could not leave the older copy out (convention 20; #207 round 8).
+    """
+    params = {
+        "route_id": delivery.route_id,
+        "partition_id": delivery.partition_id,
+        "commit_number": delivery.commit_number,
+        "whole_route": moves_records(tx, delivery.dataset_id),
+    }
+    written = tx.fetch_one(_Newer, _MAY_HAVE_WRITTEN, params)
+    if written is not None:
+        raise OperationRefusedError(
+            f"version {written.number} of the route is {written.state} and may have written at the destination:"
+            " retry it, or skip it once the destination is checked, first"
+        )
 
 
 @dataclass(frozen=True)
@@ -232,9 +258,7 @@ def replay(tx: Transaction, delivery_id: UUID, reason: str) -> UUID:
 
     Raises `OperationRefusedError` for a delivery with no version, a version lost or expired, or
     while a newer delivery of the slice is waiting, applying, applied or being reversed, naming its version.
-    Also while a newer one that may have written at the destination with nothing recorded is failed
-    or waiting again after an attempt, in the slice or, on a route whose records can move, in any
-    slice: the check before sending could not leave the older copy out (convention 20; #207 round 8).
+    Also while a newer one may have written at the destination with nothing recorded (`refuse_if_written`).
     """
     delivery = _locked(tx, delivery_id)
     version = _version(tx, delivery)
@@ -250,13 +274,7 @@ def replay(tx: Transaction, delivery_id: UUID, reason: str) -> UUID:
     newer = tx.fetch_one(_Newer, _NEWER, params)
     if newer is not None:
         raise OperationRefusedError(f"version {newer.number} of the slice is {newer.state}")
-    whole_route = moves_records(tx, delivery.dataset_id)
-    written = tx.fetch_one(_Newer, _MAY_HAVE_WRITTEN, params | {"whole_route": whole_route})
-    if written is not None:
-        raise OperationRefusedError(
-            f"version {written.number} of the route is {written.state} and may have written at the destination:"
-            " retry it, or skip it once the destination is checked, then replay"
-        )
+    refuse_if_written(tx, delivery)
     found = route(tx, delivery.route_id)
     content = "state" if found.replaces_slices else "changes"
     new = NewDelivery(

@@ -12,6 +12,8 @@ from datetime import datetime
 from uuid import UUID
 
 from fcon_server.api.environment import Environment, require_a_reason
+from fcon_server.delivery import ledger, operating
+from fcon_server.engine.errors import StateMoveError
 from fcon_server.engine.operators import retry_task
 from fcon_server.registry.retries import check_runs_on, task_version, version_to_run
 from fcon_server.store.errors import NotFoundError
@@ -161,6 +163,34 @@ def latest_runs(store: Store, caller: Caller, *, flow: str | None = None, limit:
     ]
 
 
+@dataclass(frozen=True)
+class _OfDelivery:
+    """The delivery a task sends, if it sends one."""
+
+    delivery_id: UUID | None
+
+
+_DELIVERY_OF = "SELECT delivery_id FROM fcon.task WHERE tenant_id = %(tenant_id)s AND id = %(id)s"
+
+
+def _refuse_if_written(tx: Transaction, task_id: UUID) -> None:
+    """Raises the engine's `StateMoveError` for a deliver task whose delivery's retry the ledger refuses.
+
+    The worker moves a retried task's failed delivery back to waiting, the same move as `fcon data
+    retry`, so it is refused the same way: while a newer delivery may have written with nothing recorded.
+    """
+    found = tx.fetch_one(_OfDelivery, _DELIVERY_OF, {"id": task_id})
+    if found is None or found.delivery_id is None:
+        return
+    delivery = ledger.read(tx, found.delivery_id)
+    if delivery.state != "failed":  # only a failed one is moved back to waiting
+        return
+    try:
+        operating.refuse_if_written(tx, delivery)
+    except operating.OperationRefusedError as refused:
+        raise StateMoveError(str(refused)) from refused
+
+
 def _shown(tx: Transaction, task_id: UUID) -> ShownTask:
     """The task `task_id`; raises `NotFoundError` when the tenant has none."""
     found = tx.fetch_one(ShownTask, _TASK, {"id": task_id})
@@ -193,7 +223,8 @@ def retry(  # noqa: PLR0913  # who, where, which task at which version, and wher
     gives no reason (audited), `NotFoundError`, `ChangedBySomeoneElseError` when the task is no
     longer at `row_version`, the engine's `StateMoveError` for a task a retry cannot requeue, and
     `NotInstalledError` for a task of a version no longer installed, unless asked to move it, and
-    then when the version on lacks the flow, route or dataset it needs.
+    then when the version on lacks the flow, route or dataset it needs. A deliver task is refused
+    (`StateMoveError`) while a newer delivery may have written with nothing recorded.
     """
     require(store, caller, Action.RETRY_TASKS)
     require_a_reason(store, caller, environment, (TASK, str(task_id)))
@@ -203,6 +234,7 @@ def retry(  # noqa: PLR0913  # who, where, which task at which version, and wher
         if found is not None and moved_to is not None:
             check_runs_on(tx, task_id, found, moved_to)
         retry_task(tx, task_id, row_version)
+        _refuse_if_written(tx, task_id)
         if moved_to is not None:
             tx.update(TASK, {"id": task_id}, {"package_version": moved_to}, row_version + 1)
         return _shown(tx, task_id)
