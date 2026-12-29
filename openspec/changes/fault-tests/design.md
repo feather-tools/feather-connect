@@ -51,7 +51,7 @@ S10 and S11 the long comparison (reading, sending), S12 and S13 an approval (bef
 | 10 | Send a block | Worker killed before the destination acted | Sent by another worker | The package ending itself, from the command line; resuming between blocks (inner tests) | S7, T1 |
 | 11 | The destination has acted, the hub doesn't know | Worker killed before the answer, or before it is recorded | Sent again, marked "maybe sent"; the destination recognises it | As above | S7, T1, T4 |
 | 12 | Record the block; then the next one | Worker killed after it, between blocks | The next block only; a recorded block is never sent again | As above | T1 |
-| 12 | A comparison's many changes, sent block by block | Worker killed after some blocks, an event for one of its orders waiting | Goes on at the first block not recorded; the event's newer copy goes after it | No crash test | S11, T1 |
+| 12 | A comparison's many changes, sent block by block | Worker killed after some blocks, an event for one of its orders waiting | Goes on at the first block not recorded; the event's newer copy goes after it | No crash test | S11 (an event for an order beside them), T1 |
 | 12 | The last block frees a child record waiting for its parent, and ends the delivery | Worker killed around it | The child freed once, in the same write; the slice's next delivery looks again every 30 to 60 s | No crash test | T1 |
 | — | Reverse, force push, a set-aside record sent again | Worker killed at any point | Finished by another; undone or sent once | No crash test | T1 |
 | — | Any step | Work that kills its worker every time | Failed at its third dead worker, saying so; other work goes on | The count alone | T3; weak spots A and F |
@@ -190,7 +190,7 @@ the shop sent with what the warehouse holds.
 | Skipped: changes of one order kept together as one, so only the newest was sent (normal) | Reported |
 | Sent again: requests repeated and recognised, per kill | Reported |
 | Retried: pieces of work that needed another try, and the most any one needed | Reported |
-| Recovery: from each failure to the next arrival of work it held up (median, 95th in 100, longest) | Reported |
+| Recovery: from each failure until all that waited for it had arrived (median, 95th in 100, longest) | Reported |
 
 It prints the numbers as text or JSON, and fails when one of the first five is not 0. Its failures leave out what a
 known weak spot needs (a package left running, a frozen process, a silent connection) until that one is fixed, and the report names what it left out. A weekly workflow
