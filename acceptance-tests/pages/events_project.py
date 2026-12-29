@@ -45,9 +45,9 @@ The several-triggers change (#207) adds polled orders that take more triggers: r
 their change time (`fc.Cursor`) from the shop's system, which also fetches an order by its
 key and lists every order (`list_all()`, held by the marker `list-held` as above); with
 the shop's webhook (`pushes=fc.Events(...)`, its secret on the connection "shop-orders"),
-with a full comparison every night (`compare=fc.Compare(schedule=...)`), or both; or split
-by the shop the order belongs to. It also adds pushed orders the shop can list and fetch,
-spread over four slices by their keys. Each read and each list of the shop's system is a
+with a full comparison every night (`compare=fc.Compare(schedule=...)`), or both; or spread
+over two slices by their keys (`fc.ByKeyHash(2)`). It also adds pushed orders the shop can list
+and fetch, spread over four slices by their keys. Each read and each list of the shop's system is a
 line of `calls.txt`, so a scenario can tell how often the system was asked.
 
 The shop system is a JSON file in the scenario's folder (the warehouse's
@@ -89,9 +89,9 @@ READ_LISTING = "a full read of a source that can only list"
 POLLED_PUSHED_COMPARED = "orders polled every minute, pushed by the shop's webhook and compared every night"
 POLLED_PUSHED = "orders polled, pushed by the shop's webhook"
 POLLED_COMPARED = "orders polled every minute and compared every night"
-POLLED_BY_SHOP = "orders polled, split by shop"
+POLLED_SPREAD = "orders polled, spread over two slices by their keys"
 LISTED_SPREAD = "trigger events the shop can list in full and fetch, spread over four slices"
-POLLED = (POLLED_PUSHED_COMPARED, POLLED_PUSHED, POLLED_COMPARED, POLLED_BY_SHOP)  # read by their change time
+POLLED = (POLLED_PUSHED_COMPARED, POLLED_PUSHED, POLLED_COMPARED, POLLED_SPREAD)  # read by their change time
 SENT_WHOLE = (FULL_EVENTS, WEBHOOK, LISTED, LISTED_UNSCHEDULED)  # the kinds whose events carry the whole record
 READ_IN_FULL = (READ_FETCHING, READ_BUDGETED, READ_LISTING)  # the kinds a run reads in full
 BUDGET = "shop-api"  # the budget a budgeted read's fetches go through
@@ -118,16 +118,17 @@ NIGHTLY_AT_3 = "0 3 * * *"  # the operator's: every night at 3 o'clock
 SCHEDULE_OF = {
     LISTED: LISTED_SCHEDULE, LISTED_FETCHING: LISTED_SCHEDULE, LISTED_SPREAD: LISTED_SCHEDULE,
     POLLED_PUSHED_COMPARED: EVERY_MINUTE, POLLED_COMPARED: EVERY_MINUTE,
-    POLLED_PUSHED: LISTED_SCHEDULE, POLLED_BY_SHOP: LISTED_SCHEDULE,
+    POLLED_PUSHED: LISTED_SCHEDULE, POLLED_SPREAD: LISTED_SCHEDULE,
 }  # fmt: skip
-SPREAD_SLICES = 4
-SHOP_SLICE = "Shop %d"  # a slice of the orders split by shop, as the pages name it
+SPREAD_SLICES, POLLED_SPREAD_SLICES = 4, 2
+SLICES_OF = {LISTED_SPREAD: SPREAD_SLICES, POLLED_SPREAD: POLLED_SPREAD_SLICES}  # the kinds spread by their keys
 
 
-def bucket_of(key):
-    """The bucket of the spread a key belongs to, by the flow library's rule for `fc.ByKeyHash` (`fcon_sdk.core.partitions`): the first
-    8 bytes of the key's SHA-256, modulo the number of slices. Worked out here, apart from the product."""
-    return int.from_bytes(hashlib.sha256(str(key).encode()).digest()[:8], "big") % SPREAD_SLICES
+def bucket_of(key, slices):
+    """The bucket of a spread over `slices` a key belongs to, by the flow library's rule for `fc.ByKeyHash`
+    (`fcon_sdk.core.partitions`): the first 8 bytes of the key's SHA-256, modulo the number of slices. Worked out
+    here, apart from the product."""
+    return int.from_bytes(hashlib.sha256(str(key).encode()).digest()[:8], "big") % slices
 # The quiet time of a report waiting for the closing shop's orders: longer than any scenario waits.
 CLOSING_QUIET_S = 3600
 
@@ -394,10 +395,10 @@ _POLLED_ORDERS = (
 )
 _PUSHES = ', pushes=fc.Events(secret=fc.Secret("%(webhook_secret)s"), signature="%(webhook_signature)s")'
 _COMPARE = ', compare=fc.Compare(schedule="%(nightly)s")'
-_BY_SHOP = ', partition=fc.ByValue("shop")'
+_SPREAD_BY_KEY = ", partition=fc.ByKeyHash(%(polled_spread_slices)d)"
 _POLLED_ADDS = {
     POLLED_PUSHED_COMPARED: _PUSHES + _COMPARE, POLLED_PUSHED: _PUSHES, POLLED_COMPARED: _COMPARE,
-    POLLED_BY_SHOP: _BY_SHOP,
+    POLLED_SPREAD: _SPREAD_BY_KEY,
 }  # fmt: skip
 
 _ORDERS_FLOW = '\norders_flow = fc.Flow("%(orders_flow)s", orders, to=[%(routes)s]%(schedule)s)\n'
@@ -498,7 +499,7 @@ class EventsProject(dp.DeliveryProject):
             "webhook_secret": WEBHOOK_SECRET, "webhook_signature": WEBHOOK_SIGNATURE, "closed_through": CLOSED_THROUGH,
             "schedule": ', schedule="%s"' % SCHEDULE_OF[self.orders_kind] if self.orders_kind in SCHEDULE_OF else "",
             "calls": CALLS, "read_call": READ_CALL, "list_call": LIST_CALL, "nightly": NIGHTLY,
-            "spread_slices": SPREAD_SLICES,
+            "spread_slices": SPREAD_SLICES, "polled_spread_slices": POLLED_SPREAD_SLICES,
             "polled_source": "PushingPolledShop" if self.orders_kind in (POLLED_PUSHED, POLLED_PUSHED_COMPARED)
             else "PolledShop",
             "list_held": LIST_HELD, "list_given": LIST_GIVEN, "fetch_held": FETCH_HELD, "fetch_waiting": FETCH_WAITING,

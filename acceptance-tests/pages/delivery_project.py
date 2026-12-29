@@ -21,9 +21,7 @@ warehouse could not be reached), refuse a key with a reason, fail every block
 of a slice, already hold a key (answered as already current), and kill its own
 process after writing a first block, or before writing a second. It can
 reverse: a reversed posting is removed. One more marker makes the next block
-it is given ask to be tried again (a `Retry`), once, and another makes it slow
-to answer for one key, once: the first block with that key waits, its
-write begun, until the scenario lets it go (several-triggers, #207).
+it is given ask to be tried again (a `Retry`), once.
 
 For the pinned-lookup scenarios (route-transforms) the project can instead
 keep its orders in one slice ("All"), read by a worker from a JSON-lines file
@@ -38,7 +36,6 @@ import json
 import shutil
 import subprocess
 import tempfile
-import time
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -77,10 +74,6 @@ CURRENT = "current-%s"
 KILL_AFTER_WRITING = "kill-after-writing"
 KILL_BEFORE_SECOND_BLOCK = "kill-before-second-block"
 TRY_AGAIN_ONCE = "try-again-once"
-SLOW_ONCE = "slow-once-%s"  # by key: the first block with it waits while SLOW_WRITING is down
-SLOW_WRITING = "slow-writing-%s"  # by key: put down by the warehouse while its slow block waits
-POLL_S = 1.0
-SLOW_AT_MOST_S = 300  # how long a slow block waits at most, so a scenario that never lets it go still ends
 ASKS_TO_TRY_AGAIN = "the warehouse asks to be tried again"
 
 SOURCE_FILE = "source-orders.jsonl"  # the orders a worker's read of the orders returns
@@ -127,7 +120,6 @@ from fcon_sdk.testing import MemorySource
 VERSION = "%(version)s"
 FOLDER = Path(%(folder)r)
 KILLED_EXIT = %(killed_exit)d
-SLOW_AT_MOST_S = %(slow_at_most)d
 
 
 def _marker(name):
@@ -279,21 +271,8 @@ class Warehouse(fc.Destination):
             return fc.Outcome("applied")
         return self._post(change, block)
 
-    def _slow_once(self, block):
-        """The first block with a key whose marker %(slow_once)s is down waits, its write begun, until let go."""
-        for change in block.changes:
-            if _marker("%(slow_once)s" %% change.key).exists():
-                _marker("%(slow_once)s" %% change.key).unlink()
-                writing = _marker("%(slow_writing)s" %% change.key)
-                writing.write_text("", encoding="utf-8")
-                deadline = time.monotonic() + SLOW_AT_MOST_S
-                while writing.exists() and time.monotonic() < deadline:
-                    time.sleep(0.2)
-
     def write(self, ctx, block):
-        """Posts the block's changes, unless a marker says to try again, to fail, to refuse, or to end the process;
-        slow to answer first when a marker says so."""
-        self._slow_once(block)
+        """Posts the block's changes, unless a marker says to try again, to fail, to refuse, or to end the process."""
         if _marker("%(try_again)s").exists():
             _marker("%(try_again)s").unlink()
             raise fc.Retry(reason="%(asks_again)s")
@@ -490,7 +469,6 @@ class DeliveryProject:
             "routes": ", ".join(_route_code(name, self.replaces_slices and name == WAREHOUSE) for name in self.routes),
             "try_again": TRY_AGAIN_ONCE, "asks_again": ASKS_TO_TRY_AGAIN, "source_file": SOURCE_FILE,
             "partition": _SPLIT if self.split else "", "orders_flow": ORDERS_FLOW, "writes": WRITES,
-            "slow_once": SLOW_ONCE, "slow_writing": SLOW_WRITING, "slow_at_most": SLOW_AT_MOST_S,
         }  # fmt: skip
 
     def _module(self, names):
@@ -659,24 +637,6 @@ class DeliveryProject:
     def asked_to_try_again(self):
         """Whether the warehouse has asked to be tried again since it was told to."""
         return not self._marker(TRY_AGAIN_ONCE).exists()
-
-    def slow_once(self, key):
-        """From now on the warehouse is slow to answer the first block with that key: it waits until let go."""
-        self._put(SLOW_ONCE % key)
-        self.world.screen.note("the warehouse will be slow to answer for %s" % key)
-
-    def slow_write_begun_within(self, key, within_s):
-        """Why the warehouse's slow block with that key had not begun within_s, if it had not."""
-        deadline = time.monotonic() + within_s
-        while not self._marker(SLOW_WRITING % key).exists():
-            if time.monotonic() > deadline:
-                return "the warehouse was not sent %s within %d s" % (key, within_s)
-            time.sleep(POLL_S)
-        return None
-
-    def let_slow_write_go(self, key):
-        self._take(SLOW_WRITING % key)
-        self.world.screen.note("the warehouse answers for %s at last" % key)
 
     def kill_after_writing(self):
         self._put(KILL_AFTER_WRITING)

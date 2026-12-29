@@ -19,15 +19,12 @@ What the pages hold (openspec/changes/dashboard-pages, issue #174):
 - Its page "Settings" has the table "Settings" of the flow's page (pages/flow_pages.py), with "Edit <setting>"
   and, over an operator's value, "Use the default for <setting>" or "Use the code's value for <setting>".
 - A delivery's page has a fact for each count, a table captioned "Attempts" and one captioned "Answers":
-  Record, Outcome, Destination's id, Reason. A delivery waiting behind another has the fact "Waits behind", a
-  link "version <n>", followed by "in slice <name>" when that one is of another slice (several-triggers, #207:
-  a record that moved slices waits for what is still being sent from its old one).
+  Record, Outcome, Destination's id, Reason.
 
 Every route, caption, label, column and text the steps rely on lives here; the steps only ask questions.
 """
 
 import re
-import time
 from datetime import UTC, datetime, timedelta
 from urllib.parse import quote, urlparse
 
@@ -64,7 +61,6 @@ ERROR_COLUMNS = {"error": "Error", "deliveries": "Deliveries"}
 SHOW_THESE = re.compile(r"^Show these\b")
 DELIVERIES_CAPTION = "Deliveries"
 DELIVERY_COLUMNS = {"made": "Made", "version": "Version", "state": "State"}
-SLICE_DELIVERY_COLUMNS = {"slice": "Slice", "version": "Version", "state": "State"}
 FAILED = "failed"
 
 # Its set-aside records.
@@ -88,11 +84,8 @@ ATTEMPT_COLUMNS = {"attempt": "Attempt", "state": "State"}
 ANSWERS_CAPTION = "Answers"
 ANSWER_COLUMNS = {"record": "Record", "outcome": "Outcome", "reason": "Reason"}
 REFUSED = "refused"
-WAITS_BEHIND = "Waits behind"
-BEHIND_IN_SLICE = "version %d in slice %s"
 
 ANSWERED_WITHIN_S = 15  # the page after a press
-LOOK_AGAIN_S = 2  # between two looks at a page that is still to show something
 
 
 def route_path(name):
@@ -229,33 +222,6 @@ class RoutePage(DashboardScreen):
             )
         row = self._table(DELIVERIES_CAPTION).locator("tbody tr").nth(found[0])
         self._follow(row.locator("th a"), "links to the delivery of version %d" % version)
-
-    def _waits_behind_shown(self, route, slice_name):
-        """The newest delivery of the slice opened from the route's page, and its "Waits behind"; None when the
-        route lists no delivery of the slice yet."""
-        self.open(route)
-        rows = self._rows(DELIVERIES_CAPTION, SLICE_DELIVERY_COLUMNS) or []
-        found = [at for at, row in enumerate(rows) if row["slice"] == slice_name]
-        if not found:
-            return None, "the deliveries listed: %r at %s" % (rows, self.where())
-        row = self._table(DELIVERIES_CAPTION).locator("tbody tr").nth(found[0])
-        self._follow(row.locator("th a"), "links to the newest delivery of %s" % slice_name)
-        shown = _words(" ".join(self.page.locator(FACT % WAITS_BEHIND).all_inner_texts()))
-        return shown, "the delivery shows %r as what it waits behind at %s" % (shown, self.where())
-
-    def waits_behind_problem(self, route, slice_name, version, other_slice, within_s):
-        """Why the route's newest delivery of the slice did not, within_s, show that it waits behind that version
-        in the other slice, if it did not."""
-        wanted = BEHIND_IN_SLICE % (version, other_slice)
-        deadline = time.monotonic() + within_s
-        while True:
-            shown, said = self._waits_behind_shown(route, slice_name)
-            if shown == wanted:
-                return None
-            if time.monotonic() > deadline:
-                return "expected the delivery of %s to wait behind %r within %d s; %s" % (
-                    slice_name, wanted, within_s, said)  # fmt: skip
-            time.sleep(LOOK_AGAIN_S)
 
     # -- its set-aside records ------------------------------------------------------------------------
 

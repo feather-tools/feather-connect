@@ -1,6 +1,6 @@
 """Steps of the several-triggers capability (issue #207): one dataset of the shop's orders fed by a poll, the
-shop's webhook and a full comparison on a schedule of its own, read once whatever its slices, and a record that
-moves to another slice arriving newest last.
+shop's webhook and a full comparison on a schedule of its own, read once when spread over slices by its keys, and
+refused webhooks when split by shop.
 
 The orders are the events project's (pages/events_project.py): polled by their change time from the fake shop
 system, which also fetches an order by its key and lists every order; the webhook is pages/shop_webhook.py,
@@ -34,7 +34,7 @@ MARGIN_S = 60  # past a scheduled start: the scheduler's tick (5 s), a worker's 
 SCHEDULED_POLL_S = FIRST_START_S + MINUTE_S + MARGIN_S  # the next poll every minute, on a worker starting now
 MISSED_HOURS = 30  # a comparison missed this long ago: a night's 2 o'clock lies between, whatever the time now
 NO_COMPARISON_FOR_S = 30  # six ticks of the scheduler, each of which would catch up with the missed comparison
-SHOP_FIELD, BUCKET_FIELD = "shop", "bucket"  # the slices' fields: a split by shop, a spread by the key's hash
+BUCKET_FIELD = "bucket"  # the slices' field of a spread by the key's hash
 LISTED_ORDERS = range(1001, 1009)  # the orders the shop lists when a scenario names none
 
 
@@ -121,23 +121,17 @@ def step_polled_compared_at_two(context):
     _orders_given(context, ep.POLLED_COMPARED)
 
 
-@given("a dataset of orders polled from the shop, split by the shop the order belongs to")
-def step_polled_by_shop(context):
-    _orders_given(context, ep.POLLED_BY_SHOP)
-
-
-@given('a dataset of orders polled from the shop, split by the shop the order belongs to, delivered to the route '
-       '"{route:Name}"')  # fmt: skip
-def step_polled_by_shop_to(context, route):
-    _warehouse(route)
-    _orders_given(context, ep.POLLED_BY_SHOP)
+@given("a dataset of orders polled from the shop, spread over two slices by their keys")
+def step_polled_spread(context):
+    _orders_given(context, ep.POLLED_SPREAD)
 
 
 @given("a dataset of orders pushed by the shop as events, which the shop can list in full, spread over four slices "
        "by their keys")  # fmt: skip
 def step_pushed_spread(context):
     _orders_given(context, ep.LISTED_SPREAD)
-    _project(context).shop_holds_orders(list(LISTED_ORDERS))
+    context.shop_orders = list(LISTED_ORDERS)
+    _project(context).shop_holds_orders(context.shop_orders)
 
 
 # -- the dataset's page --------------------------------------------------------------------------------------
@@ -165,6 +159,13 @@ def step_flow_compared_without_list(context):
     context.project_commands.orders_polled_compared_without_list()
 
 
+@given("a flow whose orders are polled from the shop, split by the shop the order belongs to, and take the shop's "
+       "webhook")  # fmt: skip
+def step_flow_by_shop_pushed(context):
+    context.project_commands.started_flow("shop-flows", "orders-sync")
+    context.project_commands.orders_polled_by_shop_pushed()
+
+
 @when("the developer checks the flow")
 def step_check_flow(context):
     context.project_commands.fcon("check")
@@ -174,6 +175,12 @@ def step_check_flow(context):
 def step_check_refuses_comparison(context):
     _ok(context.project_commands.exited(pc.FAILING))
     _ok(context.project_commands.says_words(*pc.COMPARISON_NEEDS_LIST))
+
+
+@then("the check refuses the webhook, saying webhooks and a comparison go on a dataset split by its keys only")
+def step_check_refuses_webhook(context):
+    _ok(context.project_commands.exited(pc.FAILING))
+    _ok(context.project_commands.says_words(*pc.TRIGGERS_ON_SPLIT))
 
 
 # -- the shop's system and its webhook ---------------------------------------------------------------------
@@ -191,10 +198,11 @@ def step_shop_has(context, order_id, status):
     _project(context).shop_holds(order_id, status=status)
 
 
-@given("the shop's system has order {first:d} of shop {first_shop:d} and order {second:d} of shop {second_shop:d}")
-def step_shop_has_two_shops(context, first, first_shop, second, second_shop):
-    _project(context).shop_holds(first, shop=first_shop, status="paid")
-    _project(context).shop_holds(second, shop=second_shop, status="paid")
+@given("the shop's system has orders {first:d} and {second:d}")
+def step_shop_has_two(context, first, second):
+    context.shop_orders = [first, second]
+    for order_id in context.shop_orders:
+        _project(context).shop_holds(order_id, status="paid")
 
 
 @when("the shop's webhook names order {order_id:d}, and then the next poll runs")
@@ -285,7 +293,7 @@ def step_no_comparison_polls_go_on(context):
     _ok(engine.no_comparison_problem(flow, context.switched_off_at, seeded, 0))
 
 
-# -- read once, whatever the slices ---------------------------------------------------------------------------
+# -- read once, spread over slices by their keys --------------------------------------------------------------
 
 
 @when("the poll runs")
@@ -311,63 +319,14 @@ def step_asked_for_list_once(context):
     assert lists == 1, "the shop's system was asked for the list of orders %d times" % lists
 
 
-@then("the slice of shop {first_shop:d} holds order {first:d}, and the slice of shop {second_shop:d} holds order "
-      "{second:d}")  # fmt: skip
-def step_slices_hold(context, first_shop, first, second_shop, second):
-    slices = _engine(context).sealed_by_slice(dp.ORDERS, SHOP_FIELD)
-    held = {shop: _sealed_keys(records) for shop, records in slices.items()}
-    wanted = {str(first_shop): [str(first)], str(second_shop): [str(second)]}
-    found = {shop: held.get(shop) for shop in wanted}
-    assert found == wanted, "the slices by shop hold %r" % held
-
-
 @then("each order is held in its slice")
 def step_each_in_its_slice(context):
     slices = _engine(context).sealed_by_slice(dp.ORDERS, BUCKET_FIELD)
     held = {str(bucket): _sealed_keys(records) for bucket, records in slices.items() if records}
     wanted = {}
-    for order_id in LISTED_ORDERS:
-        wanted.setdefault(str(ep.bucket_of(order_id)), []).append(str(order_id))
+    slices_spread = ep.SLICES_OF[_project(context).orders_kind]
+    for order_id in context.shop_orders:
+        wanted.setdefault(str(ep.bucket_of(order_id, slices_spread)), []).append(str(order_id))
     assert held == {bucket: sorted(keys) for bucket, keys in wanted.items()}, (
         "expected each order once, in the bucket of its key %r; the slices by bucket hold %r" % (wanted, held))
 
-
-# -- a record that moves to another slice ------------------------------------------------------------------------
-
-
-@given('order {order_id:d} of shop {shop:d}, status "{status:Name}", is still being sent to the warehouse, which is '
-       "slow to answer")  # fmt: skip
-def step_being_sent_slowly(context, order_id, shop, status):
-    project = _project(context)
-    context.slow_version = (shop, status)
-    project.slow_once(order_id)
-    project.shop_holds(order_id, shop=shop, status=status)
-    run_id = _engine(context).queue_run(dp.ORDERS_FLOW)
-    _ok(_while_run(context, run_id, project.slow_write_begun_within(order_id, FIRST_START_S)))
-
-
-@when('order {order_id:d} moves to shop {shop:d}, status "{status:Name}", and the poll runs')
-def step_moves_and_poll(context, order_id, shop, status):
-    _project(context).shop_holds(order_id, shop=shop, status=status)
-    _poll(context)
-
-
-@then('the warehouse ends holding order {order_id:d} of shop {shop:d}, status "{status:Name}"')
-def step_ends_holding(context, order_id, shop, status):
-    project, route = _project(context), _project(context).full_name(dp.WAREHOUSE)
-    old_shop, old_status = context.slow_version
-    # While the old slice's version is still being sent, the new slice's delivery waits behind it, as its page
-    # says, and the warehouse has not been sent the newer version.
-    _signed_in(context)
-    _ok(context.route_page.waits_behind_problem(route, ep.SHOP_SLICE % shop, 1, ep.SHOP_SLICE % old_shop,
-                                                WITHIN_A_ROUTE_S))  # fmt: skip
-    sent = project.statuses_sent(order_id)
-    assert sent == [], "the warehouse was sent order %d as %r while its old version was still being sent" % (
-        order_id, sent)  # fmt: skip
-    project.let_slow_write_go(order_id)
-    _ok(_engine(context).deliveries_settled(route, WITHIN_A_ROUTE_S))
-    _ok(project.holds_within(order_id, status, WITHIN_A_ROUTE_S))
-    sent = project.statuses_sent(order_id)
-    assert sent == [old_status, status], "the warehouse was sent order %d as %r, in that order" % (order_id, sent)
-    shops = [posting.record.get(SHOP_FIELD) for posting in project.postings_of(order_id)]
-    assert shops == [shop], "the warehouse holds order %d of the shops %r" % (order_id, shops)

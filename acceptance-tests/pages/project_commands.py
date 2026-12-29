@@ -64,6 +64,9 @@ FETCH = "fetch"
 # several-triggers (#207): what the check's refusal of a full comparison whose source can't list every record names,
 # read in lower case.
 COMPARISON_NEEDS_LIST = ("comparison", "list")
+# The check's refusal of webhooks or a comparison on a dataset split other than by its key's hash, read in lower case:
+# "webhooks and a comparison go on a dataset split by its key's hash only".
+TRIGGERS_ON_SPLIT = ("webhooks and a comparison", "split by its key")
 
 # The package file's members (design decision 1).
 PACKAGE_FILE = "%s-%s.fcon"
@@ -202,6 +205,33 @@ records = fc.Dataset("orders", source=PolledShop(), key="id", change=fc.Cursor("
                      compare=fc.Compare(schedule="0 2 * * *"))
 flow = fc.Flow("orders-sync", records, to=[MemoryDestination("orders-sync-destination")], schedule="every 1m")
 '''
+# several-triggers (#207): orders polled by their change time, split by the shop the order belongs to, which also take
+# the shop's webhook.
+_POLLED_BY_SHOP_PUSHED_FLOW = '''"""The flow orders-sync: the orders of a shop, polled and split by shop, which also take its webhook."""
+
+import fcon_sdk as fc
+from fcon_sdk.testing import MemoryDestination
+
+SAMPLE = [{"id": 1, "shop": 1, "status": "paid", "changed_at": "2026-12-01T09:00:00+00:00"},
+          {"id": 2, "shop": 2, "status": "paid", "changed_at": "2026-12-01T10:00:00+00:00"}]
+
+
+class PolledShop(fc.Source):
+    """The shop: it gives the orders changed since a time and fetches one by its key."""
+
+    def read(self, ctx, pos, partition=None):
+        """Every order, in one last block."""
+        yield fc.Block(list(SAMPLE), cursor=SAMPLE[-1]["changed_at"], last=True)
+
+    def fetch(self, ctx, keys):
+        """The orders of those keys, in one last block."""
+        yield fc.Block([record for record in SAMPLE if str(record["id"]) in keys], last=True)
+
+
+records = fc.Dataset("orders", source=PolledShop(), key="id", change=fc.Cursor("changed_at"),
+                     partition=fc.ByValue("shop"), pushes=fc.Events())
+flow = fc.Flow("orders-sync", records, to=[MemoryDestination("orders-sync-destination")], schedule="every 1m")
+'''
 _PUSHED = "fc.Events()"
 _POLLED = "fc.Full()"
 _NIGHTLY = ', schedule="0 3 * * *"'
@@ -305,6 +335,10 @@ class ProjectCommands:
     def orders_polled_compared_without_list(self):
         """The flow's orders are polled and compared in full every night, from a shop that can't list every order."""
         (self.folder / FLOW_MODULE).write_text(_POLLED_COMPARED_FLOW, encoding="utf-8")
+
+    def orders_polled_by_shop_pushed(self):
+        """The flow's orders are polled, split by the shop the order belongs to, and take the shop's webhook."""
+        (self.folder / FLOW_MODULE).write_text(_POLLED_BY_SHOP_PUSHED_FLOW, encoding="utf-8")
 
     def built_with_transform(self):
         """The dataset gets a transform, and the package is built once: the catalog the check compares with."""
