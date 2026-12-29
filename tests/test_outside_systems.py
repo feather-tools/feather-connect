@@ -93,6 +93,12 @@ class TestTheWarehouse:
 
         assert len(outside.effects("till")) == effects
         assert len(doubled(outside.effects())) == effects - 1
+
+    def test_the_same_values_sent_anew_take_effect_again(self, outside: OutsideSystems):
+        for block in ("b1", "b2"):
+            ask(outside, "/warehouse/till/write", changes=[an_upsert(1, 1, block=block)])
+
+        assert len(doubled(outside.effects("till"))) == 1
         assert len(outside.requests("write", "till")) == 2
 
     def test_it_says_which_changes_it_had(self, outside: OutsideSystems):

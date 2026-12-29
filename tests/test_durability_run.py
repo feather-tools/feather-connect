@@ -22,9 +22,6 @@ import pytest
 from durability_hub import COMPARED, ORDERS, POLLED, Hub, HubError, HubFaults
 from durability_report import Record, Shop, judged
 from durability_run import Approver, Clock, DurabilityRun, Load, ShopSide
-from restore_drill import DrillError
-
-from fcon_server.store.errors import StoreError
 
 SMALL = Load(orders=5, polled=3, compared=20, compared_changes=4, compared_removals=2, big_every=1)
 
@@ -105,7 +102,7 @@ def test_the_warehouse_is_in_step_once_it_holds_what_the_shop_does(opened: ExitS
     shop.change_an_order()
 
     assert not shop.is_in_step(ORDERS)
-    assert shop.result(0)["webhook"].arrived == {}
+    assert shop.result()["webhook"].arrived == {}
 
 
 class _Hook(http.server.BaseHTTPRequestHandler):
@@ -148,6 +145,18 @@ def test_an_event_is_sent_again_under_its_id_until_a_server_takes_it(
 
     assert len(_Hook.ids) == 2
     assert len(set(_Hook.ids)) == 1
+
+
+def test_an_event_no_server_takes_ends_the_run_that_is_over(
+    opened: ExitStack, free_port: int, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(durability_run, "RESEND_S", 0.01)
+    monkeypatch.setattr(durability_run, "ANSWERED_WITHIN_S", 0.05)
+    shop = _shop_side(opened, ports=(free_port,))
+    shop.take_back(["3"])
+
+    with pytest.raises(HubError, match="no server takes the shop's events"):
+        shop.send_until(lambda: True)
 
 
 # The approver
@@ -328,6 +337,24 @@ def test_a_part_that_breaks_ends_the_run_with_its_error(
         run._under_way([])  # pyright: ignore[reportPrivateUsage]
 
 
+def test_a_sender_that_breaks_ends_the_run_with_its_error(
+    opened: ExitStack, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    run = _run_of(opened, tmp_path, SMALL)
+    monkeypatch.setattr(run, "_parts", list)
+    run.clock.stopped.set()
+
+    def broken() -> None:
+        time.sleep(0.05)  # as the parts have ended already
+        run.problem = HubError("no server")
+
+    sender = threading.Thread(target=broken)
+    sender.start()
+
+    with pytest.raises(HubError, match="no server"):
+        run._under_way([sender])  # pyright: ignore[reportPrivateUsage]
+
+
 def test_a_first_copy_that_never_ends_stops_the_run(opened: ExitStack, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     run = _run_of(opened, tmp_path, SMALL)
     monkeypatch.setattr(run.hub, "start_run", lambda dataset: None)  # pyright: ignore[reportUnknownLambdaType, reportUnknownArgumentType]
@@ -354,7 +381,7 @@ def test_a_refusal_is_no_answer(opened: ExitStack, tmp_path: Path, hook: http.se
 
 
 def _nothing_happened(load: Load, seed: int, folder: Path) -> Record:
-    empty = Shop((), (), {}, {}, 0)
+    empty = Shop((), (), {}, {}, ())
     return Record(seed, load.minutes, {"webhook": empty, "poll": empty, "comparison": empty}, (), (), {})
 
 
@@ -382,8 +409,8 @@ def test_a_folder_of_logs_named_from_here_is_given_whole(tmp_path: Path, monkeyp
 
 def test_a_run_that_lost_something_ends_with_1(capsys: pytest.CaptureFixture[str]):
     def lost(load: Load, seed: int, folder: Path) -> Record:
-        empty = Shop((), (), {}, {}, 0)
-        shops = {"webhook": Shop((), (), {"1": {}}, {}, 0), "poll": empty, "comparison": empty}
+        empty = Shop((), (), {}, {}, ())
+        shops = {"webhook": Shop((), (), {"1": {}}, {}, ()), "poll": empty, "comparison": empty}
         return Record(seed, load.minutes, shops, (), (), {})
 
     assert durability_run.main(["--json"], lost) == 1
@@ -391,14 +418,14 @@ def test_a_run_that_lost_something_ends_with_1(capsys: pytest.CaptureFixture[str
     assert json.loads(capsys.readouterr().out)["counts"]["Lost"] == 1
 
 
-@pytest.mark.parametrize("problem", [HubError("no hub"), DrillError("no hub"), OSError("no hub"), StoreError("no hub")])
+@pytest.mark.parametrize("problem", [HubError("no hub"), OSError("no hub"), KeyError("no hub")])
 def test_a_run_that_could_not_finish_ends_with_2(problem: Exception, capsys: pytest.CaptureFixture[str]):
     def stops(load: Load, seed: int, folder: Path) -> Record:
         raise problem
 
     assert durability_run.main([], stops) == 2
 
-    assert "durability_run.py: no hub" in capsys.readouterr().err
+    assert "no hub" in capsys.readouterr().err
 
 
 # The whole of it
@@ -422,16 +449,18 @@ def test_a_minute_of_load_and_failures_loses_nothing(tmp_path: Path):
         settle_minutes=8,
     )
 
+    before = _containers()
+
     record = durability_run.run(load, 11, tmp_path)
 
     report = judged(record)
     assert report.passed, report
     assert record.failures
     assert record.decisions
-    assert durability_hub.LABEL not in _containers()
+    assert _containers() <= before  # its own is gone
 
 
-def _containers() -> str:
-    """The labels of every container there is."""
-    command = ["docker", "ps", "--all", "--format", "{{.Labels}}"]
-    return subprocess.run(command, capture_output=True, text=True, check=True).stdout
+def _containers() -> set[str]:
+    """The names of the durability runs' containers there are."""
+    command = ["docker", "ps", "--all", "--filter", f"label={durability_hub.LABEL}", "--format", "{{.Names}}"]
+    return set(subprocess.run(command, capture_output=True, text=True, check=True).stdout.split())

@@ -23,28 +23,25 @@ import json
 import queue
 import random
 import secrets
-import subprocess
 import sys
 import tempfile
 import threading
 import time
+import traceback
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
 
-import psycopg
 from durability_hub import COMPARED, ORDERS, PACKAGE, POLLED, SECRET, SWITCHED_OFF, Hub, HubError, HubFaults
 from durability_report import Change, Decision, Failure, Record, Shop, format_report, judged, report_json
 from outside_systems import OutsideSystems
-from restore_drill import DrillError
-
-from fcon_server.store.errors import StoreError
 
 SMALL_PRICE, BIG_PRICE = 100, 200  # the big one doubled, so it waits for approval
 SENDERS = 8  # requests of the shop under way at once
 RESEND_S = 1.0  # until the shop sends an event again that got no answer
+ANSWERED_WITHIN_S = 300.0  # the longest an event waits for a server once the shop has stopped
 WARM_UP_S = 1_200.0  # the longest the first copy of the shop may take
 NAMES = {ORDERS: "webhook", POLLED: "poll", COMPARED: "comparison"}  # how the hub finds what changed in each
 
@@ -163,9 +160,13 @@ class ShopSide:
             except queue.Empty:
                 continue
             event = json.dumps({"id": f"evt-{secrets.token_hex(8)}", "key": key}).encode()
-            tried = 0
+            tried, over_at = 0, None
             while not self._post(self._ports[tried % len(self._ports)], event):
                 tried += 1
+                if is_over():
+                    over_at = over_at or time.monotonic()
+                    if time.monotonic() - over_at > ANSWERED_WITHIN_S:
+                        raise HubError("no server takes the shop's events")
                 time.sleep(RESEND_S if tried % len(self._ports) == 0 else 0)
             self._to_send.task_done()
 
@@ -189,15 +190,15 @@ class ShopSide:
         system = self.systems[name]
         return system.records(name) == system.orders()
 
-    def result(self, since: float) -> dict[str, Shop]:
-        """What changed in each system since then, and what became of it."""
+    def result(self) -> dict[str, Shop]:
+        """What changed in each system, and what became of it."""
         return {
             NAMES[name]: Shop(
-                tuple(each for each in self.changes[name] if each.at >= since),
-                [each for each in system.effects() if each.at >= since],
+                tuple(self.changes[name]),
+                system.effects(),
                 system.orders(),
                 system.records(name),
-                sum(len(each.keys) for each in system.requests("write") if each.at >= since),
+                [(each.at, len(each.keys)) for each in system.requests("write")],
             )
             for name, system in self.systems.items()
         }
@@ -329,6 +330,8 @@ class DurabilityRun:
             raise self.problem
         for each in senders:
             each.join()
+        if self.problem is not None:
+            raise self.problem
 
     def _settle(self) -> dict[str, int]:
         """The last poll and comparison run, the last approvals given, and the work ends; what is left when it doesn't."""
@@ -361,10 +364,11 @@ class DurabilityRun:
         return Record(
             self.seed,
             self.load.minutes,
-            self.shop.result(self.measured_from),
+            self.shop.result(),
             self.approver.decisions,
             self.failures,
             left,
+            self.measured_from,
             self.hub.given_up(),
             self.hub.tries(),
             BIG_PRICE,
@@ -401,7 +405,8 @@ def main(argv: Sequence[str], runs: Callable[[Load, int, Path], Record] = run) -
             if args.logs is not None:
                 args.logs.mkdir(parents=True)
             report = judged(runs(Load(minutes=args.minutes), args.seed, (args.logs or Path(folder)).resolve()))
-        except (HubError, DrillError, OSError, subprocess.SubprocessError, psycopg.Error, StoreError) as problem:
+        except Exception as problem:  # noqa: BLE001 - whatever stopped it, it says nothing about the hub: never exit code 1
+            traceback.print_exc()
             print(f"durability_run.py: {problem}", file=sys.stderr)
             return 2
     print(report_json(report) if args.json else format_report(report))

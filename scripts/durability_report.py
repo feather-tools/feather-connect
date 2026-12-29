@@ -10,7 +10,7 @@ import json
 import statistics
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from outside_systems import Effect, backwards, doubled
@@ -62,7 +62,16 @@ class Shop:
     effects: Sequence[Effect]
     has: Mapping[str, Mapping[str, Any]]
     arrived: Mapping[str, Mapping[str, Any]]
-    changes_sent: int  # changes in every request to the warehouse, a repeat counted again
+    sent: Sequence[tuple[float, int]]  # each request to the warehouse: when it came, and how many changes it had
+
+    def since(self, at: float) -> Shop:
+        """The same, with only what happened from then on."""
+        return replace(
+            self,
+            changes=[each for each in self.changes if each.at >= at],
+            effects=[each for each in self.effects if each.at >= at],
+            sent=[each for each in self.sent if each[0] >= at],
+        )
 
 
 @dataclass(frozen=True)
@@ -75,6 +84,9 @@ class Record:
     decisions: Sequence[Decision]
     failures: Sequence[Failure]
     work_left: Mapping[str, int]  # what is still open or failed, by what it is
+    measured_from: float = (
+        0.0  # when the first copy had ended: what must be 0 counts it too, the rest of the report doesn't
+    )
     given_up: int = 0  # polls and comparisons that lost their worker three times: the next one did their work
     tries: Sequence[int] = field(
         default_factory=tuple[int, ...]
@@ -198,16 +210,17 @@ def _named(effects: Sequence[Effect]) -> tuple[str, ...]:
 def judged(record: Record) -> Report:
     """The report of what a run wrote down."""
     shops = record.shops
-    effects = [each for shop in shops.values() for each in shop.effects]
     missing = [f"{name} order {key}" for name, shop in shops.items() for key in lost(shop)]
     twice = [each for shop in shops.values() for each in doubled(shop.effects)]
     late = [each for shop in shops.values() for each in backwards(shop.effects)]
     sent_unapproved = unapproved(shops["webhook"], record.decisions, record.big_price)
-    arrived = {name: {(each.key, each.version) for each in shop.effects} for name, shop in shops.items()}
+    measured = {name: shop.since(record.measured_from) for name, shop in shops.items()}
+    effects = sum(len(shop.effects) for shop in measured.values())
+    arrived = {name: {(each.key, each.version) for each in shop.effects} for name, shop in measured.items()}
     skipped = sum(
-        (each.key, each.version) not in arrived[each.shop] for shop in shops.values() for each in shop.changes
+        (each.key, each.version) not in arrived[each.shop] for shop in measured.values() for each in shop.changes
     )
-    usual, recovery = times(shops["webhook"], record.failures, record.big_price)
+    usual, recovery = times(measured["webhook"], record.failures, record.big_price)
     left = tuple(f"{count} {what}" for what, count in record.work_left.items())
     counts = (
         Count("Lost", len(missing), True, tuple(missing[:EXAMPLES])),
@@ -215,10 +228,10 @@ def judged(record: Record) -> Report:
         Count("Sent without approval", len(sent_unapproved), True, _named(sent_unapproved)),
         Count("Backwards", len(late), True, _named(late)),
         Count("Stuck", sum(record.work_left.values()), True, left),
-        Count("Changes made", sum(len(shop.changes) for shop in shops.values())),
-        Count("Arrived", len(effects)),
+        Count("Changes made", sum(len(shop.changes) for shop in measured.values())),
+        Count("Arrived", effects),
         Count("Skipped for a newer one", skipped),
-        Count("Sent again", sum(shop.changes_sent for shop in shops.values()) - len(effects)),
+        Count("Sent again", sum(count for shop in measured.values() for _at, count in shop.sent) - effects),
         Count("Approved or rejected", len(record.decisions)),
         Count("Failures", len(record.failures), examples=tuple(sorted({each.what for each in record.failures}))),
         Count("Retried", len(record.tries), examples=(f"{max(record.tries)} tries at most",) if record.tries else ()),

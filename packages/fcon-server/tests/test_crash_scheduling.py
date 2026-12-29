@@ -103,6 +103,7 @@ def killed_then_stepped_by_another(hub: CrashHub, clock: Clock, write: int) -> b
     dying = Server(hub, f"dying:{write}", clock, Kill(write, is_before_next=write == 0))
     killed = dying.step()
     dying.end()
+    drop_the_leaders_session(hub.database_url)  # and is seen gone: the other tries for the lead only once
     other = Server(hub, f"other:{write}", clock)
     other.step()
     other.end()
@@ -180,7 +181,7 @@ def drop_the_leaders_session(database_url: str) -> None:
     """The database gives up the session that holds the lead, as when its machine stops answering."""
     with psycopg.connect(database_url) as connection:
         connection.execute(
-            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
+            "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity"
             " WHERE application_name = 'fcon-scheduler' AND datname = current_database()"
         )
 

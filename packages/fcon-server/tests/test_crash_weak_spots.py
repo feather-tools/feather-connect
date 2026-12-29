@@ -11,13 +11,14 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
+from contextlib import suppress
 from dataclasses import replace
 from datetime import timedelta
 
 import psycopg
 import pytest
 from crash_kit import SETTINGS, CrashHub, Opens, known_fault, must
-from outside_systems import backwards, doubled
+from outside_systems import NotSeenError, backwards, doubled
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from relay import Relay
 
@@ -127,7 +128,8 @@ def test_a_worker_killed_alone_leaves_nothing_sending(opens: Opens):
         sent = len(hub.outside.requests("write"))
 
         hub.outside.let_go("write")
-        time.sleep(1)
+        with suppress(NotSeenError):  # none came: as it must be
+            hub.outside.wait_for(lambda: len(hub.outside.requests("write")) > sent, "one more", timeout_s=10)
 
         later = [each.keys for each in hub.outside.requests("write")[sent:]]
         must(not later, f"the dead worker's package went on to send {later}")

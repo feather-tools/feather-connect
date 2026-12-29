@@ -10,7 +10,7 @@ import pytest
 from durability_report import Change, Decision, Failure, Record, Shop
 from outside_systems import Effect
 
-EMPTY = Shop((), (), {}, {}, 0)
+EMPTY = Shop((), (), {}, {}, ())
 
 
 def _change(key: str, version: int, at: float, price: int = 100) -> Change:
@@ -29,7 +29,9 @@ def _shop(
 ) -> Shop:
     """A system that ends with the newest change of each order; the warehouse holds the same, unless said."""
     has = {each.key: {"id": each.key, "version": each.version} for each in changes}
-    return Shop(changes, effects, has, has if arrived is None else arrived, len(effects) if sent is None else sent)
+    return Shop(
+        changes, effects, has, has if arrived is None else arrived, [(0.0, len(effects) if sent is None else sent)]
+    )
 
 
 def _record(webhook: Shop, **more: Any) -> Record:
@@ -76,6 +78,15 @@ def test_a_change_that_took_effect_twice_is_doubled():
     shop = replace(GOOD, effects=[*GOOD.effects, _effect("1", 2, 30)])
 
     assert _counts(_record(shop))["Doubled"] == 1
+
+
+def test_a_first_copy_sent_again_later_is_doubled_though_the_copy_is_not_measured():
+    shop = _shop([_change("1", 1, 10)], [_effect("1", 1, 11), _effect("1", 1, 200)])
+
+    report = durability_report.judged(_record(shop, measured_from=100))
+
+    counts = {each.name: each.count for each in report.counts}
+    assert (counts["Doubled"], counts["Changes made"], counts["Arrived"]) == (1, 0, 1)
 
 
 def test_an_older_change_after_a_newer_one_is_backwards():

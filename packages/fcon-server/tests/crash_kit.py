@@ -287,6 +287,7 @@ class Killable:
         self.kill = kill
         self.writes: int = 0  # transactions ended so far
         self.is_dead = False
+        self.has_broken = False  # a `LostAnswer` or a `NoConnection` came
         self.after_each: Callable[[int], None] | None = None  # told the number of each transaction as it ends
         self.requests: Callable[[], int] = lambda: 0  # how many requests the systems outside got so far
         self._requests_then = 0
@@ -301,7 +302,7 @@ class Killable:
                 self.called_out.append(self.writes)
             self.is_dead = self.is_dead or self._dies_before_the_next()
             if self.kill == NoConnection(self.writes + 1):
-                self.kill = None
+                self.kill, self.has_broken = None, True
                 raise psycopg.OperationalError("the database can't be reached")
         self._end_if_dead(is_counted=is_counted)
         with self._source.connection() as connection:
@@ -313,6 +314,7 @@ class Killable:
         if self.after_each is not None:
             self.after_each(self.writes)
         if self.kill == LostAnswer(self.writes):
+            self.has_broken = True
             raise psycopg.OperationalError("the connection broke as the transaction was committed")
         if self.kill == Kill(self.writes):
             self.is_dead = True
@@ -755,6 +757,7 @@ def kill_around_each_write(
         try:
             does(dying)
             assert dying.is_dead is not lives_on, "the work ended before the kill"
+            assert not lives_on or dying.connections.has_broken, "the work ended before its connection broke"
             hub.take_over()
             does(next_one)
             check()

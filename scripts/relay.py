@@ -33,7 +33,7 @@ class Relay:
         self._mode: Mode = "passing"
         self._delay_s = 0.0
         self._open: set[socket.socket] = set()
-        self._kept_back = 0  # answers that wait, kept back
+        self._kept_back: set[socket.socket] = set()  # those whose answers wait, kept back
 
     @property
     def port(self) -> int:
@@ -70,13 +70,12 @@ class Relay:
     def wait_kept_back(self, timeout_s: float = 30.0) -> None:
         """Waits until an answer is kept back."""
         with self._changed:
-            if not self._changed.wait_for(lambda: self._kept_back > 0, timeout_s):
+            if not self._changed.wait_for(lambda: bool(self._kept_back), timeout_s):
                 raise AssertionError(f"no answer came to keep back within {timeout_s:.0f} s")
 
     def refuse(self) -> None:
         """Breaks every connection and closes each new one at once, until `restore`."""
-        self._set("refusing")
-        self.cut()
+        self._cut("refusing")
 
     def restore(self) -> None:
         """Passes everything on again, what was kept back first."""
@@ -84,8 +83,14 @@ class Relay:
 
     def cut(self) -> None:
         """Breaks every connection open now; a new one is passed on as before."""
+        self._cut(None)
+
+    def _cut(self, mode: Mode | None) -> None:
+        """Breaks every open connection, in one move with the new mode when there is one: nothing kept back slips out."""
         with self._changed:
+            self._mode = mode or self._mode
             cut, self._open = self._open, set()
+            self._kept_back.clear()
             self._changed.notify_all()
         for each in cut:
             _close(each)
@@ -145,10 +150,11 @@ class Relay:
             delay_s = self._delay_s if side == "answered" else 0.0
             blocked: set[Mode] = {"silent", "keeping back answers"} if side == "answered" else {"silent"}
             if self._mode in blocked:
-                self._kept_back += side == "answered"
+                if side == "answered" and target in self._open:
+                    self._kept_back.add(target)
                 self._changed.notify_all()
                 self._changed.wait_for(lambda: self._mode not in blocked or target not in self._open)
-                self._kept_back -= side == "answered"
+                self._kept_back.discard(target)
         if delay_s:
             time.sleep(delay_s)
         with self._changed:
