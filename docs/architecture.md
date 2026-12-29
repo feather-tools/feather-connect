@@ -341,19 +341,18 @@ fc.Dataset("orders", source=Shop(), key="order_id", change=fc.Cursor("updated_at
   key-hash split), so its missing records and deletes are worked out across all of them. A
   complete read is refused as empty only when all its slices together kept nothing. A table of
   slices still reads a row each.
-- **A record that moved slice** (`fcon_server.delivery.order`). A version notes the slices its
-  records moved from (`moved_from_partition_ids`); its delivery locks those slices with its own and
-  waits behind any earlier delivery there that is not done, so the old copy can't land after the
-  new one; and a delivery of the old slice, a replay included, waits while such a delivery is
-  applying. An operator can't skip a delivery while it waits for another slice. A replay or a
-  set-aside record sent again (an older copy out of line) and a delivery of any other slice of the
-  route wait for each other while one is applying (its start takes the route's lock alone); while
-  one waits for its turn, later deliveries of other slices wait behind it. A delivery of a slice's
-  state (a start, a catch-up, a superseding delivery) names no move either: it and one applying in
-  another slice at an earlier commit wait for each other. A delivery skipped or superseded passes
-  what it waited for in other slices to the later ones of its slice, back to the last applied one. The seal writes where each record moved from into its block,
-  by record state under its lock, so a slice's snapshot follows the seal, not a stale read. A delete noted in the whole slice for a record held elsewhere moves the record there,
-  so the same wait orders it. The delivery's page names what it waits behind and its slice.
+- **One slice at a time** (`fcon_server.delivery.order`, ADR 0061 point 4). On a route of a
+  dataset whose split can move a record (by a value, a day, a month: `routes.moves_records`), a
+  delivery doesn't start while one of another slice is applying or reversing, and the next to start
+  is the earliest by commit that could start in its own slice. No older copy is then ever in flight
+  beside a newer one, and the destination's check (`sending.held_newer`) leaves out an older copy
+  once a newer one is recorded, whatever made it: a move, a replay, a resend, a restart, a
+  supersede, a skip. A failure stops its own slice only. Such a start takes the route's lock
+  (`lock_route_of`) before its slice's, and so does an operator's retry. A route of a dataset split
+  by key hash, or not split, keeps its slices side by side. A version still notes the slices its
+  records moved from (`moved_from_partition_ids`), written by the seal into its blocks, so a slice's
+  snapshot follows the seal and a delete moved to the whole slice is sent with its last content. The
+  delivery's page names what it waits behind and its slice.
 - **On the dashboard**, the dataset's page has a Triggers table: each trigger, its schedule in
   force (or "Off") and who set it, with a link to change it for a role that may.
 

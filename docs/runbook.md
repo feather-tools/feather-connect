@@ -1054,23 +1054,21 @@ only there (other routes and slices go on).
 
 ### A delivery waits behind another slice
 
-A record moved to another slice (its order's day changed, say), and its new slice's delivery
-waits until every earlier delivery of the record's old slice, on that route, is done. Otherwise
-the old copy, still being sent or tried again there, could land after the new one and overwrite
-it. So while the old slice is stuck behind a failed or held delivery, the new slice waits too.
+On a route of a dataset split by a value, a day or a month, a record can move to another slice (its
+order's day changed, say), so the route sends one slice at a time: a delivery waits while one of
+another slice is being sent, and the next to go is the earliest waiting one that can. Otherwise an
+older copy, still being sent from one slice, could land after the newer one from another and
+overwrite it. A route of a dataset split by key hash, or not split, sends its slices side by side.
 
 - **First checks:** on the dashboard, the waiting delivery's page shows "Waits behind" with the
   version and the slice, for example "version 1 in slice 18 Oct 2026", and links to that delivery.
-  The deliver task's waiting reason, `waiting behind delivery <id>, <state>`, names it too.
-- **What to do:** settle the old slice's delivery as the section above says: retry it once the
-  cause is fixed, skip it with a reason if it should never go, or decide its hold. The new slice's
-  delivery then goes by itself, and it carries the newer copy. The waiting delivery itself can't be
-  skipped meanwhile ("waits for delivery <id> ... in another slice"): settle the one it waits for
-  first. A replay, or a set-aside record sent again, waits the same way for a delivery applying in
-  any other slice of its route, and they for it; while it waits, later deliveries of the route's
-  other slices wait behind it ("waiting behind delivery <id>, waiting"), so it gets its turn. A
-  route's start or catch-up, or a delivery that superseded a failed one, waits for a delivery
-  applying in another slice at an earlier commit.
+  The deliver task's waiting reason, `waiting behind delivery <id>, <state>`, names it too. A wait
+  behind a delivery that is being sent ends by itself when that one ends.
+- **What to do:** usually nothing: the route works through its slices in order. A failed or held
+  delivery stops its own slice only; settle it as the section above says. If a route waits long
+  behind one delivery being sent, look at that delivery: a slow destination, or a budget it waits
+  for. A failed delivery retried later never overwrites a newer copy sent meanwhile: the sender
+  leaves out what the route holds newer.
 
 ### Changes wait for approval
 

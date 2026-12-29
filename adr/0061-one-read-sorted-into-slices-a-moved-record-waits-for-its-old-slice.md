@@ -1,4 +1,4 @@
-# 0061. One read is sorted into slices; a moved record's delivery waits for its old slice
+# 0061. One read is sorted into slices; a route whose records can move applies one slice at a time
 
 - Status: proposed
 - Refines: ADR-0054, point 4 (one open seal task of each kind per slice)
@@ -19,13 +19,14 @@ landing older-last at a destination, now that its two slices are delivered side 
 ## Considered Options
 
 - The dataset's whole slice (its values empty) as the home of a read of several slices and of events whose
-  slice is unknown; a delivery of moved records waits behind its old slices' earlier deliveries.
+  slice is unknown; on a route whose records can move, one slice applying at a time.
 - A read per slice that lists everything and keeps its own.
+- Waits behind the slices a version's records moved from (built first, replaced on 29-Dec-2026).
 - One delivery line per route for the whole dataset.
 
 ## Decision Outcome
 
-Chosen option: "the whole slice as home, and a wait behind the old slices". In short:
+Chosen option: "the whole slice as home, and one slice applying at a time". In short:
 
 1. A read of several slices is one read task on the dataset's whole slice. That slice keeps the read's
    position and lock; each record goes to the slice `slice_of` says, where the read opens a version. A
@@ -36,25 +37,27 @@ Chosen option: "the whole slice as home, and a wait behind the old slices". In s
 3. A slice may have one open run seal task for polls and one for comparisons, besides its event seal: the rule
    of ADR 0054 point 4 now also takes whether the task is a comparison. Comparisons need a source that fetches
    by id, so tickets order what the two find.
-4. A delivery of a version whose records moved from other slices waits behind every earlier delivery of the
-   route in those slices that is not done for ordering, as it waits in its own slice. Both ways for one
-   applying: a delivery in the old slice, a replay included, waits while such a delivery is applying; of two
-   applying at once only the later waits. A delivery that waits for another slice is not skipped until that
-   one is done. A replay or a resend of a set-aside record and a delivery of any other slice of the route wait for each other while one is
-   applying, and while one waits for its turn later deliveries of other slices wait behind it. A delivery of a
-   slice's state (a start, a catch-up, a superseding delivery) and one applying in another slice at an earlier
-   commit wait for each other. A skipped or superseded delivery passes what it waited for in other slices to
-   the later deliveries of its slice, back to the slice's last applied one. Where a record moved from is the seal's word, written into its block, not the read's.
-   A delete noted in the whole slice for a record held in another slice moves the record there, so its
-   version names that slice as moved from, and the same wait orders the delete after the record it deletes.
+4. On a route of a dataset whose split can move a record (by a value, a day or a month), deliveries apply in
+   one slice at a time: a delivery does not start while one of another slice is applying or reversing; within
+   a slice the commit order stays. The next to start is the earliest by commit that could start in its own
+   slice, so a busy slice can't keep another waiting; one sending never waits for one waiting, so no two wait
+   for each other. With no older copy in flight beside a newer one, the destination's check, which leaves out
+   an older copy once a newer one is recorded, covers whatever made it. A route of a dataset split by key hash,
+   or not split, keeps its slices side by side. Where a record moved from is the seal's word, written into its
+   block, not the read's: snapshots and a delete's last content follow it. A delete noted in the whole slice
+   for a record held in another slice moves the record there. Refined on 29-Dec-2026 (the owner): the first
+   build made a delivery wait behind the slices its version's records moved from, and five review rounds kept
+   finding older copies that named no move (replays, resends, restarts, supersedes, skips, chains of moves, a
+   supersede committed while a start read its waits), each one more special case.
 
 ### Consequences
 
 - Good, because the source is read once per poll or comparison, however many slices, and every trigger meets
   the same sorting function.
-- Good, because an older version of a moved record can't land last: the two blocks are never in flight
-  together.
+- Good, because an older copy of a record can't land last, whatever made it: two slices' blocks are never in
+  flight together, and one rule replaces the special cases.
 - Bad, because a read that fails holds up every slice until its retry (accepted on #164, point 3).
-- Bad, because while an old slice's line is stopped by a failure, a slice records moved into waits too.
+- Bad, because a route whose records can move no longer sends its slices side by side, so it delivers slower.
 - Rejected: a read per slice, which asks the source once per slice; one line per route, which would hold up
-  every slice behind any one, always.
+  every slice behind a failure in any one (here a failure stops its own slice only); waits behind the slices
+  records moved from, which needed a special case for every older copy that named no move.

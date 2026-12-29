@@ -93,44 +93,50 @@ sorts it into its slice. A "not there" answer for a key the hub never held is no
 by id, webhooks and the hub asking again all follow the one rule.
 
 A delete noted in the whole slice for a record held in another slice moves the record's state to the whole
-slice, and that version names the old slice as moved from, so decision 5's wait orders the delete after the
+slice, and that version names the old slice as moved from (its delivery finds the record's last content there); decision 5's one slice at a time orders the delete after the
 record it deletes (found by the race test).
 
 *Rejected:* refusing webhooks on such a split (#227's prices are split by sales area and take webhooks);
 looking up the slice the hub holds the key in (a key it doesn't hold still needs a home, so two rules for one
 job).
 
-### 5. A moved record's delivery waits for its old slice (fault test first)
+### 5. A route whose records can move between slices applies one slice at a time (fault test first)
 
 The fault test runs version 1 of order 1001 still being sent from slice A while version 2 is sent from slice
 B. Each block is checked against what the route holds before it is sent, but two blocks in flight together
-pass that check both, and the older can land last. So a delivery of a version whose records moved from other
-slices waits, as it waits in its own slice, behind every earlier delivery of the route in those slices that is
-not done for ordering. The wait goes both ways for one applying: a delivery in the old slice, a replay of
-its last version included, waits while a delivery of the new slice that moved records from it is applying;
-of two applying at once only the later waits, so two never wait for each other. An operator's skip of a
-delivery that waits for one of another slice is refused until that one is done: skipped, it would no longer
-hold back the later deliveries of its slice. A delivery an operator makes of an older copy out of line, rare
-(a replay, or a set-aside record sent again), and a delivery of any other slice of the route wait for each
-other while one is applying (of two applying, the later waits): such an older copy names no move, nor does a later version once the move between was skipped. While one waits for
-its turn, with nothing earlier of its own slice in front of it, later deliveries of the route's other slices
-wait behind it, so a busy route can't keep it waiting forever. A delivery of a slice's state names no move
-either (a route's start or catch-up, or a delivery that superseded a failed one): it and a delivery applying in
-another slice at an earlier commit wait for each other. At one commit a record is in one slice, so a route's
-starting deliveries never wait for each other. A delivery skipped or superseded no longer holds its slice's
-line, so what it waited for in other slices passes to the later deliveries of its slice, back to the slice's
-last applied one. In the slices records moved from, only a delivery at an earlier commit counts. Its page
-names the delivery it waits behind.
+pass that check both, and the older can land last. So on a route of a dataset whose split can move a record
+(by a value, a day or a month), deliveries apply in one slice at a time: a delivery does not start while one
+of another slice is applying or reversing. Within a slice the commit order stays. With no older copy ever in
+flight beside a newer one, the destination's check, which leaves out an older copy once a newer one is
+recorded, covers whatever made the older copy: a move, a replay, a resend, a restart, a catch-up, a supersede,
+a skip, or a chain of moves after any of them. A failure stops its own slice only; once retried, its older
+copies are left out where a newer one landed meanwhile.
+
+So that one busy slice can't keep another waiting (convention 19), the next delivery to start is the earliest
+by commit that could start in its own slice: a later one of another slice waits behind it. Every wait is on an
+earlier delivery or one sending, and one sending never waits for one waiting, so no two ever wait for each
+other. A route of a dataset split by key hash, or not split, keeps its slices side by side: a record never
+changes slice there. An urgent delivery lends its urgency to the earlier deliveries of every slice of such a
+route, as it does to those of its slice. A start takes the route's lock before its slice's, so two never
+start side by side unseen; an operator's retry of a delivery takes them in that order too. Its page names the
+delivery it waits behind, and that one's slice when it is another.
+
+*Owner, 29-Dec-2026:* this replaces per-slice waits behind the slices records moved from. Five review rounds
+kept finding older copies that named no move (replays, resends, restarts, supersedes, skips, chains of moves,
+a supersede committed while a start read its waits), each closed by one more special case; one slice at a
+time closes the whole class, slower but simpler. Where else work runs side by side and sequence is simpler
+and safe, sequence is preferred.
 
 The seal, not the read, says where a record moved from: a read notes the slice it found the record held in,
 but another read sealed meanwhile may have moved it, and a delete noted in the whole slice did not know its
 slice. The seal writes its own word into the block's row, and a slice's snapshot follows that.
 
-*Rejected:* a wait per key (each delivery would have to list its keys for others to look up); one delivery
-line per route for the whole dataset (one stuck slice would hold up all of them, always, against #164 point 3).
+*Rejected:* a wait per key (each delivery would have to list its keys for others to look up); waits behind the
+slices a version's records moved from (the special cases above); one delivery line per route for the whole
+dataset, a failure stopping every slice (against #164 point 3): a failure here stops its own slice only.
 
-*Accepted cost:* while the old slice's line is stopped (a failure waiting for a person), the new slice's line
-waits too; the runbook says what to do.
+*Accepted cost:* on such a route, slices no longer send side by side, so a route with many busy slices
+delivers slower; a key-hash split keeps them side by side.
 
 ### 6. Sync by id on a polled dataset that takes events by key
 
