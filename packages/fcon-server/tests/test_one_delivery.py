@@ -120,6 +120,21 @@ def test_a_delivery_being_tried_again_says_its_try_its_error_and_its_next_try(wa
     )
 
 
+def test_a_delivery_being_tried_again_on_a_route_gone_from_the_code_is_still_shown(warehouse: Ledger):
+    delivery_id = warehouse.seal(an_order(1001))
+    try_again(warehouse, delivery_id, "timed out")
+    warehouse.run(
+        lambda tx: tx.execute(
+            "UPDATE fcon.catalog_entry SET is_in_code = false WHERE tenant_id = %(tenant_id)s AND id = %(id)s",
+            {"id": warehouse.route_id},
+        )
+    )
+
+    shown = one_delivery.show_delivery(warehouse.store, operator(warehouse), delivery_id)
+
+    assert shown.retrying is not None and (shown.is_route_in_code, shown.retrying.of) == (False, 6)
+
+
 def test_a_delivery_tried_once_and_applied_is_not_being_tried_again(warehouse: Ledger):
     delivery_id = warehouse.seal(an_order(1001))
     answer(warehouse, delivery_id)

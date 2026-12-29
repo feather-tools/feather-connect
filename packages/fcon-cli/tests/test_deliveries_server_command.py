@@ -197,3 +197,19 @@ def test_a_record_on_a_later_page_is_found_and_one_past_the_pages_looked_through
 
     assert found == (0, f"set-aside record {later} is dismissed.\n")
     assert beyond[0] == 2 and "has no open set-aside record" in beyond[1]
+
+
+def test_a_list_longer_than_a_page_says_how_to_list_the_older_ones(
+    fcon: Fcon, staging: Callable[[Role], None], erp: Ledger, monkeypatch: pytest.MonkeyPatch
+):
+    staging(Role.OPERATOR)
+    monkeypatch.setattr(browsing, "PAGE", 1)
+    first = failed(erp)
+    erp.seal(an_order(1002, day="2026-10-19"))
+
+    newest = fcon("deliveries", "list", name_of(erp), *ENV)[1]
+    place = newest.rsplit("--before ", 1)[1].split(" ")[0]
+    older = fcon("deliveries", "list", name_of(erp), "--before", place, *ENV)[1]
+
+    assert f"older ones: fcon deliveries list {name_of(erp)} --before " in newest
+    assert str(first) in older and "older ones" not in older

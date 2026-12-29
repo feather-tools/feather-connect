@@ -53,6 +53,9 @@ def add_parser(commands: Any) -> argparse.ArgumentParser:
         "or the route and the record's id (send-again, dismiss)",
     )
     deliveries.add_argument("--state", help="list only those in this state")
+    deliveries.add_argument(
+        "--before", metavar="PLACE", help="list the page that starts here, as a list's last line gives it"
+    )
     deliveries.add_argument("--by", metavar="DELIVERY", help="supersede: the later delivery that takes its place")
     deliveries.add_argument(
         "--reason",
@@ -120,35 +123,50 @@ def _route_path(route: str) -> str:
     return f"/api/v1/routes/{quote(route, safe='')}"
 
 
-def _listed(env: Environment, report: Report, path: str, state: str | None) -> list[Json]:
-    """The first page the API lists at `path`, narrowed to `state`; kept as the report's data."""
-    answer = call(env, "GET", path + (f"?{urlencode({'state': state})}" if state else ""))
+def _listed(env: Environment, report: Report, path: str, args: argparse.Namespace) -> list[Json]:
+    """The page the API lists at `path`, narrowed to `--state`, from `--before`; kept as the report's data.
+
+    When there are older ones, the report closes with the command that lists them.
+    """
+    asked = {name: value for name, value in (("state", args.state), ("before", args.before)) if value}
+    answer = call(env, "GET", path + (f"?{urlencode(asked)}" if asked else ""))
     report.data = answer
+    if answer.get("older"):
+        again = " ".join(["fcon deliveries", args.action, *args.ids] + (["--state", args.state] if args.state else []))
+        report.closing = f"older ones: {again} --before {answer['older']} --env {env.name}"
     return cast(list[Json], answer.get("deliveries", answer.get("records", [])))
 
 
-def _list(env: Environment, report: Report, route: str, state: str | None) -> None:
+def _cell(value: object) -> str:
+    """A value as one table cell: on one line, whatever it holds."""
+    return " ".join(str(value).split())
+
+
+def _list(env: Environment, report: Report, args: argparse.Namespace) -> None:
     """`fcon deliveries list <route>`: the route's deliveries, newest first, each followed by why when it has a why."""
-    listed = _listed(env, report, f"{_route_path(route)}/deliveries", state)
+    listed = _listed(env, report, f"{_route_path(args.ids[0])}/deliveries", args)
     if not listed:
         report.closing = "no deliveries."
         return
-    rows = [(d["made_at"], d["slice"], str(d["version"] or ""), d["state"], str(d["tries"]), d["id"]) for d in listed]
+    rows = [
+        tuple(_cell(each) for each in (d["made_at"], d["slice"], d["version"] or "", d["state"], d["tries"], d["id"]))
+        for d in listed
+    ]
     heading, *lines = _table([("MADE", "SLICE", "VERSION", "STATE", "TRIES", "DELIVERY"), *rows])
     report.lines.append(heading)
     for line, delivery in zip(lines, listed, strict=True):
         report.lines.append(line)
         if why := _why(delivery):
-            report.lines.append(f"  {why}")
+            report.lines.append(f"  {_cell(why)}")
 
 
-def _set_aside(env: Environment, report: Report, route: str, state: str | None) -> None:
+def _set_aside(env: Environment, report: Report, args: argparse.Namespace) -> None:
     """`fcon deliveries set-aside <route>`: the records set aside on the route, newest first, with why."""
-    listed = _listed(env, report, f"{_route_path(route)}/set-aside", state)
+    listed = _listed(env, report, f"{_route_path(args.ids[0])}/set-aside", args)
     if not listed:
         report.closing = "no records set aside."
         return
-    rows = [(r["set_aside_at"], r["key"], r["state"], r["reason"], r["id"]) for r in listed]
+    rows = [tuple(_cell(r[name]) for name in ("set_aside_at", "key", "state", "reason", "id")) for r in listed]
     report.lines += _table([("SET ASIDE", "KEY", "STATE", "WHY", "RECORD"), *rows])
 
 
@@ -213,9 +231,9 @@ def deliveries(env: Environment, report: Report, args: argparse.Namespace) -> No
     """
     match args.action:
         case "list":
-            _list(env, report, args.ids[0], args.state)
+            _list(env, report, args)
         case "set-aside":
-            _set_aside(env, report, args.ids[0], args.state)
+            _set_aside(env, report, args)
         case "show":
             _show(env, report, args.ids[0])
         case "send-again" | "dismiss":

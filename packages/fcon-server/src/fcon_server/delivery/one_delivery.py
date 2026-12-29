@@ -14,11 +14,12 @@ from typing import Any, Literal, LiteralString, cast
 from uuid import UUID
 
 from fcon_sdk.core.order import DONE_FOR_ORDERING
+from fcon_server.catalog.known_settings import Kind, setting_named
 from fcon_server.data.blocks import read_columns
 from fcon_server.data.masking import destination_id, slice_names
 from fcon_server.delivery.listing import OPEN_NOW, Counts
 from fcon_server.delivery.retrying import RETRYING, RETRYING_COLUMNS, Retrying, RetryingFacts, retrying
-from fcon_server.delivery.routes import dataset_of, route
+from fcon_server.delivery.routes import RouteNotInCodeError, dataset_of, route
 from fcon_server.delivery.seen import SeenChange
 from fcon_server.delivery.sent_changes import KeptAnswer, LeftOut, Wanted, sent_by
 from fcon_server.store.errors import NotFoundError
@@ -248,10 +249,18 @@ def show_delivery(store: Store, caller: Caller, delivery_id: UUID) -> ShownDeliv
             decision=row.decision,
             holds=_holds(tx, row.id) if caller.may_decide_holds else None,
             row_version=row.row_version,
-            retrying=retrying(row, int(route(tx, row.route_id).setting("tries"))) if row.is_retrying else None,
+            retrying=retrying(row, _most_tries(tx, row)) if row.is_retrying else None,
             later=_later(tx, row),
             caught_up_by=_caught_up_by(tx, row),
         )
+
+
+def _most_tries(tx: Transaction, row: _Row) -> int:
+    """The tries the delivery's route gives it now; the setting's default for a route the code no longer declares."""
+    try:
+        return int(route(tx, row.route_id).setting("tries"))
+    except RouteNotInCodeError:
+        return int(setting_named(Kind.ROUTE, "tries").default)
 
 
 def _later(tx: Transaction, row: _Row) -> tuple[Later, ...]:
