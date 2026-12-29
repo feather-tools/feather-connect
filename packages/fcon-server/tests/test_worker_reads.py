@@ -564,19 +564,24 @@ def test_a_poll_through_the_whole_slice_cleans_up_a_read_of_its_own_way_left_ope
     assert tried(store, tenant, claimed.id) == Tried("done", 0)
 
 
+def order_2_kept_in_bucket_2(store: Store, tenant: Context, package: str) -> None:
+    """The hub holds order 2 of the dataset "dropping", present, in bucket 2, its delivery no part of the test."""
+    with store.transaction(tenant) as tx:
+        found = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.dropping"})
+    assert found is not None
+    kept = start_read(store, tenant, Dataset(found.id, "id", parse_scheme("bucket:4")))
+    kept.add([{"id": 2, "at": 1}])
+    kept.seal()
+    with store.transaction(tenant) as tx:
+        tx.execute("DELETE FROM fcon.task WHERE tenant_id = %(tenant_id)s AND kind = 'deliver'", {})
+
+
 def test_a_poll_whose_block_deletes_a_record_cleans_up_a_read_of_its_own_way_left_open_in_the_records_slice(
     store: Store, tenant: Context, recorded: HostedCode, host: Host, force_task: Callable[..., None]
 ):
     """A delete opens the slice its record is in, as a record does: the orphan there is cleaned up the same way."""
     package = recorded.hosted.package
-    with store.transaction(tenant) as tx:
-        found = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.dropping"})
-    assert found is not None
-    kept = start_read(store, tenant, Dataset(found.id, "id", parse_scheme("bucket:4")))
-    kept.add([{"id": 2, "at": 1}])  # order 2, in bucket 2
-    kept.seal()
-    with store.transaction(tenant) as tx:  # its delivery is no part of this
-        tx.execute("DELETE FROM fcon.task WHERE tenant_id = %(tenant_id)s AND kind = 'deliver'", {})
+    order_2_kept_in_bucket_2(store, tenant, package)
     fetch_of_an_event_seal_then_no_events(store, tenant, force_task, package, "dropping", {"bucket": 2}, way="read")
     claimed = claimed_read(store, tenant, package, "dropping", scheme="bucket:4")
     run_read(store, tenant, RunningTask(claimed, default_settings()), host, recorded)  # meets it, cleans it up
@@ -585,6 +590,53 @@ def test_a_poll_whose_block_deletes_a_record_cleans_up_a_read_of_its_own_way_lef
     run_read(store, tenant, RunningTask(again, default_settings()), host, recorded)
 
     assert tried(store, tenant, claimed.id) == Tried("done", 0)
+
+
+def test_a_poll_whose_block_deletes_a_record_cleans_up_a_fetch_left_open_in_the_records_slice(
+    store: Store, tenant: Context, recorded: HostedCode, host: Host, force_task: Callable[..., None]
+):
+    """A delete's slice is checked for a read of another way as a record's is: an orphan there is cleaned up, once."""
+    package = recorded.hosted.package
+    order_2_kept_in_bucket_2(store, tenant, package)
+    fetch_of_an_event_seal_then_no_events(store, tenant, force_task, package, "dropping", {"bucket": 2})
+    claimed = claimed_read(store, tenant, package, "dropping", scheme="bucket:4")
+
+    run_read(store, tenant, RunningTask(claimed, default_settings()), host, recorded)
+
+    assert (tried(store, tenant, claimed.id), open_ways(store, tenant, claimed.id)) == (Tried("done", 0), [])
+
+
+def test_a_poll_whose_block_deletes_a_record_in_a_slice_a_fetch_holds_spends_a_try(
+    store: Store, tenant: Context, recorded: HostedCode, host: Host, force_task: Callable[..., None]
+):
+    """The two take turns around a deployment, as for a record; one that never clears ends in a lasting failure."""
+    package = recorded.hosted.package
+    order_2_kept_in_bucket_2(store, tenant, package)
+    fetch_of_an_event_seal_then_no_events(
+        store, tenant, force_task, package, "dropping", {"bucket": 2}, is_running=True
+    )
+    claimed = claimed_read(store, tenant, package, "dropping", scheme="bucket:4")
+
+    run_read(store, tenant, RunningTask(claimed, default_settings()), host, recorded)
+
+    assert tried(store, tenant, claimed.id) == Tried("queued", 1)
+
+
+@dataclass(frozen=True)
+class OpenWay:
+    way: str
+
+
+def open_ways(store: Store, tenant: Context, read_id: UUID) -> list[OpenWay]:
+    """The ways of the versions still open beside the read's own, in the dataset it read."""
+    with store.transaction(tenant) as tx:
+        return tx.fetch_all(
+            OpenWay,
+            "SELECT o.way FROM fcon.version o WHERE o.tenant_id = %(tenant_id)s AND o.state = 'open'"
+            " AND o.read_id <> %(id)s AND o.dataset_id IN (SELECT v.dataset_id FROM fcon.version v"
+            " WHERE v.tenant_id = %(tenant_id)s AND v.read_id = %(id)s)",
+            {"id": read_id},
+        )
 
 
 def test_a_poll_resumed_after_waiting_for_its_budget_still_cleans_up_a_fetch_left_open_in_a_slice_it_meets(

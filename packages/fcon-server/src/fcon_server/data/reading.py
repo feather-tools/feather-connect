@@ -410,10 +410,13 @@ class Read:
         slice (newest-version-wins, design decision 3), and for a key this read already has a
         candidate of, which the delete, its later answer, supersedes (decision 2). `fence` is as for `add_block`. Deletes the
         reader says itself, not the source (`delete_missing`), are not `counted` as records read.
+        A slice the deletes open is checked for a read of another way as a block's records' slices are
+        (`_refuse_other_ways`).
         """
         if not keys:
             return
         self._blocks += 1
+        held_before = set(self._held)
         with self._freeing_met_slices(), self._transaction() as tx:
             if fence is not None:
                 fence(tx)
@@ -434,6 +437,9 @@ class Read:
                 part.blocks = self._new_blocks(part, answered)
             write_blocks(tx, [block for part in slices.values() for block in part.blocks])
             self._renew(tx, slices.values(), None, None, None)
+        opened = [partition for version_id, partition in self._held.items() if version_id not in held_before]
+        if opened:  # a slice its deletes met, checked as a block's records' are
+            self._refuse_other_ways(opened)
         self._candidates |= slice_by_key
         self._records_read += len(slice_by_key) if counted else 0
 
