@@ -31,6 +31,7 @@ from fcon_server.dashboard.attention import attention
 from fcon_server.dashboard.counts import counts, period_of
 from fcon_server.dashboard.paging import parse_key
 from fcon_server.delivery.acting import NeedsWhyError
+from fcon_server.delivery.ledger import StateMoveError as LedgerMoveError
 from fcon_server.delivery.operating import OperationRefusedError
 from fcon_server.engine.errors import StateMoveError
 from fcon_server.overview_views import look_lines, records_today
@@ -274,7 +275,7 @@ def act(request: Request, reason: str, work: Callable[[Caller], str], refused: R
         return refused(CHANGED_SINCE_READ.format(what), 409)
     except (NeedsAReasonError, NeedsWhyError, actions.NoSuchFlowError) as refusal:
         return refused(as_sentence(refusal), 400)
-    except (StateMoveError, OperationRefusedError) as refusal:
+    except (StateMoveError, LedgerMoveError, OperationRefusedError) as refusal:
         return refused(as_sentence(refusal), 409)
     except NotInstalledError as refusal:  # a retry of a task whose version was uninstalled
         return refused(f"{as_sentence(refusal)} {refusal.fix}", 409)

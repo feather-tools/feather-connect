@@ -4,16 +4,28 @@
 texts, addresses and forms, so the template only prints. What was sent is told as a hold tells
 what would be (`change_views`), with nothing to decide. A failed
 delivery whose task failed too has Retry: its task belongs to no run, so it has no page of its own.
+A waiting, held or failed one has Skip, and a failed one Supersede by a later delivery of its slice
+that holds all of it; each always asks why (#209, point 12b). One being tried again is shown
+`retrying`, with the try it was, its last error and its next try.
 """
 
 from dataclasses import dataclass, replace
 from typing import get_args
 
 from fcon_server.change_views import ChangeLine, change_line
-from fcon_server.delivery.one_delivery import AnswersPage, Attempt, Other, ShownDelivery, WaitingHolds
+from fcon_server.delivery.one_delivery import AnswersPage, Attempt, Later, Other, ShownDelivery, WaitingHolds
 from fcon_server.delivery.recording import Outcome
 from fcon_server.delivery.sent_changes import LeftOut
-from fcon_server.route_views import ROUTE_FIELD, choices, delivery_path, route_path, slice_link, state_words
+from fcon_server.route_views import (
+    ROUTE_FIELD,
+    TRIED_AGAIN,
+    choices,
+    delivery_path,
+    retrying_line,
+    route_path,
+    slice_link,
+    state_words,
+)
 from fcon_server.run_views import (
     AFTER_FIELD,
     HOLDS_PATH,
@@ -30,7 +42,9 @@ from fcon_server.run_views import (
     when,
 )
 
-OUTCOME_FIELD, KEY_FIELD, TASK_FIELD = "outcome", "key", "task"
+OUTCOME_FIELD, KEY_FIELD, TASK_FIELD, BY_FIELD = "outcome", "key", "task", "by"
+SKIPPED_FROM = frozenset({"waiting", "held", "failed"})  # the states the ledger skips a delivery from
+NO_LATER = "No later delivery of this slice holds everything, so none can supersede it."
 OUTCOMES: tuple[str, ...] = get_args(Outcome.__value__)
 _OPS = {"upsert": "written", "delete": "deleted"}  # what the destination was asked to do with the record
 
@@ -90,8 +104,17 @@ class LeftOutShown:
 
 
 @dataclass(frozen=True)
+class SupersedeForm:
+    """Supersede: where it posts, the version it names, and the later deliveries it may choose by."""
+
+    action: str
+    version: int
+    choices: tuple[Choice, ...]
+
+
+@dataclass(frozen=True)
 class DeliveryView:
-    """A delivery's page."""
+    """A delivery's page; `skip` and `supersede` are None where the ledger would refuse them, `no_later` says why Supersede is missing."""
 
     shell: Shell
     state: str
@@ -103,6 +126,9 @@ class DeliveryView:
     made_at: str
     others: tuple[tuple[str, Link], ...]
     retry: ActionForm | None
+    skip: ActionForm | None
+    supersede: SupersedeForm | None
+    no_later: str | None
     counts: tuple[CountShown, ...]
     attempts: tuple[AttemptLine, ...]
     outcomes: tuple[Choice, ...]
@@ -180,6 +206,7 @@ def _others(delivery: ShownDelivery) -> tuple[tuple[str, Link], ...]:
         ("Waits behind", delivery.waits_behind),
         ("Superseded by", delivery.superseded_by),
         ("Sends again", delivery.replay_of),
+        ("Caught up by", delivery.caught_up_by),
     )
     held = () if delivery.holds is None else (("Decided in", _holds_link(delivery.route, delivery.holds)),)
     return held + tuple(
@@ -210,8 +237,37 @@ def _retry_form(who: Who, delivery: ShownDelivery) -> ActionForm | None:
     )
 
 
+def _skip_form(delivery: ShownDelivery) -> ActionForm | None:
+    """Skip, for a delivery the ledger skips, always asking why."""
+    if delivery.state not in SKIPPED_FROM:
+        return None
+    return ActionForm(
+        f"{delivery_path(delivery.id)}/skip",
+        "Skip",
+        version=delivery.row_version,
+        asks_reason=True,
+        is_quiet=True,
+        reason_id="skip-reason",
+    )
+
+
+def _later_text(later: Later) -> str:
+    """A later delivery as Supersede offers it: its version, or "a delivery", and its state."""
+    return f"{'a delivery' if later.version is None else f'version {later.version}'}, {later.state}"
+
+
+def _supersede_form(delivery: ShownDelivery) -> SupersedeForm | None:
+    """Supersede, for a failed delivery with a later one of its slice that holds all of it."""
+    if delivery.state != "failed" or not delivery.later:
+        return None
+    offered = tuple(Choice(str(each.id), _later_text(each), is_chosen=False) for each in delivery.later)
+    return SupersedeForm(f"{delivery_path(delivery.id)}/supersede", delivery.row_version, offered)
+
+
 def _detail(delivery: ShownDelivery) -> str | None:
-    """Why the delivery stands as it does, or that a failed one whose task is open is to be tried again."""
+    """Why the delivery stands as it does, how far one being tried again has got, or that a failed one is to be tried again."""
+    if delivery.retrying is not None:
+        return retrying_line(delivery.retrying)
     task = delivery.last_task
     if task is not None and task.state != "failed":
         return "A worker will try it again."
@@ -306,7 +362,7 @@ def delivery_view(
             crumbs=(Link("Routes", ROUTES_PATH), *((route,) if route.href else ()), Link(heading, path)),
             fields=asked.fields,
         ),
-        state=delivery.state,
+        state=TRIED_AGAIN if delivery.retrying else delivery.state,
         detail=_detail(delivery),
         route=route,
         slice=placed,
@@ -315,6 +371,9 @@ def delivery_view(
         made_at=when(delivery.made_at),
         others=_others(delivery),
         retry=_retry_form(who, delivery),
+        skip=_skip_form(delivery),
+        supersede=_supersede_form(delivery),
+        no_later=NO_LATER if delivery.state == "failed" and not delivery.later else None,
         counts=_counts(delivery),
         attempts=tuple(_attempt_line(each) for each in delivery.attempts),
         outcomes=choices("any outcome", OUTCOMES, asked.outcome),

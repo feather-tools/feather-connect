@@ -1,4 +1,4 @@
-{#- A route's page: how it stands, pause, resume and switch, its failed deliveries by error, and its
+{#- A route's page: how it stands, pause, resume and switch, its failed and retrying deliveries by error, and its
     deliveries, newest first (dashboard-pages, #174). -#}
 {% extends "app.html" %}
 {% block content %}
@@ -32,13 +32,14 @@
 </div>
 {% if view.errors %}
 <table class="compact values failures">
-<caption>Failed deliveries by error</caption>
-<thead><tr><th scope="col">Error</th><th scope="col" class="number">Deliveries</th><th scope="col">Newest</th><th scope="col"><span class="visually-hidden">Show</span></th></tr></thead>
+<caption>Failed and retrying deliveries by error</caption>
+<thead><tr><th scope="col">Error</th><th scope="col" class="number">Failed</th><th scope="col" class="number">Retrying</th><th scope="col">Newest</th><th scope="col"><span class="visually-hidden">Show</span></th></tr></thead>
 <tbody>
 {% for line in view.errors %}
 <tr>
 <th scope="row" class="value">{{ line.message }}{% if line.kind %} <span class="detail">{{ line.kind }}</span>{% endif %}</th>
 <td class="number">{{ line.deliveries }}</td>
+<td class="number">{{ line.retrying }}</td>
 <td class="time">{{ line.newest }}</td>
 <td><a href="{{ line.show.href }}">{{ line.show.text }}<span class="visually-hidden">: {{ line.message }}</span></a></td>
 </tr>
@@ -48,7 +49,7 @@
 {% endif %}
 <section aria-labelledby="deliveries">
 <h2 id="deliveries">Deliveries</h2>
-{% if view.only_error %}<p class="only-error">Only the failed ones of: {{ view.only_error }} <a href="{{ view.shell.reload_path }}">Show all</a></p>{% else %}
+{% if view.only_error %}<p class="only-error">Only the failed and retrying ones of: {{ view.only_error }} <a href="{{ view.shell.reload_path }}">Show all</a></p>{% else %}
 <form class="filter" method="get" action="{{ view.shell.reload_path }}">
 <label for="state-filter">State</label>
 <select id="state-filter" name="state">

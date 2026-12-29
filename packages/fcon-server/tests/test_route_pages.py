@@ -14,7 +14,7 @@ from uuid import UUID
 
 import psycopg
 import pytest
-from delivery_kit import UNKNOWN, answer, fail
+from delivery_kit import UNKNOWN, answer, fail, try_again
 from fastapi.testclient import TestClient
 from pages_kit import Site, a_site, alert_of, fact, form_of, page, press, row, signed_in, soup, text_of, words
 from server_kit import Ledger, a_catalog, an_order
@@ -241,12 +241,26 @@ def test_the_failed_deliveries_are_grouped_by_error_and_listed_by_it(shop: Shop,
     narrowed = page(client, str(these["href"]))
 
     assert [[text_of(each) for each in line.select("th, .number")] for line in shown.select(".failures tbody tr")] == [
-        [f"{down} lasting", "2"],
-        ["no stock lasting", "1"],
+        [f"{down} lasting", "2", "0"],
+        ["no stock lasting", "1", "0"],
     ]
     assert len(narrowed.select(".deliveries tbody tr")) == 2
     assert down in words(narrowed, ".only-error")[0]
     assert "One error" in words(page(client, f"{shop.path}?error=nothing"), ".only-error")[0]
+
+
+def test_a_delivery_being_tried_again_is_counted_and_shown_so(shop: Shop, client: TestClient):
+    delivery_id = shop.ledger.seal(an_order(18, day="2026-10-18"))
+    try_again(shop.ledger, delivery_id, "timed out")
+
+    shown = page(client, shop.path)
+
+    assert words(shown, ".failures caption") == ["Failed and retrying deliveries by error"]
+    assert [[text_of(each) for each in line.select("th, .number")] for line in shown.select(".failures tbody tr")] == [
+        ["timed out passing", "0", "1"],
+    ]
+    [state] = [text_of(each) for each in shown.select(".deliveries tbody td") if "retrying" in text_of(each)]
+    assert state.startswith("retrying Retrying: try 1 of 6, last error: timed out, next try at ")
 
 
 def test_an_error_nobody_kept_is_named_so(shop: Shop, client: TestClient):

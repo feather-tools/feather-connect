@@ -1,8 +1,9 @@
-"""The dashboard's page of one delivery, and its Retry (dashboard-pages, #174).
+"""The dashboard's page of one delivery, and its Retry, Skip and Supersede (dashboard-pages, #174; #209).
 
 It reads through `fcon_server.delivery.one_delivery` and retries the delivery's failed task as
-`fcon retry` does (`fcon_server.api.runs`): each decides who may, and the retry takes the reason
-typed and the version the page read. The answers are paged and narrowed as the address asks.
+`fcon retry` does (`fcon_server.api.runs`); Skip and Supersede go through
+`fcon_server.delivery.moves`. Each decides who may, and takes the reason typed and the version the
+page read. The answers are paged and narrowed as the address asks.
 """
 
 from typing import Annotated
@@ -14,6 +15,8 @@ from fastapi.responses import Response
 from fcon_server import delivery_views as views
 from fcon_server.api import runs as api_runs
 from fcon_server.api.environment import is_plain_text
+from fcon_server.delivery import moves
+from fcon_server.delivery.moves import DeliveryRead
 from fcon_server.delivery.one_delivery import AnswersWanted, delivery_answers, place_of, show_delivery
 from fcon_server.pages import render
 from fcon_server.route_views import delivery_path
@@ -49,7 +52,7 @@ def _delivery_page(request: Request, delivery_id: UUID, alert: str | None = None
 
 
 def router() -> APIRouter:
-    """The routes of a delivery's page and its Retry."""
+    """The routes of a delivery's page and its Retry, Skip and Supersede."""
     routes = APIRouter()
 
     @routes.get(DELIVERY_PATH)
@@ -78,6 +81,42 @@ def router() -> APIRouter:
 
         return act(
             request, reason, work, lambda text, status: _delivery_page(request, delivery, text, status), "delivery"
+        )
+
+    @routes.post(DELIVERY_PATH + "/skip")
+    def skip_form(
+        request: Request, delivery_id: str, version: Annotated[int, Form()], reason: Annotated[str, Form()] = ""
+    ) -> Response:
+        """Skips the delivery at the version its page read, saying why, and answers its page."""
+        read = DeliveryRead(id_in(delivery_id), version)
+
+        def work(caller: Caller) -> str:
+            """Skips the delivery and gives its page."""
+            moves.skip(store_of(request), caller, read)
+            return delivery_path(read.id)
+
+        return act(
+            request, reason, work, lambda text, status: _delivery_page(request, read.id, text, status), "delivery"
+        )
+
+    @routes.post(DELIVERY_PATH + "/supersede")
+    def supersede_form(
+        request: Request,
+        delivery_id: str,
+        version: Annotated[int, Form()],
+        by: Annotated[str, Form()],
+        reason: Annotated[str, Form()] = "",
+    ) -> Response:
+        """Supersedes the delivery at the version its page read by the later one chosen, saying why, and answers its page."""
+        read, by_id = DeliveryRead(id_in(delivery_id), version), id_in(by)
+
+        def work(caller: Caller) -> str:
+            """Supersedes the delivery and gives its page."""
+            moves.supersede(store_of(request), caller, read, by_id)
+            return delivery_path(read.id)
+
+        return act(
+            request, reason, work, lambda text, status: _delivery_page(request, read.id, text, status), "delivery"
         )
 
     return routes

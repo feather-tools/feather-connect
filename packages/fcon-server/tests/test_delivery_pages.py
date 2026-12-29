@@ -11,9 +11,10 @@ import psycopg
 import pytest
 from bs4 import BeautifulSoup
 from data_kit import name_of
-from delivery_kit import UNKNOWN, answer, fail
+from delivery_kit import UNKNOWN, answer, fail, try_again
 from fastapi.testclient import TestClient
 from gate_kit import Shop, approve, deliver, new_route, reject, send, waiting_holds
+from httpx2 import Response
 from pages_kit import Site, a_site, alert_of, fact, form_of, page, press, row, signed_in, soup, text_of, words
 from server_kit import Ledger, a_catalog, an_order
 
@@ -385,3 +386,96 @@ def test_a_delivery_that_is_not_there_is_not_found(ledger: Ledger, client: TestC
     for gone in (f"/deliveries/{uuid4()}", "/deliveries/not-an-id"):
         assert client.get(gone).status_code == 404
         assert client.post(f"{gone}/retry", data=sent).status_code == 404
+
+
+# -- Skip and Supersede (#209, point 12b) ------------------------------------------------------------
+
+
+def supersede(client: TestClient, shown: BeautifulSoup, by: str, reason: str) -> Response:
+    """Sends Supersede as the page has it, by the later delivery `by`, saying `reason`."""
+    form = form_of(shown, "Supersede")
+    sent = {str(each["name"]): str(each.get("value", "")) for each in form.select("input")}
+    return client.post(str(form["action"]), data=sent | {"by": by, "reason": reason})
+
+
+def test_a_failed_delivery_is_skipped_only_with_a_reason(ledger: Ledger, client: TestClient, site: Site):
+    path = f"/deliveries/{given_up(ledger)}"
+    read = page(client, path)
+
+    refused, done = press(client, read, "Skip"), press(client, read, "Skip", reason="sent by hand")
+
+    assert alert_of(refused) == (400, "Skipping a delivery needs a reason.")
+    assert (done.status_code, done.headers["location"]) == (303, path)
+    after = page(client, path)
+    assert fact(after, "State") == "skipped sent by hand"
+    assert fact(after, "Caught up by") == "a delivery"
+    assert ("update", "sent by hand") in [each[1:] for each in site.audited("fcon.delivery")]
+    assert "Skip" not in words(after, "main button")
+
+
+def test_a_failed_delivery_is_superseded_by_a_later_one_it_offers(ledger: Ledger, client: TestClient):
+    first = given_up(ledger)
+    later = ledger.seal(an_order(1001, amount="12.00"), slices=[{"day": "2026-10-18"}])
+    path = f"/deliveries/{first}"
+    read = page(client, path)
+
+    offered = [(str(each["value"]), text_of(each)) for each in read.select("#supersede-by option")]
+    refused = supersede(client, read, str(later), "")
+    done = supersede(client, read, str(later), "the full read holds it")
+
+    assert offered == [(str(later), "version 2, waiting")]
+    assert alert_of(refused) == (400, "Superseding a delivery needs a reason.")
+    assert done.status_code == 303
+    assert fact(page(client, path), "Superseded by") == "version 2"
+
+
+def test_a_failed_delivery_with_nothing_later_says_none_can_supersede_it(ledger: Ledger, client: TestClient):
+    shown = page(client, f"/deliveries/{given_up(ledger)}")
+
+    assert "Supersede" not in words(shown, "main button")
+    assert "No later delivery of this slice holds everything, so none can supersede it." in text_of(shown)
+
+
+def test_a_refusal_of_the_ledger_is_said_and_changes_nothing(ledger: Ledger, client: TestClient):
+    first = given_up(ledger)
+    later = ledger.seal(an_order(1001, amount="12.00"), slices=[{"day": "2026-10-18"}])
+    read = page(client, f"/deliveries/{first}")
+    ledger.run(lambda tx: operating.skip(tx, later, "not wanted"))
+
+    answered = supersede(client, read, str(later), "the full read")
+
+    assert answered.status_code == 409
+    assert f"Delivery {later} is skipped" in alert_of(answered)[1]
+
+
+def test_a_waiting_delivery_may_be_skipped_and_an_applied_one_not(ledger: Ledger, client: TestClient):
+    waiting = ledger.seal(an_order(1001))
+    applied = ledger.seal(an_order(1002, day="2026-10-19"))
+    ledger.apply(applied)
+
+    assert words(page(client, f"/deliveries/{waiting}"), "main .actions button") == ["Skip"]
+    assert page(client, f"/deliveries/{applied}").select("main .actions") == []
+
+
+def test_a_delivery_being_tried_again_says_so(ledger: Ledger, client: TestClient):
+    delivery_id = ledger.seal(an_order(1001))
+    try_again(ledger, delivery_id, "timed out")
+
+    state = fact(page(client, f"/deliveries/{delivery_id}"), "State")
+
+    assert state.startswith("retrying Retrying: try 1 of 6, last error: timed out, next try at ")
+
+
+def test_a_viewer_is_refused_skip_and_supersede(ledger: Ledger, client: TestClient, site: Site):
+    path = f"/deliveries/{given_up(ledger)}"
+    form = form_of(page(client, path), "Skip")
+    sent = {str(each["name"]): str(each.get("value", "")) for each in form.select("input")} | {"reason": "why"}
+    with signed_in(site, "vera") as viewer:
+        token = page(viewer, "/").select_one("input[name=csrf_token]")
+        assert token is not None
+        data = sent | {"csrf_token": str(token["value"])}
+        skipped = viewer.post(f"{path}/skip", data=data)
+        superseded = viewer.post(f"{path}/supersede", data=data | {"by": str(uuid4())})
+
+    assert (skipped.status_code, superseded.status_code) == (403, 403)
+    assert fact(page(client, path), "State").startswith("failed")
