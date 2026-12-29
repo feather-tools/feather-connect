@@ -405,6 +405,16 @@ def test_a_refusal_of_what_was_asked_is_said(opened: ExitStack, tmp_path: Path, 
         hub.call("POST", "/holds/h1/approve", {"id": "h1"})
 
 
+def test_a_refusal_after_a_server_that_failed_is_no_answer(
+    opened: ExitStack, tmp_path: Path, hook: http.server.HTTPServer, free_port: int
+):
+    _Hook.refuses, _Hook.refused_with = 1, 409  # the first may have decided it before it died: the hold is decided
+    hub = _hub(opened, tmp_path)
+    hub.server_ports = {"server-1": free_port, "server-2": hook.server_address[1]}
+
+    assert hub.call("POST", "/holds/h1/approve", {"id": "h1"}) is None
+
+
 def _nothing_happened(load: Load, seed: int, folder: Path) -> Record:
     empty = Shop((), (), {}, {}, ())
     return Record(seed, load.minutes, {"webhook": empty, "poll": empty, "comparison": empty}, (), (), {})

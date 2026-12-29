@@ -1500,9 +1500,9 @@ each route before the workers start, with the destination's owner when in doubt:
 
 - **What is only reported:** changes skipped because a newer one of the same order went in their place (normal); what
   was sent again and recognised by the warehouse; the work that needed another try; the polls and comparisons given up
-  after losing their worker three times, whose work the next one did. *Usual delay* is from a change to its arrival
-  when nothing was wrong. *Recovery* is from each failure until everything that was waiting when it struck, or came
-  while it lasted, had arrived.
+  after losing their worker three times, whose work the next one did. *Usual delay* is from a webhook change to its arrival
+  when nothing was wrong. *Recovery* is from each failure until every webhook change that was waiting when it struck,
+  or came while it lasted, had arrived; the polls' and comparisons' changes are not timed, only counted.
 - **The first full run** (29-Dec-2026, an hour, seed 193587, on a build machine shared with the hub): passed, all five
   counts 0. 34 failures; 51,857 changes made, 47,209 arrived and 4,888 skipped for a newer one; 5 sent again and
   recognised; 135 approvals decided; one comparison given up and done by the next. Usual delay 12 seconds in the

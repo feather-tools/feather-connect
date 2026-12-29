@@ -112,7 +112,7 @@ class Report:
     minutes: float
     counts: tuple[Count, ...]
     usual_s: tuple[float, ...]  # from a change by webhook to its arrival, when nothing went wrong
-    recovery_s: tuple[float, ...]  # from each failure until all that waited when it struck had arrived
+    recovery_s: tuple[float, ...]  # from each failure until every webhook change that waited when it struck had arrived
 
     @property
     def passed(self) -> bool:

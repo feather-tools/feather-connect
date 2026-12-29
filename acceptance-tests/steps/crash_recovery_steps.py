@@ -248,6 +248,7 @@ def step_one_posting_each(context, minutes, first, second):
 
 @then("shop {_shop:d} was asked for order {read:d}, and the warehouse sent order {sent:d}, at most twice")
 def step_at_most_twice(context, _shop, read, sent):
+    _ok(_crashes(context).no_work_left())  # a delivery taken again after the restart has made its last try
     _ok(_crashes(context).asked_at_most(2, "fetch", read))
     _ok(_crashes(context).asked_at_most(2, "write", sent))
 

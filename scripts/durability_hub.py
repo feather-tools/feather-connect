@@ -354,8 +354,10 @@ class Hub:
     def call(self, method: str, path: str, body: Mapping[str, object] | None = None) -> dict[str, Any] | None:
         """What the first server that answers says to the approver; None when no server did, or one failed (5xx).
 
-        Raises `RefusedError` when a server refused it (4xx), such as a decision on a hold that changed since it was shown.
+        Raises `RefusedError` when a server refused it (4xx), such as a decision on a hold that changed since it was shown,
+        and no server before it failed: one that failed may have done it, so the next one's refusal is no answer either.
         """
+        unsure = False  # a server before this one may have done it, and failed before it answered
         for port in self.server_ports.values():
             request = urllib.request.Request(
                 f"http://127.0.0.1:{port}/api/v1{path}",
@@ -368,10 +370,11 @@ class Hub:
                     return json.loads(said.read())
             except urllib.error.HTTPError as refused:
                 refused.close()
-                if refused.code < http.HTTPStatus.INTERNAL_SERVER_ERROR:
+                if refused.code < http.HTTPStatus.INTERNAL_SERVER_ERROR and not unsure:
                     raise RefusedError(f"{method} {path}: {refused.code}") from refused
+                unsure = True
             except OSError, ValueError, http.client.HTTPException:  # no server there, or killed as it answered
-                continue
+                unsure = True
         return None
 
 
