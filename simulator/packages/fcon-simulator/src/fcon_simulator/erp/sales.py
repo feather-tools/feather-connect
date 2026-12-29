@@ -7,6 +7,7 @@ posting the same bill again replaces it. A sale it cannot take is refused whole,
 """
 
 from collections.abc import Mapping
+from typing import cast
 
 from fcon_simulator.erp.kinds import SALES
 from fcon_simulator.kit import Entry, EntryKind, Field, Refusal, SystemState, parse_time
@@ -47,10 +48,10 @@ def _lines(given: object) -> list[Entry]:
     if not isinstance(given, list) or not given:
         raise Refusal("A sale needs its lines: a list of one or more.", "lines")
     lines: list[Entry] = []
-    for line in given:  # pyright: ignore[reportUnknownVariableType]  # JSON, checked line by line
+    for line in cast(list[object], given):
         if not isinstance(line, dict):
             raise Refusal("Each line of a sale must be a JSON object.", "lines")
-        checked = SALE_LINE.parse({str(name): value for name, value in line.items()})  # pyright: ignore[reportUnknownVariableType]
+        checked = SALE_LINE.parse(cast(dict[str, object], line))
         if int(checked["quantity"]) < 1:
             raise Refusal(f"Line {checked['line']}: the quantity must be 1 or more.", "quantity")
         lines.append(checked)

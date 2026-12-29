@@ -29,8 +29,8 @@ from fcon_simulator.kit import Scenario, SystemState
 TOKEN_LIFETIME = timedelta(seconds=3600)  # an access token's hour (design decision 3)
 MAX_TOKENS = 1000  # tokens kept per system, the newest: signing in in a loop cannot exhaust memory
 KEPT = "access-tokens"  # the name the tokens are kept under in the system's state
-CLIENT_CREDENTIALS = "client_credentials"
-REFRESH_TOKEN_GRANT = "refresh_token"
+CLIENT_CREDENTIALS = "client_credentials"  # the grant names of RFC 6749
+REFRESH_TOKEN_GRANT = "refresh_token"  # noqa: S105  # a grant's name, not a secret
 
 ACCESS_TOKENS_EXPIRED = Scenario(
     "access-tokens-expired", "Access tokens expired", description="401 until a new access token is got"
