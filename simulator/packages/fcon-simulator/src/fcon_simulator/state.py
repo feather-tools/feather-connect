@@ -2,9 +2,10 @@
 
 Its entries, what it was sent, its last calls and the events it sent, its mode, its failure
 scenarios and whether its flaky calls are on (off: none of them applies), and its seeded random
-numbers. Every change is written to the state file (store.py) in
-the same step, under the system's lock; a state on a file that holds the system takes up what it
-held, else it starts from the starting set. The random numbers' place is not kept: they start
+numbers. Every change is written to the state file (store.py) in the same step, under the
+system's lock; a state on a file that holds the system takes up what it held, else it starts from
+the starting set, as it also does, saying so in the log, when what the file held no longer fits
+the system (saved by an older version of it). The random numbers' place is not kept: they start
 again from the seed.
 
 Everything that reads or changes a system goes through its `SystemState`: the system's own routes
@@ -36,7 +37,7 @@ from fcon_simulator.scenarios import (
     Answer,
     Scenario,
 )
-from fcon_simulator.store import Saved, Store, StoreError
+from fcon_simulator.store import Saved, Store
 
 if TYPE_CHECKING:
     from fcon_simulator.system import SimulatedSystem
@@ -202,7 +203,7 @@ class SystemState:
         self._kept_values: dict[str, dict[str, object]] = {}
         self._switched_on: Counter[str] = Counter()  # times each scenario was switched on, kept in memory alone
         if store is not None and store.holds(system.name):
-            self._take_up(store.load(system.name))
+            self._take_up_or_start_afresh(store.load(system.name))
         else:
             self.reset()
 
@@ -253,12 +254,31 @@ class SystemState:
                 if self.store is not None:
                     self.store.put_entry(self.system.name, kind.name, key, kept)
 
+    def _take_up_or_start_afresh(self, saved: Saved) -> None:
+        """Take up what the state file held of the system, or reset it when that no longer fits, saying so once.
+
+        A file saved by an older version of the system (an entry of a shape its kind no longer
+        takes) would otherwise stop the simulator; the system starts from its starting set instead,
+        as after a reset, and the other systems' data in the file stays.
+        """
+        try:
+            self._take_up(saved)
+        except Refusal as refusal:
+            logger.warning(
+                "simulator %s: %s's saved data was from an older version of the simulator and was replaced"
+                " by its starting set (%s)",
+                self.system.name,
+                self.system.title,
+                refusal,
+            )
+            self.reset()
+
     def _take_up(self, saved: Saved) -> None:
         """Take up what the state file held of the system; what it no longer declares is left out.
 
         The deletions it holds of a system that serves none are dropped, from memory and from the file.
 
-        An entry its kind no longer takes is a StoreError, saying to reset it or delete the file.
+        An entry its kind no longer takes is a Refusal saying what does not fit.
         """
         self.mode = "automatic" if saved.mode == "automatic" else "manual"
         self.flaky = saved.flaky
@@ -295,16 +315,13 @@ class SystemState:
     def _saved_entry(self, kind: EntryKind, values: Mapping[str, object]) -> Entry:
         """An entry of `kind` as the state file held it, the fields added since filled in, checked again.
 
-        A StoreError when it no longer fits.
+        A Refusal naming the kind when it no longer fits.
         """
         filled = values if kind.saved_before is None else {**kind.saved_before(values), **values}
         try:
             return kind.parse(filled)
         except Refusal as refusal:
-            raise StoreError(
-                f"The state file holds an entry of {self.system.title}'s {kind.name} that it no longer takes: {refusal}",
-                f"Reset {self.system.title} once the simulator has started without it, or delete the state file.",
-            ) from None
+            raise Refusal(f"an entry of its {kind.name} no longer fits: {refusal}") from None
 
     def set_mode(self, mode: Mode, mix: Mix | None = None) -> None:
         """Manual or automatic mode, with automatic mode's mix when one is given."""

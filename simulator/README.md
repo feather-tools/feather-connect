@@ -44,7 +44,8 @@ its mode and mix, its failure scenarios, whether its flaky calls are on, its las
 its module keeps of its own) is
 written to the state file as it is made. Started again on the same file, each system takes up
 what it held, and one left in automatic mode goes on; a system the file does not hold starts
-from its starting set. Reset clears what the file holds of the system and writes its starting
+from its starting set, and so does one whose saved data no longer fits it (written by an older
+version of the simulator), saying so once in the log; the other systems keep theirs. Reset clears what the file holds of the system and writes its starting
 set. The random numbers are not kept: after a restart they start again from the seed. The file
 is for one simulator at a time: a second one started on it is refused, saying the file is in
 use. Delete the file to start every system afresh. A file written before the flaky switch

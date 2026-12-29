@@ -211,9 +211,7 @@ def test_the_command_keeps_its_state_in_the_file_the_setting_names(tmp_path: Pat
     assert "FG-1001" not in materials
 
 
-def test_the_command_refuses_a_state_file_holding_an_entry_a_system_no_longer_takes(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-):
+def test_the_command_starts_with_a_state_file_holding_an_entry_a_system_no_longer_takes(tmp_path: Path):
     path = str(tmp_path / "simulator.sqlite3")
     environ = {"FCON_SIMULATOR_SYSTEMS": "pos-1", "FCON_SIMULATOR_DATABASE": path}
     run(environ, lambda app, settings: None)
@@ -224,11 +222,7 @@ def test_the_command_refuses_a_state_file_holding_an_entry_a_system_no_longer_ta
 
     code = run(environ, lambda app, settings: None)
 
-    assert code == 2
-    assert capsys.readouterr().err.startswith(
-        "error: The state file holds an entry of POS 1's bill-lines that it no longer takes:"
-    )
-    Store(path).close()  # closed again after the refusal
+    assert code == 0
 
 
 def test_the_command_refuses_a_state_file_another_simulator_has_open(
