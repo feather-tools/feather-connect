@@ -18,6 +18,7 @@ from data_kit import (
     viewer_of,
     wait,
 )
+from delivery_kit import fail, try_again
 from gate_kit import NewRoute, Shop, approve, deliver, deliver_all, new_route, reject, send
 from server_kit import Ledger, a_catalog, an_order
 
@@ -306,6 +307,24 @@ def test_a_refused_record_waits_for_an_operator_and_only_they_see_why(warehouse:
 
     assert (seen.outcome, seen.reason) == ("refused; set aside, waiting for an operator", None)
     assert known.reason == "credit limit exceeded"
+
+
+def test_a_failed_deliverys_error_is_why_and_only_an_operator_sees_it(warehouse: Ledger):
+    fail(warehouse, warehouse.seal(an_order(1002)), "the warehouse failed the slice")
+
+    [seen] = followed(warehouse).routes
+    [known] = followed(warehouse, caller=operator_of(warehouse)).routes
+
+    assert (seen.outcome, seen.reason) == ("failed; its delivery waits for an operator", None)
+    assert known.reason == "the warehouse failed the slice"
+
+
+def test_a_delivery_being_tried_again_says_so_and_why(warehouse: Ledger):
+    try_again(warehouse, warehouse.seal(an_order(1002)), "timed out")
+
+    [known] = followed(warehouse, caller=operator_of(warehouse)).routes
+
+    assert (known.outcome, known.reason) == (history.BEING_TRIED_AGAIN, "timed out")
 
 
 def test_a_delivery_whose_answers_are_gone_has_no_key_to_show(warehouse: Ledger, database_url: str):

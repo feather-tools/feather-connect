@@ -6,11 +6,11 @@ from uuid import UUID, uuid4
 
 import pytest
 from data_kit import define_also
-from delivery_kit import answer, fail
+from delivery_kit import answer, fail, try_again
 from gate_kit import Shop, approve, deliver, new_route, reject
 from server_kit import Ledger, an_order
 
-from fcon_server.delivery import holds, listing, one_delivery, resending
+from fcon_server.delivery import holds, listing, one_delivery, operating, resending
 from fcon_server.delivery.one_delivery import AnswersWanted, Place, WaitingHolds, place_of
 from fcon_server.store.context import Context
 from fcon_server.store.errors import NotFoundError
@@ -93,6 +93,66 @@ def test_a_failed_delivery_names_its_last_task_to_retry(warehouse: Ledger):
     assert before.last_task is not None and before.last_task.state == "queued"
     assert after.last_task is not None
     assert (after.last_task.id, after.last_task.state) == (before.last_task.id, "failed")
+
+
+def test_a_delivery_being_tried_again_says_its_try_its_error_and_its_next_try(warehouse: Ledger):
+    delivery_id = warehouse.seal(an_order(1001))
+    try_again(warehouse, delivery_id, "timed out")
+    warehouse.run(
+        lambda tx: tx.execute(
+            "UPDATE fcon.task SET not_before = '2026-12-30T14:05:00Z'"
+            " WHERE tenant_id = %(tenant_id)s AND delivery_id = %(id)s",
+            {"id": delivery_id},
+        )
+    )
+
+    shown = one_delivery.show_delivery(warehouse.store, operator(warehouse), delivery_id)
+
+    assert shown.retrying is not None
+    assert (shown.state, shown.retrying.tries, shown.retrying.of, shown.retrying.error) == (
+        "applying",
+        1,
+        6,
+        "timed out",
+    )
+    assert (
+        shown.retrying.next_try_at is not None and shown.retrying.next_try_at.isoformat() == "2026-12-30T14:05:00+00:00"
+    )
+
+
+def test_a_delivery_tried_once_and_applied_is_not_being_tried_again(warehouse: Ledger):
+    delivery_id = warehouse.seal(an_order(1001))
+    answer(warehouse, delivery_id)
+
+    assert one_delivery.show_delivery(warehouse.store, operator(warehouse), delivery_id).retrying is None
+
+
+def test_a_failed_delivery_offers_the_later_ones_that_hold_its_whole_slice(warehouse: Ledger):
+    first = warehouse.seal(an_order(1001))
+    fail(warehouse, first)
+    changes_only = warehouse.seal(an_order(1001, amount="11.00"))
+    complete = warehouse.seal(an_order(1001, amount="12.00"), slices=[{"day": "2026-10-18"}])
+    warehouse.seal(an_order(1002, day="2026-10-19"), slices=[{"day": "2026-10-19"}])
+
+    shown = one_delivery.show_delivery(warehouse.store, operator(warehouse), first)
+    later = one_delivery.show_delivery(warehouse.store, operator(warehouse), complete)
+
+    assert [(each.id, each.version, each.state) for each in shown.later] == [(complete, 3, "waiting")]
+    assert changes_only not in [each.id for each in shown.later]
+    assert (later.later, later.row_version) == ((), warehouse.read(complete).row_version)
+
+
+def test_a_skipped_delivery_names_the_catch_up_its_skip_made(warehouse: Ledger):
+    first = warehouse.seal(an_order(1001))
+    fail(warehouse, first)
+    made = warehouse.run(lambda tx: operating.skip(tx, first, "rebuilt"))
+    plain = warehouse.seal(an_order(1002, day="2026-10-19"))
+    warehouse.run(lambda tx: operating.skip(tx, plain, "not wanted"))
+
+    shown = one_delivery.show_delivery(warehouse.store, operator(warehouse), first)
+
+    assert shown.caught_up_by is not None and shown.caught_up_by.id == made
+    assert one_delivery.show_delivery(warehouse.store, operator(warehouse), plain).caught_up_by is None
 
 
 def test_the_answers_show_each_records_outcome_and_never_what_was_sent(warehouse: Ledger):

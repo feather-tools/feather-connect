@@ -401,21 +401,32 @@ def _sent_as(tx: Transaction, delivery_id: UUID, key: str) -> str | None:
 
 @dataclass(frozen=True)
 class _Newest:
-    """The newest delivery on a route that carries the record's last change, and whether an approver rejected it whole."""
+    """The newest delivery on a route that carries the record's last change, and whether an approver rejected it whole.
+
+    `last_error` is its last attempt's error; `is_retrying` whether that error left it to be tried again.
+    """
 
     id: UUID
     state: str
     reason: str | None
     at: datetime
     is_rejected: bool
+    last_error: str | None
+    is_retrying: bool
 
 
 # Of the version that last changed the record; or of the slice's state since then, which names no version.
 _NEWEST = """
     SELECT d.id, d.state, d.reason, d.updated_at AS at, EXISTS (
             SELECT FROM fcon.hold h WHERE h.tenant_id = %(tenant_id)s AND h.delivery_id = d.id
-                AND h.kind = 'delivery' AND h.state = 'rejected') AS is_rejected
+                AND h.kind = 'delivery' AND h.state = 'rejected') AS is_rejected,
+        last.error_message AS last_error,
+        coalesce(d.state IN ('waiting', 'applying') AND last.state = 'retried', false) AS is_retrying
     FROM fcon.delivery d
+    LEFT JOIN LATERAL (
+        SELECT t.state, t.error_message FROM fcon.delivery_attempt t
+        WHERE t.tenant_id = %(tenant_id)s AND t.delivery_id = d.id ORDER BY t.number DESC LIMIT 1
+    ) last ON true
     LEFT JOIN fcon.version v ON v.tenant_id = %(tenant_id)s AND v.id = d.version_id
     WHERE d.tenant_id = %(tenant_id)s AND d.route_id = %(route_id)s AND d.partition_id = %(slice_id)s
         AND d.commit_number >= %(commit)s
@@ -423,6 +434,7 @@ _NEWEST = """
     ORDER BY d.commit_number DESC, d.id DESC LIMIT 1
 """
 NOT_SENT = "not sent yet"
+BEING_TRIED_AGAIN = "being sent; tried again after an error"
 _OF_DELIVERY = {
     "waiting": "waits to be sent",
     "applying": "being sent",
@@ -463,9 +475,22 @@ def _on_route(tx: Transaction, route_id: UUID, name: str, sent: _Sent) -> OnRout
         sent_as = None if last.delivery_id is None else _sent_as(tx, last.delivery_id, sent.key)
         line = OnRoute(name, _outcome(last), last.at, last.dest_id, last.delivery_id, sent_as, last.reason)
     if newest is not None and _tells_more(newest, last):
-        outcome = "rejected; with its whole delivery" if newest.is_rejected else _OF_DELIVERY[newest.state]
-        line = replace(line, outcome=outcome, at=newest.at, delivery_id=newest.id, reason=newest.reason)
+        line = replace(line, outcome=_of_newest(newest), at=newest.at, delivery_id=newest.id, reason=_why(newest))
     return _as_may_be_seen(line, sent)
+
+
+def _of_newest(newest: _Newest) -> str:
+    """How the record stands by the delivery of its last change, in words."""
+    if newest.is_rejected:
+        return "rejected; with its whole delivery"
+    return BEING_TRIED_AGAIN if newest.is_retrying else _OF_DELIVERY[newest.state]
+
+
+def _why(newest: _Newest) -> str | None:
+    """Why the delivery of the record's last change stands as it does: its reason, else the error a failed or retried try ended with."""
+    if newest.reason is None and (newest.state == "failed" or newest.is_retrying):
+        return newest.last_error
+    return newest.reason
 
 
 def _tells_more(newest: _Newest, last: _Event | None) -> bool:

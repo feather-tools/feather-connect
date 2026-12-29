@@ -20,7 +20,9 @@ from fcon_server.connections.named import connector_name
 from fcon_server.dashboard.paging import Key
 from fcon_server.data.masking import SliceNames, slice_names
 from fcon_server.delivery.listing import OPEN_NOW, Counts
+from fcon_server.delivery.retrying import RETRYING, RETRYING_COLUMNS, Retrying, RetryingFacts, retrying
 from fcon_server.delivery.routes import dataset_of
+from fcon_server.delivery.routes import route as route_of
 from fcon_server.store.errors import NotFoundError
 from fcon_server.store.transaction import Store, Transaction
 from fcon_server.users.names import names_of
@@ -247,7 +249,7 @@ class DeliveryRow:
     """A delivery as its route's list shows it: its slice, version, kind, state, counts and tries.
 
     `reason` is why it is held, skipped or the like; `error` its last attempt's. `version` is None for one that
-    sends a slice's state or records.
+    sends a slice's state or records. `retrying` says how far one being tried again has got.
     """
 
     id: UUID
@@ -261,6 +263,7 @@ class DeliveryRow:
     counts: Counts
     tries: int
     error: str | None
+    retrying: Retrying | None = None
 
 
 @dataclass(frozen=True)
@@ -273,13 +276,17 @@ class DeliveriesPage:
 
 @dataclass(frozen=True)
 class ErrorGroup:
-    """The failed deliveries whose last attempt ended with the same error: how many, and when the newest was made."""
+    """The failed deliveries, and those being tried again, whose last attempt ended with the same error.
+
+    `deliveries` counts the failed ones, `retrying` those being tried again; `newest` is when the newest was made.
+    """
 
     id: str
     kind: str | None
     message: str | None
     deliveries: int
     newest: datetime
+    retrying: int = 0
 
 
 @dataclass(frozen=True)
@@ -310,8 +317,8 @@ def route_in_code(tx: Transaction, name: str) -> RouteInCode:
 
 
 @dataclass(frozen=True)
-class _Delivery:
-    """A delivery as the query reads it, with its slice's values."""
+class _Delivery(RetryingFacts):
+    """A delivery as the query reads it, with its slice's values, and whether it is being tried again."""
 
     id: UUID
     made_at: datetime
@@ -337,41 +344,56 @@ class _Delivery:
 # A delivery's last attempt, and what tells its error from another's: a digest, as an address may carry it.
 _LAST_ATTEMPT: LiteralString = """
     LEFT JOIN LATERAL (
-        SELECT t.number, t.error_kind, t.error_message,
+        SELECT t.number, t.state, t.error_kind, t.error_message,
             left(encode(sha256(convert_to(coalesce(t.error_kind, '') || chr(10) || coalesce(t.error_message, ''), 'UTF8')),
                 'hex'), 16) AS error_id
         FROM fcon.delivery_attempt t WHERE t.tenant_id = %(tenant_id)s AND t.delivery_id = d.id
         ORDER BY t.number DESC LIMIT 1
     ) a ON true
 """
-_DELIVERIES_READ: LiteralString = """
+# A delivery the error table counts: failed, or being tried again (`retrying`), by its last attempt `a`.
+_WITH_AN_ERROR: LiteralString = "(d.state = 'failed' OR (d.state IN ('waiting', 'applying') AND a.state = 'retried'))"
+_DELIVERIES_READ: LiteralString = (
+    """
     SELECT d.id, d.created_at AS made_at, d.partition_id, p."values", p.labels, v.number AS version, d.kind, d.state,
         CASE WHEN d.state = 'held' THEN coalesce(d.verdict ->> 'why', d.reason) ELSE d.reason END AS reason,
-        d.applied, d.already_current, d.refused, d.replaced, a.number AS tries, a.error_message AS error,
+        d.applied, d.already_current, d.refused, d.replaced, a.number AS tries, a.error_message AS error,"""
+    + RETRYING_COLUMNS
+    + """,
 """
+)
 _DELIVERIES_FROM: LiteralString = """
     FROM fcon.delivery d
     JOIN fcon.partition p ON p.tenant_id = %(tenant_id)s AND p.id = d.partition_id
     LEFT JOIN fcon.version v ON v.tenant_id = %(tenant_id)s AND v.id = d.version_id
 """
-_DELIVERIES_WANTED: LiteralString = """
+_DELIVERIES_WANTED: LiteralString = (
+    """
     WHERE d.tenant_id = %(tenant_id)s AND d.route_id = %(route_id)s
         AND (%(state)s::text IS NULL OR d.state = %(state)s)
-        AND (%(error)s::text IS NULL OR (d.state = 'failed' AND a.error_id = %(error)s))
+        AND (%(error)s::text IS NULL OR ("""
+    + _WITH_AN_ERROR
+    + """ AND a.error_id = %(error)s))
         AND (%(before_at)s::timestamptz IS NULL OR (d.created_at, d.id) < (%(before_at)s, %(before_id)s))
     ORDER BY d.created_at DESC, d.id DESC LIMIT %(limit)s
 """
-_DELIVERIES = _DELIVERIES_READ + OPEN_NOW + _DELIVERIES_FROM + _LAST_ATTEMPT + _DELIVERIES_WANTED
+)
+_DELIVERIES = _DELIVERIES_READ + OPEN_NOW + _DELIVERIES_FROM + _LAST_ATTEMPT + RETRYING + _DELIVERIES_WANTED
 _ERRORS_READ: LiteralString = """
-    SELECT a.error_id AS id, a.error_kind AS kind, a.error_message AS message, count(*) AS deliveries,
+    SELECT a.error_id AS id, a.error_kind AS kind, a.error_message AS message,
+        count(*) FILTER (WHERE d.state = 'failed') AS deliveries, count(*) FILTER (WHERE d.state <> 'failed') AS retrying,
         max(d.created_at) AS newest
     FROM fcon.delivery d
 """
-_ERRORS_GROUPED: LiteralString = """
-    WHERE d.tenant_id = %(tenant_id)s AND d.route_id = %(route_id)s AND d.state = 'failed' AND a.error_id IS NOT NULL
+_ERRORS_GROUPED: LiteralString = (
+    """
+    WHERE d.tenant_id = %(tenant_id)s AND d.route_id = %(route_id)s AND a.error_id IS NOT NULL AND """
+    + _WITH_AN_ERROR
+    + """
     GROUP BY a.error_id, a.error_kind, a.error_message
     ORDER BY count(*) DESC, max(d.created_at) DESC, a.error_id LIMIT %(limit)s
 """
+)
 _ERRORS = _ERRORS_READ + _LAST_ATTEMPT + _ERRORS_GROUPED
 
 
@@ -399,12 +421,13 @@ def route_deliveries(
         params = {"route_id": route.id, **_page_params(narrowed or Narrowed(), before)}
         rows = tx.fetch_all(_Delivery, _DELIVERIES, params)
         names = slice_names(tx, dataset_of(tx, route.dataset_id), may_see=caller.may_see_personal_data)
-    shown = tuple(_delivery_row(row, names) for row in rows[:PAGE])
+        most_tries = int(route_of(tx, route.id).setting("tries")) if any(row.is_retrying for row in rows) else 0
+    shown = tuple(_delivery_row(row, names, most_tries) for row in rows[:PAGE])
     return DeliveriesPage(shown, Key(shown[-1].made_at, shown[-1].id) if len(rows) > PAGE else None)
 
 
-def _delivery_row(row: _Delivery, names: SliceNames) -> DeliveryRow:
-    """The delivery as it is listed, its slice by its business name for the caller."""
+def _delivery_row(row: _Delivery, names: SliceNames, most_tries: int) -> DeliveryRow:
+    """The delivery as it is listed, its slice by its business name for the caller; its route gives it `most_tries`."""
     return DeliveryRow(
         id=row.id,
         made_at=row.made_at,
@@ -426,11 +449,14 @@ def _delivery_row(row: _Delivery, names: SliceNames) -> DeliveryRow:
         ),
         tries=row.tries or 0,
         error=row.error,
+        retrying=retrying(row, most_tries),
     )
 
 
 def route_errors(store: Store, caller: Caller, name: str) -> list[ErrorGroup]:
-    """The route's failed deliveries by the error their last attempt ended with, the most first, `PAGE` groups at most.
+    """The route's failed deliveries, and those being tried again, by the error their last attempt ended with.
+
+    The most first, `PAGE` groups at most.
 
     For an operator or above. Raises `NotFoundError` when the code declares no route `name`.
     """
