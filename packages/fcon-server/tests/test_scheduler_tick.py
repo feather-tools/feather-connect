@@ -1101,6 +1101,30 @@ def test_a_comparison_and_a_poll_due_at_one_minute_each_get_a_run(
     ]
 
 
+def test_a_comparisons_plan_task_carries_the_comparison_trigger(
+    store: Store,
+    timed_store: Store,
+    scheduler: Context,
+    tenant: Context,
+    term: int,
+    scheduled_flow: ScheduledFlow,
+    database_url: str,
+):
+    """So it is claimed and counted as the comparison's, not the poll's (ADR 0056)."""
+    flow_id = scheduled_flow()
+    with_comparison(store, tenant, flow_id, "* * * * *")
+
+    tick(timed_store, scheduler, term)
+
+    with psycopg.connect(database_url) as connection:
+        rows = connection.execute(
+            "SELECT run.is_comparison, task.trigger FROM fcon.task JOIN fcon.run ON run.id = task.run_id"
+            " WHERE task.flow_id = %s AND task.kind = 'plan' ORDER BY run.is_comparison",
+            [flow_id],
+        ).fetchall()
+    assert rows == [(False, "poll"), (True, "comparison")]
+
+
 def test_a_poll_still_going_never_makes_a_comparison_skip(
     store: Store,
     timed_store: Store,

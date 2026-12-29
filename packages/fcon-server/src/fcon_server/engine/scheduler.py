@@ -246,7 +246,11 @@ def _decide(tx: Transaction, entry: ScheduleEntry, start: _Start) -> None:
         return
     must_wait = bool(going) and not (overlap == "cancel" and _cancelled_all(tx, going))
     waiting = "predecessor" if must_wait else None
-    add_task(tx, NewTask("plan", entry.flow_id, entry.package_version, run_id=run_id, waiting_reason=waiting))
+    trigger = "comparison" if entry.is_comparison else "poll"  # claimed and counted as its own trigger's (ADR 0056)
+    add_task(
+        tx,
+        NewTask("plan", entry.flow_id, entry.package_version, run_id=run_id, waiting_reason=waiting, trigger=trigger),
+    )
     logger.info("%s queued%s", named, " behind the run before it" if must_wait else "")
 
 
