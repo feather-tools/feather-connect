@@ -258,7 +258,7 @@ def start(
     route in the code is not there.
     """
     found = ledger.read(tx, delivery_id)
-    moved_from = _moved_from(tx, found)
+    moved_from = slices_moved_from(tx, found)
     _lock_route(tx, found.route_id, is_out_of_line=found.kind in OUT_OF_LINE or _sends_state(tx, found))
     lock_slices(tx, [(found.route_id, partition_id) for partition_id in (found.partition_id, *moved_from)])
     delivery = ledger.read(tx, delivery_id, held=True)
@@ -294,7 +294,7 @@ def start(
 
 def waits_behind(tx: Transaction, delivery: Delivery) -> WaitingBehind | None:
     """What the delivery waits behind as `start` would judge it now, taking no lock: for a page to show."""
-    return _waits_behind(tx, delivery, _moved_from(tx, delivery))
+    return _waits_behind(tx, delivery, slices_moved_from(tx, delivery))
 
 
 def held_with_its_waits(tx: Transaction, delivery_id: UUID) -> tuple[Delivery, WaitingBehind | None]:
@@ -304,7 +304,7 @@ def held_with_its_waits(tx: Transaction, delivery_id: UUID) -> tuple[Delivery, W
     would no longer wait for what this one waits for in another slice (several-triggers, decision 5).
     """
     found = ledger.read(tx, delivery_id)
-    moved_from = _moved_from(tx, found)
+    moved_from = slices_moved_from(tx, found)
     lock_slices(tx, [(found.route_id, partition_id) for partition_id in (found.partition_id, *moved_from)])
     delivery = ledger.read(tx, delivery_id, held=True)
     params = _order_params(tx, delivery, moved_from) | {"partition_ids": moved_from}  # other slices only
@@ -318,7 +318,7 @@ def _waits_behind(tx: Transaction, delivery: Delivery, moved_from: list[UUID]) -
     return None if blocker is None else WaitingBehind(blocker.id, blocker.state)
 
 
-def _moved_from(tx: Transaction, delivery: Delivery) -> list[UUID]:
+def slices_moved_from(tx: Transaction, delivery: Delivery) -> list[UUID]:
     """The slices the records of the delivery's version moved from; none for a delivery of no version (a state)."""
     found = tx.fetch_all(_MovedFrom, _MOVED_FROM, {"id": delivery.version_id})
     return [partition_id for version in found for partition_id in version.moved_from_partition_ids]

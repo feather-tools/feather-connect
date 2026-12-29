@@ -48,7 +48,7 @@ from fcon_server.data.snapshot import SnapshotError, slice_records_as_of
 from fcon_server.delivery import forcing, kept, ledger, verdicts
 from fcon_server.delivery.kept import KeptChange
 from fcon_server.delivery.ledger import Delivery
-from fcon_server.delivery.order import LEASE, Started
+from fcon_server.delivery.order import LEASE, Started, slices_moved_from
 from fcon_server.delivery.routes import dataset_of, route
 from fcon_server.delivery.slices import state_of
 from fcon_server.store.context import Context
@@ -464,20 +464,26 @@ def _with_last_content(tx: Transaction, delivery: Delivery, changes: list[Change
 
     The content is the delivery's slice as of the commit before the delete's own, read once per
     commit of the block and only for its deletes' keys, and kept no longer than the block; a key
-    the slice did not hold then keeps only its key. Raises `SnapshotError` when that state can no
-    longer be read.
+    the slice did not hold then is looked for in the slices the version's records moved from, as a
+    delete noted in the whole slice for a record held in another (#207); one held in none keeps
+    only its key. Raises `SnapshotError` when that state can no longer be read.
     """
     deletes = [change for change in changes if change.op == "delete"]
     if not deletes:
         return changes
     dataset = dataset_of(tx, delivery.dataset_id)
+    slices = [delivery.partition_id, *slices_moved_from(tx, delivery)]
     keys_by_commit: dict[int, set[str]] = {}
     for change in deletes:
         keys_by_commit.setdefault(change.commit_number - 1, set()).add(change.key)
-    contents = {
-        before: slice_records_as_of(tx, dataset, delivery.partition_id, keys, before)
-        for before, keys in keys_by_commit.items()
-    }
+    contents: dict[int, dict[str, dict[str, Any]]] = {}
+    for before, keys in keys_by_commit.items():
+        found: dict[str, dict[str, Any]] = {}
+        for partition_id in slices:
+            left = keys - found.keys()
+            if left:
+                found |= slice_records_as_of(tx, dataset, partition_id, left, before)
+        contents[before] = found
     return [
         replace(change, fields=contents[change.commit_number - 1].get(change.key, change.fields))
         if change.op == "delete"

@@ -18,6 +18,7 @@ import pytest
 from server_kit import Ledger, a_catalog, an_order
 
 from fcon_server.data import snapshot
+from fcon_server.data.reading import start_read
 from fcon_server.data.versions import Dataset
 from fcon_server.delivery import order, routes, sending
 from fcon_server.delivery.order import Started
@@ -140,6 +141,27 @@ def test_a_deleted_record_is_sent_as_a_delete_with_its_last_stored_content(wareh
 
     assert [(change.key, change.op, change.fields["amount"]) for change in block.changes] == [
         ("1002", "delete", "12.00")
+    ]
+
+
+def test_a_delete_moved_to_the_whole_slice_is_sent_with_its_last_content_in_the_slice_it_moved_from(
+    warehouse: Ledger,
+):
+    """A poll added order 1001 to its day while a fetch, unsealed, found it gone and noted it in the whole slice (#207)."""
+    dataset = replace(warehouse.dataset, is_pushed=True)
+    poll = start_read(warehouse.store, warehouse.tenant, dataset)
+    poll.add_block([an_order(1001, amount="12.00")])
+    gone = start_read(warehouse.store, warehouse.tenant, dataset, way="fetch")
+    gone.add_deletes(["1001"])
+    poll.seal()
+    gone.seal()
+    added, deleted = warehouse.deliveries()
+    warehouse.apply(added)
+
+    block = warehouse.run(lambda tx: sending.block_changes(tx, warehouse.started(deleted), 0))
+
+    assert [(change.key, change.op, change.fields.get("amount")) for change in block.changes] == [
+        ("1001", "delete", "12.00")
     ]
 
 
