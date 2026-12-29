@@ -100,7 +100,7 @@ The system SHALL read a polled dataset spread over slices by its keys in one rea
 
 ```gherkin
 Given a dataset of orders polled from the shop, spread over two slices by their keys
-And the shop's system has orders 1001 and 1002
+And the shop's system has orders 1001 and 1003
 When the poll runs
 Then the shop's system was asked for the orders once
 And each order is held in its slice
@@ -123,5 +123,5 @@ The system SHALL refuse webhooks and a full comparison on a polled dataset split
 ```gherkin
 Given a flow whose orders are polled from the shop, split by the shop the order belongs to, and take the shop's webhook
 When the developer checks the flow
-Then the check refuses the webhook, saying webhooks and a comparison go on a dataset split by its keys only
+Then the check refuses the webhook, saying webhooks and a comparison go on a dataset split by its key's hash only
 ```

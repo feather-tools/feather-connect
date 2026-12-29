@@ -177,7 +177,7 @@ def step_check_refuses_comparison(context):
     _ok(context.project_commands.says_words(*pc.COMPARISON_NEEDS_LIST))
 
 
-@then("the check refuses the webhook, saying webhooks and a comparison go on a dataset split by its keys only")
+@then("the check refuses the webhook, saying webhooks and a comparison go on a dataset split by its key's hash only")
 def step_check_refuses_webhook(context):
     _ok(context.project_commands.exited(pc.FAILING))
     _ok(context.project_commands.says_words(*pc.TRIGGERS_ON_SPLIT))
