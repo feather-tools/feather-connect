@@ -33,7 +33,8 @@ from support import stack
 FLOW_LIBRARY, SERVER, COMMAND_LINE = "fcon-sdk", "fcon-server", "fcon-cli"
 POSTGRES_CONNECTOR = "fcon-connector-postgres"
 BUILT_IN_CONNECTORS = ("fcon-connector-duckdb", "fcon-connector-http", POSTGRES_CONNECTOR)
-TEMPLATES = ("fcon-template-erp-materials-to-pos", "fcon-template-pos-sales-posting")
+TEMPLATES = ("fcon-template-erp-materials-to-pos", "fcon-template-pos-sales-posting", "fcon-template-table-to-warehouse",
+             "fcon-template-api-to-warehouse", "fcon-template-webhook-to-api")
 RELEASED = {FLOW_LIBRARY, SERVER, COMMAND_LINE, *BUILT_IN_CONNECTORS, *TEMPLATES}
 OURS = "fcon"  # how each of the product's packages starts
 

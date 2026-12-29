@@ -2,12 +2,14 @@
 
 The file is JSON: `package`, `version`, and the lists `flows`, `datasets` and `routes`, each item
 named `<package>.<local name>`. What the code decides is kept in the item as plain data: a
-dataset's source, key, partition fields, change detection and shape; a route's destination,
+dataset's source, key, partition fields, change detection and shape, and a polled dataset's
+webhooks (`pushes`) and full comparison (`compare`), each only when given (#207); a route's destination,
 write mode and parent; what a flow waits for (`ready`). A dataset read from a table of slices lists its rows with their sources
 (`slices`), and its flow lists the rows' slices with their schedules, which the scheduler reads. A source's or destination's own settings are described by its
 `settings_schema` (JSON Schema, a secret by its name only), so the server checks an operator's
 values without importing the code. The code's values of operator settings go under `settings`:
-a flow's `schedule`, a cursor's overlap as the dataset's `look-back`, the `batch-size` a route's
+a flow's `schedule`, a cursor's overlap as the dataset's `look-back`, a comparison's schedule as its
+`full-comparison-schedule`, the `batch-size` a route's
 destination asks for, and a route's approval, a line per rule. What of that approval is required is the route's `approval_required`; neither is
 written for a route that says nothing of it. A connector's
 `connection` is written only when it names one, so the definitions (and their checksum) of code
@@ -134,14 +136,19 @@ def _destination(destination: Destination) -> Item:
     }
 
 
+def _webhooks(dataset: Dataset) -> Events | None:
+    """The events a dataset takes by webhook: its change when it is pushed, else its `pushes=`, else None."""
+    return dataset.change if isinstance(dataset.change, Events) else dataset.pushes
+
+
 def _webhook_connection(dataset: Dataset) -> None:
     """Refuse a webhook secret on a source that names no connection: the secret is the connection's.
 
     Raises `FlowCodeError` (`webhook-without-connection`).
     """
-    change = dataset.change
+    webhooks = _webhooks(dataset)
     source = dataset.source
-    secret = change.secret if isinstance(change, Events) else None
+    secret = None if webhooks is None else webhooks.secret
     if secret is not None and isinstance(source, Source) and source.connection is None:
         raise FlowCodeError(
             "webhook-without-connection",
@@ -158,10 +165,10 @@ def _refuse_shared_webhooks(datasets: Sequence[Dataset]) -> None:
     """
     first: dict[tuple[str, str], str] = {}
     for dataset in datasets:
-        change, source = dataset.change, dataset.source
-        if not (isinstance(change, Events) and change.secret is not None and isinstance(source, Source)):
+        webhooks, source = _webhooks(dataset), dataset.source
+        if not (webhooks is not None and webhooks.secret is not None and isinstance(source, Source)):
             continue
-        place = (str(source.connection), change.secret.name)
+        place = (str(source.connection), webhooks.secret.name)
         if place in first:
             raise FlowCodeError(
                 "shared-webhook-secret",
@@ -171,6 +178,44 @@ def _refuse_shared_webhooks(datasets: Sequence[Dataset]) -> None:
                 'Give each dataset its own webhook secret, such as Secret("orders_webhook") and Secret("refunds_webhook").',
             )
         first[place] = dataset.name
+
+
+def _event_kind(dataset: Dataset) -> str | None:
+    """How the dataset takes events: `trigger` by key, fetching each record; `full` with the record; None takes none.
+
+    A pushed dataset takes either, as its source fetches or not; a polled one with webhooks or a
+    comparison takes them by key when its source fetches (#207 decision 1).
+    """
+    source = dataset.source
+    if not isinstance(source, Source):
+        return None
+    fetches = implements(source, "fetch")
+    if isinstance(dataset.change, Events):
+        return "trigger" if fetches else "full"
+    triggered = dataset.pushes is not None or dataset.compare is not None
+    return "trigger" if triggered and fetches else None
+
+
+def _triggers(dataset: Dataset) -> Item:
+    """A polled dataset's other triggers, `pushes` and `compare`, each written only when given.
+
+    So the definitions (and their checksum) of a dataset that gives neither are unchanged.
+    """
+    item: Item = {}
+    if dataset.pushes is not None:
+        item["pushes"] = dataset.pushes.as_json()
+    if dataset.compare is not None:
+        item["compare"] = dataset.compare.as_json()
+    return item
+
+
+def _dataset_settings(dataset: Dataset) -> dict[str, str]:
+    """The code's values of the dataset's settings: a cursor's overlap as its look-back, a comparison's schedule."""
+    change, compare = dataset.change, dataset.compare
+    settings = {"look-back": length_setting(change.overlap)} if isinstance(change, Cursor) and change.overlap else {}
+    if compare is not None:
+        settings["full-comparison-schedule"] = str(compare.as_json()["schedule"])
+    return settings
 
 
 def _table(table: Slices) -> Item:
@@ -189,7 +234,6 @@ def _dataset(full: Callable[[str], str], dataset: Dataset) -> Item:
     _webhook_connection(dataset)
     change = dataset.change
     source = dataset.source
-    settings = {"look-back": length_setting(change.overlap)} if isinstance(change, Cursor) and change.overlap else {}
     shape = dataset.declared_shape
     item: Item = {"name": full(dataset.name)}
     if dataset.renamed_from:
@@ -202,9 +246,8 @@ def _dataset(full: Callable[[str], str], dataset: Dataset) -> Item:
         "partition": [vars(field) for field in dataset.scheme.fields],
         "time_zone": dataset.scheme.time_zone,
         "change": None if change is None else change.as_json(),
-        "event_kind": ("trigger" if implements(source, "fetch") else "full")
-        if isinstance(change, Events) and isinstance(source, Source)
-        else None,
+        **_triggers(dataset),
+        "event_kind": _event_kind(dataset),
         "shape": None if shape is None else shape_json(shape),
         "on_invalid": dataset.on_invalid,
         "personal": list(dataset.personal),
@@ -218,7 +261,7 @@ def _dataset(full: Callable[[str], str], dataset: Dataset) -> Item:
         "fingerprint_exclude": list(dataset.fingerprint_exclude),
         "allow_empty": dataset.allow_empty,
         "partition_labels": None if dataset.partition_labels is None else _qualified(dataset.partition_labels),
-        "settings": settings,
+        "settings": _dataset_settings(dataset),
     }
 
 

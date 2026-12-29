@@ -115,9 +115,16 @@ def block_done(  # noqa: PLR0913  # the count left out and the masker are option
     *,
     replaced_before: int = 0,
     mask: Masker = unmasked,
+    sent: Sequence[Change] = (),
 ) -> bool:
     """Marks the block done with its answers; gives False, writing nothing, when it was done already.
 
+    Every sender records through it (the worker, an approval, the command line; a replay, a force
+    push and a route's own `Delete()` alike). `sent` are the changes the sender gave the route's
+    transforms and destination, none waiting for approval or a parent: one no answer came for (a
+    delete with nothing to delete, the route's own `Delete()` or skip) replaces the route's older
+    set-aside and waiting records of its key as a taken one does, or a resend would bring back a copy
+    older than the route's decision (convention 20; #207).
     `replaced_before` counts the changes `block_changes` left out because the route holds them newer.
     On a parent route, the children waiting for the keys it took are released (`parents`); a released
     delivery settles the set-aside records it retried (`resending`).
@@ -156,7 +163,9 @@ def block_done(  # noqa: PLR0913  # the count left out and the masker are option
     not_kept = sum(not _set_aside(tx, delivery, answer) for answer in refused)
     counted = [answer for answer in cleaned if answer.change_id not in newer]
     _add_counts(tx, delivery, counted, len(newer) + replaced_before, not_kept)
-    _replace_older(tx, delivery, {answer.key: _commit(delivery, answer) for answer in taken})
+    answered = {answer.key for answer in cleaned}
+    silent = {change.key: change.commit_number for change in sent if change.key not in answered}
+    _replace_older(tx, delivery, silent | {answer.key: _commit(delivery, answer) for answer in taken})
     parents.release_children(tx, delivery.route_id, parent_keys)
     return True
 

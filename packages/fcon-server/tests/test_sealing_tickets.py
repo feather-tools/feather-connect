@@ -5,7 +5,8 @@ its answered ticket with each block, so the order in which a test starts, fills 
 says which copy is newer, which older, and which the hub can't be sure of.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from typing import LiteralString
 
 import psycopg
 import pytest
@@ -16,7 +17,7 @@ from fcon_server.data.reading import Read, start_read
 from fcon_server.data.versions import Counts, Dataset, Way
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
-from fcon_server.store.transaction import Store
+from fcon_server.store.transaction import Params, Store, Transaction
 
 pytestmark = pytest.mark.database
 
@@ -137,6 +138,35 @@ def test_an_overlapped_copy_of_other_content_is_one_the_seal_is_not_sure_of(stor
     [result] = slower.seal()
 
     assert result.unsure == ("1001",)
+
+
+def test_a_newer_copy_written_by_another_slices_seal_meanwhile_is_kept_and_the_older_one_unsure(
+    store: Store, tenant: Context, monkeypatch: pytest.MonkeyPatch
+):
+    """A deployment split the dataset by its keys' hash: an old poll seals the whole slice while a sync seals a bucket.
+
+    They lock different slices, so the sync can write the key between the poll's comparison and its write; the
+    poll's write then compares the tickets again, keeps the newer copy, and is not sure of its own (convention 20).
+    """
+    kept_as(store, tenant, dataset := orders(), an_order("new", order_id=1))  # the dataset's progress row is there
+    unsplit = replace(dataset, scheme=Scheme(()))
+    older = changes(store, tenant, unsplit)
+    older.add_block([an_order("paid")])
+    newer = changes(store, tenant, dataset)
+    newer.add_block([an_order("shipped")])
+    execute = Transaction.execute
+
+    def sync_sealed_first(tx: Transaction, query: LiteralString, params: Params | None = None) -> None:
+        if "INSERT INTO fcon.record_state AS s" in query and newer.results == []:  # the seal's write of record state
+            monkeypatch.setattr(Transaction, "execute", execute)
+            newer.seal()
+        execute(tx, query, params)
+
+    monkeypatch.setattr(Transaction, "execute", sync_sealed_first)
+
+    [result] = older.seal()
+
+    assert (status(store, tenant, dataset), result.unsure) == ("shipped", ("1001",))
 
 
 def test_copies_answering_one_question_let_the_later_win_across_seals(store: Store, tenant: Context):

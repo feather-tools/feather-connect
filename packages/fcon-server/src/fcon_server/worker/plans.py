@@ -4,28 +4,31 @@ Right after the claim the run is started (queued to running), in a transaction o
 in one transaction: the flow's dataset at the task's package version, its slices, a read task and
 a seal task of each, and the plan ended done. A dataset has one slice ("All", values `{}`); one
 read from a table of slices has a slice per row, and a run of one row's slice plans only that one
-(#94, design decision 3). A `Full()`
-dataset's read is complete and a `Cursor()` one's changes-only, as the read task decides; an
-event-fed dataset plans no read (its seals come with events, #37), unless its source lists every
-record (`list_all`) and its flow has a schedule: then a read and a seal of each bucket of its key's
+(#94, design decision 3). A dataset split by its key's hash is read once through its whole slice
+(values `{}`), the read sorting each record into its bucket (several-triggers, decision 3); one
+split by a day, a month or a value fails the plan with a lasting error, not built yet, as before. A
+`Full()` dataset's read is complete and a `Cursor()` one's changes-only, as the read task decides;
+a `Full()` one split by its key's hash fails the plan with a lasting error, not built yet. A
+comparison run (`is_comparison`, started by its dataset's comparison schedule, decision 2) reads
+complete through the whole slice with the trigger `comparison`; one whose source can't list every
+record or fetch one fails the plan in the words of `fcon check`. An event-fed dataset plans no read
+(its seals come with events, #37), unless its source lists every record (`list_all`) and its flow
+has a schedule: then one read and seal through its whole slice, over every bucket of its key's
 hash, its scheduled comparison (webhooks decision 8), whose events are sealed beside it by their own
 event seals (newest-version-wins, decision 5). A comparison whose source can't fetch a record by its
 key, of a package published before `fcon check` refused it or given a schedule by an operator,
 fails the plan with a lasting error in the check's words (`comparison-without-fetch`, decision 6);
-its events go on. A dataset split by a day, a
-month or a value fails the plan with a lasting error, and so its run (the owner's answer A to
-question 1 on #82). When the slice's open seal task is another run's (a second flow
+its events go on. When the slice's open seal task is another run's (a second flow
 on the dataset), the plan is rolled back and tried again later, spending no try: this run's read
 would otherwise be left with no seal of its own. The plan's end is fenced by its token: a lost
 lease writes nothing.
 """
 
 from dataclasses import dataclass, replace
-from itertools import product
 from typing import Any, cast
 from uuid import UUID
 
-from fcon_sdk.core.fetch_rules import comparison_without_fetch
+from fcon_sdk.core.fetch_rules import COMPARISON_CALLS, comparison_without_fetch, comparison_without_list_or_fetch
 from fcon_server.data.partitions import ensure_partition
 from fcon_server.engine.attempts import LastingError, PassingError, fail, finish, finish_cancelled, retry
 from fcon_server.engine.claims import ClaimedTask
@@ -36,11 +39,18 @@ from fcon_server.engine.triggers import Trigger
 from fcon_server.store.context import Context
 from fcon_server.store.errors import StoreError
 from fcon_server.store.transaction import Store, Transaction
-from fcon_server.worker.definitions import change_kind, dataset_of, flow_dataset_of
+from fcon_server.worker.definitions import FlowDataset, change_kind, dataset_of, flow_dataset_of
 from fcon_server.worker.reads import RunningTask
 from fcon_server.worker.supervised import limit_time, log_ended, retry_after
 
-SLICED = "planning a dataset split by a day, a month or a value is not built yet; read it from a table"
+SLICED = (
+    "planning a dataset split by a day, a month or a value is not built yet; read it from a table, or split it by its"
+    " key's hash"
+)
+FULL_SPLIT = (
+    "a full read of a dataset split by partition= is not built yet; read it from a table, or find its changes with a"
+    " cursor"
+)
 ANOTHER_RUNS_SEAL = "another run's seal of the slice is still open"
 
 
@@ -50,12 +60,13 @@ class _SealOfAnotherRun(Exception):
 
 @dataclass(frozen=True)
 class _RunSlice:
-    """A run's slice, by its values; None for a run of every slice."""
+    """A run's slice, by its values (None for a run of every slice), and whether it is a comparison."""
 
     slice: dict[str, str] | None
+    is_comparison: bool
 
 
-_SLICE = "SELECT slice FROM fcon.run WHERE tenant_id = %(tenant_id)s AND id = %(id)s"
+_SLICE = "SELECT slice, is_comparison FROM fcon.run WHERE tenant_id = %(tenant_id)s AND id = %(id)s"
 
 
 @dataclass(frozen=True)
@@ -131,59 +142,94 @@ def _plan(tx: Transaction, claimed: ClaimedTask) -> str:
     """The plan's effect and its end, in the caller's transaction; gives the state the plan ended in."""
     found = flow_dataset_of(tx, claimed)
     dataset = dataset_of(found.dataset_id, found.definition, found.package_version_id)
-    if change_kind(found.definition) == "events" and not _compares_in_full(tx, claimed, found.definition):
+    run = _run_slice(tx, claimed)
+    pushed = change_kind(found.definition) == "events"
+    if pushed and not _compares_in_full(tx, claimed, found.definition):
         finish(tx, claimed)  # split by its key's hash, but its seals come with events (#37)
         return "done"
-    if change_kind(found.definition) == "events" and not _fetches(found.definition):
-        refused = comparison_without_fetch(found.flow, found.dataset)
-        fail(tx, claimed, LastingError(f"{refused.message}. {refused.fix}"))
+    refused = _refused_comparison(found, run, pushed=pushed)
+    if refused is not None:
+        fail(tx, claimed, LastingError(refused))
         return "failed"
-    slices = _slices(tx, claimed, found.definition)
-    if slices is None:
-        fail(tx, claimed, LastingError(SLICED))
+    not_built = _not_built(run, found.definition)
+    if not_built is not None:
+        fail(tx, claimed, LastingError(not_built))
         return "failed"
+    slices = _slices(run, found.definition)
     partition_ids = [ensure_partition(tx, dataset.id, dataset.scheme, values).id for values in slices]
-    trigger: Trigger = "comparison" if change_kind(found.definition) == "events" else "poll"
+    trigger: Trigger = "comparison" if pushed or run.is_comparison else "poll"
     for partition_id in partition_ids:
         _read_and_seal(tx, claimed, partition_id, trigger)
     finish(tx, claimed)
     return "done"
 
 
-def _fetches(definition: dict[str, object]) -> bool:
-    """Whether the dataset's source fetches a record by its key."""
+def _run_slice(tx: Transaction, claimed: ClaimedTask) -> _RunSlice:
+    """The plan task's run's slice and whether it is a comparison."""
+    run = tx.fetch_one(_RunSlice, _SLICE, {"id": _run_of(claimed)})
+    assert run is not None  # noqa: S101 - the run the plan task was added to, started in this attempt
+    return run
+
+
+def _refused_comparison(found: FlowDataset, run: _RunSlice, *, pushed: bool) -> str | None:
+    """Why the run's comparison can't run, in the words of `fcon check`; None when it is no comparison, or can.
+
+    A pushed dataset's comparison needs a source that fetches (webhooks decision 6); a polled
+    dataset's comparison run one that lists every record and fetches (several-triggers, decision 2).
+    """
+    implements = _implements(found.definition)
+    if pushed and "fetch" not in implements:
+        refused = comparison_without_fetch(found.flow, found.dataset)
+        return f"{refused.message}. {refused.fix}"
+    missing = [call for call in COMPARISON_CALLS if call not in implements]
+    if run.is_comparison and missing:
+        refused = comparison_without_list_or_fetch(found.dataset, missing)
+        return f"{refused.message}. {refused.fix}"
+    return None
+
+
+def _implements(definition: dict[str, object]) -> list[str]:
+    """The calls the dataset's source implements, as the catalog wrote them."""
     source = cast(dict[str, Any] | None, definition.get("source")) or {}  # Any: as the catalog wrote it
-    return "fetch" in source.get("implements", [])
+    return list(source.get("implements", []))
 
 
 def _compares_in_full(tx: Transaction, claimed: ClaimedTask, definition: dict[str, object]) -> bool:
     """Whether a pushed dataset's run reads it whole: its source lists every record, and its flow has a schedule."""
-    source = cast(dict[str, Any] | None, definition.get("source")) or {}  # Any: as the catalog wrote it
-    if "list_all" not in source.get("implements", []):
+    if "list_all" not in _implements(definition):
         return False
     params = {"flow_id": claimed.flow_id, "version": claimed.package_version}
     found = tx.fetch_one(_Schedule, _FLOW_SCHEDULE, params)
     return found is not None and found.has_schedule
 
 
-def _buckets(fields: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Every slice of a pushed dataset, by its values: each bucket of its key's hash (the SDK splits it no other way)."""
-    names = [str(field["name"]) for field in fields]
-    return [dict(zip(names, values, strict=True)) for values in product(*(range(f["buckets"]) for f in fields))]
+def _not_built(run: _RunSlice, definition: dict[str, object]) -> str | None:
+    """Why the run's plan is not built, None when it is.
+
+    A dataset split by `partition=` by a day, a month or a value (a record could move between its
+    slices, left for a later change: the owner, 29-Dec-2026), and a `Full()` read split by its key's
+    hash, unless the run is a comparison.
+    """
+    if definition.get("slices") is not None:
+        return None
+    fields = cast(list[dict[str, Any]], definition["partition"])  # Any: as the catalog wrote it
+    if any(field["kind"] != "bucket" for field in fields):
+        return SLICED
+    if fields and change_kind(definition) == "full" and not run.is_comparison:
+        return FULL_SPLIT
+    return None
 
 
-def _slices(tx: Transaction, claimed: ClaimedTask, definition: dict[str, object]) -> list[dict[str, Any]] | None:
-    """The values of each slice the run reads; None when not built.
+def _slices(run: _RunSlice, definition: dict[str, object]) -> list[dict[str, Any]]:
+    """The values of each slice the run reads.
 
-    "All"; each bucket of a pushed dataset; the run's one row, or every row of the table.
+    "All", or the whole slice of a dataset split by its key's hash, both `{}`; the run's one row,
+    or every row of the table.
     """
     table = cast(dict[str, Any] | None, definition.get("slices"))  # Any: as the catalog wrote it
-    if table is None and change_kind(definition) == "events":
-        return _buckets(cast(list[dict[str, Any]], definition["partition"]))
     if table is None:
-        return None if definition["partition"] else [{}]
-    run = tx.fetch_one(_RunSlice, _SLICE, {"id": _run_of(claimed)})
-    if run is not None and run.slice is not None:
+        return [{}]
+    if run.slice is not None:
         return [run.slice]
     field = str(table["field"])
     return [{field: str(row["name"])} for row in cast(list[dict[str, Any]], table["rows"])]

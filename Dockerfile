@@ -27,6 +27,9 @@ COPY packages/connectors/fcon-connector-http/pyproject.toml packages/connectors/
 COPY packages/connectors/fcon-connector-postgres/pyproject.toml packages/connectors/fcon-connector-postgres/README.md packages/connectors/fcon-connector-postgres/
 COPY packages/templates/fcon-template-erp-materials-to-pos/pyproject.toml packages/templates/fcon-template-erp-materials-to-pos/README.md packages/templates/fcon-template-erp-materials-to-pos/
 COPY packages/templates/fcon-template-pos-sales-posting/pyproject.toml packages/templates/fcon-template-pos-sales-posting/README.md packages/templates/fcon-template-pos-sales-posting/
+COPY packages/templates/fcon-template-table-to-warehouse/pyproject.toml packages/templates/fcon-template-table-to-warehouse/README.md packages/templates/fcon-template-table-to-warehouse/
+COPY packages/templates/fcon-template-api-to-warehouse/pyproject.toml packages/templates/fcon-template-api-to-warehouse/README.md packages/templates/fcon-template-api-to-warehouse/
+COPY packages/templates/fcon-template-webhook-to-api/pyproject.toml packages/templates/fcon-template-webhook-to-api/README.md packages/templates/fcon-template-webhook-to-api/
 RUN uv sync --locked --no-dev --no-editable --no-install-workspace
 
 # Then the three packages, installed as built wheels.

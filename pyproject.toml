@@ -23,6 +23,9 @@ fcon-connector-http = { workspace = true }
 fcon-connector-postgres = { workspace = true }
 fcon-template-erp-materials-to-pos = { workspace = true }
 fcon-template-pos-sales-posting = { workspace = true }
+fcon-template-table-to-warehouse = { workspace = true }
+fcon-template-api-to-warehouse = { workspace = true }
+fcon-template-webhook-to-api = { workspace = true }
 
 [dependency-groups]
 # The built-in connector packages are in development's environment only, for their tests: the
@@ -33,6 +36,9 @@ dev = [
     "fcon-connector-postgres",
     "fcon-template-erp-materials-to-pos",
     "fcon-template-pos-sales-posting",
+    "fcon-template-table-to-warehouse",
+    "fcon-template-api-to-warehouse",
+    "fcon-template-webhook-to-api",
     "pytest",
     "pytest-cov",
     "ruff",
@@ -129,6 +135,9 @@ extraPaths = [
     "packages/fcon-server/tests",
     "packages/templates/fcon-template-erp-materials-to-pos/src/fcon_template_erp_materials_to_pos/project/src",
     "packages/templates/fcon-template-pos-sales-posting/src/fcon_template_pos_sales_posting/project/src",
+    "packages/templates/fcon-template-table-to-warehouse/src/fcon_template_table_to_warehouse/project/src",
+    "packages/templates/fcon-template-api-to-warehouse/src/fcon_template_api_to_warehouse/project/src",
+    "packages/templates/fcon-template-webhook-to-api/src/fcon_template_webhook_to_api/project/src",
 ]
 
 [tool.vulture]
@@ -172,6 +181,7 @@ ignore_names = [
     "asks_reason",
     "test_action",
     "checksum_shown",
+    "triggers_change",
     "has_failed",
     "intro",
     "is_quiet",

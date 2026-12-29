@@ -78,6 +78,8 @@ class Warehouse(fc.Destination):
     def write(self, ctx, block):
         if _switched("refuse"):
             raise fc.Fail("the warehouse is closed")
+        if _switched("decline"):
+            return fc.Outcomes({each.change_id: fc.Outcome("refused", reason="unknown order") for each in block.changes})
         if _switched("busy"):
             raise fc.Retry(reason="the warehouse is busy")
         if _switched("crash"):
@@ -101,6 +103,8 @@ notes = fc.Dataset("notes", source=MemorySource([], key="id"), key="id", change=
 @orders_flow.route("warehouse").transform
 def with_its_note(change, ctx):
     # An order that asks for its note gets it, looked up in the package's dataset "notes".
+    if change.op != "delete" and change.record.get("inactive"):
+        return fc.Delete()  # the route's own decision: an inactive order is not kept at the warehouse
     if change.op == "delete" or not change.record.get("noted"):
         return change
     note = ctx.lookup("notes").get(change.key)
@@ -868,3 +872,67 @@ def test_an_unreadable_slice_of_a_delivery_moved_meanwhile_only_queues_the_task(
     deliver(warehouse, claimed, host)
 
     assert (warehouse.task(claimed.id).state, warehouse.task(claimed.id).tries_spent) == ("queued", 0)
+
+
+# -- a change sent that nothing went out for replaces the older set-aside record of its key (#207) ---------
+
+
+def set_aside_states(warehouse: Warehouse) -> list[str]:
+    with warehouse.store.transaction(warehouse.tenant) as tx:
+        return [
+            row.state
+            for row in tx.fetch_all(
+                SetAsideState,
+                "SELECT state FROM fcon.set_aside_record WHERE tenant_id = %(tenant_id)s ORDER BY created_at",
+                {},
+            )
+        ]
+
+
+@dataclass(frozen=True)
+class SetAsideState:
+    state: str
+
+
+def deliver_all(warehouse: Warehouse, host: Host) -> None:
+    """Runs every deliver task that can be claimed, one after another, until none is left."""
+    while True:
+        with warehouse.store.transaction(warehouse.tenant) as tx:
+            found = claim(tx, ENGINE, hosted=[(warehouse.package, "1.0")], kinds=["deliver"])
+        if found is None:
+            return
+        deliver(warehouse, found, host)
+
+
+def declined(warehouse: Warehouse, host: Host, record: dict[str, object]) -> None:
+    """The warehouse refuses the record, so the route sets it aside."""
+    warehouse.switch("decline")
+    read = start_read(warehouse.store, warehouse.tenant, Dataset(warehouse.entry("orders"), "id"))
+    read.add([record])
+    read.seal()
+    deliver_all(warehouse, host)
+    warehouse.switch("decline", on=False)
+
+
+def test_a_delete_with_nothing_at_the_destination_replaces_the_older_set_aside_record(warehouse: Warehouse, host: Host):
+    """Nothing went out for the delete; a resend of the older record would bring the order back."""
+    declined(warehouse, host, {"id": 1, "amount": 10})
+    gone = start_read(warehouse.store, warehouse.tenant, Dataset(warehouse.entry("orders"), "id"))
+    gone.add_deletes(["1"])  # the source says, by its id, order 1 is gone
+    gone.seal()
+
+    deliver_all(warehouse, host)
+
+    assert (warehouse.received(), set_aside_states(warehouse)) == ([], ["replaced"])
+
+
+def test_a_routes_own_delete_replaces_the_older_set_aside_record(warehouse: Warehouse, host: Host):
+    """The route deletes the order, now inactive, that it never sent: the older record is replaced all the same."""
+    declined(warehouse, host, {"id": 1, "amount": 10})
+    read = start_read(warehouse.store, warehouse.tenant, Dataset(warehouse.entry("orders"), "id"))
+    read.add([{"id": 1, "amount": 0, "inactive": True}])
+    read.seal()
+
+    deliver_all(warehouse, host)
+
+    assert (warehouse.received(), set_aside_states(warehouse)) == ([], ["replaced"])

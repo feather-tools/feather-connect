@@ -19,14 +19,20 @@ What the pages hold (openspec/changes/dashboard-pages, design decisions 1 to 4):
 - A record's page has the tables "The record now" (Field, Value), "On its routes" (Route, Sent as, Destination's id,
   Last outcome, When) and "History" (Version, Slice, Change, What changed, When). A key the dataset never had is
   answered 404 with the dataset's page, whose alert says so.
-- The settings are the table of a flow's page (pages/flow_pages.py); a viewer has no Edit in it.
+- The settings are the table of a flow's page (pages/flow_pages.py); a viewer has no Edit in it. An operator's
+  row has a link "Edit <setting>", which opens in the row a form with a field labelled as the setting in words
+  ("Full comparison schedule") and a button "Save", and, while an operator's value is in force, a button "Use the
+  code's value for <setting>". A change that works is answered with the settings page again, with no alert.
+- A dataset's page has a table captioned "Triggers" (several-triggers, #207, mockup B): Trigger ("Poll",
+  "Webhook", "Full comparison"), Schedule (the schedule's text, "every 1m" or "0 2 * * *", or "Off") and Set by
+  ("the flow's code", "the dataset's code" or "an operator").
 
 Every route, caption, label, column and text the steps rely on lives here; the steps only ask questions.
 """
 
 from urllib.parse import quote
 
-from pages.connection_pages import DashboardScreen
+from pages.connection_pages import SAVE, DashboardScreen
 
 LIST_PATH = "/data"
 LIST_CAPTION = "Datasets"
@@ -59,6 +65,17 @@ SETTINGS_CAPTION = "Settings"
 SETTING_COLUMNS = {"setting": "Setting", "value": "Value in force", "source": "Source"}
 SETTINGS_SHOWN = {"tries", "keep-versions"}  # two of a dataset's settings: the table is a dataset's
 TRIES = "tries"
+COMPARISON_SCHEDULE = "full-comparison-schedule"  # a polled dataset's (#207); "none" switches the comparison off
+NO_SCHEDULE = "none"
+EDIT = "Edit %s"
+USE_THE_CODES = "Use the code's value for %s"
+
+TRIGGERS_CAPTION = "Triggers"
+TRIGGER_COLUMNS = {"trigger": "Trigger", "schedule": "Schedule", "set by": "Set by"}
+POLL, WEBHOOK, COMPARISON = "Poll", "Webhook", "Full comparison"
+OFF = "Off"
+FLOWS_CODE, DATASETS_CODE, AN_OPERATOR = "the flow's code", "the dataset's code", "an operator"
+TYPOGRAPHIC_APOSTROPHE = "’"  # the page may write "the flow’s code": read as "the flow's code"
 
 
 def dataset_path(name):
@@ -195,7 +212,64 @@ class DataPages(DashboardScreen):
         """Why the answer is not a 404 whose alert says the dataset has no record of the key, if it is not."""
         return self._refused_saying(404, (dataset.lower(), "no record %s" % key))
 
+    # -- a dataset's triggers (#207) ----------------------------------------------------------------------
+
+    def _trigger_problem(self, trigger, schedule, set_by):
+        """Why the Triggers table has no row of the trigger with that schedule (None: any) and source, if it has not."""
+        rows = self._rows(TRIGGERS_CAPTION, TRIGGER_COLUMNS)
+        found = [row for row in rows or [] if row["trigger"] == trigger]
+        source = found[0]["set by"].replace(TYPOGRAPHIC_APOSTROPHE, "'") if len(found) == 1 else None
+        if source == set_by and schedule in (None, found[0]["schedule"]):
+            return None
+        return "expected the trigger %r, schedule %r, set by %r; the table %r shows %r at %s" % (
+            trigger, schedule, set_by, TRIGGERS_CAPTION, rows, self.where())  # fmt: skip
+
+    def shows_poll_problem(self, schedule):
+        """Why the page does not show the poll on that schedule, from the flow's code, if it does not."""
+        return self._trigger_problem(POLL, schedule, FLOWS_CODE)
+
+    def shows_webhook_problem(self):
+        """Why the page does not show the webhook, from the dataset's code, if it does not."""
+        return self._trigger_problem(WEBHOOK, None, DATASETS_CODE)
+
+    def shows_comparison_problem(self, schedule, by_operator=False):
+        """Why the page does not show the full comparison on that schedule, from the dataset's code or an operator,
+        if it does not."""
+        return self._trigger_problem(COMPARISON, schedule, AN_OPERATOR if by_operator else DATASETS_CODE)
+
+    def shows_comparison_off_problem(self):
+        """Why the page does not show the full comparison as off, set by an operator, if it does not."""
+        return self._trigger_problem(COMPARISON, OFF, AN_OPERATOR)
+
     # -- a dataset's settings ------------------------------------------------------------------------
+
+    def _setting_row(self, setting):
+        return self._row(SETTINGS_CAPTION, setting)
+
+    def _changed(self, what):
+        """Fails unless the last change was taken: the settings page again, with no alert."""
+        if self.response is None or self.response.status != 200 or self.alert() is not None:
+            raise AssertionError("%s was not taken: the alert reads %r at %s" % (what, self.alert(), self.where()))
+
+    def change_setting(self, dataset, setting, value):
+        """The operator's Edit of the dataset's setting, on its Settings page, filled with the value and saved."""
+        self.open_settings(dataset)
+        self._follow(self._setting_row(setting).get_by_role("link", name=EDIT % setting, exact=True),
+                     "links %r" % (EDIT % setting))  # fmt: skip
+        row = self._setting_row(setting)
+        field = row.get_by_label(setting.replace("-", " ").capitalize(), exact=True)
+        if field.count() != 1:
+            raise AssertionError("%d fields for %s (expected 1) at %s" % (field.count(), setting, self.where()))
+        field.fill(value)
+        self._follow(row.get_by_role("button", name=SAVE, exact=True), "Save buttons of %s" % setting)
+        self._changed("%s set to %r" % (setting, value))
+
+    def use_the_codes(self, dataset, setting):
+        """The operator's value of the dataset's setting cleared on its Settings page: the code's is in force again."""
+        self.open_settings(dataset)
+        name = USE_THE_CODES % setting
+        self._follow(self._setting_row(setting).get_by_role("button", name=name, exact=True), "buttons %r" % name)
+        self._changed("%s cleared" % setting)
 
     def only_shown_problem(self):
         """Why the page does not list a dataset's settings with nothing to change them by, if it does not."""

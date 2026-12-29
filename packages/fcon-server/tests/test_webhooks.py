@@ -12,6 +12,7 @@ import json
 import logging
 from collections.abc import Iterator
 from dataclasses import dataclass
+from typing import Any
 
 import psycopg
 import pytest
@@ -48,9 +49,12 @@ def hooks(database_url: str) -> Iterator[TestClient]:
         yield client
 
 
-def a_webhook(store: Store, *, secret: str | None = SECRET) -> PushedCatalog:
-    """A dataset of the tenant `default` sent by a webhook, its secret set to `secret` unless None."""
-    catalog = a_pushed_catalog(store, DEFAULT, webhook=WEBHOOK)
+def a_webhook(store: Store, *, secret: str | None = SECRET, **more: Any) -> PushedCatalog:
+    """A dataset of the tenant `default` sent by a webhook, its secret set to `secret` unless None.
+
+    `more` goes to `a_pushed_catalog`, such as a polled dataset's other triggers.
+    """
+    catalog = a_pushed_catalog(store, DEFAULT, webhook=WEBHOOK, **more)
     if secret is not None:
         target = Target(catalog.connection, WEBHOOK)
         set_secret(store, operator(DEFAULT), target, secret, key=EncryptionKey(KEY_TEXT))
@@ -238,6 +242,25 @@ def test_a_pushed_dataset_whose_code_names_no_webhook_secret_is_refused_alike(
     pushed = a_pushed_catalog(store, DEFAULT)
     with caplog.at_level(logging.INFO, logger="fcon.webhooks"):
         answer = send(hooks, pushed.dataset, EVENT)
+
+    assert answer.status_code == 401
+    assert refusals(caplog)[0].endswith("its code names no webhook secret")
+
+
+def test_a_signed_event_to_a_polled_dataset_that_takes_pushes_is_taken(hooks: TestClient, store: Store):
+    polled = a_webhook(store, event_kind="trigger", polled_with="pushes")
+
+    answer = send(hooks, polled.dataset, EVENT)
+
+    assert (answer.status_code, answer.json()) == (202, {"taken": 1, "repeated": 0})
+
+
+def test_a_polled_dataset_compared_without_pushes_is_refused_alike(
+    hooks: TestClient, store: Store, caplog: pytest.LogCaptureFixture
+):
+    compared = a_webhook(store, secret=None, event_kind="trigger", polled_with="compare")
+    with caplog.at_level(logging.INFO, logger="fcon.webhooks"):
+        answer = send(hooks, compared.dataset, EVENT)
 
     assert answer.status_code == 401
     assert refusals(caplog)[0].endswith("its code names no webhook secret")

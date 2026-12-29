@@ -24,7 +24,10 @@ KINDS = ("plan", "read", "seal", "deliver")  # the order a run's tasks are group
 
 @dataclass(frozen=True)
 class RunRow:
-    """A run as the list and its own page show it: its flow, start, state, code version, its tasks' counts, its row version."""
+    """A run as the list and its own page show it: its flow, start, state, code version, its tasks' counts, its row version.
+
+    `is_comparison`: a full comparison of its flow's dataset, started apart from its polls (#207).
+    """
 
     id: UUID
     flow: str
@@ -36,6 +39,7 @@ class RunRow:
     tasks_done: int
     tasks_failed: int
     row_version: int
+    is_comparison: bool = False
 
     @property
     def has_ended(self) -> bool:
@@ -117,7 +121,7 @@ _RUN_COLUMNS: LiteralString = """
             AND t.state = 'done') AS tasks_done,
         (SELECT count(*) FROM fcon.task t WHERE t.tenant_id = %(tenant_id)s AND t.run_id = r.id
             AND t.state = 'failed') AS tasks_failed,
-        r.row_version
+        r.row_version, r.is_comparison
     FROM fcon.run r
     JOIN fcon.catalog_entry e ON e.tenant_id = %(tenant_id)s AND e.id = r.flow_id
     WHERE r.tenant_id = %(tenant_id)s

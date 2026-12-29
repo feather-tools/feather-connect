@@ -15,8 +15,8 @@ What the page holds for ERP 1 (its card, `<section>` labelled by its `<h2>` "ERP
   parameter per system (`/?erp-1=prices`): the first tab, its materials, needs none.
 - On the materials tab a table captioned "Materials" (columns Material, Name, Unit), on the
   prices tab one captioned "Prices" (columns Material, Amount, Currency), a row per entry with a
-  link "Edit" and a button "Delete". "Edit" opens the row in place as a form with a field
-  labelled "Amount" and a button "Save"; both answer with the page again, on that tab.
+  link "Edit" and a button "Delete". "Edit" opens the row in place as a form with a field per
+  column ("Amount", "Name") and a button "Save"; both answer with the page again, on that tab.
 - On the received tab a table captioned "Calls received, newest first" (columns When, Call,
   Answer, Time), the Call naming the method and the path under its address ("GET /api/prices").
 - The tables refresh themselves every 2 seconds (HTMX), without the page being reloaded.
@@ -38,7 +38,7 @@ FLAKY_PILL = re.compile(r"Flaky: (off|(\d+) on)")
 MATERIALS_CAPTION = "Materials"
 PRICES_CAPTION = "Prices"
 CALLS_CAPTION = "Calls received, newest first"
-MATERIAL, AMOUNT = "Material", "Amount"
+MATERIAL, AMOUNT, NAME = "Material", "Amount", "Name"
 CALL, ANSWER, TIME = "Call", "Answer", "Time"
 
 EDIT = re.compile(r"^Edit\b")  # "Edit FG-1002": the row's key may follow, for a screen reader
@@ -148,6 +148,15 @@ class SimulatorControlPage:
         prices.get_by_label(AMOUNT).fill(amount)
         prices.get_by_role("button", name=SAVE).click()
         expect(self._row_of(PRICES_CAPTION, material)).to_contain_text(amount, timeout=ANSWERED_WITHIN_MS)
+
+    def rename_material(self, material, name):
+        """Edits `material` in place on the materials tab, gives it the name `name` and saves it."""
+        self.open(MATERIALS_TAB)
+        self._row_of(MATERIALS_CAPTION, material).get_by_role("link", name=EDIT).click()
+        materials = self._table(MATERIALS_CAPTION)
+        materials.get_by_label(NAME, exact=True).fill(name)
+        materials.get_by_role("button", name=SAVE).click()
+        expect(self._row_of(MATERIALS_CAPTION, material)).to_contain_text(name, timeout=ANSWERED_WITHIN_MS)
 
     def delete_material(self, material):
         """Deletes `material` with its row's button on the materials tab."""

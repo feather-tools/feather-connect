@@ -382,4 +382,6 @@ def send_block(session: Session, attempt: Started, block: sending.BlockToSend, p
     pieces = [_masked_piece(sender.mask, piece) for piece in to_send.changes]
     answers = outgoing.answers(changes, pieces, outcomes) + outgoing.undeleted_answers(changes, undeleted)
     with store.transaction(context) as tx:
-        recording.block_done(tx, attempt, block.number, answers, replaced_before=of.replaced, mask=sender.mask.text)
+        recording.block_done(
+            tx, attempt, block.number, answers, replaced_before=of.replaced, mask=sender.mask.text, sent=changes
+        )

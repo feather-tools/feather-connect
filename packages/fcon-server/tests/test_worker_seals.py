@@ -66,6 +66,8 @@ fetching = fc.Dataset("fetching", source=Fetching([], key="id"), key="id", chang
 fetching_flow = fc.Flow(
     "fetching-copy", fetching, to=[MemoryDestination("fetching-copy-destination")], schedule="0 2 * * *"
 )
+polled = fc.Dataset("polled", source=Fetching([], key="id"), key="id", change=fc.Cursor("at"), compare=fc.Compare("0 2 * * *"))
+polled_flow = fc.Flow("polled-copy", polled, to=[MemoryDestination("polled-copy-destination")])
 """
 
 TIME_LIMIT_S = 600.0
@@ -355,3 +357,55 @@ def test_a_seal_of_a_dataset_that_cannot_fetch_asks_nothing_again(store: Store, 
     sealed(store, tenant, work.seal)
 
     assert state(store, tenant, _QUESTIONS, work.partition_id) == []
+
+
+# -- a poll that can no longer ask again: its dataset no longer takes events by key (#207, convention 19) --------
+
+
+def overtaken_poll(store: Store, tenant: Context, package: str) -> Sealing:
+    """A poll of "polled" overtaken by a fetch of record 1; then a deployment took its compare= away; its seal claimed."""
+    with store.transaction(tenant) as tx:
+        flow = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.polled-copy"})
+        dataset = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.polled"})
+        assert flow is not None and dataset is not None
+        tx.insert(OPERATOR_SETTING, {"entry_id": flow.id, "setting": "on", "value": "on"})
+        partition = ensure_partition(tx, dataset.id, parse_scheme(""), {})
+        run_id = add_run(tx, NewRun(flow_id=flow.id, started_by="backfill"))
+        assert run_id is not None
+        start_run(tx, run_id)
+        add_task(tx, NewTask("read", flow.id, "1.0", run_id=run_id, partition_id=partition.id))
+        add_task(tx, NewTask("seal", flow.id, "1.0", run_id=run_id, partition_id=partition.id))
+        read = claim(tx, default_settings())
+        assert read is not None
+        found = partition_of(tx, read)
+    data = dataset_of(found.dataset_id, found.definition, found.package_version_id)
+    poll = start_read(store, tenant, data, read_id=read.id)
+    fetch = start_read(store, tenant, data, way="fetch")
+    fetch.add([{"id": 1, "status": "shipped", "at": 1}])
+    fetch.seal()
+    poll.add([{"id": 1, "status": "paid", "at": 1}])
+    with store.transaction(tenant) as tx:
+        tx.execute(
+            "UPDATE fcon.catalog_definition SET definition = definition - 'event_kind' - 'compare'"
+            " WHERE tenant_id = %(tenant_id)s AND entry_id = %(id)s",
+            {"id": dataset.id},
+        )
+        tx.execute("DELETE FROM fcon.task WHERE tenant_id = %(tenant_id)s AND kind = 'deliver'", {})
+        finish(tx, read)
+        seal = claim(tx, default_settings())
+    assert seal is not None
+    return Sealing(seal, read.id, partition.id)
+
+
+def test_a_poll_that_can_no_longer_ask_again_is_not_sealed_so_its_position_stays(
+    store: Store, tenant: Context, package: str
+):
+    """Its next poll reads the record again; sealed, the update it left out would be passed for good."""
+    work = overtaken_poll(store, tenant, package)
+
+    sealed(store, tenant, work.seal)
+
+    assert (state(store, tenant, _TASK, work.seal.id), state(store, tenant, _VERSIONS, work.read_id)) == (
+        ["failed"],
+        ["cleaned_up"],
+    )

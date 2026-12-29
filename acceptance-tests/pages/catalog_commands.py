@@ -44,7 +44,9 @@ SETTING_NAMES = {"look-back": "look-back", "batch size": "batch-size", "number o
                  # newest-version-wins: how many keys one fetch asks for
                  "fetch batch size": "fetch-batch-size",
                  # call-budgets: a flow's or a route's call priority, high or normal
-                 "priority": "call-priority"}
+                 "priority": "call-priority",
+                 # several-triggers: a polled dataset's full comparison's schedule, or "none" for off
+                 "full comparison schedule": "full-comparison-schedule"}
 # Who a scenario says set a value, as the SET BY column says it.
 SET_BY = {"the operator": "operator", "the code": "code", "the product's default": "default"}
 OPERATOR = "operator"

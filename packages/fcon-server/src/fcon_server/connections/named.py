@@ -180,11 +180,22 @@ def _fields(connector: Schema) -> tuple[dict[str, Schema], dict[str, str]]:
     return settings, secrets
 
 
+def _webhooks(definition: Schema) -> Schema:
+    """A dataset's webhook events as the catalog keeps them: a polled dataset's `pushes` (#207), else its change."""
+    events = definition.get("pushes") or definition.get("change")
+    return cast(Schema, events) if isinstance(events, Mapping) else {}
+
+
 def webhook_secret(definition: Schema) -> str | None:
     """The name of the secret a dataset's webhook is signed with, or None when it takes no webhook."""
-    change = definition.get("change")
-    secret = cast(Schema, change).get("secret") if isinstance(change, Mapping) else None
+    secret = _webhooks(definition).get("secret")
     return secret if isinstance(secret, str) else None
+
+
+def webhook_signature(definition: Schema) -> str | None:
+    """The scheme a dataset's webhook is signed by, such as `hmac-sha256`, or None when it names none."""
+    signature = _webhooks(definition).get("signature")
+    return signature if isinstance(signature, str) else None
 
 
 def merged(entries: Iterable[tuple[str, Schema]]) -> dict[str, NamedConnection]:

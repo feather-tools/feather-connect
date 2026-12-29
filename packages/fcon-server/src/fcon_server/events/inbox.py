@@ -25,8 +25,9 @@ from fcon_sdk.core.exact_json import exact_json
 from fcon_sdk.core.keys import record_key
 from fcon_sdk.core.partitions import Field, Scheme, Values, slice_of, values_key
 from fcon_server.catalog.known_settings import Kind, setting_named
-from fcon_server.connections.named import connection_of, webhook_secret
+from fcon_server.connections.named import connection_of, webhook_secret, webhook_signature
 from fcon_server.data.partitions import ensure_partition
+from fcon_server.data.versions import AskAgainRefusedError
 from fcon_server.engine import ENGINE
 from fcon_server.engine.runs import NewRun, add_run
 from fcon_server.engine.tasks import NewTask, add_seal_task
@@ -130,6 +131,9 @@ _DATASET = """
 def pushed_dataset(tx: Transaction, name: str) -> PushedDataset:
     """The catalog's dataset of the full name `name`, fed by events.
 
+    A polled dataset whose webhooks or comparison take events by key is one too (#207 decision 1):
+    its webhook's secret and signature are its `pushes`'.
+
     Raises `LookupError` when the catalog has no such dataset, `NotPushedError` when it is not fed by events.
     """
     found = tx.fetch_one(_Definition, _DATASET, {"name": name})
@@ -142,7 +146,6 @@ def pushed_dataset(tx: Transaction, name: str) -> PushedDataset:
     # Any: each a Field's own attributes, as the catalog wrote them
     fields = cast(list[dict[str, Any]], definition.get("partition", []))
     scheme = Scheme(tuple(Field(**each) for each in fields), str(definition.get("time_zone", "UTC")))
-    change = cast(dict[str, Any], definition.get("change") or {})
     return PushedDataset(
         found.id,
         name,
@@ -150,7 +153,7 @@ def pushed_dataset(tx: Transaction, name: str) -> PushedDataset:
         scheme,
         kind,
         webhook_secret=webhook_secret(definition),
-        signature=change.get("signature"),
+        signature=webhook_signature(definition),
         connection=connection_of(definition),
         is_in_code=found.is_in_code,
     )
@@ -418,22 +421,34 @@ _ASK_AGAIN = """
 """
 
 
-def ask_again(tx: Transaction, dataset_name: str, unsure: Sequence[tuple[UUID, str]]) -> PushedDataset | None:
-    """Stores a trigger event for each record a seal was not sure of, by slice and key, in the seal's transaction.
+def ask_again(tx: Transaction, dataset_name: str, unsure: Sequence[str]) -> tuple[PushedDataset, list[UUID]] | None:
+    """Stores a trigger event for each key a seal was not sure of, in the seal's transaction; gives the slices they wait in.
 
-    Only a pushed dataset whose definition in force fetches by key asks again: gives it then, for
-    its seal tasks to be added in the next transaction (an event seal locks its run before its
-    slice, so adding them here, under the slice's lock, could lock both out). None, storing
-    nothing, for any other dataset, or when nothing was unsure: the copies are left out.
+    Each waits in its key's slice, which the key decides: a dataset taking events by key is split by
+    its key's hash or not at all. Only a dataset whose
+    definition in force fetches by key asks again: gives it then, with those slices, for their seal
+    tasks to be added in the next transaction (an event seal locks its run before its slice, so
+    adding them here, under the slice's lock, could lock both out). None, storing nothing, for any
+    other pushed dataset, or when nothing was unsure: the copies are left out, as its events carry
+    their records. Raises `AskAgainRefusedError` for a polled dataset, whose position the seal
+    would move past them: a deployment took its webhooks and comparison away meanwhile.
     """
     found = tx.fetch_one(_Definition, _DATASET, {"name": dataset_name})
-    if not unsure or found is None or found.definition.get("event_kind") != "trigger":
+    if not unsure or found is None:
         return None
-    ids = [new_id() for _ in unsure]
-    params = {"ids": ids, "partition_ids": [each[0] for each in unsure], "keys": [each[1] for each in unsure]}
+    if found.definition.get("event_kind") != "trigger":
+        change = cast(dict[str, Any] | None, found.definition.get("change")) or {}
+        if change.get("kind") != "events":
+            raise AskAgainRefusedError(dataset_name)
+        return None
+    dataset = pushed_dataset(tx, dataset_name)
+    distinct = {values_key(values): values for values in (slice_of(dataset.scheme, key) for key in unsure)}
+    slices = {spelt: ensure_partition(tx, dataset.id, dataset.scheme, distinct[spelt]).id for spelt in sorted(distinct)}
+    partition_ids = [slices[values_key(slice_of(dataset.scheme, key))] for key in unsure]
+    params = {"ids": [new_id() for _ in unsure], "partition_ids": partition_ids, "keys": list(unsure)}
     tx.execute(_ASK_AGAIN, {"dataset_id": found.id, **params, **tx.stamp()})
     logger.info("dataset %s of tenant %s: %d records asked for again", found.id, tx.tenant_id, len(unsure))
-    return pushed_dataset(tx, dataset_name)
+    return dataset, sorted(set(partition_ids))
 
 
 # -- the seal tasks ---------------------------------------------------------------------------------------

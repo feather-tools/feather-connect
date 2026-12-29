@@ -167,9 +167,10 @@ class ShopDatabase(ShopTables):
                                                                                          dbname=database)  # fmt: skip
         return psycopg.connect(url, autocommit=True, connect_timeout=5)
 
-    def make(self, with_change_column=True, with_change_table=True):
-        """The shop's database: its users, its tables (orders with or without their change column) and, unless said
-        otherwise, its record of changes; each user given only the rights the package's README names."""
+    def make(self, with_change_column=True, with_change_table=True, with_own_tables=True):
+        """The shop's database: its users, its tables (orders with or without their change column; none, for a project
+        that brings its own) and, unless said otherwise, its record of changes; each user given only the rights the
+        package's README names."""
         if self.made:
             raise AssertionError("the scenario's shop database is made already")
         self.with_change_column = with_change_column
@@ -182,14 +183,15 @@ class ShopDatabase(ShopTables):
         orders = _ORDER_COLUMNS + (_CHANGE_COLUMN if with_change_column else "")
         reader, writer = (sql.Identifier(self.users[side]) for side in ("read", "write"))
         with self._admin(self.name) as shop:
-            for table, columns in ((ORDERS, orders), (ORDER_COPY, _COPY_COLUMNS), (ORDER_LOG, _LOG_COLUMNS)):
-                shop.execute(sql.SQL("CREATE TABLE {} ({})").format(sql.Identifier(table), sql.SQL(columns)))
             shop.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO {}, {}").format(sql.Identifier(self.name), reader,
                                                                                   writer))  # fmt: skip
             shop.execute(sql.SQL("GRANT USAGE ON SCHEMA public TO {}, {}").format(reader, writer))
-            shop.execute(sql.SQL("GRANT SELECT ON {} TO {}").format(sql.Identifier(ORDERS), reader))
-            shop.execute(sql.SQL("GRANT SELECT, INSERT, UPDATE, DELETE ON {}, {} TO {}").format(
-                sql.Identifier(ORDER_COPY), sql.Identifier(ORDER_LOG), writer))  # fmt: skip
+            if with_own_tables:
+                for table, columns in ((ORDERS, orders), (ORDER_COPY, _COPY_COLUMNS), (ORDER_LOG, _LOG_COLUMNS)):
+                    shop.execute(sql.SQL("CREATE TABLE {} ({})").format(sql.Identifier(table), sql.SQL(columns)))
+                shop.execute(sql.SQL("GRANT SELECT ON {} TO {}").format(sql.Identifier(ORDERS), reader))
+                shop.execute(sql.SQL("GRANT SELECT, INSERT, UPDATE, DELETE ON {}, {} TO {}").format(
+                    sql.Identifier(ORDER_COPY), sql.Identifier(ORDER_LOG), writer))  # fmt: skip
         if with_change_table:
             self.create_change_table()
         self.world.screen.note("the shop's database %s made, with its read user and its write user%s"

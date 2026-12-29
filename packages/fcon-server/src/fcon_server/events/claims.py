@@ -13,7 +13,7 @@ marks the answered events done with their answer and version (none for one older
 the unanswered ones back to waiting for the wait of `RETRY_WAITS` their try has come to, or set
 aside: after a temporary failure once the dataset's `retry-for` has passed since they were stored,
 after a host's crash once they reach the dataset's fetch tries, and at once after a permanent
-failure (of the seal, or of their fetch batch); and those whose record was set aside set aside with its reason; `keep_newest` moves each sealed key's mark, never back. The engine's own
+failure (of the seal, or of their fetch batch); and those whose record was set aside set aside with its reason; `keep_newest` moves each sealed key's mark, never back. `refused_by_other_way` counts a try against a slice's events whose seal a read of another way held back. The engine's own
 moves: no audit record (ADR 0030); called by `fcon_server.worker.event_seals`.
 """
 
@@ -373,13 +373,15 @@ class Marked:
 _DONE = """
     UPDATE fcon.inbox_event AS e
     SET state = 'done', is_older_than_kept = id = ANY(%(older)s),
-        version_id = CASE WHEN id = ANY(%(older)s) OR id = ANY(%(superseded)s) OR NOT EXISTS (
-            SELECT FROM fcon.record_state s WHERE s.tenant_id = %(tenant_id)s AND s.dataset_id = %(dataset_id)s
-                AND s.key = e.key AND s.changed_version_id = %(version_id)s::uuid
-        ) THEN NULL ELSE %(version_id)s::uuid END,
+        version_id = CASE WHEN id = ANY(%(older)s) OR id = ANY(%(superseded)s) THEN NULL ELSE (
+            SELECT s.changed_version_id FROM fcon.record_state s
+            WHERE s.tenant_id = %(tenant_id)s AND s.dataset_id = %(dataset_id)s
+                AND s.key = e.key AND s.changed_version_id = ANY(%(version_ids)s::uuid[])
+        ) END,
         outcome = coalesce((
             SELECT CASE
-                WHEN s.changed_version_id = %(version_id)s::uuid AND NOT (id = ANY(%(older)s) OR id = ANY(%(superseded)s))
+                WHEN s.changed_version_id = ANY(%(version_ids)s::uuid[])
+                    AND NOT (id = ANY(%(older)s) OR id = ANY(%(superseded)s))
                     THEN CASE WHEN s.is_present THEN 'changed' ELSE 'deleted' END
                 WHEN s.is_present THEN 'unchanged'
             END
@@ -452,7 +454,10 @@ class _Moved:
 
 @dataclass(frozen=True)
 class Sealed:
-    """A seal's outcome for its claimed events: the dataset and slice, the claim, the version, what went unanswered.
+    """A seal's outcome for its claimed events: the dataset and slice, the claim, the versions, what went unanswered.
+
+    `version_ids` are every version the seal stored: a whole slice's seal stores one in each slice
+    its records went to, and each event is matched to the version that changed its record (ADR 0061).
 
     `invalid` are the answered keys whose record was set aside, each with its reason. `failure` is
     the reason of a seal that failed, whose events are all unanswered (adversarial G2); `retry_after`
@@ -469,7 +474,7 @@ class Sealed:
     dataset_id: UUID
     partition_id: UUID
     token: UUID
-    version_id: UUID | None
+    version_ids: tuple[UUID, ...]
     unanswered: frozenset[str]
     older: frozenset[UUID]
     invalid: Mapping[str, str] = field(default_factory=dict[str, str])
@@ -502,7 +507,7 @@ def mark_sealed(tx: Transaction, sealed: Sealed, fetch_tries: int, retry_for: st
         "now": tx.now(),
         "engine": ENGINE,
     }
-    done = tx.fetch_all(_Done, _DONE, params | {"version_id": sealed.version_id})
+    done = tx.fetch_all(_Done, _DONE, params | {"version_ids": list(sealed.version_ids)})
     invalid = tx.fetch_all(_Moved, _INVALID, params)
     moved = tx.fetch_all(
         _Moved,
@@ -554,6 +559,88 @@ def _reason_set_aside(sealed: Sealed, key: str, fetch_tries: int, retry_for: str
     if sealed.is_crash:
         return INVALID, f"the seal failed in {fetch_tries} tries: {sealed.failure}"
     return INVALID, f"the seal failed for {retry_for}: {sealed.failure}"
+
+
+NO_LONGER_PUSHED = (
+    "the dataset no longer takes events by key: sync the record again once its code takes them,"
+    " or its next poll brings the change"
+)
+# The slice's events waiting with no live claim: set aside, for a dataset that no longer takes events.
+_SET_ASIDE_WAITING = """
+    UPDATE fcon.inbox_event
+    SET state = 'set_aside', event_claim_token = NULL, claim_expires_at = NULL,
+        updated_at = %(now)s, updated_by = %(engine)s, row_version = row_version + 1
+    WHERE tenant_id = %(tenant_id)s AND partition_id = %(partition_id)s AND state = 'waiting'
+        AND (event_claim_token IS NULL OR claim_expires_at < statement_timestamp())
+    RETURNING dataset_id, key
+"""
+
+
+@dataclass(frozen=True)
+class _WaitingKey:
+    """An event's dataset and key."""
+
+    dataset_id: UUID
+    key: str
+
+
+def set_aside_no_longer_pushed(tx: Transaction, partition_id: UUID) -> int:
+    """Sets aside the slice's waiting events, the dataset in force no longer taking events by key; gives how many.
+
+    Nothing would ever fetch them, so they end with a lasting answer the sync's page and the
+    set-aside records show, rather than wait forever (convention 19). A deployment took the
+    dataset's `pushes=` and `compare=` away since they were stored (#207).
+    """
+    found = tx.fetch_all(
+        _WaitingKey, _SET_ASIDE_WAITING, {"partition_id": partition_id, "now": tx.now(), "engine": ENGINE}
+    )
+    for each in {(row.dataset_id, row.key) for row in found}:
+        set_aside(tx, each[0], each[1], (FETCH_FAILED, NO_LONGER_PUSHED))
+    return len(found)
+
+
+@dataclass(frozen=True)
+class _Tried:
+    """An event tried once more: its dataset, key and new state."""
+
+    dataset_id: UUID
+    key: str
+    state: str
+
+
+OTHER_WAY_HELD = "a read of another way held its slice: sync the record again once that read ends"
+# The slice's events a seal would claim now, its read refused by a read of another way: tried once
+# more, back to waiting for the wait of `RETRY_WAITS` their try has come to; set aside once the
+# dataset's `retry-for` has passed since they were stored.
+_REFUSED = """
+    UPDATE fcon.inbox_event
+    SET tries = tries + 1, event_claim_token = NULL, claim_expires_at = NULL,
+        state = CASE WHEN created_at <= %(now)s - %(retry_for)s::interval THEN 'set_aside' ELSE 'waiting' END,
+        not_before = statement_timestamp()
+            + (%(waits)s::interval[])[least(tries + 1, cardinality(%(waits)s::interval[]))],
+        updated_at = %(now)s, updated_by = %(engine)s, row_version = row_version + 1
+    WHERE tenant_id = %(tenant_id)s AND partition_id = %(partition_id)s AND state = 'waiting'
+        AND (event_claim_token IS NULL OR claim_expires_at < statement_timestamp())
+        AND (not_before IS NULL OR not_before <= statement_timestamp())
+    RETURNING dataset_id, key, state
+"""
+
+
+def refused_by_other_way(tx: Transaction, partition_id: UUID, retry_for: str) -> int:
+    """Counts a try against the slice's events a seal would claim, its read refused by a read of another way; gives how many were set aside.
+
+    The bound is the events' own, as for a failed seal: a task the sweeper adds again finds their
+    tries and their wait, never fresh ones, so a read that never ends sets them aside once the
+    dataset's `retry-for` has passed, with a reason that says what to do (convention 19; #207 round 7).
+    """
+    params = {"partition_id": partition_id, "now": tx.now(), "engine": ENGINE}
+    tried = tx.fetch_all(_Tried, _REFUSED, params | {"retry_for": length_of(retry_for), "waits": list(RETRY_WAITS)})
+    ended = {(row.dataset_id, row.key) for row in tried if row.state == "set_aside"}
+    for dataset_id, key in sorted(ended):
+        set_aside(
+            tx, dataset_id, key, (FETCH_FAILED, f"the record could not be fetched for {retry_for}: {OTHER_WAY_HELD}")
+        )
+    return len(ended)
 
 
 def set_aside(tx: Transaction, dataset_id: UUID, key: str, why: tuple[str, str]) -> None:

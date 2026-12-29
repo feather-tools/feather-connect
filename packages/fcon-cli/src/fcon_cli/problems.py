@@ -10,6 +10,7 @@ from enum import StrEnum
 from fcon_sdk.core.gate_policy import RULE, WHAT_A_RULE_NAME_IS
 from fcon_server import database
 from fcon_server.catalog.known_settings import Kind, settings_of
+from fcon_server.catalog.operator_settings import DeclaresNoComparisonError
 from fcon_server.database import ICU_COLLATION, DatabaseAddress, DatabaseCheck
 from fcon_server.store.migrate import MigrationStatus
 from fcon_server.users import rules
@@ -820,6 +821,11 @@ def not_in_code(reason: str) -> Problem:
 def waits_for_off_flows(reason: str) -> Problem:
     """The problem when a flow switched on waits for another package's flow that is off (R2.20); `reason` names both."""
     return Problem(Level.ERROR, f"{reason}.", ("Switch on the flow it waits for first, or leave this flow off.",))
+
+
+def declares_no_comparison(reason: str) -> Problem:
+    """The problem when a full comparison's schedule is set on a dataset that declares no comparison; `reason` says why."""
+    return Problem(Level.ERROR, f"{reason}.", (DeclaresNoComparisonError.fix,))
 
 
 def needs_a_reason(reason: str) -> Problem:

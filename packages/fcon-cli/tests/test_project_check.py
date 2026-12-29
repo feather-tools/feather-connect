@@ -444,3 +444,12 @@ def test_a_full_read_its_source_cannot_fetch_is_a_warning(project: Path, fcon: F
 
     codes = _codes(fcon)
     assert ("warning", "full-read-without-fetch") in codes and not [each for each in codes if each[0] == "error"]
+
+
+def test_a_polled_comparison_its_source_cannot_fetch_is_an_error(project: Path, fcon: Fcon) -> None:
+    polled = 'fc.Cursor("updated_at"), compare=fc.Compare("0 2 * * *")'
+    (project / FLOW_MODULE).write_text(
+        _LISTING.replace("fc.Events()", polled).replace(', schedule="0 3 * * *"', ""), encoding="utf-8"
+    )
+
+    assert ("error", "comparison-without-list-or-fetch") in _codes(fcon)

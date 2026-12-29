@@ -1,12 +1,15 @@
 """A read task's effect, run by a worker (running-work, "Running a read"; design decision 7).
 
-The task names its partition: a slice of a dataset, the whole dataset being its one partition.
-From it come the dataset's definition at the task's package version and the slice's values. A
-`Full()` read is a complete read of the slice, and so is a pushed dataset's, which lists every
-record (`list_all`, webhooks decision 8); any other a changes-only read from the slice's position, less
-the dataset's look-back in force (`look_back.starts_from`). The read opens its slice's version under
-the task's id before its source is asked, and holds it to its last seal, in its way: a pushed
-dataset's comparison takes the way `comparison` where the definition in force fetches by key, any
+The task names its partition: a slice of a dataset, the whole dataset being its one partition, or
+the whole slice (values `{}`) of a dataset split by `partition=`, whose read sorts each record into
+its slice (several-triggers, decision 3). From it come the dataset's definition at the task's
+package version and the slice's values. A `Full()` read is a complete read of the slice, and so is
+a comparison (the task's trigger `comparison`), which lists every record (`list_all`, webhooks
+decision 8): through the whole slice, complete over it and every slice the dataset has, every bucket
+of a pushed one's key's hash (`complete_slices`); any other a changes-only read from the slice's
+position, less the dataset's look-back in force (`look_back.starts_from`). The read opens its
+slice's version under the task's id before its source is asked, and holds it to its last seal, in
+its way: a comparison takes the way `comparison` where the definition in force fetches by key, any
 other read `read` (newest-version-wins, decision 5; `start_task_read`). #53's session (`fcon_server.hosting.session.run_read`) hands the read to the host,
 checks each block again and writes it fenced by the task's token, so a worker that lost its
 claim writes nothing; its transforms' lookups are pinned per read, under the task's id, which
@@ -25,7 +28,9 @@ cursor; one that never fits fails, lasting (call-budgets, design decisions 6 to 
 
 import logging
 import threading
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
+from functools import partial
 from typing import cast
 from uuid import UUID
 
@@ -47,7 +52,7 @@ from fcon_server.connections.tokens import (
 from fcon_server.data import lookups
 from fcon_server.data.lookups import PinnedLookups
 from fcon_server.data.reading import Read, clean_up_in, park_read, resume_parked, start_read
-from fcon_server.data.versions import Dataset, ReadInProgressError, Way
+from fcon_server.data.versions import Dataset, OtherWayInProgressError, ReadInProgressError, Way
 from fcon_server.engine.attempts import (
     LastingError,
     PassingError,
@@ -64,7 +69,7 @@ from fcon_server.engine.claims import ClaimedTask
 from fcon_server.engine.errors import LeaseLostError
 from fcon_server.engine.leases import renew
 from fcon_server.engine.settings import Settings
-from fcon_server.events.inbox import pushed_dataset
+from fcon_server.events.inbox import NotPushedError, PushedDataset, ask_again, ensure_seal_tasks, pushed_dataset
 from fcon_server.hosting import session
 from fcon_server.hosting.calls import Calls, TaskBudgets
 from fcon_server.hosting.session import DatasetChecks, ReadEnding, ReadRequest
@@ -72,7 +77,13 @@ from fcon_server.store.context import Context
 from fcon_server.store.errors import StoreError
 from fcon_server.store.transaction import Store, Transaction
 from fcon_server.worker.checks import Checked, Checks, can_fetch, check_missing, count_missing
-from fcon_server.worker.definitions import PartitionDefinition, change_kind, dataset_of, partition_of
+from fcon_server.worker.definitions import (
+    PartitionDefinition,
+    change_kind,
+    comparison_slices,
+    dataset_of,
+    partition_of,
+)
 from fcon_server.worker.handing import connection_values
 from fcon_server.worker.hosts import Host, HostedCode
 from fcon_server.worker.log_lines import TaskLogLines
@@ -135,14 +146,27 @@ def _dataset(partition: PartitionDefinition) -> Dataset:
     return dataset_of(partition.dataset_id, partition.definition, partition.package_version_id)
 
 
-def _lists_all(partition: PartitionDefinition) -> bool:
-    """Whether the read is a pushed dataset's scheduled comparison: its plan reads it only when its source lists all."""
-    return change_kind(partition.definition) == "events"
+def _lists_all(claimed: ClaimedTask) -> bool:
+    """Whether the read is a comparison, which lists every record: its trigger says so, whatever the dataset's change."""
+    return claimed.trigger == "comparison"
 
 
-def _is_complete(partition: PartitionDefinition) -> bool:
+def _is_complete(partition: PartitionDefinition, claimed: ClaimedTask) -> bool:
     """Whether the read is complete: the dataset's change is found by reading it whole (`Full()`), or it lists all."""
-    return change_kind(partition.definition) == "full" or _lists_all(partition)
+    return change_kind(partition.definition) == "full" or _lists_all(claimed)
+
+
+def complete_slices(tx: Transaction, partition: PartitionDefinition, claimed: ClaimedTask) -> list[Values]:
+    """The slices a complete read covers: its own; for a comparison through the whole slice, every slice too.
+
+    A comparison's task names the whole slice (values `{}`): it is complete over that, every slice
+    the dataset has, and every bucket of a split by its key's hash (`comparison_slices`, ADR 0061
+    point 1). One planned before (a bucket's own) covers its own slice only.
+    """
+    values = cast(Values, partition.values)
+    if not _lists_all(claimed) or values:
+        return [values]
+    return comparison_slices(tx, partition.dataset_id, partition.definition)
 
 
 @dataclass(frozen=True)
@@ -171,10 +195,14 @@ def partition_of_task(store: Store, context: Context, claimed: ClaimedTask) -> P
         return partition_of(tx, claimed)
 
 
-def _request(code: HostedCode, partition: PartitionDefinition, start: JsonValue, values: TaskValues) -> ReadRequest:
+def _request(
+    code: HostedCode, partition: PartitionDefinition, start: JsonValue, values: TaskValues, claimed: ClaimedTask
+) -> ReadRequest:
     """What the host is handed: the package, the dataset by its name in the package, the slice, where the read starts.
 
     And `values`, its source's connection's settings and secrets (`handing.connection_values`).
+    The whole slice is handed as no slice: the host would keep only the records of a slice it is
+    given, and the whole slice's values say none.
     """
     return ReadRequest(
         package=code.hosted.package,
@@ -185,7 +213,7 @@ def _request(code: HostedCode, partition: PartitionDefinition, start: JsonValue,
         settings=values.settings,
         secrets=values.secrets,
         partition=Partition(partition.values) if partition.values else None,
-        list_all=_lists_all(partition),
+        list_all=_lists_all(claimed),
         sign_in=values.sign_in,
     )
 
@@ -421,21 +449,31 @@ def _clean_up_ended_read(store: Store, context: Context, version_id: UUID) -> bo
     return bool(found)
 
 
+def _free(store: Store, context: Context, partition_id: UUID, version_id: UUID) -> bool:
+    """Cleans up the read holding the slice's version when no task will seal it: an ended run's, an event seal's left open."""
+    return _clean_up_ended_read(store, context, version_id) or clean_up_seal_orphans(store, context, partition_id)
+
+
 def fetches_in_force(store: Store, context: Context, partition: PartitionDefinition) -> bool:
     """Whether the task's pushed dataset can fetch by key in its definition in force, the catalog's latest, whatever the task's version."""
     with store.transaction(context) as tx:
         return pushed_dataset(tx, partition.dataset_name).event_kind == "trigger"
 
 
-def _way(store: Store, context: Context, partition: PartitionDefinition) -> Way:
-    """How the read task takes its slice: a pushed dataset's comparison by its own way, where it can fetch; any other a batch read.
+def _way(store: Store, context: Context, partition: PartitionDefinition, claimed: ClaimedTask) -> Way:
+    """How the read task takes its slice: a comparison by its own way, where its dataset can fetch; any other a batch read.
 
     Without `fetch` nothing could settle which of two overlapping copies is newer, so every read
-    of the slice takes turns (newest-version-wins, design decision 5).
+    of the slice takes turns (newest-version-wins, design decision 5). So does a comparison of a
+    dataset no longer fed by events in force, a deployment since having taken its `compare=` out,
+    as a pushed dataset's whose fetch was taken away.
     """
-    if _lists_all(partition) and fetches_in_force(store, context, partition):
-        return "comparison"
-    return "read"
+    if not _lists_all(claimed):
+        return "read"
+    try:
+        return "comparison" if fetches_in_force(store, context, partition) else "read"
+    except NotPushedError:
+        return "read"
 
 
 def checks_of_read(partition: PartitionDefinition, way: Way) -> DatasetChecks:
@@ -449,28 +487,35 @@ def checks_of_read(partition: PartitionDefinition, way: Way) -> DatasetChecks:
 
 
 def start_task_read(  # noqa: PLR0913  # where it runs, what it reads, the task, its slice, and how
-    store: Store, context: Context, dataset: Dataset, task: ClaimedTask, values: Values, *, complete: bool, way: Way
+    store: Store,
+    context: Context,
+    dataset: Dataset,
+    task: ClaimedTask,
+    values: Values,
+    *,
+    complete: Sequence[Values] | None,
+    way: Way,
 ) -> Read:
     """Starts the task's read of its slice of `values` under its id, holding the slice from now to its last seal.
 
-    A complete read of the slice, or a changes-only one whose version is opened now, before its
-    source is asked (newest-version-wins, design decision 5). A slice held in the same way by a
-    read no seal will take (an ended run's, a failed event seal's) is cleaned up first. Raises
+    A complete read of the slices `complete`, or, when None, a changes-only one whose version of
+    the slice of `values` is opened now, before its source is asked (newest-version-wins, design decision 5). A slice held by a read no seal will
+    take (an ended run's, a failed or cancelled event seal's, of any way) is cleaned up first. Raises
     `ReadInProgressError` when another read of the way, still to be sealed, holds it.
     """
     partition_id = cast(UUID, task.partition_id)  # a read or seal task names its slice
 
     def opened() -> Read:
-        read = start_read(store, context, dataset, [values] if complete else None, read_id=task.id, way=way)
-        if not complete:
+        read = start_read(store, context, dataset, complete, read_id=task.id, way=way)
+        read.frees = partial(_free, store, context)
+        if complete is None:
             read.open_changes(values)
         return read
 
     try:
         return opened()
     except ReadInProgressError as err:
-        cleaned = _clean_up_ended_read(store, context, err.version_id)
-        if not cleaned and not clean_up_seal_orphans(store, context, partition_id, way):
+        if not _free(store, context, partition_id, err.version_id):
             raise
         return opened()
 
@@ -479,20 +524,26 @@ def _started(
     store: Store, context: Context, dataset: Dataset, partition: PartitionDefinition, task: ClaimedTask
 ) -> Read:
     """Starts the task's read (`start_task_read`) by its way, and sets where it starts."""
-    way = _way(store, context, partition)
+    way = _way(store, context, partition, task)
     values = cast(Values, partition.values)
-    read = start_task_read(store, context, dataset, task, values, complete=_is_complete(partition), way=way)
-    _set_start(store, context, read, partition)
+    complete = None
+    if _is_complete(partition, task):
+        with store.transaction(context) as tx:
+            complete = complete_slices(tx, partition, task)
+    read = start_task_read(store, context, dataset, task, values, complete=complete, way=way)
+    _set_start(store, context, read, partition, task)
     return read
 
 
-def _set_start(store: Store, context: Context, read: Read, partition: PartitionDefinition) -> None:
+def _set_start(
+    store: Store, context: Context, read: Read, partition: PartitionDefinition, claimed: ClaimedTask
+) -> None:
     """Sets the read's slice, and for a changes-only read where it starts: the slice's position less the look-back.
 
     A block with no record, but a closed time or a position, keeps it in the read's slice.
     """
     read.home = cast(Values, partition.values)
-    if not _is_complete(partition):
+    if not _is_complete(partition, claimed):
         with store.transaction(context) as tx:
             read.start = starts_from(tx, partition.dataset_id, partition.position)
 
@@ -523,21 +574,52 @@ def _taken_over(store: Store, context: Context, task: RunningTask, dataset: Data
     return read
 
 
+@dataclass
+class _AskingAgain:
+    """How a read task's seals partway ask again for what they were not sure of, as its run's seal does (`worker.seals`).
+
+    The questions are stored in the seal's transaction (`inbox.ask_again`); their slices' event
+    seals are added in the next, and by the sweeper should the worker die between.
+    """
+
+    store: Store
+    context: Context
+    dataset_name: str
+    asking: tuple[PushedDataset, list[UUID]] | None = None
+
+    def keep(self, tx: Transaction, unsure: Sequence[str]) -> None:
+        """Stores a trigger event for each key the seal was not sure of, where the dataset fetches by key."""
+        self.asking = ask_again(tx, self.dataset_name, unsure)
+
+    def follow_up(self) -> None:
+        """Adds the event seals of the slices the questions wait in, once the seal is committed."""
+        if self.asking is not None:
+            with self.store.transaction(self.context) as tx:
+                ensure_seal_tasks(tx, *self.asking)
+            self.asking = None
+
+
 def _opened(
     store: Store, context: Context, task: RunningTask, partition: PartitionDefinition, parked: Read | None
 ) -> Read | None:
     """The read to run: the one the task parked for its budget, or a new one; None once the task is tried again later.
 
-    A slice with another read open, or a database that failed, tries the task again later, spending no try.
+    Its seals partway ask again for what they were not sure of (`_AskingAgain`). A slice with
+    another read open, or a database that failed, tries the task again later, spending no try.
     """
     try:
-        if parked is not None:
-            _set_start(store, context, parked, partition)
-            return parked
-        return _started(store, context, _dataset(partition), partition, task.claimed)
+        read = parked
+        if read is not None:
+            read.frees = partial(_free, store, context)  # as a new read's (`start_task_read`)
+            _set_start(store, context, read, partition, task.claimed)
+        else:
+            read = _started(store, context, _dataset(partition), partition, task.claimed)
+        read.asks_again = _AskingAgain(store, context, partition.dataset_name)
+        return read
     except (ReadInProgressError, StoreError) as err:  # another read of the slice is open, or the database failed
+        spends_try = isinstance(err, OtherWayInProgressError)  # waiting is no failure, but for one that may never end
         with store.transaction(context) as tx:
-            retry(tx, task.claimed, task.settings, PassingError(str(err), spends_try=False))  # waiting is no failure
+            retry(tx, task.claimed, task.settings, PassingError(str(err), spends_try=spends_try))
         return None
 
 
@@ -557,7 +639,7 @@ def run_read(store: Store, context: Context, task: RunningTask, host: Host, code
     waiting for it (`end_read`). What else writing a block raises is raised; the host is then spent.
     """
     partition = partition_of_task(store, context, task.claimed)
-    complete = _is_complete(partition)
+    complete = _is_complete(partition, task.claimed)
     try:
         parked = _taken_over(store, context, task, _dataset(partition))
     except LeaseLostError:
@@ -589,7 +671,7 @@ def run_read(store: Store, context: Context, task: RunningTask, host: Host, code
             checked.ending,
             handed,
             started_at=partition.position,
-            resumable=not _lists_all(partition),
+            resumable=not _lists_all(task.claimed),
             got_on=checked.got_on,
         )
         return
@@ -620,7 +702,7 @@ def _listed(  # noqa: PLR0913  # where it runs, the task, what reads it, its rea
             task.claimed,
             task.settings,
             read,
-            _request(code, partition, _handed_start(read), values),
+            _request(code, partition, _handed_start(read), values, task.claimed),
             checks_of_read(partition, cast(Way, read.way)),
             PinnedLookups(store, context, partition.package, lookups.of_read(task.claimed.id)),
             TaskLogLines(store, context, task.claimed),
@@ -632,7 +714,7 @@ def _listed(  # noqa: PLR0913  # where it runs, the task, what reads it, its rea
         raise
     if ending.crash is not None or host.process.stopped_for is not None:
         host.is_spent = True  # it ended, or the session stopped it
-    if ending.outcome == "done" and _is_complete(partition) and not ending.complete:
+    if ending.outcome == "done" and _is_complete(partition, task.claimed) and not ending.complete:
         ending = replace(ending, outcome="lasting", reason=INCOMPLETE)
     return ending
 

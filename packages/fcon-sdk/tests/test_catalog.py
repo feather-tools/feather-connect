@@ -482,3 +482,68 @@ def test_a_destinations_own_batch_size_is_the_codes_setting_of_its_route(orders:
     settings = item(catalog(fc.Flow("f", orders, to=[route])), "routes", "shop-flows.shop")["settings"]
 
     assert settings == {"batch-size": "1"} | route.approval_settings
+
+
+# -- several triggers on one polled dataset (issue 207, design decision 1) ---------------------------
+
+SIGNED = fc.Events(secret=fc.Secret("shop_webhook"), signature="hmac-sha256")
+
+
+def polled(source: fc.Source, name: str = "orders", **triggers: Any) -> fc.Dataset:
+    return fc.Dataset(name, source, key="order_id", change=fc.Cursor("updated_at"), **triggers)
+
+
+def test_a_polled_datasets_webhooks_and_comparison_are_kept_beside_its_change(shop_api: fc.Source):
+    orders = polled(shop_api, pushes=fc.Events(), compare=fc.Compare("every 1440m"))
+
+    dataset = item(catalog(datasets=[orders]), "datasets", "shop-flows.orders")
+
+    assert (dataset["pushes"], dataset["compare"]) == (fc.Events().as_json(), {"schedule": "every 1440m"})
+
+
+def test_a_polled_dataset_without_other_triggers_writes_none_of_them(shop_api: fc.Source):
+    dataset = item(catalog(datasets=[polled(shop_api)]), "datasets", "shop-flows.orders")
+
+    assert ("pushes" in dataset, "compare" in dataset) == (False, False)
+
+
+def test_a_comparisons_schedule_is_the_codes_full_comparison_schedule(shop_api: fc.Source):
+    orders = polled(shop_api, compare=fc.Compare("0 2 * * *"))
+
+    assert item(catalog(datasets=[orders]), "datasets", "shop-flows.orders")["settings"] == {
+        "full-comparison-schedule": "0 2 * * *"
+    }
+
+
+@pytest.mark.parametrize("trigger", [{"pushes": fc.Events()}, {"compare": fc.Compare("0 2 * * *")}])
+def test_a_polled_dataset_with_another_trigger_over_a_source_that_fetches_takes_events_by_key(
+    shop_api: fc.Source, trigger: dict[str, Any]
+):
+    assert item(catalog(datasets=[polled(shop_api, **trigger)]), "datasets", "shop-flows.orders")["event_kind"] == (
+        "trigger"
+    )
+
+
+def test_a_polled_dataset_with_another_trigger_over_a_source_that_cannot_fetch_takes_no_events(shop: fc.Source):
+    orders = polled(shop, compare=fc.Compare("0 2 * * *"))
+
+    assert item(catalog(datasets=[orders]), "datasets", "shop-flows.orders")["event_kind"] is None
+
+
+def test_a_webhook_secret_given_as_pushes_on_a_source_with_no_connection_is_refused():
+    source = PricesApi()
+    source.connection = None
+
+    with pytest.raises(fc.FlowCodeError) as caught:
+        catalog(datasets=[polled(source, pushes=SIGNED)])
+
+    assert caught.value.code == "webhook-without-connection"
+
+
+def test_a_pushed_and_a_polled_dataset_sharing_a_webhook_secret_are_refused():
+    refunds = fc.Dataset("refunds", PricesApi(), key="refund_id", change=SIGNED)
+
+    with pytest.raises(fc.FlowCodeError) as caught:
+        catalog(datasets=[polled(PricesApi(), pushes=SIGNED), refunds])
+
+    assert caught.value.code == "shared-webhook-secret"

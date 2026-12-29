@@ -69,7 +69,7 @@ from fcon_sdk.values import JsonValue, Partition, is_count
 from fcon_server.budgets import MustWait
 from fcon_server.data.lookups import LookupFailedError
 from fcon_server.data.reading import Read
-from fcon_server.data.versions import Dataset, ReadInProgressError
+from fcon_server.data.versions import AskAgainRefusedError, Dataset, OtherWayInProgressError, ReadInProgressError
 from fcon_server.engine.claims import ClaimedTask
 from fcon_server.engine.errors import LeaseLostError
 from fcon_server.engine.leases import renew
@@ -425,12 +425,14 @@ def _check_asked(asked: frozenset[str] | None, keys: Sequence[str]) -> None:
         raise ProtocolError("a block names a key deleted, answered or read that the read did not ask about")
 
 
-def _check_reported(dataset: Dataset, read_keys: Sequence[str], deleted: Sequence[str]) -> None:
+def _check_reported(dataset: Dataset, read_keys: Sequence[str], deleted: Sequence[str], *, of_a_slice: bool) -> None:
     """Checks the deletes a plain read's block reports: `read_keys` are the keys it read.
 
-    Raises `_Lasting` for a dataset split in slices, and `ProtocolError` for a key both read and deleted.
+    Raises `_Lasting` for a read of one slice of a dataset split in slices, and `ProtocolError` for
+    a key both read and deleted. A read of a split dataset's whole slice reads the whole source
+    (ADR 0061), so its deletes are its source's word on the dataset.
     """
-    if deleted and dataset.scheme.fields:
+    if deleted and dataset.scheme.fields and of_a_slice:
         raise _Lasting(
             "the source reported deletes in a dataset split in slices, where one could remove another slice's "
             "record: read the dataset in one slice, or leave the deletes out"
@@ -465,6 +467,9 @@ class _Session:
         self.calls = calls
         # Whether a wait keeps the blocks written: a plain read's, yes; an event seal's or a listing's start over.
         self.resumes = request.events is None and request.fetch is None and not request.list_all
+        # A listing's cursor is its own, kept for a resumed list only: the slice's position stays the poll's (ADR 0061).
+        self.moves_position = not request.list_all
+        self.of_a_slice = request.partition is not None  # one slice of the source, not the whole of it
         self.keeps_answers = request.keeps_answers
         self.position = request.position  # where a try after a wait would start: moved on by each block's cursor
         if calls is not None:
@@ -492,6 +497,22 @@ class _Session:
                 self.calls.progressed(has_moved=self.calls.wrote_cursor(cursor))
         if cursor is not None:
             self.position = cursor
+
+    def _take_reported(
+        self, dataset: Dataset, checks: DatasetChecks, deleted: list[str], fence: Callable[[Transaction], object]
+    ) -> None:
+        """Takes the deletes a plain read's block reports: at once, unless its source fetches by key (convention 21).
+
+        Then only a fetch's clear "not there" deletes: a complete read leaves them to its check of
+        what its list lacked, which fetches each; a changes-only read of a dataset that takes events
+        by key asks for them again (`Read.ask_again`). A plain polled dataset's are taken at once still.
+        """
+        if checks.fetches and self.read.is_complete:
+            return
+        if checks.fetches and dataset.is_pushed and self.read.asks_again is not None:
+            self.read.ask_again(deleted, fence)
+            return
+        self.read.add_deletes(deleted, fence)
 
     def write_block(self, dataset: Dataset, checks: DatasetChecks, frame: Frame) -> None:
         """Checks a block again and writes what passes, fenced by the task's lease; answers the host with the cancel flag.
@@ -529,14 +550,15 @@ class _Session:
             read_keys = [
                 key for key in crossed + _keys(frame, "skipped") if "\x00" not in key
             ]  # skipped: by a transform
-            _check_reported(dataset, read_keys, deleted)
+            _check_reported(dataset, read_keys, deleted, of_a_slice=self.of_a_slice)
             # before the block's own transaction, which may seal part of the way and move the position past them
-            self.read.add_deletes(deleted, fence)
+            self._take_reported(dataset, checks, deleted, fence)
         else:  # an answered key with no record nor delete: skipped, whatever the host's library
             skipped = sorted(set(answered) - set(crossed) - set(deleted))
             read_keys = [key for key in crossed + skipped if "\x00" not in key]
+        position = cursor if self.moves_position else None
         refused = self.read.add_block(
-            passing, cursor, cursor, fence, closed_through=_closed_through(frame), read_keys=read_keys
+            passing, cursor, position, fence, closed_through=_closed_through(frame), read_keys=read_keys
         )
         if self.asked is not None:
             self.read.add_deletes(deleted, fence)
@@ -760,11 +782,13 @@ def run_read(  # noqa: PLR0913  # what one read task needs: the host, the claim,
                     session.done,
                     outcome="passing",
                     reason=f"another read holds a slice of the dataset: {err}",
-                    spends_try=False,
+                    spends_try=isinstance(err, OtherWayInProgressError),  # one that may never end (convention 19)
                 ),
             )
         except _Lasting as err:
             ending = _stopped(session, replace(session.done, outcome="lasting", reason=str(err), failing_key=err.key))
+        except AskAgainRefusedError as err:  # a seal partway that could not ask again: rolled back, position kept
+            ending = _stopped(session, replace(session.done, outcome="lasting", reason=str(err)))
         except ProtocolError as err:
             host.stop("protocol")
             ending = replace(session.done, outcome="lasting", reason=f"the package host broke the protocol: {err}")

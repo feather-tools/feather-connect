@@ -38,12 +38,27 @@ _BLOCKS_SINCE = """
     WHERE block.tenant_id = %(tenant_id)s AND version.tenant_id = %(tenant_id)s AND version.read_id = %(read_id)s
         AND version.state = 'open' AND (block.asked IS NULL OR block.asked >= %(asked)s)
 """
-# Present in the read's slices, and settled before the list was asked for.
+# Present in the read's slices, every slice of the dataset for a read of its whole slice, and settled
+# before the list was asked for.
 _SETTLED_BEFORE = """
     SELECT key FROM fcon.record_state
-    WHERE tenant_id = %(tenant_id)s AND dataset_id = %(dataset_id)s AND partition_id = ANY(%(partition_ids)s)
+    WHERE tenant_id = %(tenant_id)s AND dataset_id = %(dataset_id)s
+        AND (%(whole)s OR partition_id = ANY(%(partition_ids)s))
         AND is_present AND (answered IS NULL OR answered < %(list_asked)s)
 """
+# Whether one of the slices is the dataset's whole slice, its values empty.
+_WHOLE = """
+    SELECT EXISTS (
+        SELECT FROM fcon.partition WHERE tenant_id = %(tenant_id)s AND id = ANY(%(partition_ids)s) AND "values" = '{}'
+    ) AS whole
+"""
+
+
+@dataclass(frozen=True)
+class _Whole:
+    """Whether a read covers the dataset's whole slice."""
+
+    whole: bool
 
 
 @dataclass
@@ -78,25 +93,37 @@ def hash_order(keys: Iterable[str]) -> list[str]:
 
 
 def _keys_of(block: StoredBlock, dataset: Dataset) -> tuple[list[str], list[str]]:
-    """A block's keys listed (a key list's) and its keys deleted (a records block's deletes)."""
+    """A block's keys listed (a key list's, or a records block's records) and its keys deleted (a records block's deletes).
+
+    A changes-only version keeps a key list only for a dataset that notes every answer: elsewhere its
+    records name what it listed.
+    """
     if block.kind == "keys":
         return [key for key, _ in decode_keys(block.data)], []
-    deleted = [
-        str(key) for key, fingerprint in decode_fingerprints(block.data, dataset.key_field) if fingerprint is None
-    ]
-    return [], deleted
+    pairs = [(str(key), fingerprint) for key, fingerprint in decode_fingerprints(block.data, dataset.key_field)]
+    return [key for key, found in pairs if found is not None], [key for key, found in pairs if found is None]
 
 
 def missing_keys(tx: Transaction, dataset: Dataset, read_id: UUID, list_asked: int) -> list[str]:
-    """The records the complete read `read_id` lacked and has no answer for yet, in hash order."""
-    versions = [version for version in open_versions(tx, read_id) if version.kind == "complete"]
+    """The records the complete read `read_id` lacked and has no answer for yet, in hash order.
+
+    What the read named is in every version of it: a record that moved to a slice the read found
+    for the first time is listed in that slice's changes-only version (ADR 0061 point 1). What
+    could be missing is only what its complete slices held: for a read complete over the whole
+    slice, a read of the whole source, every slice of the dataset, one found after its slices were
+    counted too.
+    """
+    versions = open_versions(tx, read_id)
     named: set[str] = set()
     for block in stored_blocks(tx, [version.id for version in versions]):
         listed, deleted = _keys_of(block, dataset)
         named.update(listed, deleted)
+    complete = [each.partition_id for each in versions if each.kind == "complete"]
+    whole = tx.fetch_one(_Whole, _WHOLE, {"partition_ids": complete})
     params = {
         "dataset_id": dataset.id,
-        "partition_ids": [each.partition_id for each in versions],
+        "partition_ids": complete,
+        "whole": whole is not None and whole.whole,
         "list_asked": list_asked,
     }
     settled = tx.fetch_all(_Key, _SETTLED_BEFORE, params)

@@ -9,6 +9,7 @@ reason in a protected environment; each is audited. Every test has a tenant of i
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from uuid import UUID
 
 import pytest
@@ -178,6 +179,18 @@ def test_run_now_while_a_run_of_the_flow_is_going_queues_behind_it(store: Store,
     [run_id] = run_now(store, operator(tenant), OPEN, flow.name)
 
     assert plans(store, tenant)[1] == Plan(run_id, "waiting", "predecessor", flow.version)
+
+
+def test_run_now_while_only_a_comparison_of_the_flow_is_going_starts_at_once(store: Store, tenant: Context, flow: Flow):
+    """A run by hand is a poll, counted apart from the comparisons (several-triggers, design decision 2)."""
+    with store.transaction(tenant) as tx:
+        going = add_run(tx, NewRun(flow.id, "schedule", scheduled_at=datetime.now(UTC), is_comparison=True))
+        assert going is not None
+        add_task(tx, NewTask("plan", flow.id, flow.version, run_id=going))
+
+    [run_id] = run_now(store, operator(tenant), OPEN, flow.name)
+
+    assert plans(store, tenant)[1] == Plan(run_id, "queued", None, flow.version)
 
 
 def test_a_second_run_now_of_a_flow_waits_for_the_first_then_queues_behind_it(

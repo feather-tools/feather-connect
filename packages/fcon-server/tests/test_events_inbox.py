@@ -18,6 +18,7 @@ import pytest
 from server_kit import PushedCatalog, a_catalog, a_pushed_catalog
 
 from fcon_sdk.core.partitions import Field, Scheme, slice_values
+from fcon_server.data.partitions import ensure_partition
 from fcon_server.events.inbox import (
     SEAL_AT,
     Event,
@@ -25,6 +26,7 @@ from fcon_server.events.inbox import (
     NotPushedError,
     PushedDataset,
     StoredCounts,
+    ask_again,
     pushed_dataset,
     store_events,
 )
@@ -118,6 +120,39 @@ def test_a_dataset_not_fed_by_events_is_refused(store: Store, tenant: Context):
 @dataclass(frozen=True)
 class Name:
     name: str
+
+
+# -- a polled dataset that takes events by key beside its cursor (several-triggers, decisions 1 and 4) --
+
+
+def test_a_polled_datasets_webhook_is_signed_as_its_pushes_say(store: Store, tenant: Context):
+    polled = a_pushed_catalog(store, tenant, event_kind="trigger", polled_with="pushes", webhook="shop_webhook")
+
+    found = dataset_of(store, tenant, polled.dataset)
+
+    assert (found.event_kind, found.webhook_secret, found.signature) == ("trigger", "shop_webhook", "hmac-sha256")
+
+
+def test_a_polled_dataset_compared_without_pushes_takes_events_but_no_webhook(store: Store, tenant: Context):
+    compared = a_pushed_catalog(store, tenant, event_kind="trigger", polled_with="compare", webhook="shop_webhook")
+
+    found = dataset_of(store, tenant, compared.dataset)
+
+    assert (found.event_kind, found.webhook_secret, found.signature) == ("trigger", None, None)
+
+
+BY_BUCKET = [{"name": "bucket", "kind": "bucket", "source": None, "buckets": 4}]
+
+
+def test_a_record_asked_for_again_gives_the_slice_it_waits_in_for_its_seal(store: Store, tenant: Context):
+    """The key's bucket, which the key decides (#207)."""
+    by_bucket = a_pushed_catalog(store, tenant, event_kind="trigger", polled_with="pushes", partition=BY_BUCKET)
+    scheme = Scheme((Field("bucket", "bucket", buckets=4),))
+    with store.transaction(tenant) as tx:
+        asking = ask_again(tx, by_bucket.dataset, ["1001"])
+        bucket = ensure_partition(tx, by_bucket.dataset_id, scheme, slice_values(scheme, {}, "1001"))
+
+    assert asking is not None and asking[1] == [bucket.id]
 
 
 # -- keeping an event ----------------------------------------------------------------------------------

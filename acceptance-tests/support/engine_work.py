@@ -10,9 +10,11 @@ dataset's whole partition on a package version, through the engine's own
 functions (`add_run`, `start_run`, `add_task`, `ensure_partition`), in the
 default tenant, as the scheduler will. `queue-run` adds a run of a flow,
 started by hand and waiting, with its plan task on a package version
-(`add_run`, `add_task`), not before `delay_s` seconds when given: the worker takes it from there. `past-start` adds a start of a flow
+(`add_run`, `add_task`), not before `delay_s` seconds when given: the worker takes it from there. Given `"comparison": true`
+it is a run of the dataset's full comparison (#207). `past-start` adds a start of a flow
 on its schedule, hours before the top of this hour, recorded skipped as an earlier leader would
-have written it (`add_run`): the scheduler's timetable resumes after it. `stored` gives the
+have written it (`add_run`): the scheduler's timetable resumes after it; given `"comparison": true`
+it is a start of the dataset's full comparison, whose timetable is counted apart (#207). `stored` gives the
 records in the dataset's open versions: read, not yet sealed (or, given
 `"state": "sealed"`, in its sealed versions: a run that ended sealed its read). For a table of
 slices (#94): `past-slice-start` adds a start of one slice of a flow on its row's schedule at a
@@ -151,11 +153,13 @@ def queue_read(store, context, asked):
 
 def queue_run(store, context, asked):
     """A run of the flow, started by hand and queued, with its plan task on the version, not before `delay_s` seconds
-    from now (0 unless given)."""
+    from now (0 unless given); a run of the dataset's full comparison when `comparison` is true, as the scheduler
+    starts one (several-triggers, #207)."""
     delay = timedelta(seconds=asked.get("delay_s", 0))
+    comparison = {"is_comparison": True} if asked.get("comparison") else {}
     with store.transaction(context) as tx:
         flow_id = _entry_id(tx, asked["package"], asked["flow"], "flow")
-        run_id = add_run(tx, NewRun(flow_id=flow_id, started_by="hand", start_key=str(uuid4())))
+        run_id = add_run(tx, NewRun(flow_id=flow_id, started_by="hand", start_key=str(uuid4()), **comparison))
         task_id = add_task(tx, NewTask(kind="plan", flow_id=flow_id, package_version=asked["version"], run_id=run_id,
                                        delay=delay))  # fmt: skip
     return {"run_id": str(run_id), "task_id": str(task_id)}
@@ -163,13 +167,15 @@ def queue_run(store, context, asked):
 
 def past_start(store, context, asked):
     """A start of the flow on its schedule at the top of the hour `hours_ago` hours back, recorded skipped saying
-    `reason`, as an earlier leader would have written it."""
+    `reason`, as an earlier leader would have written it; a start of the dataset's full comparison when
+    `comparison` is true (#207)."""
     hour = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
     scheduled_at = hour - timedelta(hours=asked["hours_ago"])
     with store.transaction(context) as tx:
         flow_id = _entry_id(tx, asked["package"], asked["flow"], "flow")
         run_id = add_run(tx, NewRun(flow_id=flow_id, started_by="schedule", scheduled_at=scheduled_at,
-                                    skip_reason=asked["reason"]))  # fmt: skip
+                                    skip_reason=asked["reason"],
+                                    is_comparison=bool(asked.get("comparison"))))  # fmt: skip
     return {"run_id": str(run_id), "scheduled_at": scheduled_at.isoformat()}
 
 

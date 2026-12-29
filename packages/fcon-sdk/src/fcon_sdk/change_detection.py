@@ -1,4 +1,4 @@
-"""How change is found for a dataset: `Cursor`, `Full` or `Events` (#49 point 2 and round 3; #31 points 1 and 12).
+"""How change is found for a dataset: `Cursor`, `Full` or `Events`, and `Compare` (#49 point 2 and round 3; #31 points 1 and 12; #207).
 
 - `Cursor(field, overlap=...)`: each read starts where the last one stopped, at the field's value,
   less the overlap that catches late commits; fingerprints drop the duplicates. The overlap is
@@ -7,6 +7,8 @@
   deletes above the cap (a share of the stored records) wait for an approval.
 - `Events(secret=..., signature=...)`: records pushed to the hub; with a secret, each event's
   signature is checked on the server before it is stored (build 8).
+- `Compare(schedule)`: a polled dataset's full comparison, on a schedule of its own (#207 decision 1);
+  given as `compare=`, beside a `Cursor`, as `Events` may be given as `pushes=`.
 
 Each is plain data the catalog keeps (`as_json`).
 """
@@ -14,6 +16,7 @@ Each is plain data the catalog keeps (`as_json`).
 from dataclasses import dataclass
 from datetime import timedelta
 
+from fcon_sdk.core.schedules import ScheduleError, read_schedule
 from fcon_sdk.errors import FlowCodeError
 from fcon_sdk.settings import Secret
 
@@ -98,6 +101,28 @@ class Events:
         """The change detection as the catalog keeps it: the secret by its name only."""
         secret = None if self.secret is None else self.secret.name
         return {"kind": "events", "secret": secret, "signature": self.signature}
+
+
+@dataclass(frozen=True)
+class Compare:
+    """A full comparison of a polled dataset, started on `schedule`: five cron fields or an interval (#207 decision 1)."""
+
+    schedule: str
+
+    def __post_init__(self) -> None:
+        try:
+            read_schedule(self.schedule)
+        except ScheduleError as err:
+            raise FlowCodeError(
+                "bad-schedule",
+                f"Compare({self.schedule!r})",
+                str(err),
+                'Give five cron fields, such as "0 2 * * *", or an interval from every 1m to every 366d.',
+            ) from None
+
+    def as_json(self) -> dict[str, object]:
+        """The comparison as the catalog keeps it: its schedule in its canonical spelling."""
+        return {"schedule": str(read_schedule(self.schedule))}
 
 
 type ChangeDetection = Cursor | Full | Events
