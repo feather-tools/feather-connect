@@ -43,10 +43,10 @@ changes = fc.Dataset(
 changes_flow = fc.Flow("changes-copy", changes, to=[MemoryDestination("changes-copy-destination")])
 events = fc.Dataset("events", source=MemorySource([], key="id"), key="id", change=fc.Events())
 events_flow = fc.Flow("events-copy", events, to=[MemoryDestination("events-copy-destination")])
-daily = fc.Dataset(
-    "daily", source=MemorySource([], key="id"), key="id", change=fc.Full(), partition=fc.ByDay("ordered_at")
+hashed = fc.Dataset(
+    "hashed", source=MemorySource([], key="id"), key="id", change=fc.Full(), partition=fc.ByKeyHash(2)
 )
-daily_flow = fc.Flow("daily-copy", daily, to=[MemoryDestination("daily-copy-destination")])
+hashed_flow = fc.Flow("hashed-copy", hashed, to=[MemoryDestination("hashed-copy-destination")])
 stores = fc.Slices(
     "store",
     [fc.Slice("store-01", source=MemorySource([], key="id")), fc.Slice("store-02", source=MemorySource([], key="id"))],
@@ -78,13 +78,17 @@ unfetched = fc.Dataset("unfetched", source=OnlyListing(), key="id", change=fc.Ev
 unfetched_flow = fc.Flow(
     "unfetched-copy", unfetched, to=[MemoryDestination("unfetched-copy-destination")], schedule="0 2 * * *"
 )
-by_shop = fc.Dataset(
-    "by-shop",
+by_bucket = fc.Dataset(
+    "by-bucket",
     source=Listing([], key="id"),
     key="id",
     change=fc.Cursor("at"),
-    partition=fc.ByValue("shop"),
+    partition=fc.ByKeyHash(2),
     compare=fc.Compare("0 2 * * *"),
+)
+by_bucket_flow = fc.Flow("by-bucket-copy", by_bucket, to=[MemoryDestination("by-bucket-copy-destination")])
+by_shop = fc.Dataset(
+    "by-shop", source=MemorySource([], key="id"), key="id", change=fc.Cursor("at"), partition=fc.ByValue("shop")
 )
 by_shop_flow = fc.Flow("by-shop-copy", by_shop, to=[MemoryDestination("by-shop-copy-destination")])
 unlisted = fc.Dataset(
@@ -315,8 +319,10 @@ def test_a_plan_of_a_pushed_dataset_whose_flow_has_no_schedule_adds_no_read(
     assert tasks_of(store, tenant, claimed) == [Task("plan", "done", None)]
 
 
-def test_a_plan_of_a_full_read_split_by_partition_fails_its_run_saying_why(store: Store, tenant: Context, package: str):
-    claimed = claimed_plan(store, tenant, package, "daily")
+def test_a_plan_of_a_full_read_split_by_its_keys_hash_fails_its_run_saying_why(
+    store: Store, tenant: Context, package: str
+):
+    claimed = claimed_plan(store, tenant, package, "hashed")
 
     planned(store, tenant, claimed)
 
@@ -464,18 +470,18 @@ def test_a_plan_comparing_pushed_data_its_source_cannot_fetch_fails_its_run_sayi
 # -- read once, through the dataset's whole slice (several-triggers, design decision 3) ------------
 
 
-def by_shop_slice(store: Store, tenant: Context, package: str, values: dict[str, object]) -> UUID:
-    return the_slice(store, tenant, package, "by-shop", "shop=shop", values)
+def by_bucket_slice(store: Store, tenant: Context, package: str, values: dict[str, object]) -> UUID:
+    return the_slice(store, tenant, package, "by-bucket", "bucket:2", values)
 
 
-def test_a_poll_of_a_dataset_split_by_a_value_reads_and_seals_once_through_its_whole_slice(
+def test_a_poll_of_a_dataset_split_by_its_keys_hash_reads_and_seals_once_through_its_whole_slice(
     store: Store, tenant: Context, package: str
 ):
-    claimed = claimed_plan(store, tenant, package, "by-shop")
+    claimed = claimed_plan(store, tenant, package, "by-bucket")
 
     planned(store, tenant, claimed)
 
-    whole = by_shop_slice(store, tenant, package, {})
+    whole = by_bucket_slice(store, tenant, package, {})
     assert tasks_of(store, tenant, claimed) == [
         Task("plan", "done", None),
         Task("read", "queued", whole),
@@ -484,22 +490,40 @@ def test_a_poll_of_a_dataset_split_by_a_value_reads_and_seals_once_through_its_w
     assert triggers_of(store, tenant, claimed) == {"poll"}
 
 
-def test_a_comparison_run_reads_and_seals_once_through_the_whole_slice_as_a_comparison(
+def test_a_poll_of_a_dataset_split_by_a_value_fails_its_run_saying_it_is_not_built_yet(
     store: Store, tenant: Context, package: str
 ):
-    claimed = claimed_plan(store, tenant, package, "by-shop", is_comparison=True)
+    """A record could move between slices there: left for a later change, as before (the owner, 29-Dec-2026)."""
+    claimed = claimed_plan(store, tenant, package, "by-shop")
 
     planned(store, tenant, claimed)
 
-    whole = by_shop_slice(store, tenant, package, {})
+    assert attempts_of(store, tenant, claimed) == [
+        Attempt(
+            "failed",
+            "planning a dataset split by a day, a month or a value is not built yet; read it from a table, or split"
+            " it by its key's hash",
+        )
+    ]
+    assert run_state(store, tenant, claimed) == "failed"
+
+
+def test_a_comparison_run_reads_and_seals_once_through_the_whole_slice_as_a_comparison(
+    store: Store, tenant: Context, package: str
+):
+    claimed = claimed_plan(store, tenant, package, "by-bucket", is_comparison=True)
+
+    planned(store, tenant, claimed)
+
+    whole = by_bucket_slice(store, tenant, package, {})
     assert tasks_of(store, tenant, claimed)[1:] == [Task("read", "queued", whole), Task("seal", "queued", whole)]
     assert triggers_of(store, tenant, claimed) == {"poll", "comparison"}  # its plan is a poll's: it reads nothing
 
 
 def test_a_comparison_run_beside_a_polls_open_seal_reads_and_seals(store: Store, tenant: Context, package: str):
     """A slice has one open run seal of each kind (ADR 0061, point 3): a poll's never holds up a comparison's plan."""
-    planned(store, tenant, claimed_plan(store, tenant, package, "by-shop"))  # its seal open until its read ends
-    claimed = claimed_plan(store, tenant, package, "by-shop", is_comparison=True)
+    planned(store, tenant, claimed_plan(store, tenant, package, "by-bucket"))  # its seal open until its read ends
+    claimed = claimed_plan(store, tenant, package, "by-bucket", is_comparison=True)
 
     planned(store, tenant, claimed)
 

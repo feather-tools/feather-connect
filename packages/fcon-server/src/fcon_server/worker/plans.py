@@ -4,10 +4,11 @@ Right after the claim the run is started (queued to running), in a transaction o
 in one transaction: the flow's dataset at the task's package version, its slices, a read task and
 a seal task of each, and the plan ended done. A dataset has one slice ("All", values `{}`); one
 read from a table of slices has a slice per row, and a run of one row's slice plans only that one
-(#94, design decision 3). A dataset split by `partition=` is read once through its whole slice
-(values `{}`), the read sorting each record into its slice (several-triggers, decision 3). A
+(#94, design decision 3). A dataset split by its key's hash is read once through its whole slice
+(values `{}`), the read sorting each record into its bucket (several-triggers, decision 3); one
+split by a day, a month or a value fails the plan with a lasting error, not built yet, as before. A
 `Full()` dataset's read is complete and a `Cursor()` one's changes-only, as the read task decides;
-a `Full()` one split by `partition=` fails the plan with a lasting error, not built yet. A
+a `Full()` one split by its key's hash fails the plan with a lasting error, not built yet. A
 comparison run (`is_comparison`, started by its dataset's comparison schedule, decision 2) reads
 complete through the whole slice with the trigger `comparison`; one whose source can't list every
 record or fetch one fails the plan in the words of `fcon check`. An event-fed dataset plans no read
@@ -43,6 +44,10 @@ from fcon_server.worker.reads import RunningTask
 from fcon_server.worker.supervised import limit_time, log_ended, retry_after
 
 SLICED = (
+    "planning a dataset split by a day, a month or a value is not built yet; read it from a table, or split it by its"
+    " key's hash"
+)
+FULL_SPLIT = (
     "a full read of a dataset split by partition= is not built yet; read it from a table, or find its changes with a"
     " cursor"
 )
@@ -146,10 +151,11 @@ def _plan(tx: Transaction, claimed: ClaimedTask) -> str:
     if refused is not None:
         fail(tx, claimed, LastingError(refused))
         return "failed"
-    slices = _slices(run, found.definition)
-    if slices is None:
-        fail(tx, claimed, LastingError(SLICED))
+    not_built = _not_built(run, found.definition)
+    if not_built is not None:
+        fail(tx, claimed, LastingError(not_built))
         return "failed"
+    slices = _slices(run, found.definition)
     partition_ids = [ensure_partition(tx, dataset.id, dataset.scheme, values).id for values in slices]
     trigger: Trigger = "comparison" if pushed or run.is_comparison else "poll"
     for partition_id in partition_ids:
@@ -197,15 +203,30 @@ def _compares_in_full(tx: Transaction, claimed: ClaimedTask, definition: dict[st
     return found is not None and found.has_schedule
 
 
-def _slices(run: _RunSlice, definition: dict[str, object]) -> list[dict[str, Any]] | None:
-    """The values of each slice the run reads; None when not built.
+def _not_built(run: _RunSlice, definition: dict[str, object]) -> str | None:
+    """Why the run's plan is not built, None when it is.
 
-    "All", or the whole slice of a dataset split by `partition=`, both `{}`; a `Full()` read split
-    so is not built, but a comparison is; the run's one row, or every row of the table.
+    A dataset split by `partition=` by a day, a month or a value (a record could move between its
+    slices, left for a later change: the owner, 29-Dec-2026), and a `Full()` read split by its key's
+    hash, unless the run is a comparison.
+    """
+    if definition.get("slices") is not None:
+        return None
+    fields = cast(list[dict[str, Any]], definition["partition"])  # Any: as the catalog wrote it
+    if any(field["kind"] != "bucket" for field in fields):
+        return SLICED
+    if fields and change_kind(definition) == "full" and not run.is_comparison:
+        return FULL_SPLIT
+    return None
+
+
+def _slices(run: _RunSlice, definition: dict[str, object]) -> list[dict[str, Any]]:
+    """The values of each slice the run reads.
+
+    "All", or the whole slice of a dataset split by its key's hash, both `{}`; the run's one row,
+    or every row of the table.
     """
     table = cast(dict[str, Any] | None, definition.get("slices"))  # Any: as the catalog wrote it
-    if table is None and definition["partition"] and change_kind(definition) == "full" and not run.is_comparison:
-        return None
     if table is None:
         return [{}]
     if run.slice is not None:

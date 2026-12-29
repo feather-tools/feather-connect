@@ -144,10 +144,10 @@ def test_dataset_transforms_are_kept_in_order(orders: fc.Dataset):
 NIGHTLY = fc.Compare("0 2 * * *")
 
 
-@pytest.mark.parametrize(
-    "split", [fc.ByValue("shop"), fc.ByDay("created_at"), fc.ByMonth("created_at"), fc.ByKeyHash(8)]
-)
-def test_a_polled_dataset_with_webhooks_and_a_comparison_may_be_split_any_way(shop: fc.Source, split: Split):
+@pytest.mark.parametrize("split", [None, fc.ByKeyHash(8)])
+def test_a_polled_dataset_with_webhooks_and_a_comparison_is_unsplit_or_split_by_its_keys_hash(
+    shop: fc.Source, split: Split | None
+):
     orders = fc.Dataset(
         "orders",
         shop,
@@ -159,6 +159,29 @@ def test_a_polled_dataset_with_webhooks_and_a_comparison_may_be_split_any_way(sh
     )
 
     assert (orders.pushes, orders.compare) == (fc.Events(), NIGHTLY)
+
+
+@pytest.mark.parametrize("split", [fc.ByValue("shop"), fc.ByDay("created_at"), fc.ByMonth("created_at")])
+@pytest.mark.parametrize("trigger", [{"pushes": fc.Events()}, {"compare": NIGHTLY}])
+def test_webhooks_or_a_comparison_on_a_dataset_split_by_a_value_a_day_or_a_month_are_refused(
+    shop: fc.Source, split: Split, trigger: dict[str, object]
+):
+    """A record could move between slices there: left for a later change (the owner, 29-Dec-2026)."""
+    error = refused(
+        "triggers-on-split",
+        fc.Dataset,
+        "orders",
+        shop,
+        key="order_id",
+        change=fc.Cursor("updated_at"),
+        partition=split,
+        **trigger,
+    )
+
+    assert (error.message, error.fix) == (
+        "webhooks and a comparison go on a dataset split by its key's hash only",
+        "Leave partition out, or give ByKeyHash(buckets), or take pushes= and compare= away.",
+    )
 
 
 def test_a_dataset_has_no_webhooks_or_comparison_of_its_own_by_default(shop: fc.Source):

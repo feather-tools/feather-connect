@@ -309,7 +309,11 @@ class Dataset:
             )
 
     def _splits(self, where: str) -> tuple[Split, ...]:
-        """The dataset's splits; a pushed dataset is split by its key's hash only, four buckets by default."""
+        """The dataset's splits; a pushed dataset is split by its key's hash only, four buckets by default.
+
+        A polled one with webhooks or a comparison is split by its key's hash only too, or not at
+        all: a record that could move between slices is left for a later change (the owner, 29-Dec-2026).
+        """
         splits = splits_of(where, self.partition)
         if isinstance(self.source, Slices):
             if splits:
@@ -321,6 +325,13 @@ class Dataset:
                 )
             splits = (ByValue(self.source.field),)
         if not isinstance(self.change, Events):
+            if self._takes_events and any(not isinstance(each, ByKeyHash) for each in splits):
+                raise _refuse(
+                    where,
+                    "triggers-on-split",
+                    "webhooks and a comparison go on a dataset split by its key's hash only",
+                    "Leave partition out, or give ByKeyHash(buckets), or take pushes= and compare= away.",
+                )
             return splits
         if not splits:
             return (ByKeyHash(),)
