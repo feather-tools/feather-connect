@@ -321,8 +321,9 @@ def test_a_delivery_not_tried_yet_says_so_and_what_it_waits_behind(ledger: Ledge
 
 
 def test_a_delivery_waiting_behind_another_slice_names_that_slice(ledger: Ledger, client: TestClient):
-    """several-triggers, design decision 5: order 1001 moved to 19 October while its old copy failed."""
-    first = given_up(ledger)
+    """several-triggers, design decision 5: order 1001 moved to 19 October while its old copy is being sent."""
+    first = ledger.seal(an_order(1001))
+    ledger.started(first)
     moved = ledger.seal(an_order(1001, day="2026-10-19", amount="12.00"))
 
     shown = page(client, f"/deliveries/{moved}")

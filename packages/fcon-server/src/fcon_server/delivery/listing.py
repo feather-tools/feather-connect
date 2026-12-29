@@ -106,8 +106,8 @@ class DeliveryShown:
     """One delivery as `fcon data deliveries` shows it.
 
     `version` and `waits_behind` and `superseded_by` are version numbers in the slice, or None;
-    `waits_behind_slice` names the slice of the delivery it waits behind when that is another, as a
-    moved record's delivery waits for its old slice (#207, ADR 0061);
+    `waits_behind_slice` names the slice of the delivery it waits behind when that is another, as
+    where a route's slices apply one at a time (#207, ADR 0061);
     `records` is how many records a state delivery sends, None for another or one that cannot be read;
     `matched_by_rule` is how many of its changes each rule matched, held or only watched, by its name.
     """
@@ -286,7 +286,7 @@ def _waits_behind(
 ) -> tuple[int | None, str | None]:
     """The version a waiting delivery waits behind, and that delivery's slice when it is another; else (None, None).
 
-    As the sender judges it (`order.waits_behind`): a moved record's delivery waits for its old slice.
+    As the sender judges it (`order.waits_behind`): where slices apply one at a time, it may be another slice's.
     """
     if row.state != "waiting":
         return None, None

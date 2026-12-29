@@ -219,8 +219,8 @@ def test_an_operator_without_the_approver_grant_is_refused_and_audited(warehouse
 
 @pytest.mark.parametrize("approval", ["every-delivery", "always", "per-record", "by-group"])
 def test_switching_approval_on_leaves_waiting_and_failed_deliveries_as_they_are(warehouse: Ledger, approval: str):
-    waiting = warehouse.seal(an_order(1001))
     other_slice = failed(warehouse, warehouse.seal(an_order(1002, day="2026-10-19")))
+    waiting = warehouse.seal(an_order(1001))
 
     switch_approval(warehouse, approval)
 

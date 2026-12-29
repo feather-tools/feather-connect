@@ -44,7 +44,7 @@ class Attempt:
 class Other:
     """Another delivery this one names: its id, its version's number when it has one, and its slice when not this one's.
 
-    A delivery of a record that moved slices can wait behind one in the slice it moved from
+    Where a route's slices apply one at a time, a delivery can wait behind one of another slice
     (several-triggers, design decision 5); version numbers count per slice, so that one's slice is named.
     """
 

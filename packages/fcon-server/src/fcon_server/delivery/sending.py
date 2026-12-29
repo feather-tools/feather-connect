@@ -48,7 +48,7 @@ from fcon_server.data.snapshot import SnapshotError, slice_records_as_of
 from fcon_server.delivery import forcing, kept, ledger, verdicts
 from fcon_server.delivery.kept import KeptChange
 from fcon_server.delivery.ledger import Delivery
-from fcon_server.delivery.order import LEASE, Started, slices_moved_from
+from fcon_server.delivery.order import LEASE, Started
 from fcon_server.delivery.routes import dataset_of, route
 from fcon_server.delivery.slices import state_of
 from fcon_server.store.context import Context
@@ -472,7 +472,7 @@ def _with_last_content(tx: Transaction, delivery: Delivery, changes: list[Change
     if not deletes:
         return changes
     dataset = dataset_of(tx, delivery.dataset_id)
-    slices = [delivery.partition_id, *slices_moved_from(tx, delivery)]
+    slices = [delivery.partition_id, *_moved_from(tx, delivery)]
     keys_by_commit: dict[int, set[str]] = {}
     for change in deletes:
         keys_by_commit.setdefault(change.commit_number - 1, set()).add(change.key)
@@ -490,6 +490,22 @@ def _with_last_content(tx: Transaction, delivery: Delivery, changes: list[Change
         else change
         for change in changes
     ]
+
+
+@dataclass(frozen=True)
+class _MovedFrom:
+    """The slices a version's records moved from."""
+
+    moved_from_partition_ids: list[UUID]
+
+
+_MOVED_FROM = "SELECT moved_from_partition_ids FROM fcon.version WHERE tenant_id = %(tenant_id)s AND id = %(id)s"
+
+
+def _moved_from(tx: Transaction, delivery: Delivery) -> list[UUID]:
+    """The slices the records of the delivery's version moved from, as its seal noted them; none for a state."""
+    found = tx.fetch_one(_MovedFrom, _MOVED_FROM, {"id": delivery.version_id})
+    return [] if found is None else found.moved_from_partition_ids
 
 
 def is_guarded(tx: Transaction, delivery: Delivery) -> bool:

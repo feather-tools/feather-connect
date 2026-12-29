@@ -21,6 +21,7 @@ import pytest
 from server_kit import Ledger
 
 from fcon_server.connections.tokens import WaitForSignIn
+from fcon_server.data.partitions import parse_scheme
 from fcon_server.data.reading import start_read
 from fcon_server.data.snapshot import SnapshotError
 from fcon_server.data.versions import Dataset
@@ -361,6 +362,12 @@ class TestTheLedgerSaysFailed:
 
         assert (warehouse.state(delivery_id), warehouse.task(claimed.id).state) == ("failed", "cancelled")
         assert warehouse.received() == []
+
+
+_TRY_SLICE = "SELECT pg_try_advisory_lock(36, hashtext(%(tenant)s || ':' || %(route)s::text || ':' || %(slice)s::text))"
+_UNLOCK_SLICE = (
+    "SELECT pg_advisory_unlock(36, hashtext(%(tenant)s || ':' || %(route)s::text || ':' || %(slice)s::text))"
+)
 
 
 class TestTheLedgerSaysTriedAgain:
@@ -868,3 +875,57 @@ def test_an_unreadable_slice_of_a_delivery_moved_meanwhile_only_queues_the_task(
     deliver(warehouse, claimed, host)
 
     assert (warehouse.task(claimed.id).state, warehouse.task(claimed.id).tries_spent) == ("queued", 0)
+
+
+# -- a route whose slices apply one at a time: its starts take the route's lock first (#207) ----------
+
+
+@pytest.fixture
+def by_shop(store: Store, tenant: Context, record_package: Callable[[str], HostedCode], tmp_path: Path) -> Warehouse:
+    """The warehouse's package, its orders split by shop, so a record can move between slices."""
+    folder = tmp_path / "warehouse"
+    folder.mkdir()
+    code = (DATASETS % {"folder": str(folder)}).replace(
+        "change=fc.Full())\norders_flow", 'change=fc.Full(), partition=fc.ByValue("shop"))\norders_flow'
+    )
+    assert 'partition=fc.ByValue("shop")' in code
+    return Warehouse(store, tenant, record_package(code), folder)
+
+
+@pytest.fixture
+def by_shop_host(by_shop: Warehouse) -> Iterator[Host]:
+    started = start_host(by_shop.code)
+    yield started
+    started.close()
+
+
+def test_a_retried_task_takes_its_routes_lock_before_its_slices(
+    by_shop: Warehouse, by_shop_host: Host, force_task: Callable[..., None], database_url: str
+):
+    """As every start does, so it never holds the slice while another start holds the route (convention 13)."""
+    read = start_read(by_shop.store, by_shop.tenant, Dataset(by_shop.entry("orders"), "id", parse_scheme("shop")))
+    read.add([{"id": 1, "shop": 1, "amount": 0}])
+    read.seal()
+    delivery_id = by_shop.ledger.deliveries()[-1]
+    by_shop.switch("refuse")
+    claimed = by_shop.claimed()
+    deliver(by_shop, claimed, by_shop_host)
+    by_shop.switch("refuse", on=False)
+    force_task(by_shop.tenant, claimed.id, state="queued")  # an operator's `fcon retry`
+    retried = by_shop.claimed()
+    delivery = by_shop.ledger.read(delivery_id)
+    keys = {"tenant": by_shop.tenant.tenant_id, "route": delivery.route_id, "slice": delivery.partition_id}
+    assert (order.ROUTE_LOCK_CLASS, order.ORDER_LOCK_CLASS) == (207, 36)
+    with psycopg.connect(database_url) as other_start:  # another start holds the route's lock
+        other_start.execute("SELECT pg_advisory_xact_lock(207, hashtext(%(tenant)s || ':' || %(route)s::text))", keys)
+        starting = threading.Thread(target=deliver, args=(by_shop, retried, by_shop_host))
+        starting.start()
+        time.sleep(1.0)  # long enough for the start to take the locks it takes before the route's
+        with psycopg.connect(database_url, autocommit=True) as other:
+            row = other.execute(_TRY_SLICE, keys).fetchone()
+            free = row is not None and bool(row[0])
+            if free:
+                other.execute(_UNLOCK_SLICE, keys)
+    starting.join()
+
+    assert free

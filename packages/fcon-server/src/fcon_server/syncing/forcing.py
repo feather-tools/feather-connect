@@ -54,8 +54,8 @@ def force_push(tx: Transaction, dataset_id: UUID, unchanged: Sequence[tuple[UUID
     """Makes the forced deliveries of the events of syncs answered unchanged, each given as its sync and key.
 
     Each record is sent in the slice it is held in now, whichever slice its event waited in (the
-    whole slice of a value split, ADR 0061): its forced delivery waits in line with that slice's
-    others, so a newer copy sent there never lands first (convention 20). The route-and-slice locks
+    whole slice of a value split, ADR 0061): its forced delivery goes in line with that slice's
+    others, and the route's slices one at a time, so an older copy never lands last (convention 20). The route-and-slice locks
     of every route that is on and every such slice are taken first, sorted, as a seal takes them.
     """
     keys: defaultdict[UUID, list[str]] = defaultdict(list)

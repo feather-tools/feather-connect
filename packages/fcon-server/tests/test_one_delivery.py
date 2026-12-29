@@ -58,9 +58,9 @@ def test_a_waiting_delivery_names_the_one_it_waits_behind(warehouse: Ledger):
 
 
 def test_a_moved_records_waiting_delivery_names_the_one_of_its_old_slice_with_that_slice(warehouse: Ledger):
-    """several-triggers, design decision 5: the one waited behind is in the slice the record moved from."""
+    """several-triggers, design decision 5: the one waited behind applies in the slice the record moved from."""
     first = warehouse.seal(an_order(1001))
-    fail(warehouse, first)
+    warehouse.started(first)
     moved = warehouse.seal(an_order(1001, day="2026-10-19", amount="12.00"))
 
     shown = one_delivery.show_delivery(warehouse.store, operator(warehouse), moved)

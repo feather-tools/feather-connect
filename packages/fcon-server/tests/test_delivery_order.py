@@ -182,11 +182,22 @@ def test_a_later_delivery_starts_once_the_earlier_one_is_done(route: Route):
     assert isinstance(route.start(later), Started)
 
 
-def test_another_slice_goes_on_while_one_waits(route: Route):
-    route.seal(an_order(1001))
+def test_another_slice_goes_on_while_one_waits_behind_a_failure(route: Route):
+    """A failure stops its own slice only (several-triggers, decision 5)."""
+    failed = route.seal(an_order(1001))
+    route.move(failed, "applying", "failed")
+    route.seal(an_order(1001, amount="12.00"))
     other_slice = route.seal(an_order(1002, day="2026-10-19"))
 
     assert isinstance(route.start(other_slice), Started)
+
+
+def test_a_later_delivery_of_another_slice_waits_behind_an_earlier_one_that_can_start(route: Route):
+    """Where records can move between slices, one slice applies at a time, the earliest first."""
+    earlier = route.seal(an_order(1001))
+    other_slice = route.seal(an_order(1002, day="2026-10-19"))
+
+    assert route.start(other_slice) == WaitingBehind(earlier, "waiting")
 
 
 def test_a_paused_route_answers_paused_until(route: Route, set_setting: SetSetting):
@@ -275,13 +286,13 @@ def wait_until_waiting_for_locks(database_url: str, count: int) -> None:
     while time.monotonic() < deadline:
         with psycopg.connect(database_url) as connection:
             row = connection.execute(
-                b"SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND classid = %s",
-                [order.ORDER_LOCK_CLASS],
+                b"SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND classid = ANY(%s)",
+                [[order.ORDER_LOCK_CLASS, order.ROUTE_LOCK_CLASS]],
             ).fetchone()
         if row is not None and row[0] == count:
             return
         time.sleep(0.01)
-    pytest.fail(f"{count} starts never waited for the slice's lock")
+    pytest.fail(f"{count} starts never waited for the route's or the slice's lock")
 
 
 def test_two_starts_racing_on_one_delivery_start_it_once(route: Route, database_url: str):

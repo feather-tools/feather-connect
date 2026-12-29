@@ -251,9 +251,13 @@ def _start(
 
 
 def _back_to_waiting_if_retried(tx: Transaction, claimed: ClaimedTask) -> None:
-    """Moves the task's failed delivery back to waiting, its tries afresh, when an operator queued the task again."""
+    """Moves the task's failed delivery back to waiting, its tries afresh, when an operator queued the task again.
+
+    It takes the route's lock of starts first, as the start after it does (convention 13).
+    """
     delivery = ledger.read(tx, _delivery_of(claimed))
     if delivery.state == "failed" and _was_retried(tx, claimed):
+        order.lock_route_of(tx, delivery)
         order.lock_slices(tx, [(delivery.route_id, delivery.partition_id)])
         ledger.move(tx, ledger.read(tx, delivery.id, held=True), "waiting")
 

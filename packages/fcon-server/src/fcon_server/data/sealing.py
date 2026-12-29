@@ -444,7 +444,7 @@ _NOT_THERE = """
 """
 # The deletes the source said, each in the version of the slice its record was in, or of the whole
 # slice where the read had only the key to go by (#207 decision 4): the record moves there with its
-# delete, so a copy found again in its value's slice waits behind the delete's delivery (ADR 0061).
+# delete, and the whole slice's snapshot holds the delete (ADR 0061).
 _SAID_DELETES = """
     UPDATE fcon.record_state s SET is_present = false, changed_version_id = c.version_id,
         partition_id = c.partition_id, asked = c.asked, answered = c.answered,
@@ -468,7 +468,7 @@ _LEFT_OUT = """
 """
 # A key a read found unchanged was counted so when read; the rest are counted here. A version moves
 # records from each other slice that last held one of its keys, a delete's or a key added back's too,
-# so its delivery waits behind that slice's earlier ones (ADR 0061 point 4).
+# so snapshots follow the move and a delete's delivery finds the record's last content (ADR 0061 point 4).
 _TALLY = """
     SELECT version_id, count(*) FILTER (WHERE outcome = 'added') AS added,
         count(*) FILTER (WHERE outcome = 'changed') AS changed,

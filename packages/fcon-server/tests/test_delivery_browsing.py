@@ -161,7 +161,8 @@ def test_a_routes_deliveries_come_newest_first_a_page_at_a_time(shop: Shop, monk
     monkeypatch.setattr(browsing, "PAGE", 2)
     erp = shop.ledger()
     made = [erp.seal(an_order(number, day=f"2026-10-1{number}")) for number in (1, 2, 3)]
-    answer(erp, made[2])
+    for each in made:  # a route's slices apply one at a time, the earliest first
+        answer(erp, each)
 
     first = browsing.route_deliveries(shop.store, shop.operator, shop.name())
     second = browsing.route_deliveries(shop.store, shop.operator, shop.name(), before=first.older)

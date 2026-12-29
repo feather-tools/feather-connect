@@ -156,3 +156,11 @@ def dataset_of(tx: Transaction, dataset_id: UUID) -> Dataset:
     fields = cast(list[dict[str, Any]], definition.get("partition", []))
     scheme = Scheme(tuple(Field(**each) for each in fields), str(definition.get("time_zone", "UTC")))
     return Dataset(dataset_id, str(definition["key"]), scheme)
+
+
+def moves_records(tx: Transaction, dataset_id: UUID) -> bool:
+    """Whether the dataset's split can move a record between slices: by a value, a day or a month; not by key hash.
+
+    A route of such a dataset applies its deliveries in one slice at a time (`fcon_server.delivery.order`).
+    """
+    return any(each.kind != "bucket" for each in dataset_of(tx, dataset_id).scheme.fields)

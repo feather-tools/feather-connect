@@ -1,22 +1,27 @@
-"""A moved record's delivery waits for its old slice (several-triggers, design decision 5; ADR 0061 point 4).
+"""A route whose records can move between slices applies one slice at a time (several-triggers, decision 5; ADR 0061).
 
 Order 1001's version 1 is in the slice of 18 October; version 2 moves it to the slice of 19
 October. Each slice has its own line of deliveries, and the sender checks each block against what
-the route holds before sending it; but two blocks in flight together pass that check both, so the
-newer slice's delivery must wait for the older slice's earlier ones, or version 1 can land last.
+the route holds before sending it; but two blocks in flight together pass that check both, so
+version 1 could land last. With one slice applying at a time no older copy is ever in flight
+beside a newer one, and the check leaves out an older copy sent after a newer one. The fault tests
+below keep the shapes five review rounds found (moves, replays, resends, restarts, supersedes,
+skips, chains of moves, a supersede committed while a start reads), all closed by that one rule.
 """
 
 from collections.abc import Callable
-from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any
 from uuid import UUID
 
 import pytest
+from psycopg.types.json import Jsonb
 from server_kit import Ledger, an_order
 
+from fcon_sdk.core.partitions import Field, Scheme
+from fcon_server.data.reading import start_read
+from fcon_server.data.versions import Dataset
 from fcon_server.delivery import ledger, operating, order, recording, resending, sending, starting
-from fcon_server.delivery.operating import OperationRefusedError
 from fcon_server.delivery.order import Started, WaitingBehind
 from fcon_server.delivery.sending import Change
 from fcon_server.store.transaction import Transaction
@@ -69,6 +74,17 @@ def send_if_free(warehouse: Ledger, destination: Destination, delivery_id: UUID)
     land_all(warehouse, destination, take(warehouse, delivery_id))
 
 
+def send_all(warehouse: Ledger, destination: Destination) -> None:
+    """Senders' passes over the route, oldest first, until none can send any more."""
+    sent = True
+    while sent:
+        sent = False
+        for delivery_id in warehouse.run(lambda tx: order.startable(tx, warehouse.route_id)):
+            taken = take(warehouse, delivery_id)
+            land_all(warehouse, destination, taken)
+            sent = sent or taken is not None
+
+
 def test_a_moved_records_older_version_in_flight_from_its_old_slice_never_lands_last(warehouse: Ledger):
     destination: Destination = {}
     old_slice = warehouse.seal(an_order(1001))
@@ -85,12 +101,20 @@ def test_a_moved_records_older_version_in_flight_from_its_old_slice_never_lands_
     assert destination == {"1001": "12.00"}
 
 
-def test_a_moved_records_delivery_waits_behind_a_failed_one_of_its_old_slice(warehouse: Ledger):
+def test_a_failed_delivery_of_the_old_slice_holds_up_no_other_slice_and_once_retried_leaves_the_newer_copy(
+    warehouse: Ledger,
+):
+    """A failure stops its own slice only: the destination's check leaves out an older copy sent after a newer one."""
+    destination: Destination = {}
     old_slice = warehouse.seal(an_order(1001))
     new_slice = warehouse.seal(an_order(1001, day=NEXT_DAY, amount="12.00"))
     warehouse.move(old_slice, "applying", "failed")
 
-    assert warehouse.start(new_slice) == WaitingBehind(old_slice, "failed")
+    send_if_free(warehouse, destination, new_slice)
+    warehouse.run(lambda tx: operating.retry(tx, old_slice))
+    send_if_free(warehouse, destination, old_slice)
+
+    assert destination == {"1001": "12.00"}
 
 
 def test_a_moved_records_delivery_starts_once_its_old_slices_earlier_one_is_done(warehouse: Ledger):
@@ -101,22 +125,42 @@ def test_a_moved_records_delivery_starts_once_its_old_slices_earlier_one_is_done
     assert isinstance(warehouse.start(new_slice), Started)
 
 
-def test_a_later_delivery_of_the_old_slice_applying_does_not_hold_up_a_moved_records_delivery(warehouse: Ledger):
-    """Only an earlier one counts in a slice moved from, so two deliveries never wait for each other."""
-    old_slice = warehouse.seal(an_order(1001))
+def test_a_delivery_of_another_slice_applying_holds_up_a_moved_records_delivery(warehouse: Ledger):
+    """On a route whose records can move between slices, one slice applies at a time."""
+    warehouse.apply(warehouse.seal(an_order(1001)))
+    in_old_slice = warehouse.seal(an_order(1002))
+    warehouse.started(in_old_slice)
     new_slice = warehouse.seal(an_order(1001, day=NEXT_DAY, amount="12.00"))
-    later_in_old_slice = warehouse.seal(an_order(1002))
-    warehouse.apply(old_slice)
-    warehouse.started(later_in_old_slice)
 
-    assert isinstance(warehouse.start(new_slice), Started)
+    assert warehouse.start(new_slice) == WaitingBehind(in_old_slice, "applying")
 
 
-def test_a_record_that_did_not_move_waits_for_no_other_slice(warehouse: Ledger):
-    warehouse.started(warehouse.seal(an_order(1001)))
+def test_a_delivery_waits_while_another_slice_of_its_route_applies_even_with_no_record_moved(warehouse: Ledger):
+    """Whatever made it, an older copy is never in flight beside a newer one: no need to know what moved."""
+    applying = warehouse.seal(an_order(1001))
+    warehouse.started(applying)
     other_slice = warehouse.seal(an_order(1002, day=NEXT_DAY))
 
-    assert isinstance(warehouse.start(other_slice), Started)
+    assert warehouse.start(other_slice) == WaitingBehind(applying, "applying")
+
+
+def test_a_route_of_a_dataset_split_by_key_hash_sends_its_slices_side_by_side(warehouse: Ledger):
+    """A record never changes slice there."""
+    by_hash = Scheme((Field("bucket", "bucket", "", 4),))
+    with warehouse.store.transaction(warehouse.tenant) as tx:
+        tx.execute(
+            "UPDATE fcon.catalog_definition SET definition = jsonb_set(definition, '{partition}', %(partition)s)"
+            " WHERE tenant_id = %(tenant_id)s AND entry_id = %(id)s",
+            {"partition": Jsonb([asdict(each) for each in by_hash.fields]), "id": warehouse.dataset_id},
+        )
+    read = start_read(warehouse.store, warehouse.tenant, Dataset(warehouse.dataset_id, "order_id", by_hash))
+    read.add([an_order(number) for number in range(1001, 1009)])
+    read.seal()
+    first, *others = warehouse.deliveries()
+    other = next(each for each in others if warehouse.read(each).partition_id != warehouse.read(first).partition_id)
+    warehouse.started(first)
+
+    assert isinstance(warehouse.start(other), Started)
 
 
 def test_a_replay_of_the_old_slice_never_lands_after_the_moved_records_newer_version_in_flight(warehouse: Ledger):
@@ -152,7 +196,7 @@ def test_a_replay_of_the_old_slice_waits_behind_the_moved_records_delivery_apply
 def test_of_two_applying_at_once_in_a_slice_and_the_slice_its_records_moved_from_only_the_later_waits(
     warehouse: Ledger,
 ):
-    """As two could be once started side by side before the wait went both ways: never each behind the other."""
+    """As two could be once started side by side before slices applied one at a time: never each behind the other."""
     old_slice = warehouse.seal(an_order(1001))
     new_slice = warehouse.seal(an_order(1001, day=NEXT_DAY, amount="12.00"))
     warehouse.move(old_slice, "applying")
@@ -167,15 +211,14 @@ def test_of_two_applying_at_once_in_a_slice_and_the_slice_its_records_moved_from
 def test_a_later_version_in_the_new_slice_never_lands_before_the_old_slices_copy_in_flight_when_a_skip_is_asked(
     warehouse: Ledger,
 ):
-    """Skipping the move would let the next version of the new slice start with no move to wait for."""
+    """The next version of the new slice still waits for the slice applying, the move skipped or not."""
     destination: Destination = {}
     old_slice = warehouse.seal(an_order(1001))
     moved = warehouse.seal(an_order(1001, day=NEXT_DAY, amount="12.00"))
     in_flight = warehouse.started(old_slice)
     changes = warehouse.run(lambda tx: sending.block_changes(tx, in_flight, 0)).changes
     warehouse.run(lambda tx: sending.mark_block_started(tx, in_flight, 0))
-    with suppress(OperationRefusedError):
-        warehouse.run(lambda tx: operating.skip(tx, moved, "sent by hand"))
+    warehouse.run(lambda tx: operating.skip(tx, moved, "sent by hand"))
     later = warehouse.seal(an_order(1001, day=NEXT_DAY, amount="13.00"))
 
     send_if_free(warehouse, destination, later)  # while version 1's block is in flight
@@ -187,24 +230,24 @@ def test_a_later_version_in_the_new_slice_never_lands_before_the_old_slices_copy
     assert destination == {"1001": "13.00"}
 
 
-def test_a_moved_records_delivery_waiting_for_its_old_slice_is_not_skipped_saying_what_it_waits_for(warehouse: Ledger):
+def test_a_moved_records_delivery_skipped_while_its_old_slice_applies_lets_no_later_one_go_beside_it(
+    warehouse: Ledger,
+):
+    """A skip needs no refusal: the next delivery of the new slice still waits for the slice applying."""
     old_slice = warehouse.seal(an_order(1001))
     moved = warehouse.seal(an_order(1001, day=NEXT_DAY, amount="12.00"))
+    later = warehouse.seal(an_order(1001, day=NEXT_DAY, amount="14.00"))
     warehouse.started(old_slice)
 
-    with pytest.raises(OperationRefusedError) as refused:
-        warehouse.run(lambda tx: operating.skip(tx, moved, "sent by hand"))
+    warehouse.run(lambda tx: operating.skip(tx, moved, "sent by hand"))
 
-    assert str(refused.value) == (
-        f"delivery {moved} waits for delivery {old_slice}, applying in another slice:"
-        " skip it once that one is done, so an older copy never lands last"
-    )
+    assert warehouse.start(later) == WaitingBehind(old_slice, "applying")
 
 
 def test_a_replay_of_the_old_slice_never_lands_after_a_later_version_in_the_new_slice_once_the_move_was_skipped(
     warehouse: Ledger,
 ):
-    """The later version names no move, so only the replay's own wait keeps the two apart."""
+    """The replay, of an older copy, waits while the later version's slice applies."""
     destination: Destination = {}
     old_slice = warehouse.seal(an_order(1001))
     send_if_free(warehouse, destination, old_slice)
@@ -226,7 +269,7 @@ def test_a_replay_of_the_old_slice_never_lands_after_a_later_version_in_the_new_
 
 
 def test_a_delivery_waits_behind_a_replay_applying_in_another_slice(warehouse: Ledger):
-    """A replay is rare: while one sends, the route's other slices wait for it, and it for them."""
+    """While it sends, the route's other slices wait for it, as for any delivery."""
     old_slice = warehouse.seal(an_order(1001))
     warehouse.apply(old_slice)
     other = warehouse.seal(an_order(1002, day=NEXT_DAY))
@@ -267,7 +310,7 @@ def set_aside_by_the_destination(warehouse: Ledger, delivery_id: UUID) -> UUID:
 def test_a_set_aside_record_sent_again_never_lands_after_a_later_version_in_the_new_slice_once_the_move_was_skipped(
     warehouse: Ledger,
 ):
-    """A resend sends an older copy out of line, as a replay does, so it waits the same way."""
+    """A resend sends an older copy, as a replay does: it waits while another slice applies."""
     destination: Destination = {}
     old_slice = warehouse.seal(an_order(1001))
     set_aside = set_aside_by_the_destination(warehouse, old_slice)
@@ -288,7 +331,7 @@ def test_a_set_aside_record_sent_again_never_lands_after_a_later_version_in_the_
     assert destination == {"1001": "13.00"}
 
 
-# -- a delivery of a slice's state has no version's moves: it waits for an older copy in flight elsewhere --
+# -- a delivery of a slice's state names no move: it waits for an older copy in flight elsewhere all the same --
 
 
 def in_flight(warehouse: Ledger, delivery_id: UUID) -> tuple[Started, list[Change]]:
@@ -326,7 +369,7 @@ def test_a_restarted_routes_state_of_the_new_slice_never_lands_before_the_old_sl
     send_if_free(warehouse, destination, new_state)  # while version 1's block is in flight
     land(warehouse, destination, attempt, 0, changes)
     warehouse.run(lambda tx: recording.finish(tx, attempt))
-    send_if_free(warehouse, destination, new_state)
+    send_all(warehouse, destination)
 
     assert destination["1001"] == "12.00"
 
@@ -355,7 +398,7 @@ def test_a_state_superseding_the_moved_records_failed_delivery_never_lands_befor
 def test_a_later_delivery_of_the_new_slice_never_lands_before_the_old_slices_copy_once_the_move_was_superseded(
     warehouse: Ledger, set_setting: Callable[..., None]
 ):
-    """The superseded move no longer holds the new slice's line, so what it waited for passes to those after it."""
+    """The superseded move no longer holds the new slice's line; the slice applying in flight still does."""
     set_setting(warehouse.tenant, warehouse.route_id, "supersede-automatically", "on")
     destination: Destination = {}
     old_slice = warehouse.seal(an_order(1001))
@@ -375,8 +418,8 @@ def test_a_later_delivery_of_the_new_slice_never_lands_before_the_old_slices_cop
     assert destination["1001"] == "14.00"
 
 
-def test_a_replay_waiting_for_another_slice_gets_its_turn_before_later_deliveries_of_the_route(warehouse: Ledger):
-    """Else new deliveries in other slices could keep one applying and the replay wait forever (convention 19)."""
+def test_a_delivery_waiting_for_another_slice_gets_its_turn_before_later_deliveries_of_the_route(warehouse: Ledger):
+    """The earliest that can go goes first: else a busy slice could keep a replay waiting forever (convention 19)."""
     old_slice = warehouse.seal(an_order(1001))
     warehouse.apply(old_slice)
     busy = warehouse.seal(an_order(1002, day=NEXT_DAY))
@@ -386,3 +429,122 @@ def test_a_replay_waiting_for_another_slice_gets_its_turn_before_later_deliverie
     later = warehouse.seal(an_order(1003, day="2026-10-20"))
 
     assert warehouse.start(later) == WaitingBehind(replayed, "waiting")
+
+
+# -- chains of moves, supersedes and failures before a start (#207 rounds 4-5): one slice at a time closes them --
+
+THIRD_DAY = "2026-10-20"
+FOURTH_DAY = "2026-10-21"
+
+
+def supersede_on(warehouse: Ledger, set_setting: Callable[..., None]) -> None:
+    set_setting(warehouse.tenant, warehouse.route_id, "supersede-automatically", "on")
+
+
+def failed_before_start(warehouse: Ledger, delivery_id: UUID) -> None:
+    """Its sign-in failed, before its start could see what it waits for."""
+    warehouse.run(lambda tx: recording.fail_unstarted(tx, delivery_id, "sign-in failed"))
+
+
+def superseded_by_a_complete_read(warehouse: Ledger, day: str, *records: dict[str, object]) -> UUID:
+    """A complete read of the day's slice, another record changed: its delivery supersedes the slice's failed ones."""
+    return warehouse.seal(*records, an_order(2002, day=day), slices=[{"day": day}])
+
+
+def lands_last(warehouse: Ledger, later: UUID, attempt: Started, changes: list[Change]) -> Destination:
+    """The later delivery tried while version 1's block is in flight, then version 1 landed, then the later one again."""
+    destination: Destination = {}
+    send_if_free(warehouse, destination, later)
+    land(warehouse, destination, attempt, 0, changes)
+    warehouse.run(lambda tx: recording.finish(tx, attempt))
+    send_if_free(warehouse, destination, later)
+    return destination
+
+
+def test_a_second_move_from_a_slice_whose_move_was_superseded_waits_for_the_first_slice(
+    warehouse: Ledger, set_setting: Callable[..., None]
+):
+    supersede_on(warehouse, set_setting)
+    attempt, changes = in_flight(warehouse, warehouse.seal(an_order(1001)))
+    first_move = warehouse.seal(an_order(1001, day=NEXT_DAY, amount="12.00"))
+    failed_before_start(warehouse, first_move)
+    second_move = warehouse.seal(an_order(1001, day=THIRD_DAY, amount="14.00"))
+    superseded_by_a_complete_read(warehouse, NEXT_DAY)
+
+    assert lands_last(warehouse, second_move, attempt, changes)["1001"] == "14.00"
+
+
+def test_a_third_move_waits_for_the_first_slice_through_two_superseded_moves(
+    warehouse: Ledger, set_setting: Callable[..., None]
+):
+    supersede_on(warehouse, set_setting)
+    attempt, changes = in_flight(warehouse, warehouse.seal(an_order(1001)))
+    first_move = warehouse.seal(an_order(1001, day=NEXT_DAY, amount="12.00"))
+    failed_before_start(warehouse, first_move)
+    second_move = warehouse.seal(an_order(1001, day=THIRD_DAY, amount="13.00"))
+    failed_before_start(warehouse, second_move)
+    third_move = warehouse.seal(an_order(1001, day=FOURTH_DAY, amount="14.00"))
+    superseded_by_a_complete_read(warehouse, NEXT_DAY)
+    superseded_by_a_complete_read(warehouse, THIRD_DAY)
+
+    assert lands_last(warehouse, third_move, attempt, changes)["1001"] == "14.00"
+
+
+def test_a_later_delivery_whose_slices_failed_move_is_superseded_while_it_starts_waits_for_the_old_slice(
+    warehouse: Ledger, set_setting: Callable[..., None], monkeypatch: pytest.MonkeyPatch
+):
+    """The supersede commits between the start's first read and its locks: the start waits for the slice applying."""
+    supersede_on(warehouse, set_setting)
+    attempt, changes = in_flight(warehouse, warehouse.seal(an_order(1001)))
+    moved = warehouse.seal(an_order(1001, day=NEXT_DAY, amount="12.00"))
+    failed_before_start(warehouse, moved)
+    later = warehouse.seal(an_order(1001, day=NEXT_DAY, amount="14.00"))
+    locking = order.lock_slices
+    superseded: list[UUID] = []
+
+    def supersede_first(tx: Transaction, slices: Any) -> None:
+        if not superseded:  # on another connection, committed before this start takes its locks
+            superseded.append(superseded_by_a_complete_read(warehouse, NEXT_DAY))
+        locking(tx, slices)
+
+    monkeypatch.setattr(order, "lock_slices", supersede_first)
+    destination: Destination = {}
+    send_if_free(warehouse, destination, later)
+    monkeypatch.setattr(order, "lock_slices", locking)
+    land(warehouse, destination, attempt, 0, changes)
+    warehouse.run(lambda tx: recording.finish(tx, attempt))
+    send_if_free(warehouse, destination, later)
+
+    assert (bool(superseded), destination["1001"]) == (True, "14.00")
+
+
+def test_a_move_after_a_superseded_move_waits_for_the_first_slice_applying_a_later_delivery(
+    warehouse: Ledger, set_setting: Callable[..., None]
+):
+    """One slice applies at a time, whatever was superseded before."""
+    supersede_on(warehouse, set_setting)
+    first = warehouse.seal(an_order(1001))
+    first_move = warehouse.seal(an_order(1001, day=NEXT_DAY, amount="12.00"))
+    failed_before_start(warehouse, first_move)
+    superseding = superseded_by_a_complete_read(warehouse, NEXT_DAY, an_order(1001, day=NEXT_DAY, amount="12.00"))
+    warehouse.apply(first)
+    warehouse.apply(superseding)
+    in_first_slice = warehouse.seal(an_order(1003))
+    warehouse.started(in_first_slice)
+    second_move = warehouse.seal(an_order(1001, day=THIRD_DAY, amount="14.00"))
+
+    assert warehouse.start(second_move) == WaitingBehind(in_first_slice, "applying")
+
+
+def test_a_failed_replay_holds_up_no_other_slice(warehouse: Ledger):
+    """It waits for a person, so its slice stops; the route's other slices go on (convention 19)."""
+    first = warehouse.seal(an_order(1001))
+    warehouse.apply(first)
+    moved = warehouse.seal(an_order(1001, day=NEXT_DAY, amount="12.00"))
+    warehouse.apply(moved)
+    first_again = warehouse.run(lambda tx: operating.replay(tx, first, "the warehouse lost it"))
+    warehouse.move(first_again, "applying", "failed")
+    moved_again = warehouse.run(lambda tx: operating.replay(tx, moved, "the warehouse lost it"))
+    warehouse.apply(moved_again)
+
+    assert isinstance(warehouse.start(warehouse.seal(an_order(1003, day=THIRD_DAY))), Started)

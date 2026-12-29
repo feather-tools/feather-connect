@@ -6,13 +6,16 @@ work the flow runs last.
 """
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from uuid import UUID
 
 import pytest
+from psycopg.types.json import Jsonb
 from server_kit import Ledger, an_order
 
+from fcon_sdk.core.partitions import Field, Scheme, slice_of_key
 from fcon_server.data.reading import start_read
+from fcon_server.data.versions import Dataset
 from fcon_server.engine.runs import NewRun, add_run, start_run
 from fcon_server.engine.tasks import NewTask, add_task
 from fcon_server.engine.triggers import Trigger
@@ -53,8 +56,8 @@ _NEWEST = """
 """
 
 
-def sealed(ledger: Ledger, trigger: Trigger, *orders: dict[str, object]) -> UUID:
-    """Reads and seals the orders as a read task of `trigger` does; gives the route's newest delivery."""
+def sealed(ledger: Ledger, trigger: Trigger, *orders: dict[str, object], dataset: Dataset | None = None) -> UUID:
+    """Reads and seals the orders as a read task of `trigger` does, into `dataset` or the ledger's; gives the newest delivery."""
 
     def read_task(tx: Transaction) -> UUID:
         flow = tx.fetch_one(_Id, _FLOW, {"route_id": ledger.route_id})
@@ -66,7 +69,7 @@ def sealed(ledger: Ledger, trigger: Trigger, *orders: dict[str, object]) -> UUID
         assert task_id is not None
         return task_id
 
-    read = start_read(ledger.store, ledger.tenant, ledger.dataset, read_id=ledger.run(read_task))
+    read = start_read(ledger.store, ledger.tenant, dataset or ledger.dataset, read_id=ledger.run(read_task))
     read.add(list(orders))
     read.seal()
     return ledger.deliveries()[-1]
@@ -145,10 +148,31 @@ def test_a_scheduled_delivery_lends_nothing(warehouse: Ledger):
     assert started_by(warehouse, in_front) == "comparison"
 
 
-def test_a_delivery_of_another_slice_is_lent_nothing(warehouse: Ledger):
+def test_a_delivery_of_another_slice_is_lent_the_urgency_where_slices_apply_one_at_a_time(warehouse: Ledger):
+    """It waits for that one too (several-triggers, decision 5), so it lends to it as to its own slice's."""
     elsewhere = sealed(warehouse, "comparison", an_order(1, day="2026-10-17"))
 
     sealed(warehouse, "event", an_order(2))
+
+    assert started_by(warehouse, elsewhere) == "event"
+
+
+def test_a_delivery_of_another_slice_of_a_dataset_split_by_key_hash_is_lent_nothing(warehouse: Ledger):
+    """Its slices send side by side: a record never changes slice there."""
+    by_hash = Scheme((Field("bucket", "bucket", "", 4),))
+    with warehouse.store.transaction(warehouse.tenant) as tx:
+        tx.execute(
+            "UPDATE fcon.catalog_definition SET definition = jsonb_set(definition, '{partition}', %(partition)s)"
+            " WHERE tenant_id = %(tenant_id)s AND entry_id = %(id)s",
+            {"partition": Jsonb([asdict(each) for each in by_hash.fields]), "id": warehouse.dataset_id},
+        )
+    dataset = Dataset(warehouse.dataset_id, "order_id", by_hash)
+    elsewhere = sealed(warehouse, "comparison", an_order(1), dataset=dataset)
+    other_bucket = next(
+        number for number in range(2, 50) if slice_of_key(by_hash, str(number)) != slice_of_key(by_hash, "1")
+    )
+
+    sealed(warehouse, "event", an_order(other_bucket), dataset=dataset)
 
     assert started_by(warehouse, elsewhere) == "comparison"
 

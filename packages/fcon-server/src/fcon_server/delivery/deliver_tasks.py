@@ -9,12 +9,14 @@ It has the trigger of the read that made its version (a forced delivery's is man
 asked for it), so an event's change goes to the
 destinations as urgently as it was read; and since a route's deliveries of a slice go in order, it
 lends that trigger to the ones waiting in front of it, and to one tried again in front of it later
-(ADR 0056).
+(ADR 0056). Where the route's slices apply one at a time (`routes.moves_records`), the ones in front
+of it are the route's earlier deliveries in every slice.
 """
 
 from dataclasses import dataclass
 from uuid import UUID
 
+from fcon_server.delivery.routes import moves_records
 from fcon_server.engine import ENGINE
 from fcon_server.engine.tasks import NewTask, add_task
 from fcon_server.engine.triggers import URGENT, Trigger
@@ -70,22 +72,19 @@ _STARTED_BY = """
     LIMIT 1
 """
 
-# The urgent trigger of an open deliver task of the same route and slice, or of a slice whose version
-# moved records from this one's (it waits for this one too, ADR 0061), its delivery after this one: a
-# delivery tried again in front of it takes it, as one waiting in front of it was lent it.
+# The urgent trigger of an open deliver task of the same route and slice (of any slice, where they apply
+# one at a time), its delivery after this one: a delivery tried again in front of it takes it, as one
+# waiting in front of it was lent it.
 _BORROWED = """
     SELECT behind_task.trigger
     FROM fcon.delivery AS this
     JOIN fcon.delivery AS behind
         ON behind.tenant_id = this.tenant_id AND behind.route_id = this.route_id
+            AND (behind.partition_id = this.partition_id OR %(one_at_a_time)s)
             AND (behind.commit_number, behind.id) > (this.commit_number, this.id)
-    LEFT JOIN fcon.version AS behind_version
-        ON behind_version.tenant_id = %(tenant_id)s AND behind_version.id = behind.version_id
     JOIN fcon.task AS behind_task ON behind_task.tenant_id = behind.tenant_id AND behind_task.delivery_id = behind.id
     WHERE this.tenant_id = %(tenant_id)s AND behind.tenant_id = %(tenant_id)s
         AND behind_task.tenant_id = %(tenant_id)s AND this.id = %(delivery_id)s
-        AND (behind.partition_id = this.partition_id
-            OR this.partition_id = ANY(coalesce(behind_version.moved_from_partition_ids, '{}')))
         AND behind_task.state IN ('queued', 'waiting', 'claimed') AND behind_task.trigger = ANY(%(urgent)s::text[])
     ORDER BY behind_task.trigger = 'manual' DESC
     LIMIT 1
@@ -96,8 +95,8 @@ _SET_TRIGGER = """
     WHERE tenant_id = %(tenant_id)s AND id = %(id)s
 """
 
-# The scheduled deliver tasks not yet claimed of the same route and slice, or of a slice this one's
-# version moved records from (it waits for those too, ADR 0061), their delivery before this one. One held by a claim right now is left out, not waited for: it is about to run. One parked on its
+# The scheduled deliver tasks not yet claimed of the same route and slice (of any slice, where they apply
+# one at a time), their delivery before this one. One held by a claim right now is left out, not waited for: it is about to run. One parked on its
 # budget's scheduled share is queued, so its next claim tries the urgent share.
 _LEND = """
     UPDATE fcon.task AS task
@@ -110,12 +109,9 @@ _LEND = """
     FROM (
         SELECT ahead_task.id
         FROM fcon.delivery AS urgent
-        LEFT JOIN fcon.version AS urgent_version
-            ON urgent_version.tenant_id = %(tenant_id)s AND urgent_version.id = urgent.version_id
         JOIN fcon.delivery AS ahead
             ON ahead.tenant_id = urgent.tenant_id AND ahead.route_id = urgent.route_id
-                AND (ahead.partition_id = urgent.partition_id
-                    OR ahead.partition_id = ANY(coalesce(urgent_version.moved_from_partition_ids, '{}')))
+                AND (ahead.partition_id = urgent.partition_id OR %(one_at_a_time)s)
                 AND (ahead.commit_number, ahead.id) < (urgent.commit_number, urgent.id)
         JOIN fcon.task AS ahead_task ON ahead_task.tenant_id = ahead.tenant_id AND ahead_task.delivery_id = ahead.id
         WHERE urgent.tenant_id = %(tenant_id)s AND ahead.tenant_id = %(tenant_id)s
@@ -159,7 +155,7 @@ def add_deliver_task(tx: Transaction, route_id: UUID, delivery_id: UUID) -> None
     trigger = _started_by(tx, delivery_id)
     add_task(tx, NewTask("deliver", found.flow_id, found.package_version, delivery_id=delivery_id, trigger=trigger))
     if trigger in URGENT:
-        params = {"trigger": trigger, "delivery_id": delivery_id, "urgent": list(URGENT)}
+        params = {"trigger": trigger, "urgent": list(URGENT)} | _of(tx, delivery_id)
         tx.execute(_LEND, params | {"now": tx.now(), "engine": ENGINE})
 
 
@@ -169,7 +165,7 @@ def borrow_urgency(tx: Transaction, task_id: UUID, delivery_id: UUID) -> bool:
     For a claimed task, which none lent it to: it parks on its budget, and its next claim may try
     the urgent share (ADR 0056; #214).
     """
-    borrowed = tx.fetch_one(_Started, _BORROWED, {"delivery_id": delivery_id, "urgent": list(URGENT)})
+    borrowed = tx.fetch_one(_Started, _BORROWED, {"urgent": list(URGENT)} | _of(tx, delivery_id))
     if borrowed is None:
         return False
     tx.execute(_SET_TRIGGER, {"id": task_id, "trigger": borrowed.trigger, "now": tx.now(), "engine": ENGINE})
@@ -182,5 +178,22 @@ def _started_by(tx: Transaction, delivery_id: UUID) -> Trigger:
     trigger: Trigger = "poll" if found is None else found.trigger
     if trigger in URGENT:
         return trigger
-    borrowed = tx.fetch_one(_Started, _BORROWED, {"delivery_id": delivery_id, "urgent": list(URGENT)})
+    borrowed = tx.fetch_one(_Started, _BORROWED, {"urgent": list(URGENT)} | _of(tx, delivery_id))
     return trigger if borrowed is None else borrowed.trigger
+
+
+@dataclass(frozen=True)
+class _Dataset:
+    """A delivery's dataset."""
+
+    dataset_id: UUID
+
+
+_DATASET = "SELECT dataset_id FROM fcon.delivery WHERE tenant_id = %(tenant_id)s AND id = %(id)s"
+
+
+def _of(tx: Transaction, delivery_id: UUID) -> dict[str, object]:
+    """The delivery, and whether its route's slices apply one at a time, as the lending queries take them."""
+    found = tx.fetch_one(_Dataset, _DATASET, {"id": delivery_id})
+    one_at_a_time = found is not None and moves_records(tx, found.dataset_id)
+    return {"delivery_id": delivery_id, "one_at_a_time": one_at_a_time}

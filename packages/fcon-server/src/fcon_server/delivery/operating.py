@@ -5,7 +5,7 @@ audit records keep; the reason given is also kept on the delivery. Each takes th
 route-and-slice lock before it reads, then the delivery's row (the lock order of the design).
 
 - `retry`: failed → waiting, with the route's full tries.
-- `skip`: waiting, held or failed → skipped, refused while it waits for a delivery of another slice; one ever tried (but for an attempt that only held it
+- `skip`: waiting, held or failed → skipped; one ever tried (but for an attempt that only held it
   for approval), or that superseded another, is followed by a `catch_up` sending the slice's state at the dataset's last commit, pinned at once; an open catch-up already standing
   there is the one, and none is made.
 - `supersede`: failed → superseded by a later delivery of its slice that holds everything (a
@@ -29,7 +29,7 @@ from fcon_server.data.snapshot import pin
 from fcon_server.delivery import ledger
 from fcon_server.delivery.ledger import FINAL, Delivery
 from fcon_server.delivery.making import NewDelivery, add_delivery, pin_reason
-from fcon_server.delivery.order import Started, held_with_its_waits, lock_slices
+from fcon_server.delivery.order import Started, lock_slices
 from fcon_server.delivery.routes import Route, route
 from fcon_server.delivery.sending import check_running, running_delivery
 from fcon_server.store.tables import DELIVERY, DELIVERY_ATTEMPT
@@ -83,17 +83,9 @@ _OPEN_CATCH_UP = """
 def skip(tx: Transaction, delivery_id: UUID, reason: str) -> UUID | None:
     """Skips the delivery, saying why; gives the catch-up that follows one that needs it, else None.
 
-    One that was ever tried, or that superseded another, needs one (round 9). One that waits for a
-    delivery of another slice its records moved between is refused until that one is done: skipped,
-    it would no longer hold back the later deliveries of its slice, and an older copy could land
-    last (several-triggers, decision 5).
+    One that was ever tried, or that superseded another, needs one (round 9).
     """
-    delivery, waits = held_with_its_waits(tx, delivery_id)
-    if waits is not None:
-        raise OperationRefusedError(
-            f"delivery {delivery.id} waits for delivery {waits.delivery_id}, {waits.state} in another slice:"
-            " skip it once that one is done, so an older copy never lands last"
-        )
+    delivery = _locked(tx, delivery_id)
     ledger.move(tx, delivery, "skipped", {"reason": reason})
     if _was_tried(tx, delivery.id) or superseded_another(tx, delivery.id):
         return catch_up_after(tx, delivery)
