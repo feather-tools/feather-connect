@@ -216,7 +216,7 @@ shops = fc.Dataset(
     source=Shops([{"id": 1, "shop": 1, "at": 1}, {"id": 2, "shop": 2, "at": 2}], key="id"),
     key="id",
     change=fc.Cursor("at"),
-    partition=fc.ByValue("shop"),
+    partition=fc.ByKeyHash(4),
     compare=fc.Compare("0 2 * * *"),
 )
 shops_flow = fc.Flow("shops-copy", shops, to=[MemoryDestination("shops-copy-destination")])
@@ -240,7 +240,7 @@ parted = fc.Dataset(
     source=Stale(STALE, key="id"),
     key="id",
     change=fc.Cursor("at"),
-    partition=fc.ByValue("shop"),
+    partition=fc.ByKeyHash(4),
     compare=fc.Compare("0 2 * * *"),
 )
 parted_flow = fc.Flow("parted-copy", parted, to=[MemoryDestination("parted-copy-destination")])
@@ -466,7 +466,7 @@ def fetch_of_an_event_seal_then_no_events(
         flow = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.{name}-copy"})
         dataset = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.{name}"})
         assert flow is not None and dataset is not None
-        scheme = parse_scheme(",".join(values or {}))
+        scheme = parse_scheme("bucket:4" if values else "")  # the dataset "parted" is split by its key's hash
         held = ensure_partition(tx, dataset.id, scheme, values or {})
         run_id = add_run(tx, NewRun(flow_id=flow.id, started_by="backfill"))
         seal_id = add_task(tx, NewTask("seal", flow.id, "1.0", run_id=run_id, partition_id=held.id, is_hosted=True))
@@ -515,8 +515,8 @@ def test_a_poll_through_the_whole_slice_cleans_up_a_fetch_left_open_in_a_slice_i
 ):
     """The slice it opens as its records come is cleaned up as the slices it opened first (#207 round 5)."""
     package = recorded.hosted.package
-    fetch_of_an_event_seal_then_no_events(store, tenant, force_task, package, "parted", {"shop": 1})
-    claimed = claimed_read(store, tenant, package, "parted", scheme="shop")
+    fetch_of_an_event_seal_then_no_events(store, tenant, force_task, package, "parted", {"bucket": 1})
+    claimed = claimed_read(store, tenant, package, "parted", scheme="bucket:4")
 
     run_read(store, tenant, RunningTask(claimed, default_settings()), host, recorded)
 
@@ -528,8 +528,8 @@ def test_a_poll_meeting_a_read_of_another_way_spends_a_try_so_it_fails_at_last_i
 ):
     """Around a deployment only, two ways take turns; one that never clears ends in a lasting failure (convention 19)."""
     package = recorded.hosted.package
-    fetch_of_an_event_seal_then_no_events(store, tenant, force_task, package, "parted", {"shop": 1}, is_running=True)
-    claimed = claimed_read(store, tenant, package, "parted", scheme="shop")
+    fetch_of_an_event_seal_then_no_events(store, tenant, force_task, package, "parted", {"bucket": 2}, is_running=True)
+    claimed = claimed_read(store, tenant, package, "parted", scheme="bucket:4")
 
     run_read(store, tenant, RunningTask(claimed, default_settings()), host, recorded)
 
@@ -546,18 +546,18 @@ def test_a_worker_that_lost_its_lease_steps_back_cleaning_up_only_the_versions_i
 ):
     """Its task's replacement holds the read now: its versions, under the same read id, are left (#207 round 9)."""
     package = recorded.hosted.package
-    fetch_of_an_event_seal_then_no_events(store, tenant, force_task, package, "parted", {"shop": 1}, is_running=True)
+    fetch_of_an_event_seal_then_no_events(store, tenant, force_task, package, "parted", {"bucket": 1}, is_running=True)
     with store.transaction(tenant) as tx:
         dataset = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.parted"})
     assert dataset is not None
-    parted = Dataset(dataset.id, "id", parse_scheme("shop"))
+    parted = Dataset(dataset.id, "id", parse_scheme("bucket:4"))
     read_id = new_id()
     stale = start_read(store, tenant, parted, read_id=read_id)
-    stale.open_changes({"shop": 2})
+    stale.open_changes({"bucket": 2})
     with store.transaction(tenant) as tx:  # its lease ran out: the replacement cleans up and opens its own
         clean_up_in(tx, read_id)
     replacement = start_read(store, tenant, parted, read_id=read_id)
-    replacement.open_changes({"shop": 2})
+    replacement.open_changes({"bucket": 2})
     with store.transaction(tenant) as tx:
         kept = tx.fetch_all(
             OpenVersion,
@@ -566,7 +566,7 @@ def test_a_worker_that_lost_its_lease_steps_back_cleaning_up_only_the_versions_i
         )
 
     with pytest.raises(ReadInProgressError):  # the stale worker meets the other way, and steps back
-        stale.open_changes({"shop": 1})
+        stale.open_changes({"bucket": 1})
 
     with store.transaction(tenant) as tx:
         still = tx.fetch_all(
@@ -640,7 +640,7 @@ def seal_shops(store: Store, tenant: Context, package: str, claimed: ClaimedTask
     with store.transaction(tenant) as tx:
         found = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.shops"})
         assert found is not None
-        seal_in(tx, Dataset(found.id, "id", parse_scheme("shop"), is_pushed=True), claimed.id)
+        seal_in(tx, Dataset(found.id, "id", parse_scheme("bucket:4"), is_pushed=True), claimed.id)
 
 
 @dataclass(frozen=True)
@@ -665,16 +665,16 @@ def kept_shops(store: Store, tenant: Context, package: str) -> list[Kept]:
         return tx.fetch_all(Kept, _KEPT, {"name": f"{package}.shops"})
 
 
-def test_a_poll_of_a_dataset_split_by_a_value_reads_once_into_each_shops_slice_keeping_its_position_whole(
+def test_a_poll_of_a_dataset_split_by_its_keys_hash_reads_once_into_each_bucket_keeping_its_position_whole(
     store: Store, tenant: Context, recorded: HostedCode, host: Host
 ):
     package = recorded.hosted.package
-    claimed = claimed_read(store, tenant, package, "shops", scheme="shop")
+    claimed = claimed_read(store, tenant, package, "shops", scheme="bucket:4")
 
     run_read(store, tenant, RunningTask(claimed, default_settings()), host, recorded)
     seal_shops(store, tenant, package, claimed)
 
-    assert kept_shops(store, tenant, package) == [Kept("1", True, {"shop": 1}), Kept("2", True, {"shop": 2})]
+    assert kept_shops(store, tenant, package) == [Kept("1", True, {"bucket": 1}), Kept("2", True, {"bucket": 2})]
     assert partition_of_task(store, tenant, claimed).position == {"offset": 2}
 
 
@@ -683,12 +683,12 @@ def test_a_comparison_sealed_after_a_poll_keeps_the_polls_position(
 ):
     """A comparison's list cursor is its own: the whole slice keeps the poll's position (ADR 0061 point 1)."""
     package = recorded.hosted.package
-    poll = claimed_read(store, tenant, package, "shops", scheme="shop")
+    poll = claimed_read(store, tenant, package, "shops", scheme="bucket:4")
     run_read(store, tenant, RunningTask(poll, default_settings()), host, recorded)
     seal_shops(store, tenant, package, poll)
     with store.transaction(tenant) as tx:  # no delivery runs here
         tx.execute("DELETE FROM fcon.task WHERE tenant_id = %(tenant_id)s AND kind = 'deliver'", {})
-    comparison = claimed_read(store, tenant, package, "shops", scheme="shop", trigger="comparison")
+    comparison = claimed_read(store, tenant, package, "shops", scheme="bucket:4", trigger="comparison")
 
     run_read(store, tenant, RunningTask(comparison, default_settings()), host, recorded)
     seal_shops(store, tenant, package, comparison)
@@ -696,27 +696,27 @@ def test_a_comparison_sealed_after_a_poll_keeps_the_polls_position(
     assert partition_of_task(store, tenant, comparison).position == {"offset": 2}
 
 
-def test_a_comparison_over_every_slice_deletes_a_key_the_source_says_is_gone_and_fills_a_new_shops_slice(
+def test_a_comparison_over_every_slice_deletes_a_key_the_source_says_is_gone_and_fills_a_new_bucket(
     store: Store, tenant: Context, recorded: HostedCode, host: Host
 ):
     package = recorded.hosted.package
     with store.transaction(tenant) as tx:
         found = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.shops"})
     assert found is not None
-    held = start_read(store, tenant, Dataset(found.id, "id", parse_scheme("shop")), [{"shop": 1}])
+    held = start_read(store, tenant, Dataset(found.id, "id", parse_scheme("bucket:4")), [{"bucket": 1}, {"bucket": 0}])
     held.add([{"id": 1, "shop": 1, "at": 1}, {"id": 9, "shop": 1, "at": 1}])  # 9: gone from the source since
     held.seal()
     with store.transaction(tenant) as tx:  # no delivery runs here
         tx.execute("DELETE FROM fcon.task WHERE tenant_id = %(tenant_id)s AND kind = 'deliver'", {})
-    claimed = claimed_read(store, tenant, package, "shops", scheme="shop", trigger="comparison")
+    claimed = claimed_read(store, tenant, package, "shops", scheme="bucket:4", trigger="comparison")
 
     run_read(store, tenant, RunningTask(claimed, default_settings()), host, recorded)
     seal_shops(store, tenant, package, claimed)
 
     assert kept_shops(store, tenant, package) == [
-        Kept("1", True, {"shop": 1}),
-        Kept("2", True, {"shop": 2}),
-        Kept("9", False, {"shop": 1}),
+        Kept("1", True, {"bucket": 1}),
+        Kept("2", True, {"bucket": 2}),
+        Kept("9", False, {"bucket": 0}),
     ]
 
 
@@ -735,7 +735,7 @@ def poll_overtaken_by_a_fetch(
         assert flow is not None
         tx.insert(OPERATOR_SETTING, {"entry_id": flow.id, "setting": "on", "value": "on"})
     assert found is not None
-    fetch = start_read(store, tenant, Dataset(found.id, "id", parse_scheme("shop"), is_pushed=True), way="fetch")
+    fetch = start_read(store, tenant, Dataset(found.id, "id", parse_scheme("bucket:4"), is_pushed=True), way="fetch")
 
     def started(*args: Any, **kwargs: Any) -> Read:
         read = start_read(*args, **kwargs, settings=ReadSettings(seal_every=1))
@@ -753,7 +753,7 @@ def poll_overtaken_by_a_fetch(
     monkeypatch.setattr("fcon_server.worker.reads.start_read", started)
     with store.transaction(tenant) as tx:  # the fetch's delivery runs not here
         tx.execute("DELETE FROM fcon.task WHERE tenant_id = %(tenant_id)s AND kind = 'deliver'", {})
-    return claimed_read(store, tenant, package, "shops", scheme="shop")
+    return claimed_read(store, tenant, package, "shops", scheme="bucket:4")
 
 
 def test_a_poll_sealed_partway_that_can_no_longer_ask_again_fails_keeping_its_position(
@@ -804,7 +804,7 @@ def test_a_poll_sealed_partway_that_asks_again_adds_the_slices_event_seal(
 
     with store.transaction(tenant) as tx:
         seals = tx.fetch_all(Key, _EVENT_SEALS, {"id": partition_of(tx, claimed).dataset_id})
-    assert seals == [Key("{}")]
+    assert seals == [Key('{"bucket": 1}')]  # order 1's own bucket, which its key decides
 
 
 _EVENT_SEALS = """
@@ -849,7 +849,7 @@ def test_a_comparison_whose_dataset_no_longer_takes_events_in_force_takes_turns_
             " AND entry_id = (SELECT id FROM fcon.catalog_entry WHERE tenant_id = %(tenant_id)s AND name = %(name)s)",
             {"name": f"{package}.shops"},
         )
-    claimed = claimed_read(store, tenant, package, "shops", scheme="shop", trigger="comparison")
+    claimed = claimed_read(store, tenant, package, "shops", scheme="bucket:4", trigger="comparison")
 
     run_read(store, tenant, RunningTask(claimed, default_settings()), host, recorded)
 
@@ -862,7 +862,7 @@ def test_a_comparison_whose_dataset_no_longer_takes_events_in_force_takes_turns_
 
 
 STALE_DATASETS = pytest.mark.parametrize(
-    ("name", "scheme"), [("stale", ""), ("parted", "shop")], ids=["unsplit", "split-read-whole"]
+    ("name", "scheme"), [("stale", ""), ("parted", "bucket:4")], ids=["unsplit", "split-read-whole"]
 )
 
 
@@ -1013,10 +1013,10 @@ def test_a_read_through_the_whole_slice_steps_back_from_a_slice_it_meets_a_fetch
     store: Store, tenant: Context, recorded: HostedCode
 ):
     """The slice it opens as its records come is checked as those it opened first (#207)."""
-    before, after = before_and_after(store, tenant, recorded.hosted.package, "parted", "shop")
+    before, after = before_and_after(store, tenant, recorded.hosted.package, "parted", "bucket:4")
     poll = start_read(store, tenant, before)
     poll.open_changes({})
-    start_read(store, tenant, after, way="fetch").open_changes({"shop": 1})
+    start_read(store, tenant, after, way="fetch").open_changes({"bucket": 1})
 
     with pytest.raises(ReadInProgressError):
         poll.add_block([{"id": 1, "shop": 1, "at": 1}])

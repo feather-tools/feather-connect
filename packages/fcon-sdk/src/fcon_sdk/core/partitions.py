@@ -104,18 +104,6 @@ def slice_of(scheme: Scheme, key: str, record: Mapping[str, object] | None = Non
     return slice_values(scheme, {}, key)
 
 
-def slice_of_key(scheme: Scheme, key: str) -> Values:
-    """The slice a key alone is kept in until its record is fetched (several-triggers, design decision 4).
-
-    Its bucket, or the one slice, when the key decides; else `{}`, the dataset's whole slice, where
-    an event, a "not there" answer or a read key waits for the record that says its own slice.
-    """
-    try:
-        return slice_of(scheme, key)
-    except SliceNeedsRecordError:
-        return {}
-
-
 # Kept, not made per call as `json.dumps` with options does: reading spells every record's values.
 _ENCODER = json.JSONEncoder(sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 

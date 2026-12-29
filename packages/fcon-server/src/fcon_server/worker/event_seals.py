@@ -658,7 +658,7 @@ def _seal(
             changing=changing,
         )
         marked = mark_sealed(tx, sealed, claim.settings.tries, claim.settings.retry_for)
-        force_push(tx, partition.dataset_id, marked.synced_unchanged)
+        force_push(tx, partition.dataset_id, partition_id, marked.synced_unchanged)
         kept = [each for each in claim.chosen.sent if each.key not in sealed.unanswered and each.key not in invalid]
         keep_newest(tx, partition.dataset_id, kept)
         finish(tx, claimed)

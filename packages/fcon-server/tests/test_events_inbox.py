@@ -141,38 +141,18 @@ def test_a_polled_dataset_compared_without_pushes_takes_events_but_no_webhook(st
     assert (found.event_kind, found.webhook_secret, found.signature) == ("trigger", None, None)
 
 
-BY_SHOP = [{"name": "shop", "kind": "value", "source": "shop", "buckets": 0}]
-
-
-def test_an_event_whose_key_cannot_say_its_slice_waits_in_the_whole_slice(store: Store, tenant: Context):
-    by_shop = a_pushed_catalog(store, tenant, event_kind="trigger", polled_with="pushes", partition=BY_SHOP)
-
-    store_in(store, tenant, by_shop, Event("evt-1", key="1001"))
-
-    [row] = inbox(store, tenant, by_shop)
-    assert (row.key, row.partition_values) == ("1001", {})
-
-
-def test_a_record_asked_for_again_whose_key_cannot_say_its_slice_waits_in_the_whole_slice(
-    store: Store, tenant: Context
-):
-    """The hub asking again follows the inbox's one rule (#207 decision 4)."""
-    by_shop = a_pushed_catalog(store, tenant, event_kind="trigger", polled_with="pushes", partition=BY_SHOP)
-    with store.transaction(tenant) as tx:
-        ask_again(tx, by_shop.dataset, ["1001"])
-
-    [row] = inbox(store, tenant, by_shop)
-    assert (row.key, row.partition_values) == ("1001", {})
+BY_BUCKET = [{"name": "bucket", "kind": "bucket", "source": None, "buckets": 4}]
 
 
 def test_a_record_asked_for_again_gives_the_slice_it_waits_in_for_its_seal(store: Store, tenant: Context):
-    by_shop = a_pushed_catalog(store, tenant, event_kind="trigger", polled_with="pushes", partition=BY_SHOP)
-    scheme = Scheme((Field("shop", "value", "shop"),))
+    """The key's bucket, which the key decides (#207)."""
+    by_bucket = a_pushed_catalog(store, tenant, event_kind="trigger", polled_with="pushes", partition=BY_BUCKET)
+    scheme = Scheme((Field("bucket", "bucket", buckets=4),))
     with store.transaction(tenant) as tx:
-        asking = ask_again(tx, by_shop.dataset, ["1001"])
-        whole = ensure_partition(tx, by_shop.dataset_id, scheme, {})
+        asking = ask_again(tx, by_bucket.dataset, ["1001"])
+        bucket = ensure_partition(tx, by_bucket.dataset_id, scheme, slice_values(scheme, {}, "1001"))
 
-    assert asking is not None and asking[1] == [whole.id]
+    assert asking is not None and asking[1] == [bucket.id]
 
 
 # -- keeping an event ----------------------------------------------------------------------------------

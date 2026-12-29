@@ -12,7 +12,6 @@ from fcon_sdk.core.partitions import (
     business_name,
     slice_bounds,
     slice_of,
-    slice_of_key,
     slice_values,
     values_key,
 )
@@ -193,11 +192,3 @@ def test_the_whole_slice_is_named_all_whatever_its_labels():
 
 def test_the_whole_slice_of_a_split_by_day_has_no_bounds():
     assert slice_bounds(BY_SHOP_AND_DAY, {}) == (None, None)
-
-
-def test_a_key_alone_in_a_split_by_a_field_is_kept_in_the_whole_slice():
-    assert slice_of_key(BY_SHOP_AND_DAY, "1002") == {}
-
-
-def test_a_key_alone_is_kept_in_its_bucket():
-    assert slice_of_key(BY_BUCKET, "1002") == slice_of(BY_BUCKET, "1002")

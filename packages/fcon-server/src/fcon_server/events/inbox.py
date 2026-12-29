@@ -2,8 +2,7 @@
 
 `store_events` checks each event at the edge, takes each event id once per dataset (a repeat is
 counted on its taken id, convention 13's `ON CONFLICT DO NOTHING`), keeps each event taken in
-`fcon.inbox_event`, waiting in its key's slice (the dataset's whole slice when the key alone can't
-say it, #207), and makes sure each slice that got one has its
+`fcon.inbox_event`, waiting in its key's slice, and makes sure each slice that got one has its
 hosted seal task, in the flow's day's run, starting `SEAL_EVERY` after the database's clock, or at
 once when `SEAL_AT` events of the slice wait. All in the caller's one short transaction. The rows
 are the engine's own work, written set-based without an audit record (ADR 0030). Called by issue
@@ -24,7 +23,7 @@ from zoneinfo import ZoneInfo
 from fcon_sdk.boundary.columns import refuse_hub_names
 from fcon_sdk.core.exact_json import exact_json
 from fcon_sdk.core.keys import record_key
-from fcon_sdk.core.partitions import Field, Scheme, Values, slice_of_key, values_key
+from fcon_sdk.core.partitions import Field, Scheme, Values, slice_of, values_key
 from fcon_server.catalog.known_settings import Kind, setting_named
 from fcon_server.connections.named import connection_of, webhook_secret, webhook_signature
 from fcon_server.data.partitions import ensure_partition
@@ -232,7 +231,7 @@ def _accepted(dataset: PushedDataset, number: int, event: Event) -> _Accepted:
         _refuse_unstorable(event, key, payload)
     except ValueError as err:
         raise EventRefusedError(number, str(err)) from None
-    return _Accepted(number, event, key, payload, slice_of_key(dataset.scheme, key))
+    return _Accepted(number, event, key, payload, slice_of(dataset.scheme, key))
 
 
 _NUL_IN_JSON = re.compile(r"(?<!\\)(?:\\\\)*\\u0000")  # an escaped NUL, not a backslash spelt before "u0000"
@@ -425,8 +424,8 @@ _ASK_AGAIN = """
 def ask_again(tx: Transaction, dataset_name: str, unsure: Sequence[str]) -> tuple[PushedDataset, list[UUID]] | None:
     """Stores a trigger event for each key a seal was not sure of, in the seal's transaction; gives the slices they wait in.
 
-    Each waits in its key's slice, or the dataset's whole slice when the key alone can't say it,
-    wherever its record was held: the inbox's one rule (#207 decision 4). Only a dataset whose
+    Each waits in its key's slice, which the key decides: a dataset taking events by key is split by
+    its key's hash or not at all. Only a dataset whose
     definition in force fetches by key asks again: gives it then, with those slices, for their seal
     tasks to be added in the next transaction (an event seal locks its run before its slice, so
     adding them here, under the slice's lock, could lock both out). None, storing nothing, for any
@@ -443,9 +442,9 @@ def ask_again(tx: Transaction, dataset_name: str, unsure: Sequence[str]) -> tupl
             raise AskAgainRefusedError(dataset_name)
         return None
     dataset = pushed_dataset(tx, dataset_name)
-    distinct = {values_key(values): values for values in (slice_of_key(dataset.scheme, key) for key in unsure)}
+    distinct = {values_key(values): values for values in (slice_of(dataset.scheme, key) for key in unsure)}
     slices = {spelt: ensure_partition(tx, dataset.id, dataset.scheme, distinct[spelt]).id for spelt in sorted(distinct)}
-    partition_ids = [slices[values_key(slice_of_key(dataset.scheme, key))] for key in unsure]
+    partition_ids = [slices[values_key(slice_of(dataset.scheme, key))] for key in unsure]
     params = {"ids": [new_id() for _ in unsure], "partition_ids": partition_ids, "keys": list(unsure)}
     tx.execute(_ASK_AGAIN, {"dataset_id": found.id, **params, **tx.stamp()})
     logger.info("dataset %s of tenant %s: %d records asked for again", found.id, tx.tenant_id, len(unsure))

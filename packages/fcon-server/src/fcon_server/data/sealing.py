@@ -36,7 +36,7 @@ from psycopg.types.json import Jsonb
 
 from fcon_sdk.core.partitions import business_name
 from fcon_server.data import lookups
-from fcon_server.data.blocks import MOVED_FROM, decode_column, decode_fingerprints, decode_keys, with_moved_from
+from fcon_server.data.blocks import decode_fingerprints, decode_keys
 from fcon_server.data.partitions import Partition
 from fcon_server.data.versions import (
     VERSION_COLUMNS,
@@ -442,12 +442,10 @@ _NOT_THERE = """
         c.asked, c.answered, %(stamped_at)s, %(stamped_by)s, %(stamped_at)s, %(stamped_by)s, 1
     FROM pg_temp.seal_candidate c WHERE c.tenant_id = %(tenant_id)s AND c.outcome = 'noted'
 """
-# The deletes the source said, each in the version of the slice its record was in, or of the whole
-# slice where the read had only the key to go by (#207 decision 4): the record moves there with its
-# delete, and the whole slice's snapshot holds the delete (ADR 0061).
+# The deletes the source said, each in the version of the slice its record was in.
 _SAID_DELETES = """
     UPDATE fcon.record_state s SET is_present = false, changed_version_id = c.version_id,
-        partition_id = c.partition_id, asked = c.asked, answered = c.answered,
+        asked = c.asked, answered = c.answered,
         updated_at = %(stamped_at)s, updated_by = %(stamped_by)s, row_version = s.row_version + 1
     FROM pg_temp.seal_candidate c
     WHERE c.tenant_id = %(tenant_id)s AND c.outcome = 'deleted'
@@ -466,62 +464,17 @@ _LEFT_OUT = """
         FROM pg_temp.seal_candidate WHERE tenant_id = %(tenant_id)s AND has_copy GROUP BY block_id, block_created_at) l
     WHERE b.tenant_id = %(tenant_id)s AND b.id = l.block_id AND b.created_at = l.block_created_at
 """
-# A key a read found unchanged was counted so when read; the rest are counted here. A version moves
-# records from each other slice that last held one of its keys, a delete's or a key added back's too,
-# so snapshots follow the move and a delete's delivery finds the record's last content (ADR 0061 point 4).
+# A key a read found unchanged was counted so when read; the rest are counted here.
 _TALLY = """
     SELECT version_id, count(*) FILTER (WHERE outcome = 'added') AS added,
         count(*) FILTER (WHERE outcome = 'changed') AS changed,
         count(*) FILTER (WHERE outcome IN ('unchanged', 'noted') AND has_copy) AS unchanged,
         count(*) FILTER (WHERE outcome = 'older') AS older,
-        array_agg(DISTINCT old_partition_id)
-            FILTER (WHERE outcome IN ('added', 'changed', 'deleted') AND old_partition_id <> partition_id) AS moved_from,
+        array_agg(DISTINCT old_partition_id) FILTER (WHERE outcome = 'changed' AND old_partition_id <> partition_id)
+            AS moved_from,
         array_agg(key ORDER BY key) FILTER (WHERE outcome = 'not_sure') AS unsure
     FROM pg_temp.seal_candidate WHERE tenant_id = %(tenant_id)s GROUP BY version_id
 """
-
-
-# Each row written that moved its record from another slice, with the slice it moved from by record
-# state under the sealing lock: what the read saw may be stale, another read having moved it since.
-_MOVED_ROWS = """
-    SELECT block_id, row_index, old_partition_id FROM pg_temp.seal_candidate
-    WHERE tenant_id = %(tenant_id)s AND has_copy AND outcome IN ('added', 'changed', 'deleted')
-        AND old_partition_id <> partition_id
-"""
-_BLOCK_DATA = """
-    UPDATE fcon.record_block SET data = %(data)s
-    WHERE tenant_id = %(tenant_id)s AND id = %(id)s AND created_at = %(created_at)s
-"""
-
-
-@dataclass(frozen=True)
-class _MovedRow:
-    """A records block's row whose record the seal moves from another slice."""
-
-    block_id: UUID
-    row_index: int
-    old_partition_id: UUID
-
-
-def _fix_moves(tx: Transaction, blocks: Sequence[StoredBlock]) -> None:
-    """Writes the seal's word on where each record moved from into its block, where the read saw another (ADR 0061).
-
-    A read notes the slice it found a record held in; a read sealed meanwhile may have moved it, or a
-    delete noted in the whole slice may not have known its slice. A slice's snapshot removes a record
-    another slice's version moved from it by that row's word, so it must be the seal's.
-    """
-    moved: dict[UUID, dict[int, UUID]] = {}
-    for row in tx.fetch_all(_MovedRow, _MOVED_ROWS, {}):
-        moved.setdefault(row.block_id, {})[row.row_index] = row.old_partition_id
-    for block in blocks:
-        rows = moved.get(block.id)
-        if not rows:
-            continue
-        seen = decode_column(block.data, MOVED_FROM)
-        stale = {index: partition_id for index, partition_id in rows.items() if seen[index] != str(partition_id)}
-        if stale:
-            params = {"id": block.id, "created_at": block.created_at, "data": with_moved_from(block.data, stale)}
-            tx.execute(_BLOCK_DATA, params)
 
 
 def _candidate_rows(sealing: _Sealing, blocks: Sequence[StoredBlock]) -> list[tuple[object, ...]]:
@@ -575,7 +528,6 @@ def _compare(tx: Transaction, sealing: _Sealing, blocks: Sequence[StoredBlock]) 
     for deleted in tx.fetch_all(_Deleted, _SAID_DELETES, stamped):
         sealing.deleted.setdefault(deleted.version_id, []).append(deleted.key)
     tx.execute(_LEFT_OUT)
-    _fix_moves(tx, blocks)
     sealing.tallies = {tally.version_id: tally for tally in tx.fetch_all(_Tally, _TALLY)}
 
 

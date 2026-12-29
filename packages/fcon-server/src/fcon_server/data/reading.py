@@ -32,7 +32,7 @@ from psycopg.types.json import Jsonb
 from fcon_sdk.boundary.blocks import latest
 from fcon_sdk.core.fingerprints import record_fingerprint
 from fcon_sdk.core.keys import record_key
-from fcon_sdk.core.partitions import Values, business_name, slice_of, slice_of_key, values_key
+from fcon_sdk.core.partitions import Values, business_name, slice_of, values_key
 from fcon_sdk.values import JsonValue
 from fcon_server.data import lookups, sealing
 from fcon_server.data.blocks import BlockRecord, decode_fingerprints, encode_keys, encode_records
@@ -407,8 +407,7 @@ class Read:
         find (events-and-readiness, decision 4). Each delete goes into the version of the slice its
         record is in, as record state says; a key the dataset holds no present record of is
         nothing to delete, but for a pushed dataset, whose seal notes it as "not there" in the key's
-        slice, or the whole slice when the key alone can't say it (newest-version-wins, design decision 3; #207
-        decision 4), and for a key this read already has a
+        slice (newest-version-wins, design decision 3), and for a key this read already has a
         candidate of, which the delete, its later answer, supersedes (decision 2). `fence` is as for `add_block`. Deletes the
         reader says itself, not the source (`delete_missing`), are not `counted` as records read.
         """
@@ -424,7 +423,7 @@ class Read:
             held_in = {each.id: each for each in partitions(tx, list({states[key].partition_id for key in present}))}
             slice_by_key = {key: held_in[states[key].partition_id].values for key in present}
             answered_before = dict.fromkeys(key for key in keys if self._dataset.is_pushed or key in self._candidates)
-            slice_by_key = {key: slice_of_key(self._dataset.scheme, key) for key in answered_before} | slice_by_key
+            slice_by_key = {key: slice_of(self._dataset.scheme, key) for key in answered_before} | slice_by_key
             self._take_over(tx, [self._partition(tx, values) for values in slice_by_key.values()])
             for key, values in slice_by_key.items():
                 part = self._version_for(tx, values, slices)
@@ -736,13 +735,13 @@ class Read:
         """Every slice a block may open a version of, for one take-over of them all.
 
         Its records' slices, the read's own when the block brings more than records (`home`), and
-        the slice of each key a pushed dataset's read lists (`slice_of_key`).
+        the slice of each key a pushed dataset's read lists.
         """
         met = [row.values for row in rows]
         if home and self.home is not None:
             met.append(self.home)
         if self._dataset.is_pushed:
-            met += [slice_of_key(self._dataset.scheme, key) for key in read_keys]
+            met += [slice_of(self._dataset.scheme, key) for key in read_keys]
         unique = {values_key(values): values for values in met}
         return [self._partition(tx, values) for values in unique.values()]
 
@@ -788,7 +787,7 @@ class Read:
 
         `unusable` is the block's read keys less those of its passing records (review 5, level 1.1):
         a record set aside or skipped. A complete read lists them in its version; a pushed
-        dataset's other reads in the slice of each key (`slice_of_key`), so its seal notes their tickets
+        dataset's other reads in the slice of each key, so its seal notes their tickets
         (newest-version-wins, design decision 3); another read those it already has a candidate
         of, in the candidate's slice, so this later answer supersedes it (decision 2, review 4
         level 1.1).
@@ -798,7 +797,7 @@ class Read:
             if complete is not None:
                 complete.keys.append((key, _NO_FINGERPRINT))
             elif self._dataset.is_pushed or key in self._candidates:
-                values = self._candidates[key] if key in self._candidates else slice_of_key(self._dataset.scheme, key)
+                values = self._candidates[key] if key in self._candidates else slice_of(self._dataset.scheme, key)
                 self._version_for(tx, values, slices).keys.append((key, _NO_FINGERPRINT))
 
     def _new_blocks(self, part: _SliceOfBlock, answered: int) -> list[NewBlock]:
