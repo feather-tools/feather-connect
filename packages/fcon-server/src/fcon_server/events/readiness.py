@@ -20,7 +20,7 @@ from psycopg.types.json import Jsonb
 
 from fcon_server.catalog.known_settings import NONE, Kind, setting_named
 from fcon_server.engine.leader import LostLeadershipError, check_term
-from fcon_server.engine.runs import NewRun, add_run
+from fcon_server.engine.runs import NewRun, begin_run
 from fcon_server.engine.tasks import NewTask, add_task
 from fcon_server.events.readiness_facts import FlowFacts, Key, PeriodRow, WaitingFlow, read_facts
 from fcon_server.events.readiness_rules import (
@@ -215,26 +215,6 @@ def _made(tx: Transaction, facts: FlowFacts, key: Key) -> tuple[UUID, int]:
 
 
 @dataclass(frozen=True)
-class _Going:
-    """A run of the flow still queued or running."""
-
-    id: UUID
-
-
-# The flow's runs of the slice still queued or running (a day's run waits for its close, so never counts).
-_GOING = """
-    SELECT id FROM fcon.run
-    WHERE tenant_id = %(tenant_id)s AND flow_id = %(flow_id)s AND state IN ('queued', 'running') AND started_by <> 'day'
-        AND coalesce(slice, '{}'::jsonb) = %(slice)s
-"""
-
-
-# The flow's row, held until the transaction ends, as a start by hand holds it (`dashboard.actions`): two
-# starts of one flow see each other's run before deciding whether to queue behind it (#37 review C13).
-_LOCK_FLOW = "SELECT id FROM fcon.catalog_entry WHERE tenant_id = %(tenant_id)s AND id = %(id)s FOR UPDATE"
-
-
-@dataclass(frozen=True)
 class _FlowNow:
     """The flow as it is once locked: its package's version in the code, and its `on` in force (None: the default)."""
 
@@ -242,7 +222,7 @@ class _FlowNow:
     on: str | None
 
 
-# Read after the lock, so a switch or a deployment committed since the check's read is seen (#37 review F11).
+# Read after `begin_run` has locked the flow, so a switch or a deployment committed since the check's read is seen (#37 review F11).
 _FLOW_NOW = """
     SELECT version.version AS package_version,
         coalesce(setting.value, code.definition -> 'settings' ->> 'on') AS on
@@ -274,29 +254,25 @@ def start_key(starts_at: datetime, split_value: str, firing: int, tries: int) ->
 def _fire(tx: Transaction, facts: FlowFacts, key: Key, outcome: Outcome) -> UUID:
     """Adds the firing's run and its plan task, queued behind a run of the flow still going; gives the run's id.
 
-    The flow's row is locked first, so a start by hand at the same time is seen, or sees this one.
+    `begin_run` locks the flow's row first, so a start by hand or the schedule at the same time is
+    seen, or sees this one.
 
     Raises `_PeriodMovedError` when the run's key is taken already, or the flow was switched off or
-    deployed again since its facts were read.
+    deployed again since its facts were read; the transaction, run and all, is then rolled back.
     """
     flow = facts.flow
     starts_at, split_value = key
-    slice_ = flow.run_slice(split_value)
     run = NewRun(
         flow.flow_id,
         "readiness",
         start_key=start_key(starts_at, split_value, outcome.firing, outcome.tries),
-        slice=slice_,
+        slice=flow.run_slice(split_value),
     )
-    tx.execute(_LOCK_FLOW, {"id": flow.flow_id})
-    if not _still_as_read(tx, flow):
+    started = begin_run(tx, run)
+    if started is None or not _still_as_read(tx, flow):
         raise _PeriodMovedError
-    going = tx.fetch_all(_Going, _GOING, {"flow_id": flow.flow_id, "slice": Jsonb(slice_ or {})})
-    run_id = add_run(tx, run)
-    if run_id is None:
-        raise _PeriodMovedError
-    waiting = "predecessor" if going else None
-    add_task(tx, NewTask("plan", flow.flow_id, flow.package_version, run_id=run_id, waiting_reason=waiting))
-    behind = " behind a run still going" if going else ""
+    waiting = "predecessor" if started.waits else None
+    add_task(tx, NewTask("plan", flow.flow_id, flow.package_version, run_id=started.id, waiting_reason=waiting))
+    behind = " behind a run still going" if started.waits else ""
     logger.info("%s: period %s fired (firing %d)%s", flow.name, _named(key), outcome.firing, behind)
-    return run_id
+    return started.id

@@ -23,9 +23,8 @@ from uuid import UUID
 from psycopg.types.json import Jsonb
 
 from fcon_server.catalog.known_settings import NONE, Kind, setting_named
-from fcon_server.engine.errors import StateMoveError
 from fcon_server.engine.leader import LostLeadershipError, check_term
-from fcon_server.engine.runs import NewRun, add_run, cancel_run
+from fcon_server.engine.runs import NewRun, begin_run
 from fcon_server.engine.schedules import UnreadableScheduleError, starts_between
 from fcon_server.engine.tasks import NewTask, add_task
 from fcon_server.store.context import Context
@@ -79,31 +78,12 @@ class _Latest:
     scheduled_at: datetime | None
 
 
-@dataclass(frozen=True)
-class _Going:
-    """A run of the flow still queued or running, as overlapping reads it."""
-
-    id: UUID
-    row_version: int
-
-
 # The time of the flow's latest scheduled run of the entry's slice (none: `{}`) and kind, a
 # comparison or a poll, whatever its state: where its timetable resumes.
 _LATEST = """
     SELECT max(scheduled_at) AS scheduled_at FROM fcon.run
     WHERE tenant_id = %(tenant_id)s AND flow_id = %(flow_id)s AND started_by = 'schedule'
         AND coalesce(slice, '{}'::jsonb) = %(slice)s AND is_comparison = %(is_comparison)s
-"""
-
-# The flow's runs of the entry's slice and kind (polls and comparisons are counted apart) still queued or running, in id order as rows are locked (convention 13); a day's run waits for its close, so never counts.
-# Locked, run before task (engine design decision 5), so a worker's start can't move a row version
-# between this read and the cancel that names it: the read waits for the start and sees its version.
-_GOING = """
-    SELECT id, row_version FROM fcon.run
-    WHERE tenant_id = %(tenant_id)s AND flow_id = %(flow_id)s AND state IN ('queued', 'running') AND started_by <> 'day'
-        AND coalesce(slice, '{}'::jsonb) = %(slice)s AND is_comparison = %(is_comparison)s
-    ORDER BY id
-    FOR UPDATE
 """
 
 
@@ -160,7 +140,7 @@ def _named(entry: ScheduleEntry) -> str:
 
 
 def _of(entry: ScheduleEntry) -> dict[str, object]:
-    """The parameters naming the entry's flow, slice and kind, for `_LATEST` and `_GOING`."""
+    """The parameters naming the entry's flow, slice and kind, for `_LATEST`."""
     return {"flow_id": entry.flow_id, "slice": Jsonb(entry.slice or {}), "is_comparison": entry.is_comparison}
 
 
@@ -223,43 +203,29 @@ def _decide(tx: Transaction, entry: ScheduleEntry, start: _Start) -> None:
 
     A start that has a run already, made by this leader or the one before, is left alone.
     """
-    reason = _skip_reason(entry, start)
-    going = [] if reason is not None else tx.fetch_all(_Going, _GOING, _of(entry))
     # `catch-up: each` never skips a missed start for an overlap: each queues behind the one before (decision 6).
     overlap = "queue" if start.is_late and entry.setting("catch-up") == "each" else entry.setting("overlap")
-    if going and overlap == "skip":
-        reason = "previous run still going"
     run = NewRun(
         entry.flow_id,
         "schedule",
         scheduled_at=start.at,
-        skip_reason=reason,
+        skip_reason=_skip_reason(entry, start),
         slice=entry.slice,
         is_comparison=entry.is_comparison,
     )
-    run_id = add_run(tx, run)
-    if run_id is None:  # the leader before this one made it, between its last write and the handover
+    started = begin_run(tx, run, overlap)
+    if started is None:  # the leader before this one made it, between its last write and the handover
         return
     named = f"{_named(entry)}: start at {start.at.isoformat()}"
-    if reason is not None:
-        logger.info("%s skipped: %s", named, reason)
+    if started.skip_reason is not None:
+        logger.info("%s skipped: %s", named, started.skip_reason)
         return
-    must_wait = bool(going) and not (overlap == "cancel" and _cancelled_all(tx, going))
-    waiting = "predecessor" if must_wait else None
+    waiting = "predecessor" if started.waits else None
     trigger = "comparison" if entry.is_comparison else "poll"  # claimed and counted as its own trigger's (ADR 0056)
     add_task(
         tx,
-        NewTask("plan", entry.flow_id, entry.package_version, run_id=run_id, waiting_reason=waiting, trigger=trigger),
+        NewTask(
+            "plan", entry.flow_id, entry.package_version, run_id=started.id, waiting_reason=waiting, trigger=trigger
+        ),
     )
-    logger.info("%s queued%s", named, " behind the run before it" if must_wait else "")
-
-
-def _cancelled_all(tx: Transaction, going: list[_Going]) -> bool:
-    """Cancels each run still going (overlap `cancel`); False when one, started by hand or readiness, can't be."""
-    cancelled_all = True
-    for run in going:
-        try:
-            cancel_run(tx, run.id, run.row_version, by_overlap=True)
-        except StateMoveError:
-            cancelled_all = False
-    return cancelled_all
+    logger.info("%s queued%s", named, " behind the run before it" if started.waits else "")

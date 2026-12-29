@@ -3,12 +3,13 @@
 A run is added once per start, by its own key (flow and time, flow and day, or a key of a
 readiness firing or a run by hand); it starts at its first plan claim, finishes in the transaction
 that ends its last plan, read or seal task, with its row locked before the task's, or is
-cancelled; a day's run closes after its day. Called by the scheduler (#44), the supervisor (#45),
-the sweeper and the endings in `attempts` and `operators`, and by a person starting a run.
+cancelled; a day's run closes after its day. Every start goes through `begin_run`: the scheduler
+(#44), Run now, readiness and the inbox's day's run (#209). Called too by the supervisor (#45), the
+sweeper and the endings in `attempts` and `operators`.
 """
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 from typing import Literal
 from uuid import UUID
@@ -121,6 +122,25 @@ _START = """
     WHERE tenant_id = %(tenant_id)s AND id = %(id)s AND state = 'queued'
 """
 
+# Held until the transaction ends: two starts of one flow at once decide in turn, and the second
+# sees the first's run (convention 13; #209 candidate 7). `NO KEY UPDATE` leaves the key share an
+# insert of a run or task of the flow takes free, so a worker adding tasks while it holds a run
+# never waits on a start that waits for that run.
+_LOCK_FLOW = "SELECT id FROM fcon.catalog_entry WHERE tenant_id = %(tenant_id)s AND id = %(id)s FOR NO KEY UPDATE"
+
+# The flow's runs of the new run's slice and kind (polls and comparisons are counted apart,
+# several-triggers decision 2) still queued or running, in id order as rows are locked (convention
+# 13); a day's run waits for its close, so never counts. Locked, run before task (engine design
+# decision 5), so a worker's start can't move a row version between this read and the cancel
+# that names it: the read waits for the start and sees its version.
+_GOING = """
+    SELECT id, row_version FROM fcon.run
+    WHERE tenant_id = %(tenant_id)s AND flow_id = %(flow_id)s AND state IN ('queued', 'running') AND started_by <> 'day'
+        AND coalesce(slice, '{}'::jsonb) = %(slice)s AND is_comparison = %(is_comparison)s
+    ORDER BY id
+    FOR UPDATE
+"""
+
 type StartedBy = Literal["schedule", "hand", "readiness", "backfill", "day"]
 
 
@@ -145,6 +165,59 @@ class NewRun:
     skip_reason: str | None = None
     slice: dict[str, str] | None = None
     is_comparison: bool = False
+
+
+@dataclass(frozen=True)
+class Started:
+    """A run `begin_run` added: its id, why it was skipped (None: it wasn't), and whether its plan waits behind a run still going."""
+
+    id: UUID
+    skip_reason: str | None
+    waits: bool
+
+
+@dataclass(frozen=True)
+class _Going:
+    """A run of the flow still queued or running, as starting a new one reads it."""
+
+    id: UUID
+    row_version: int
+
+
+def begin_run(tx: Transaction, run: NewRun, overlap: str = "queue") -> Started | None:
+    """The one way a run starts (#209 candidate 7): locks its flow, decides against its runs still going, adds it.
+
+    The flow's row is held until the transaction ends, so the schedule, Run now and readiness
+    starting one flow at once decide in turn, the second seeing the first's run. A run still going
+    of the same slice and kind makes the new one wait behind it (`queue`), skipped (`skip`), or
+    cancelled first (`cancel`; a run by hand or readiness refuses, so the new one waits). A start
+    already skipped looks at nothing. A day's run never waits nor counts, and its key makes it
+    once, so it takes no lock: reads and seals holding another run add it (design decision 2).
+    Gives None when the run's start has a run already.
+    """
+    going: list[_Going] = []
+    if run.started_by != "day":
+        tx.execute(_LOCK_FLOW, {"id": run.flow_id})
+        of = {"flow_id": run.flow_id, "slice": Jsonb(run.slice or {}), "is_comparison": run.is_comparison}
+        going = [] if run.skip_reason is not None else tx.fetch_all(_Going, _GOING, of)
+    if going and overlap == "skip":
+        run = replace(run, skip_reason="previous run still going")
+    run_id = add_run(tx, run)
+    if run_id is None:
+        return None
+    waits = run.skip_reason is None and bool(going) and not (overlap == "cancel" and _cancelled_all(tx, going))
+    return Started(run_id, run.skip_reason, waits)
+
+
+def _cancelled_all(tx: Transaction, going: list[_Going]) -> bool:
+    """Cancels each run still going (overlap `cancel`); False when one, started by hand or readiness, can't be."""
+    cancelled_all = True
+    for run in going:
+        try:
+            cancel_run(tx, run.id, run.row_version, by_overlap=True)
+        except StateMoveError:
+            cancelled_all = False
+    return cancelled_all
 
 
 def add_run(tx: Transaction, run: NewRun) -> UUID | None:
