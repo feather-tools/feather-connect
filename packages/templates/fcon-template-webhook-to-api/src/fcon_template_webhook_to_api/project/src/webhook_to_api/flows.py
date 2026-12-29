@@ -12,7 +12,7 @@ webhook starts it.
 The connections are "erp" (read; OAuth2 with client details, and the webhook's secret) and "pos"
 (write; OAuth2 with a refresh token): their values are in fcon.toml and fcon.local.toml for a local
 run, and set by the operator on a server. A local run (`fcon run`) has no webhook: it reads the
-ERP's whole list once, `/api/materials`, as if every material had been named.
+ERP's whole list once, `/api/materials`, a page of 200 at a time, as if every material had been named.
 """
 
 from collections.abc import Mapping
@@ -23,6 +23,7 @@ import fcon_sdk as fc
 
 ERP_CONNECTION, POS_CONNECTION = "erp", "pos"
 WEBHOOK_SECRET = fc.Secret("erp_webhook")  # the secret the ERP signs each webhook with; the operator sets it
+PAGE_SIZE = 200  # the most records the ERP gives in a page, for a local run's read of its whole list
 ITEMS_TO_POS = "items-to-pos"
 
 materials = fc.Dataset(
@@ -33,6 +34,7 @@ materials = fc.Dataset(
         path="/api/materials",
         records="materials",
         key="material",
+        pages=http.PageNumber("page", size=PAGE_SIZE, size_param="per_page"),
         one="/api/materials/{key}",
     ),
     change=fc.Events(secret=WEBHOOK_SECRET, signature="hmac-sha256"),
