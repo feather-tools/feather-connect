@@ -260,7 +260,9 @@ changed it, through the route's approval rules and order. That copy carries the 
 commit, or its own when newer: read as current, it is as new as every commit sealed before the force
 push, so a later decision of the route to send nothing of it (an old transform's `Delete()` in a
 restart) doesn't keep it out (#207). The answers page, the API and
-`fcon datasets refresh` read the same answers (`fcon_server.syncing.answers`). For now this works
+`fcon datasets refresh` read the same answers (`fcon_server.syncing.answers`); once a delivery is
+applied, its own recorded answers say whether each id was sent, refused, or left out by the route's
+check ("not sent"), never the delivery's state alone. For now this works
 for a dataset fed by events whose source fetches by key, and for a polled dataset that declares
 `pushes=` or `compare=` and whose source fetches (#207).
 

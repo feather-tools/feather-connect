@@ -159,6 +159,12 @@ def test_an_answer_says_what_the_id_came_to(answer: IdAnswer, said: str):
     assert row.answer == said
 
 
+def test_sent_to_says_a_route_whose_check_left_the_id_out_did_not_get_it():
+    [row] = rows_of(an_answer(routes=(RouteAnswer("crm", "left_out"),)))
+
+    assert row.sent_to == "crm: not sent: the route holds it newer, or sent nothing of it"
+
+
 def test_sent_to_says_how_far_each_route_got():
     paused = datetime(2099, 1, 1, tzinfo=UTC)
     routes = (

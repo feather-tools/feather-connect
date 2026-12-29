@@ -75,6 +75,8 @@ def _waiting_on(route: RouteBody) -> str:
     name = route["route"]
     if route["state"] == "failed":
         return f"failed on {name}"
+    if route["state"] == "left_out":
+        return f"not sent to {name} (the route holds it newer, or sent nothing of it)"
     if route["state"] == "held":
         return f"waiting on {name} (waits for approval)"
     if route["until"] is not None:

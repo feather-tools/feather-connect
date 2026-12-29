@@ -4,7 +4,8 @@
 one answer per id, in the order given: what its event's seal found (changed, unchanged, deleted,
 not found), or that it waits, and why, or was set aside, with the reason. Each answer names the
 routes it went to and how far it got there: for a record changed or deleted, the live deliveries of
-the event's version; for a force push, the forced deliveries of its key. `recent_syncs` lists a
+the event's version; for a force push, the forced deliveries of its key. Once a delivery is applied,
+its own recorded answers say whether the id was sent, left out by the route's check, or refused. `recent_syncs` lists a
 dataset's latest syncs, each with how many ids came to each answer.
 
 Both need the right to sync records, which a viewer lacks. The tenant is the caller's context's;
@@ -13,12 +14,13 @@ a sync of another dataset is not found.
 
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Literal
 from uuid import UUID
 
 from fcon_server.catalog.known_settings import NONE
+from fcon_server.data.blocks import decode_records
 from fcon_server.delivery.routes import Route, routes_of
 from fcon_server.events.inbox import is_flow_on
 from fcon_server.store.transaction import Store, Transaction
@@ -26,7 +28,7 @@ from fcon_server.users.names import names_of
 from fcon_server.users.rights import Action, Caller, require
 
 type AnswerKind = Literal["changed", "unchanged", "deleted", "not_found", "waiting", "set_aside"]
-type RouteState = Literal["sent", "waiting", "paused", "held", "failed"]
+type RouteState = Literal["sent", "left_out", "waiting", "paused", "held", "failed"]
 
 ANSWER_KINDS: tuple[AnswerKind, ...] = ("changed", "unchanged", "deleted", "not_found", "waiting", "set_aside")
 FLOW_OFF = "the flow reading it is switched off"
@@ -36,6 +38,8 @@ SOURCE_FAILED = "the source failed"
 # What a delivery's state says of a record it carries; one held, or a record of it waiting for approval, is held.
 _ROUTE_STATES: Mapping[str, RouteState] = {
     "applied": "sent",
+    "left_out": "left_out",  # an applied delivery with no answer for the id: the route's check left it out
+    "refused": "failed",  # the destination refused it
     "waiting": "waiting",
     "applying": "waiting",
     "reversing": "waiting",
@@ -184,6 +188,7 @@ class _Sent:
     state: str
     is_held: bool
     is_forced: bool
+    delivery_id: UUID
 
 
 # A delivery carrying an id holds it for approval when it is held, when the id waits in a record of it,
@@ -209,7 +214,7 @@ _SENT = """
             WHERE before.tenant_id = %(tenant_id)s AND before.route_id = d.route_id
                 AND before.partition_id = d.partition_id AND before.state = 'held'
                 AND (before.commit_number, before.id) < (d.commit_number, d.id)
-        )) AS is_held, c.is_forced
+        )) AS is_held, c.is_forced, c.delivery_id
     FROM carried c
     JOIN fcon.delivery d ON d.tenant_id = %(tenant_id)s AND d.id = c.delivery_id
 """
@@ -230,7 +235,7 @@ def sync_answers(store: Store, caller: Caller, dataset_name: str, request_id: UU
         request = found[0]
         routes = {each.id: each for each in routes_of(tx, dataset.id)}
         events = {each.key: each for each in tx.fetch_all(_Event, _EVENTS, {"id": request.id})}
-        sent = tx.fetch_all(_Sent, _SENT, {"id": request.id})
+        sent = _as_answered(tx, tx.fetch_all(_Sent, _SENT, {"id": request.id}))
         flow_on = is_flow_on(tx, dataset.name)
         now = tx.now()
         asked_by = names_of(tx, [request.created_by])[request.created_by]
@@ -297,6 +302,51 @@ _COUNTS = """
     FROM fcon.inbox_event WHERE tenant_id = %(tenant_id)s AND sync_request_id = %(id)s
     GROUP BY 1
 """
+
+
+@dataclass(frozen=True)
+class _Block:
+    """A block of a delivery's recorded answers."""
+
+    delivery_id: UUID
+    data: bytes
+
+
+_ANSWER_BLOCKS = """
+    SELECT delivery_id, data FROM fcon.delivery_answer
+    WHERE tenant_id = %(tenant_id)s AND delivery_id = ANY(%(ids)s::uuid[])
+"""
+
+
+def _as_answered(tx: Transaction, sent: Sequence[_Sent]) -> list[_Sent]:
+    """Each applied delivery's id as its own recorded answers tell it, never as the delivery's state alone.
+
+    An id with no answer in the delivery was left out (the route held it newer, or sent nothing of
+    it); one the destination refused failed (#207). A sync's deliveries carry few ids: an event
+    seal's version, or a force push's keys.
+    """
+    applied = [each.delivery_id for each in sent if each.state == "applied"]
+    if not applied:
+        return list(sent)
+    outcomes: dict[tuple[UUID, str], set[str]] = {}
+    for block in tx.fetch_all(_Block, _ANSWER_BLOCKS, {"ids": applied}):
+        for answer in decode_records(block.data):
+            outcomes.setdefault((block.delivery_id, str(answer.fields["key"])), set()).add(
+                str(answer.fields["outcome"])
+            )
+    return [
+        replace(each, state=_answered_state(outcomes.get((each.delivery_id, each.key))))
+        if each.state == "applied"
+        else each
+        for each in sent
+    ]
+
+
+def _answered_state(outcomes: set[str] | None) -> str:
+    """What an applied delivery's answers say of an id: sent, left out, or refused."""
+    if not outcomes:
+        return "left_out"
+    return "refused" if outcomes == {"refused"} else "applied"
 
 
 def _counts(tx: Transaction, request_id: UUID) -> tuple[tuple[AnswerKind, int], ...]:

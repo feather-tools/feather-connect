@@ -212,6 +212,10 @@ PAUSED = ("warehouse", "paused", "2099-01-01T00:00:00+00:00")
             an_answer("changed", ("crm", "held", None), ("erp", "waiting", None), ("web", "failed", None)),
             "1001: changed and waiting on crm (waits for approval), waiting on erp, failed on web",
         ),
+        (
+            an_answer("unchanged", ("warehouse", "left_out", None)),
+            "1001: no change, not sent to warehouse (the route holds it newer, or sent nothing of it)",
+        ),
         (an_answer("unchanged"), "1001: no change"),
         (an_answer("unchanged", ("warehouse", "sent", None)), "1001: no change, sent again to warehouse"),
         (an_answer("not_found"), "1001: not found"),
@@ -223,6 +227,7 @@ PAUSED = ("warehouse", "paused", "2099-01-01T00:00:00+00:00")
         "changed",
         "paused",
         "held-waiting-failed",
+        "left-out",
         "unchanged",
         "sent-again",
         "not-found",
