@@ -493,8 +493,8 @@ def start_task_read(  # noqa: PLR0913  # where it runs, what it reads, the task,
     """Starts the task's read of its slice of `values` under its id, holding the slice from now to its last seal.
 
     A complete read of the slices `complete`, or, when None, a changes-only one whose version of
-    the slice of `values` is opened now, before its source is asked (newest-version-wins, design decision 5). A slice held in the same way by a
-    read no seal will take (an ended run's, a failed event seal's) is cleaned up first. Raises
+    the slice of `values` is opened now, before its source is asked (newest-version-wins, design decision 5). A slice held by a read no seal will
+    take (an ended run's, a failed or cancelled event seal's, of any way) is cleaned up first. Raises
     `ReadInProgressError` when another read of the way, still to be sealed, holds it.
     """
     partition_id = cast(UUID, task.partition_id)  # a read or seal task names its slice
@@ -509,7 +509,7 @@ def start_task_read(  # noqa: PLR0913  # where it runs, what it reads, the task,
         return opened()
     except ReadInProgressError as err:
         cleaned = _clean_up_ended_read(store, context, err.version_id)
-        if not cleaned and not clean_up_seal_orphans(store, context, partition_id, way):
+        if not cleaned and not clean_up_seal_orphans(store, context, partition_id):
             raise
         return opened()
 

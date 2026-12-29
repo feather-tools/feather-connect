@@ -448,6 +448,36 @@ def test_a_comparison_read_cleans_up_a_read_left_open_by_a_failed_event_seal_and
     assert ended == Ended("done", 2)
 
 
+def test_a_poll_cleans_up_a_fetch_left_open_by_a_cancelled_event_seal_once_the_dataset_takes_no_events(
+    store: Store, tenant: Context, recorded: HostedCode, host: Host, force_task: Callable[..., None]
+):
+    """Else, with no fetch to come, every poll would wait for that read for good (#207, convention 19)."""
+    package = recorded.hosted.package
+    with store.transaction(tenant) as tx:
+        flow = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.stale-copy"})
+        dataset = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.stale"})
+        assert flow is not None and dataset is not None
+        whole = ensure_partition(tx, dataset.id, parse_scheme(""), {})
+        run_id = add_run(tx, NewRun(flow_id=flow.id, started_by="backfill"))
+        seal_id = add_task(tx, NewTask("seal", flow.id, "1.0", run_id=run_id, partition_id=whole.id, is_hosted=True))
+    assert seal_id is not None
+    force_task(tenant, seal_id, state="cancelled")  # its worker died; the sweeper cancelled it for a later seal
+    start_read(store, tenant, Dataset(dataset.id, "id", is_pushed=True), read_id=seal_id, way="fetch").open_changes({})
+    with store.transaction(tenant) as tx:  # a deployment took its compare= away
+        tx.execute(
+            "UPDATE fcon.catalog_definition SET definition = definition - 'event_kind' - 'compare'"
+            " WHERE tenant_id = %(tenant_id)s AND entry_id = %(id)s",
+            {"id": dataset.id},
+        )
+    claimed = claimed_read(store, tenant, package, "stale")
+
+    run_read(store, tenant, RunningTask(claimed, default_settings()), host, recorded)
+
+    with store.transaction(tenant) as tx:
+        ended = tx.fetch_one(Ended, _ENDED, {"id": claimed.id})
+    assert ended is not None and ended.state == "done"
+
+
 def test_a_read_of_a_pushed_dataset_lists_every_record_as_a_complete_read(
     store: Store, tenant: Context, recorded: HostedCode, host: Host
 ):

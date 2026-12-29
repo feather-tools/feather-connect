@@ -1517,7 +1517,7 @@ def test_a_read_whose_seal_task_is_claimed_again_during_the_clean_up_is_left_to_
             {"tenant_id": shop.tenant.tenant_id, "id": returned.id},
         )
         cleaning = threading.Thread(
-            target=clean_up_seal_orphans, args=(shop.store, shop.tenant, _partition(shop, returned), "read")
+            target=clean_up_seal_orphans, args=(shop.store, shop.tenant, _partition(shop, returned))
         )
         cleaning.start()
         cleaning.join(timeout=2)  # long enough for a clean-up that does not wait to end
