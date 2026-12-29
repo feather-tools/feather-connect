@@ -245,6 +245,17 @@ parted = fc.Dataset(
     compare=fc.Compare("0 2 * * *"),
 )
 parted_flow = fc.Flow("parted-copy", parted, to=[MemoryDestination("parted-copy-destination")])
+
+
+class Dropping(MemorySource):
+    # A poll whose block says order 2 was deleted, and brings nothing else.
+
+    def read(self, ctx, pos, partition=None):
+        yield fc.Block([], cursor={"offset": 1}, deletes=[fc.Deleted("2")], last=True)
+
+
+dropping = fc.Dataset("dropping", source=Dropping([], key="id"), key="id", change=fc.Cursor("at"), partition=fc.ByKeyHash(4))
+dropping_flow = fc.Flow("dropping-copy", dropping, to=[MemoryDestination("dropping-copy-destination")])
 """
 
 
@@ -545,6 +556,29 @@ def test_a_poll_through_the_whole_slice_cleans_up_a_read_of_its_own_way_left_ope
     package = recorded.hosted.package
     fetch_of_an_event_seal_then_no_events(store, tenant, force_task, package, "parted", {"bucket": 2}, way="read")
     claimed = claimed_read(store, tenant, package, "parted", scheme="bucket:4")
+    run_read(store, tenant, RunningTask(claimed, default_settings()), host, recorded)  # meets it, cleans it up
+    again = claim_again(store, tenant, claimed)
+
+    run_read(store, tenant, RunningTask(again, default_settings()), host, recorded)
+
+    assert tried(store, tenant, claimed.id) == Tried("done", 0)
+
+
+def test_a_poll_whose_block_deletes_a_record_cleans_up_a_read_of_its_own_way_left_open_in_the_records_slice(
+    store: Store, tenant: Context, recorded: HostedCode, host: Host, force_task: Callable[..., None]
+):
+    """A delete opens the slice its record is in, as a record does: the orphan there is cleaned up the same way."""
+    package = recorded.hosted.package
+    with store.transaction(tenant) as tx:
+        found = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.dropping"})
+    assert found is not None
+    kept = start_read(store, tenant, Dataset(found.id, "id", parse_scheme("bucket:4")))
+    kept.add([{"id": 2, "at": 1}])  # order 2, in bucket 2
+    kept.seal()
+    with store.transaction(tenant) as tx:  # its delivery is no part of this
+        tx.execute("DELETE FROM fcon.task WHERE tenant_id = %(tenant_id)s AND kind = 'deliver'", {})
+    fetch_of_an_event_seal_then_no_events(store, tenant, force_task, package, "dropping", {"bucket": 2}, way="read")
+    claimed = claimed_read(store, tenant, package, "dropping", scheme="bucket:4")
     run_read(store, tenant, RunningTask(claimed, default_settings()), host, recorded)  # meets it, cleans it up
     again = claim_again(store, tenant, claimed)
 

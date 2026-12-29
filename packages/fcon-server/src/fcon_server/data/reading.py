@@ -414,7 +414,7 @@ class Read:
         if not keys:
             return
         self._blocks += 1
-        with self._transaction() as tx:
+        with self._freeing_met_slices(), self._transaction() as tx:
             if fence is not None:
                 fence(tx)
             slices = {each.partition_id: _SliceOfBlock(each) for each in self._still_held(tx)}
@@ -627,6 +627,9 @@ class Read:
     @contextmanager
     def _freeing_met_slices(self) -> Generator[None]:
         """Lets a block's `ReadInProgressError` through, a slice it met held by a read of its way no task will seal cleaned up first.
+
+        Around every transaction that may open a slice mid-read: a block's records (`add_block`) and its
+        deletes (`add_deletes`). A seal partway reopens only the read's own slice, held till then.
 
         Such a read, an event seal's left open, is only left by a deployment (#207): the next try then
         opens the slice, where without this every try would meet it again (convention 19). A read still
