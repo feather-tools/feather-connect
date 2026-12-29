@@ -1,6 +1,6 @@
 # 0061. One read of a key-hash split is sorted into its buckets; value, day and month splits wait for #250
 
-- Status: proposed
+- Status: accepted (the owner, 29-Dec-2026)
 - Refines: ADR-0054, point 4 (one open seal task of each kind per slice)
 - Date: 2026-12-28, refined 2026-12-29
 - Decision-makers: the project owner
