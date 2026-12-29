@@ -422,16 +422,28 @@ _NEW = """
         WHEN %(is_pushed)s THEN 'noted' ELSE 'superseded' END
     WHERE outcome IS NULL
 """
+# The row met at the write is compared by its tickets again, as `_COMPARE` did: a seal of another slice
+# of the dataset (the whole slice and a bucket, around a deployment that split it by its keys' hash) may
+# have written the key meanwhile, under a lock this seal doesn't take. A copy that isn't newer then
+# writes nothing and is not sure, so it is asked again (convention 20).
 _WRITE_STATE = """
-    INSERT INTO fcon.record_state AS s (tenant_id, id, dataset_id, key, partition_id, fingerprint, changed_version_id,
-        is_present, asked, answered, created_at, created_by, updated_at, updated_by, row_version)
-    SELECT c.tenant_id, c.new_id, %(dataset_id)s, c.key, c.partition_id, c.fingerprint, c.version_id, true,
-        c.asked, c.answered, %(stamped_at)s, %(stamped_by)s, %(stamped_at)s, %(stamped_by)s, 1
-    FROM pg_temp.seal_candidate c WHERE c.tenant_id = %(tenant_id)s AND c.outcome IN ('added', 'changed')
-    ON CONFLICT (tenant_id, dataset_id, key) DO UPDATE SET partition_id = EXCLUDED.partition_id,
-        fingerprint = EXCLUDED.fingerprint, changed_version_id = EXCLUDED.changed_version_id, is_present = true,
-        asked = EXCLUDED.asked, answered = EXCLUDED.answered,
-        updated_at = EXCLUDED.updated_at, updated_by = EXCLUDED.updated_by, row_version = s.row_version + 1
+    WITH written AS (
+        INSERT INTO fcon.record_state AS s (tenant_id, id, dataset_id, key, partition_id, fingerprint,
+            changed_version_id, is_present, asked, answered, created_at, created_by, updated_at, updated_by,
+            row_version)
+        SELECT c.tenant_id, c.new_id, %(dataset_id)s, c.key, c.partition_id, c.fingerprint, c.version_id, true,
+            c.asked, c.answered, %(stamped_at)s, %(stamped_by)s, %(stamped_at)s, %(stamped_by)s, 1
+        FROM pg_temp.seal_candidate c WHERE c.tenant_id = %(tenant_id)s AND c.outcome IN ('added', 'changed')
+        ON CONFLICT (tenant_id, dataset_id, key) DO UPDATE SET partition_id = EXCLUDED.partition_id,
+            fingerprint = EXCLUDED.fingerprint, changed_version_id = EXCLUDED.changed_version_id, is_present = true,
+            asked = EXCLUDED.asked, answered = EXCLUDED.answered,
+            updated_at = EXCLUDED.updated_at, updated_by = EXCLUDED.updated_by, row_version = s.row_version + 1
+        WHERE s.answered IS NULL OR EXCLUDED.asked > s.answered OR EXCLUDED.asked = s.asked
+        RETURNING s.key
+    )
+    UPDATE pg_temp.seal_candidate c SET outcome = 'not_sure'
+    WHERE c.tenant_id = %(tenant_id)s AND c.outcome IN ('added', 'changed')
+        AND NOT EXISTS (SELECT FROM written w WHERE w.key = c.key)
 """
 # A record never held that the source said was gone or unusable (newest-version-wins, decision 3):
 # a row not there, of no version, so no page shows it, keeping the answer's tickets.
