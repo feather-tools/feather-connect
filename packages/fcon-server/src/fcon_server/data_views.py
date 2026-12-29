@@ -21,6 +21,7 @@ from fcon_server.data.browsing import DatasetHead, DatasetRow, DatasetsPage, Sli
 from fcon_server.data.comparing import Change, Comparison, FieldDiff, RecordDiff
 from fcon_server.data.history import History, OnRoute, RecordVersion
 from fcon_server.flow_views import flow_path
+from fcon_server.route_views import retrying_line
 from fcon_server.run_views import (
     AFTER_FIELD,
     BEFORE_FIELD,
@@ -580,7 +581,7 @@ def _route_line(who: Who, each: OnRoute) -> RouteLine:
         outcome=outcome,
         state=outcome.split(" ", 1)[0],
         more=more,
-        reason=each.reason or "",
+        reason=retrying_line(each.retrying) if each.retrying else each.reason or "",
         at=_seen(each.at),
         href="" if each.delivery_id is None else f"{DELIVERIES_PATH}/{each.delivery_id}",
     )

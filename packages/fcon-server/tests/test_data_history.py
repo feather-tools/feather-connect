@@ -27,7 +27,7 @@ from fcon_server.data import history
 from fcon_server.data.blocks import BlockRecord, decode_records
 from fcon_server.data.history import History, NoSuchRecordError, Place, follow_record, place_of
 from fcon_server.data.masking import HIDDEN
-from fcon_server.delivery import operating, recording
+from fcon_server.delivery import ledger, operating, recording
 from fcon_server.delivery.ledger import DeliveryState
 from fcon_server.delivery.starting import start_route
 from fcon_server.store.context import Context
@@ -337,6 +337,18 @@ def test_a_delivery_being_tried_again_says_so_and_why(warehouse: Ledger):
     [known] = followed(warehouse, caller=operator_of(warehouse)).routes
 
     assert (known.outcome, known.reason) == (history.BEING_TRIED_AGAIN, "timed out")
+    assert known.retrying is not None and (known.retrying.tries, known.retrying.of) == (1, 6)
+    assert followed(warehouse).routes[0].retrying is None
+
+
+def test_a_first_try_parked_for_its_budget_says_it_is_tried_again(warehouse: Ledger):
+    delivery_id = warehouse.seal(an_order(1002))
+    try_again(warehouse, delivery_id, "waits for the budget shop-api")
+    warehouse.run(lambda tx: ledger.wait_for_budget(tx, ledger.read(tx, delivery_id, held=True)))
+
+    [known] = followed(warehouse, caller=operator_of(warehouse)).routes
+
+    assert (known.outcome, known.reason) == (history.BEING_TRIED_AGAIN, "waits for the budget shop-api")
 
 
 def test_a_delivery_whose_answers_are_gone_has_no_key_to_show(warehouse: Ledger, database_url: str):

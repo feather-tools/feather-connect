@@ -80,8 +80,9 @@ of its dataset). The deliveries' own routes are by id, since a delivery names it
 - **Input.** Ids are UUIDs (422 otherwise), the row version a whole number, the reason plain text of
   at most 500 characters without a control character, `by` a UUID; the route's name at most 300
   characters.
-- **Personal data.** A delivery and a set-aside record shown through the API hide a slice's personal
-  values and a record's key from one who may not see personal data, as the pages do.
+- **Personal data.** The API shows what the pages show: a slice's personal part is hidden from one
+  who may not see personal data (`****`); a record's own key is shown to every operator, as the
+  route's set-aside page and a delivery's answers show it, and a delivery's values are not in the API.
 
 Checklist (`security-baseline`): authorisation on every route ✓, tenant from context ✓, input
 validated ✓, audit of changes and refusals ✓, no secret in answers or logs ✓.

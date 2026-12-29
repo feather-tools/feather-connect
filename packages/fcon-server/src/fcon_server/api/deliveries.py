@@ -5,8 +5,8 @@ delivery with its attempts and what may supersede it; for an operator. Acting: r
 supersede a delivery (`delivery.moves`), send a set-aside record again or dismiss it
 (`delivery.acting`). Each move names the row version it read and carries the body's reason, which
 the audit records keep under the token's user; skip, supersede and dismiss always need one. A
-caller without the right is refused before the body is read. Slices' personal values and records'
-keys are hidden from one who may not see personal data, as the pages hide them.
+caller without the right is refused before the body is read. What is shown is what the pages show:
+a slice's personal part hidden from one who may not see personal data, a record's own key shown.
 """
 
 from typing import Annotated

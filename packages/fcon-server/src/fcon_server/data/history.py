@@ -22,7 +22,8 @@ from fcon_server.data.blocks import decode_column, decode_records
 from fcon_server.data.browsing import DatasetHead, the_dataset
 from fcon_server.data.masking import HIDDEN, Personal, destination_id, personal_of
 from fcon_server.data.versions import Dataset, partitions
-from fcon_server.delivery.routes import routes_of
+from fcon_server.delivery.retrying import Retrying
+from fcon_server.delivery.routes import route, routes_of
 from fcon_server.store.errors import NotFoundError
 from fcon_server.store.transaction import Store, Transaction
 from fcon_server.users.rights import RIGHTS, Action, Caller, require
@@ -81,7 +82,8 @@ class OnRoute:
     """What came of the record on a route: in words, when, the destination's id of it, and, for an operator, more.
 
     `sent_as` is the key the destination got, None when its delivery's answers no longer say, and `HIDDEN` for
-    one who may not see personal data, as `dest_id` is when it may be that key. `reason` and `delivery_id` are None for a caller who may not see deliveries, as when there is none.
+    one who may not see personal data, as `dest_id` is when it may be that key. `reason` and `delivery_id` are None for a caller who may not see deliveries, as when there is none;
+    so is `retrying`, how far a delivery of it being tried again has got.
     """
 
     route: str
@@ -91,6 +93,7 @@ class OnRoute:
     delivery_id: UUID | None = None
     sent_as: str | None = None
     reason: str | None = None
+    retrying: Retrying | None = None
 
 
 @dataclass(frozen=True)
@@ -413,6 +416,8 @@ class _Newest:
     is_rejected: bool
     last_error: str | None
     is_retrying: bool
+    tries_spent: int
+    next_try_at: datetime | None
 
 
 # Of the version that last changed the record; or of the slice's state since then, which names no version.
@@ -421,7 +426,11 @@ _NEWEST = """
             SELECT FROM fcon.hold h WHERE h.tenant_id = %(tenant_id)s AND h.delivery_id = d.id
                 AND h.kind = 'delivery' AND h.state = 'rejected') AS is_rejected,
         last.error_message AS last_error,
-        coalesce(d.state IN ('waiting', 'applying') AND last.state = 'retried', false) AS is_retrying
+        coalesce(d.state IN ('waiting', 'applying') AND last.state = 'retried', false) AS is_retrying,
+        (SELECT count(*) FROM fcon.delivery_attempt c WHERE c.tenant_id = %(tenant_id)s AND c.delivery_id = d.id
+            AND c.is_chargeable AND c.number >= d.tries_from_attempt) AS tries_spent,
+        (SELECT min(k.not_before) FROM fcon.task k WHERE k.tenant_id = %(tenant_id)s AND k.delivery_id = d.id
+            AND k.state IN ('queued', 'waiting')) AS next_try_at
     FROM fcon.delivery d
     LEFT JOIN LATERAL (
         SELECT t.state, t.error_message FROM fcon.delivery_attempt t
@@ -434,7 +443,7 @@ _NEWEST = """
     ORDER BY d.commit_number DESC, d.id DESC LIMIT 1
 """
 NOT_SENT = "not sent yet"
-BEING_TRIED_AGAIN = "being sent; tried again after an error"
+BEING_TRIED_AGAIN = "retrying"
 _OF_DELIVERY = {
     "waiting": "waits to be sent",
     "applying": "being sent",
@@ -476,6 +485,9 @@ def _on_route(tx: Transaction, route_id: UUID, name: str, sent: _Sent) -> OnRout
         line = OnRoute(name, _outcome(last), last.at, last.dest_id, last.delivery_id, sent_as, last.reason)
     if newest is not None and _tells_more(newest, last):
         line = replace(line, outcome=_of_newest(newest), at=newest.at, delivery_id=newest.id, reason=_why(newest))
+        if newest.is_retrying:
+            most = int(route(tx, route_id).setting("tries"))
+            line = replace(line, retrying=Retrying(newest.tries_spent, most, newest.last_error, newest.next_try_at))
     return _as_may_be_seen(line, sent)
 
 
@@ -499,17 +511,17 @@ def _why(newest: _Newest) -> str | None:
 def _tells_more(newest: _Newest, last: _Event | None) -> bool:
     """Whether the delivery of the record's last change says how it stands, rather than what last happened to the record.
 
-    One still to be tried says nothing of a record never sent.
+    One still to be tried says nothing of a record never sent, unless a try of it already failed and waits to be tried again.
     """
     if last is None:
-        return newest.state != "waiting"
+        return newest.state != "waiting" or newest.is_retrying
     return newest.state != "applied" and newest.id != last.delivery_id and newest.at >= last.at
 
 
 def _as_may_be_seen(line: OnRoute, sent: _Sent) -> OnRoute:
     """The line without what the caller may not see."""
     if not sent.may_see_deliveries:
-        line = replace(line, delivery_id=None, reason=None)
+        line = replace(line, delivery_id=None, reason=None, retrying=None)
     if sent.may_see_personal_data:
         return line
     return replace(

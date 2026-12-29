@@ -15,6 +15,7 @@ import pytest
 import server_kit
 from bs4 import BeautifulSoup
 from data_kit import DAY_18, define_also, mark, name_of, refuse, slice_id_of
+from delivery_kit import try_again
 from fastapi.testclient import TestClient
 from pages_kit import Site, a_site, alert_of, fact, form_of, page, press, row, signed_in, soup, text_of, words
 from server_kit import Ledger, a_catalog, a_pushed_catalog, an_order
@@ -747,3 +748,13 @@ def test_a_list_asked_for_past_its_end_says_so_and_leads_back(vera: TestClient, 
 
     assert "No dataset comes after zzz." in words(shown, "main p")
     assert len(shown.select(".paging a")) == 1
+
+
+def test_an_operator_sees_how_far_a_record_is_tried_again(orders: Ledger, vera: TestClient, olive: TestClient):
+    try_again(orders, orders.seal(an_order(1002)), "timed out")
+    address, route = f"{path_of(orders)}/record?key=1002", name_of(orders, orders.route_id)
+
+    seen, known = page(vera, address), page(olive, address)
+
+    assert row(seen, route)[3] == "retrying"
+    assert row(known, route)[3].startswith("retrying Retrying: try 1 of 6, last error: timed out, next try at ")
