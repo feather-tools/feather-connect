@@ -29,7 +29,7 @@ from fcon_server.connections.named import connection_of, webhook_secret, webhook
 from fcon_server.data.partitions import ensure_partition
 from fcon_server.data.versions import AskAgainRefusedError
 from fcon_server.engine import ENGINE
-from fcon_server.engine.runs import NewRun, add_run
+from fcon_server.engine.runs import NewRun, begin_run
 from fcon_server.engine.tasks import NewTask, add_seal_task
 from fcon_server.store.ids import new_id
 from fcon_server.store.transaction import Transaction
@@ -613,9 +613,9 @@ def _days_run(tx: Transaction, flow: _Flow) -> UUID:
     """The flow's day's run of today in its time zone, by the application's clock, added the first time it is needed."""
     time_zone = flow.setting("time-zone")
     day: date = tx.now().astimezone(ZoneInfo(time_zone)).date()
-    added = add_run(tx, NewRun(flow.id, "day", day=day, time_zone=time_zone))
-    if added is not None:
-        return added
+    started = begin_run(tx, NewRun(flow.id, "day", day=day, time_zone=time_zone))
+    if started is not None:
+        return started.id
     found = tx.fetch_one(_Id, _DAYS_RUN, {"flow_id": flow.id, "day": day})
     if found is None:  # pragma: no cover - the run's key found it there when it was added
         raise LookupError(f"no day's run of flow {flow.id} on {day}")

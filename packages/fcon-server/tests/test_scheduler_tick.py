@@ -19,7 +19,7 @@ import pytest
 from psycopg.types.json import Jsonb
 
 from fcon_server.engine.leader import Leadership, LostLeadershipError
-from fcon_server.engine.runs import NewRun, add_run, start_run
+from fcon_server.engine.runs import NewRun, add_run, begin_run, start_run
 from fcon_server.engine.scheduler import ScheduleEntry, scheduled_entries, tick
 from fcon_server.engine.tasks import NewTask, add_task
 from fcon_server.store.clock import FixedClock
@@ -805,9 +805,9 @@ def test_a_start_decided_while_a_run_by_hand_starts_sees_it_so_two_runs_never_go
     ticking = threading.Thread(target=tick, args=(timed_store, scheduler, term))
 
     with store.transaction(tenant) as tx:
-        tx.execute("SELECT id FROM fcon.catalog_entry WHERE tenant_id = %(tenant_id)s AND id = %(id)s FOR UPDATE", {"id": flow_id})
-        run_id = add_run(tx, NewRun(flow_id, "hand", start_key="by-hand"))
-        add_task(tx, NewTask("plan", flow_id, "1.0", run_id=run_id))
+        started = begin_run(tx, NewRun(flow_id, "hand", start_key="by-hand"))
+        assert started is not None
+        add_task(tx, NewTask("plan", flow_id, "1.0", run_id=started.id))
         ticking.start()
         wait_until_done_or_waiting(ticking, database_url)
     ticking.join(timeout=10)

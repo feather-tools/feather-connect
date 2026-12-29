@@ -27,9 +27,12 @@ is found or closed.
 
 ### 1. The flow's catalog row is the lock every start takes
 
-`begin_run` locks the flow's row, `FOR UPDATE`, until the transaction ends, then reads its runs
-still going and adds the run. Two starts of one flow at once decide in turn, and the second sees
-the first's run.
+`begin_run` locks the flow's row, `FOR NO KEY UPDATE`, until the transaction ends, then reads its
+runs still going and adds the run. Two starts of one flow at once decide in turn, and the second
+sees the first's run. `NO KEY UPDATE`, not `FOR UPDATE` as Run now and readiness took before: an
+insert of a run or task of the flow takes a key share on the flow's row (their foreign key), which
+`FOR UPDATE` blocks. A worker adding tasks while it holds its run, against a start holding the flow
+and waiting for that run, would deadlock.
 
 Rejected: a unique index allowing one queued or running run per flow. The `queue` overlap keeps
 several runs queued, so no such index holds. Rejected: an advisory lock. Run now and readiness

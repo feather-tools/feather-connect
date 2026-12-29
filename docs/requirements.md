@@ -230,7 +230,7 @@ The change that closes an issue updates the Issues and Status of its requirement
 | R5.5 | A flow or a single route can be paused and resumed. | M1 | #44, #36 | Done |
 | R5.6 | A connection can declare the hours it may be read or written. Work outside them waits, visibly, and runs when the hours open. | M1.1 | #44 | Planned |
 | R5.7 | A flow starts on database change events (R3.15). | MX | — | None |
-| R5.8 | When a flow is due while its last run is still going, it queues, skips or cancels the earlier run, as the flow says. | M1 | #43, #44 | Done |
+| R5.8 | When a flow is due while its last run is still going, it queues, skips or cancels the earlier run, as the flow says. | M1 | #43, #44, #209 | Done: every start, scheduled, by hand, by readiness or a day's run, goes one way, so two starts of one flow at once decide in turn (#209) |
 | R5.9 | After downtime, the missed starts are caught up as one run or one by one, as the flow says. | M1 | #44 | Done |
 | R5.10 | A flow that polls every few seconds shows as one run a day, with each poll inside it, so the list of runs stays readable. | M1 | #43, #44, #98 | Partial: day runs built; polls inside them are #98 |
 | R5.11 | With several servers running, exactly one schedules. | M1 | #44 | Done |
