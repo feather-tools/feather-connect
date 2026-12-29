@@ -57,3 +57,4 @@ And the 5 starting bills and the bill "B-0006", 3 "TEA-001" at 135.00 rupees, ha
 When the developer runs the price check
 Then it lists the bill "B-0006"'s line of "TEA-001" at 135.00 rupees, against the ERP's 120.00
 And it lists no line of the bill "B-0001"
+```

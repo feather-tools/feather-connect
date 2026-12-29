@@ -147,7 +147,7 @@ The system SHALL, when the system refuses the sign-in itself, fail the side's ta
 ```gherkin
 Given a test has switched on the refresh token being refused, for every call of POS 1, and the read side of "shop-pos" holds no access token
 When a run of the flow that reads the bills of "shop-pos" ends
-Then the read fails with "sign-in failed: the system refused the sign-in. Fix the connection's secrets"
+Then the read fails with "sign-in failed: the refresh token or grant is not accepted. Fix the connection's secrets"
 And POS 1 was asked for its bills no time
 ```
 
@@ -230,7 +230,7 @@ The system SHALL record in the audit log each new access token a side gets and e
 ```gherkin
 Given a test has switched on the refresh token being refused, for every call of POS 1
 When a run of the flow that reads the bills of "shop-pos" ends
-Then the audit log shows the read side of "shop-pos" failed its sign-in, the system having refused it
+Then the audit log shows the read side of "shop-pos" failed its sign-in, its refresh token not accepted
 And the audit record holds no token or secret
 ```
 
