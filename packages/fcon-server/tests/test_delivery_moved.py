@@ -195,6 +195,55 @@ def test_a_replay_of_the_old_slice_waits_behind_the_moved_records_delivery_apply
     assert warehouse.start(replayed) == WaitingBehind(new_slice, "applying")
 
 
+def written_then_answer_lost(warehouse: Ledger, destination: Destination, delivery_id: UUID) -> None:
+    """The destination takes the delivery's changes, but its answer never comes: the delivery fails, nothing recorded."""
+    taken = take(warehouse, delivery_id)
+    assert taken is not None
+    attempt, blocks = taken
+    for _, changes in blocks:
+        for change in changes:
+            destination[change.key] = change.fields["amount"]
+    warehouse.run(lambda tx: recording.fail(tx, attempt, "lasting", "the connection dropped"))
+
+
+def test_a_replay_of_the_old_slice_is_refused_while_a_newer_delivery_of_another_slice_failed_after_it_may_have_written(
+    warehouse: Ledger,
+):
+    """Its write is not in the route's cross-references, so the check could not leave the older copy out (#207 round 8)."""
+    destination: Destination = {}
+    old_slice = warehouse.seal(an_order(1001))
+    new_slice = warehouse.seal(an_order(1001, day=NEXT_DAY, amount="12.00"))
+    send_if_free(warehouse, destination, old_slice)
+    written_then_answer_lost(warehouse, destination, new_slice)
+
+    with pytest.raises(OperationRefusedError, match="may have written"):
+        warehouse.run(lambda tx: operating.replay(tx, old_slice, "the warehouse lost it"))
+    assert destination == {"1001": "12.00"}
+
+
+def test_a_replay_is_refused_while_a_newer_delivery_of_its_slice_failed_after_it_may_have_written(warehouse: Ledger):
+    destination: Destination = {}
+    first = warehouse.seal(an_order(1001))
+    second = warehouse.seal(an_order(1001, amount="12.00"))
+    send_if_free(warehouse, destination, first)
+    written_then_answer_lost(warehouse, destination, second)
+
+    with pytest.raises(OperationRefusedError, match="may have written"):
+        warehouse.run(lambda tx: operating.replay(tx, first, "the warehouse lost it"))
+
+
+def test_a_replay_of_the_old_slice_goes_once_the_newer_delivery_that_failed_is_skipped(warehouse: Ledger):
+    """The operator checked the destination and skipped it: the replay is theirs to ask."""
+    destination: Destination = {}
+    old_slice = warehouse.seal(an_order(1001))
+    new_slice = warehouse.seal(an_order(1001, day=NEXT_DAY, amount="12.00"))
+    send_if_free(warehouse, destination, old_slice)
+    written_then_answer_lost(warehouse, destination, new_slice)
+    warehouse.run(lambda tx: operating.skip(tx, new_slice, "checked: the warehouse has none of it"))
+
+    assert warehouse.run(lambda tx: operating.replay(tx, old_slice, "the warehouse lost it")) is not None
+
+
 def test_of_two_applying_at_once_in_a_slice_and_the_slice_its_records_moved_from_only_the_later_waits(
     warehouse: Ledger,
 ):

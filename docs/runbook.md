@@ -1523,7 +1523,10 @@ each route before the workers start, with the destination's owner when in doubt:
 - **The tools:** `fcon data deliveries <route>` lists a route's deliveries; `fcon data skip
   <delivery> --reason "..."` stops one that must not go again; `fcon data replay <delivery>
   --reason "..."` sends a kept version again to a destination that lost it (refused while a newer
-  version of the slice is waiting, applying, applied or being undone there); `fcon data reverse <delivery>
+  version of the slice is waiting, applying, applied or being undone there, and while a newer one
+  failed, or waiting again after a try, may have written there with nothing recorded: in the slice,
+  or in any slice on a route that sends one slice at a time. Retry that one, or check the
+  destination and skip it, then replay); `fcon data reverse <delivery>
   --reason "..."` undoes an applied delivery, on a route whose destination can undo it. On a route
   that sends one slice at a time, only the route's last applied delivery, whatever its slice, is
   undone, and none while another delivery is being sent or undone: the refusal names that one; wait

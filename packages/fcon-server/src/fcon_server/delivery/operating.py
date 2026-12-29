@@ -214,12 +214,27 @@ _NEWER = """
     ORDER BY d.commit_number DESC, d.id DESC LIMIT 1
 """
 
+# A newer delivery of the slice, or of the route when its records can move, that may have written at
+# the destination with nothing recorded: one failed, or waiting again after an attempt (a budget wait).
+_MAY_HAVE_WRITTEN = """
+    SELECT d.id, v.number, d.state FROM fcon.delivery d
+    LEFT JOIN fcon.version v ON v.tenant_id = %(tenant_id)s AND v.id = d.version_id
+    WHERE d.tenant_id = %(tenant_id)s AND d.route_id = %(route_id)s
+        AND (d.partition_id = %(partition_id)s OR %(whole_route)s) AND d.commit_number > %(commit_number)s
+        AND (d.state = 'failed' OR (d.state = 'waiting' AND EXISTS (
+            SELECT FROM fcon.delivery_attempt a WHERE a.tenant_id = %(tenant_id)s AND a.delivery_id = d.id)))
+    ORDER BY d.commit_number DESC, d.id DESC LIMIT 1
+"""
+
 
 def replay(tx: Transaction, delivery_id: UUID, reason: str) -> UUID:
     """Makes a new delivery of the delivery's version, saying why; gives its id.
 
     Raises `OperationRefusedError` for a delivery with no version, a version lost or expired, or
     while a newer delivery of the slice is waiting, applying, applied or being reversed, naming its version.
+    Also while a newer one that may have written at the destination with nothing recorded is failed
+    or waiting again after an attempt, in the slice or, on a route whose records can move, in any
+    slice: the check before sending could not leave the older copy out (convention 20; #207 round 8).
     """
     delivery = _locked(tx, delivery_id)
     version = _version(tx, delivery)
@@ -235,6 +250,13 @@ def replay(tx: Transaction, delivery_id: UUID, reason: str) -> UUID:
     newer = tx.fetch_one(_Newer, _NEWER, params)
     if newer is not None:
         raise OperationRefusedError(f"version {newer.number} of the slice is {newer.state}")
+    whole_route = moves_records(tx, delivery.dataset_id)
+    written = tx.fetch_one(_Newer, _MAY_HAVE_WRITTEN, params | {"whole_route": whole_route})
+    if written is not None:
+        raise OperationRefusedError(
+            f"version {written.number} of the route is {written.state} and may have written at the destination:"
+            " retry it, or skip it once the destination is checked, then replay"
+        )
     found = route(tx, delivery.route_id)
     content = "state" if found.replaces_slices else "changes"
     new = NewDelivery(
