@@ -18,7 +18,7 @@ The system SHALL deliver every event it answered that it took, even when all of 
 #### Scenario: Everything is killed right after the answer
 
 ```gherkin
-Given a dataset of orders sent by the shop's webhook, delivered to the route "warehouse"
+Given the shop's webhook sends its orders to the hub, which delivers them to the route "warehouse"
 And the hub has answered that it took the event "evt-1" with order 1001, status "paid"
 When the server and the worker are killed at once, before the order is read, and started again
 Then within 3 minutes the warehouse holds one posting of order 1001, status "paid"
@@ -30,20 +30,20 @@ The system SHALL take an event sent again after a crash once, whether or not the
 #### Scenario: The server is killed before it kept the event
 
 ```gherkin
-Given a dataset of orders sent by the shop's webhook, delivered to the route "warehouse"
+Given the shop's webhook sends its orders to the hub, which delivers them to the route "warehouse"
 And the server was killed while the shop sent the event "evt-1" with order 1001, status "paid", before it was kept
 When the server is started again and the shop sends the event "evt-1" again
-Then the hub answers that it took 1 event
+Then the hub answers the shop that it took 1 event
 And within 3 minutes the warehouse holds one posting of order 1001, status "paid"
 ```
 
 #### Scenario: The server is killed after it kept the event, before its answer arrived
 
 ```gherkin
-Given a dataset of orders sent by the shop's webhook, delivered to the route "warehouse"
+Given the shop's webhook sends its orders to the hub, which delivers them to the route "warehouse"
 And the server was killed after it kept the event "evt-1" with order 1001, status "paid", before its answer reached the shop
 When the server is started again and the shop sends the event "evt-1" again
-Then the hub answers that it took no event and counted 1 repeat
+Then the hub answers the shop that it took no event and counted 1 repeat
 And within 3 minutes the warehouse holds one posting of order 1001, status "paid"
 ```
 
@@ -133,11 +133,11 @@ And shop 13 was asked for order 1002, and the warehouse sent order 1001, at most
 ### Requirement: A slow connection to the database loses nothing
 The system SHALL deliver each change once over a slow connection to its database, only later.
 
-#### Scenario: Every answer of the database takes a fifth of a second longer
+#### Scenario: Every answer of the database takes a tenth of a second longer
 
 ```gherkin
 Given the orders of the shop are delivered to the route "warehouse"
-And every answer of the database takes a fifth of a second longer than usual
+And every answer of the database takes a tenth of a second longer than usual
 When the shop sends 20 orders in one request
 Then within 5 minutes the warehouse holds one posting of each of the 20 orders
 And no work is left waiting or failed

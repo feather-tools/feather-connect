@@ -1,19 +1,19 @@
 ## 1. First-time setup — `acceptance-tests/` exists; only what this change adds
 
-- [ ] 1.1 The shop and the warehouse as one program outside the hub (support/outside_systems.py): requests noted in order, changes that took effect noted apart, any request held until let go; a check that a warehouse which recognises no repeat shows a double (design 2)
-- [ ] 1.2 A relay (support/relay.py) that slows, cuts, silences or keeps back answers, between the shop and the server, and between the hub and its database (design 3)
-- [ ] 1.3 A hub that can be killed and started again (pages/crashes.py): servers and workers by name, the worker that holds a given request found; a worker killed with its packages' processes, as a container's end does (they run in sessions of their own, so each is found first); a scenario's own Postgres in Docker on a fixed port, killed and started
+- [x] 1.1 The shop and the warehouse as one program outside the hub (scripts/outside_systems.py): requests noted in order, changes that took effect noted apart, any request held until let go; a check that a warehouse which recognises no repeat shows a double (design 2)
+- [x] 1.2 A relay (scripts/relay.py) that slows, cuts, silences or keeps back answers, between the shop and the server, and between the hub and its database (design 3)
+- [x] 1.3 A hub that can be killed and started again (pages/crashes.py): servers and workers by name, the worker that holds a given request found; a worker killed with its packages' processes, as a container's end does (they run in sessions of their own, so each is found first); a scenario's own Postgres in Docker on a fixed port, killed and started
 
 ## 2. Step definitions — one task per group of pending steps; each = fails for the right reason → implement → passes → commit
 
-- [ ] 2.0 The scenarios' real times measured with the first of each kind, before the rest is written (design 4)
-- [ ] 2.1 crash-recovery: everything killed right after the answer (S1)
-- [ ] 2.2 crash-recovery: an event with no answer, killed before and after it was kept (S2, S3)
-- [ ] 2.3 crash-recovery: a worker killed while it asks, reads, changes and waits for the answer (S4 to S7)
-- [ ] 2.4 crash-recovery: a comparison of 20,000 orders, its worker killed while it reads and while it sends, an event arriving (S10, S11; design 4a)
-- [ ] 2.5 crash-recovery: everything killed while a price waits for approval, and just after it is approved (S12, S13)
-- [ ] 2.6 crash-recovery: the database killed and started again (S8)
-- [ ] 2.7 crash-recovery: a slow connection to the database (S9)
+- [x] 2.0 The scenarios' real times measured with the first of each kind, before the rest is written (design 4)
+- [x] 2.1 crash-recovery: everything killed right after the answer (S1)
+- [x] 2.2 crash-recovery: an event with no answer, killed before and after it was kept (S2, S3)
+- [x] 2.3 crash-recovery: a worker killed while it asks, reads, changes and waits for the answer (S4 to S7)
+- [x] 2.4 crash-recovery: a comparison of 20,000 orders, its worker killed while it reads and while it sends, an event arriving (S10, S11; design 4a)
+- [x] 2.5 crash-recovery: everything killed while a price waits for approval, and just after it is approved (S12, S13)
+- [x] 2.6 crash-recovery: the database killed and started again (S8)
+- [x] 2.7 crash-recovery: a slow connection to the database (S9)
 
 ## 3. What no scenario drives — tests in files of their own, `packages/fcon-server/tests/test_crash_*.py`, on `crash_kit.py`
 

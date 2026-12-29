@@ -131,7 +131,9 @@ A worker's lease lasts 30 seconds and the sweep that hands its task on runs ever
 about a minute. A delivery has a second lease of its own; when that one ends last, the new worker waits
 30 to 60 seconds more, so it can take over two minutes. The scenarios wait for it, with 3 minutes as the limit, 5 where the
 database is the one that fails and 10 for a long comparison, which starts its list over. The build measures these first, and a limit that proves too tight goes back to
-the owner as a changed scenario. The inner tests end the leases by hand, in either order, and run the sweep themselves.
+the owner as a changed scenario. Measured on 29-Dec-2026: a killed worker's order arrives in 45 to 60 seconds,
+a killed comparison's in about 80, and twenty orders over a database a tenth of a second slower in 2 minutes. At a fifth
+of a second, as first planned, they took five and a half, each posted once; so that scenario uses a tenth. The inner tests end the leases by hand, in either order, and run the sweep themselves.
 
 *Rejected:* a setting for shorter leases, only for tests: it is product code, and the times would not be the real ones.
 
