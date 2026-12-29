@@ -87,26 +87,18 @@ class _Blocker:
     state: str
 
 
-# An earlier delivery not done for ordering, or another one sending (applying or reversing); ties at one
-# commit go by id. One sending already passed the first test when it started (a reverse, when it was
-# allowed), so it resumes behind none but another sending: a release made since at an earlier commit
-# waits for it, crashed or not, never the two for each other. Also a later one that failed after an
-# attempt: it may have written with nothing recorded, so the check before sending could not leave an
-# older copy out; the operator retries or skips it (#207). Checked at every start, so a replay or retry
-# requested earlier can't go round it.
+# An earlier delivery not done for ordering, or another one applying; ties at one commit go by id. One
+# applying already passed the first test when it started, so it resumes behind none but another applying:
+# a release made since at an earlier commit waits for it, crashed or not, never the two for each other.
 _BLOCKER = """
-    SELECT d.id, d.state FROM fcon.delivery AS d
-    WHERE d.tenant_id = %(tenant_id)s AND d.route_id = %(route_id)s AND d.partition_id = %(partition_id)s
-        AND d.id <> %(id)s
+    SELECT id, state FROM fcon.delivery
+    WHERE tenant_id = %(tenant_id)s AND route_id = %(route_id)s AND partition_id = %(partition_id)s
+        AND id <> %(id)s
         AND (
-            ((d.commit_number, d.id) < (%(commit_number)s, %(id)s) AND d.state <> ALL(%(done)s)
-                AND %(is_sending)s IS FALSE)
-            OR d.state IN ('applying', 'reversing')
-            OR ((d.commit_number, d.id) > (%(commit_number)s, %(id)s) AND d.state = 'failed' AND EXISTS (
-                SELECT FROM fcon.delivery_attempt AS tried
-                WHERE tried.tenant_id = %(tenant_id)s AND tried.delivery_id = d.id))
+            ((commit_number, id) < (%(commit_number)s, %(id)s) AND state <> ALL(%(done)s) AND %(is_applying)s IS FALSE)
+            OR state = 'applying'
         )
-    ORDER BY d.commit_number, d.id LIMIT 1
+    ORDER BY commit_number, id LIMIT 1
 """
 
 
@@ -214,7 +206,7 @@ def _order_params(delivery: Delivery) -> dict[str, object]:
         "partition_id": delivery.partition_id,
         "commit_number": delivery.commit_number,
         "done": sorted(DONE_FOR_ORDERING),
-        "is_sending": delivery.state in {"applying", "reversing"},
+        "is_applying": delivery.state == "applying",
     }
 
 

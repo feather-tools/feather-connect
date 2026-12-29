@@ -41,7 +41,6 @@ _COUNTED: dict[AnswerKind, str] = {
 # How the cell "Sent to" says how far a route got, a paused one adding until when.
 _HOW = {
     "sent": "sent",
-    "left_out": "not sent: the route holds it newer, or sent nothing of it",
     "waiting": "waiting",
     "paused": "waits, paused",
     "held": "waits for approval",

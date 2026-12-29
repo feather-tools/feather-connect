@@ -1,8 +1,8 @@
 """A forced delivery: records a force push found unchanged, sent again to a route (sync-by-id, design decision 4; ADR 0060).
 
 It lists keys, not records: each key's copy is read when it is sent, from the version that last
-changed the record, carrying the delivery's commit, or that version's when newer, so the guard
-leaves out what a route holds newer. A record gone meanwhile is left out. It goes after the deliveries already made in its slice,
+changed the record, carrying that version's commit, so the guard leaves out what a route holds
+newer. A record gone meanwhile is left out. It goes after the deliveries already made in its slice,
 waits on a paused route, goes through the route's approval rules, and runs as manual work.
 """
 
@@ -16,7 +16,7 @@ import pytest
 from gate_kit import Shop, new_route, send, waiting
 from server_kit import Ledger, an_order
 
-from fcon_server.delivery import forcing, recording, sending, starting
+from fcon_server.delivery import forcing, recording, sending
 from fcon_server.delivery.order import Paused, WaitingBehind
 from fcon_server.delivery.routes import route
 from fcon_server.delivery.sending import RecordsGoneError
@@ -96,12 +96,11 @@ def last_commit(warehouse: Ledger) -> int:
     return found.commit_number
 
 
-def test_a_forced_delivery_sends_each_records_current_copy_with_the_deliverys_commit(warehouse: Ledger):
-    """Read as current when sent, it is as new as every commit sealed before the force push."""
+def test_a_forced_delivery_sends_each_records_copy_with_its_own_commit(warehouse: Ledger):
     warehouse.apply(warehouse.seal(an_order(1001, amount="10.50")))
     warehouse.apply(warehouse.seal(an_order(1002)))
 
-    assert sent(warehouse, forced(warehouse, "1001")) == [("1001", "10.50", 2)]
+    assert sent(warehouse, forced(warehouse, "1001")) == [("1001", "10.50", 1)]
 
 
 def test_keys_of_one_version_are_each_found_in_their_own_block(warehouse: Ledger):
@@ -130,29 +129,6 @@ def test_a_record_changed_after_the_force_push_is_sent_as_its_newest_copy(wareho
     warehouse.read_in(an_order(1001, amount="12.00"))
 
     assert sent(warehouse, made) == [("1001", "12.00", 2)]
-
-
-def test_a_force_push_sends_the_current_copy_past_a_later_state_delivery_that_sent_nothing_of_it(warehouse: Ledger):
-    """The route's old transform deleted it in the route's restart, with nothing at the destination (#207 replay check).
-
-    The forced copy is read as current when sent, so it is as new as the slice's last commit then.
-    """
-    warehouse.seal(an_order(1001, amount="10.50"))
-    warehouse.seal(an_order(1002))
-    warehouse.run(lambda tx: starting.start_route(tx, warehouse.route_id, "restarted"))
-    restart = warehouse.deliveries()[-1]
-    attempt = warehouse.started(restart)
-
-    def old_transform_deletes_1001(tx: Transaction) -> None:
-        for block in sending.blocks_to_send(tx, attempt):
-            changes = sending.block_changes(tx, attempt, block.number).changes
-            answers = [recording.Answer.to(each, "applied", dest_id="W-1002") for each in changes if each.key == "1002"]
-            recording.block_done(tx, attempt, block.number, answers, sent=changes)
-        recording.finish(tx, attempt)
-
-    warehouse.run(old_transform_deletes_1001)
-
-    assert [(key, amount) for key, amount, _ in sent(warehouse, forced(warehouse, "1001"))] == [("1001", "10.50")]
 
 
 def test_a_record_deleted_after_the_force_push_is_left_out(warehouse: Ledger):

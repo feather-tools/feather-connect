@@ -19,7 +19,7 @@ from server_kit import Ledger, a_catalog, an_order
 
 from fcon_server.data import snapshot
 from fcon_server.data.versions import Dataset
-from fcon_server.delivery import operating, order, recording, routes, sending
+from fcon_server.delivery import order, routes, sending
 from fcon_server.delivery.order import Started
 from fcon_server.delivery.sending import BlockToSend, Change, LeaseLostError, RecordsGoneError
 from fcon_server.store.context import Context
@@ -141,65 +141,6 @@ def test_a_deleted_record_is_sent_as_a_delete_with_its_last_stored_content(wareh
     assert [(change.key, change.op, change.fields["amount"]) for change in block.changes] == [
         ("1002", "delete", "12.00")
     ]
-
-
-def test_an_older_copy_is_left_out_where_the_route_holds_any_piece_of_its_record_newer(warehouse: Ledger):
-    """A transform split the newer copy in two and only its second piece was taken: the older copy would overwrite it."""
-    older = warehouse.started(warehouse.seal(an_order(1001)))
-
-    def second_piece_taken_newer(tx: Transaction) -> None:
-        tx.insert(
-            CROSS_REFERENCE,
-            {
-                "route_id": warehouse.route_id,
-                "dataset_id": warehouse.dataset_id,
-                "key": "1001",
-                "change_id": "1001#1",
-                "destination_id": "W-1001-1",
-                "delivery_id": older.delivery_id,
-                "applied_commit": 2,
-                "is_deleted": False,
-            },
-        )
-
-    warehouse.run(second_piece_taken_newer)
-
-    block = warehouse.run(lambda tx: sending.block_changes(tx, older, 0))
-
-    assert ([change.key for change in block.changes], block.replaced) == ([], 1)
-
-
-@dataclass(frozen=True)
-class Mark:
-    key: str
-    is_deleted: bool
-    applied_commit: int
-
-
-def test_recording_a_block_notes_the_commit_of_a_key_sent_with_no_answer_that_the_route_holds_nothing_of(
-    warehouse: Ledger,
-):
-    """Whatever sent the block (the worker, an approval, the command line), an older copy sent later is left out."""
-    first = warehouse.seal(an_order(1001))
-    warehouse.run(lambda tx: operating.skip(tx, first, "not wanted"))
-    deleted = warehouse.started(warehouse.seal(an_order(1003), slices=[{"day": "2026-10-18"}]))
-
-    def nothing_sent_for_the_delete(tx: Transaction) -> None:
-        changes = sending.block_changes(tx, deleted, 0).changes
-        answers = [recording.Answer.to(each, "applied", dest_id="W-1003") for each in changes if each.key == "1003"]
-        recording.block_done(tx, deleted, 0, answers, sent=changes)
-
-    warehouse.run(nothing_sent_for_the_delete)
-
-    marks = warehouse.run(
-        lambda tx: tx.fetch_all(
-            Mark,
-            "SELECT key, is_deleted, applied_commit FROM fcon.cross_reference WHERE tenant_id = %(tenant_id)s"
-            " ORDER BY key",
-            {},
-        )
-    )
-    assert marks == [Mark("1001", True, 2), Mark("1003", False, 2)]
 
 
 def test_a_blocks_deletes_of_one_commit_read_only_their_keys_last_content_once(

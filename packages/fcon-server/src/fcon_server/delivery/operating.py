@@ -48,33 +48,8 @@ def _locked(tx: Transaction, delivery_id: UUID) -> Delivery:
 
 
 def retry(tx: Transaction, delivery_id: UUID) -> None:
-    """Sends a failed delivery again: failed → waiting, its tries counted afresh.
-
-    Raises `OperationRefusedError` while a newer delivery that may have written at the destination
-    with nothing recorded is failed or waiting again after a try (`refuse_if_written`).
-    """
-    delivery = _locked(tx, delivery_id)
-    refuse_if_written(tx, delivery)
-    ledger.move(tx, delivery, "waiting")
-
-
-def refuse_if_written(tx: Transaction, delivery: Delivery) -> None:
-    """Refuses to send the delivery's older copies while a newer delivery may have written with nothing recorded.
-
-    One of its slice failed, or waiting again after a try: the check before sending could not leave
-    the older copy out (convention 20; #207). The start checks it again (`order.start`).
-    """
-    params = {
-        "route_id": delivery.route_id,
-        "partition_id": delivery.partition_id,
-        "commit_number": delivery.commit_number,
-    }
-    written = tx.fetch_one(_Newer, _MAY_HAVE_WRITTEN, params)
-    if written is not None:
-        raise OperationRefusedError(
-            f"version {written.number} of the slice is {written.state} and may have written at the destination:"
-            " retry it, or skip it once the destination is checked, first"
-        )
+    """Sends a failed delivery again: failed → waiting, its tries counted afresh."""
+    ledger.move(tx, _locked(tx, delivery_id), "waiting")
 
 
 @dataclass(frozen=True)
@@ -235,19 +210,7 @@ _NEWER = """
     SELECT d.id, v.number, d.state FROM fcon.delivery d
     LEFT JOIN fcon.version v ON v.tenant_id = %(tenant_id)s AND v.id = d.version_id
     WHERE d.tenant_id = %(tenant_id)s AND d.route_id = %(route_id)s AND d.partition_id = %(partition_id)s
-        AND d.commit_number > %(commit_number)s AND d.state IN ('waiting', 'applying', 'applied', 'reversing')
-    ORDER BY d.commit_number DESC, d.id DESC LIMIT 1
-"""
-
-# A newer delivery of the slice that may have written at the destination with nothing recorded: one
-# failed, or waiting again after an attempt (a budget wait).
-_MAY_HAVE_WRITTEN = """
-    SELECT d.id, v.number, d.state FROM fcon.delivery d
-    LEFT JOIN fcon.version v ON v.tenant_id = %(tenant_id)s AND v.id = d.version_id
-    WHERE d.tenant_id = %(tenant_id)s AND d.route_id = %(route_id)s
-        AND d.partition_id = %(partition_id)s AND d.commit_number > %(commit_number)s
-        AND (d.state = 'failed' OR (d.state = 'waiting' AND EXISTS (
-            SELECT FROM fcon.delivery_attempt a WHERE a.tenant_id = %(tenant_id)s AND a.delivery_id = d.id)))
+        AND d.commit_number > %(commit_number)s AND d.state IN ('waiting', 'applying', 'applied')
     ORDER BY d.commit_number DESC, d.id DESC LIMIT 1
 """
 
@@ -256,8 +219,7 @@ def replay(tx: Transaction, delivery_id: UUID, reason: str) -> UUID:
     """Makes a new delivery of the delivery's version, saying why; gives its id.
 
     Raises `OperationRefusedError` for a delivery with no version, a version lost or expired, or
-    while a newer delivery of the slice is waiting, applying, applied or being reversed, naming its version.
-    Also while a newer one may have written at the destination with nothing recorded (`refuse_if_written`).
+    while a newer delivery of the slice is waiting, applying or applied, naming its version.
     """
     delivery = _locked(tx, delivery_id)
     version = _version(tx, delivery)
@@ -273,7 +235,6 @@ def replay(tx: Transaction, delivery_id: UUID, reason: str) -> UUID:
     newer = tx.fetch_one(_Newer, _NEWER, params)
     if newer is not None:
         raise OperationRefusedError(f"version {newer.number} of the slice is {newer.state}")
-    refuse_if_written(tx, delivery)
     found = route(tx, delivery.route_id)
     content = "state" if found.replaces_slices else "changes"
     new = NewDelivery(

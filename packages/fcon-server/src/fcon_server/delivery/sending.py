@@ -298,18 +298,14 @@ def blocks_to_send(tx: Transaction, attempt: Started) -> list[BlockToSend]:
 
 
 def block_changes(tx: Transaction, attempt: Started, block: int) -> BlockOfChanges:
-    """The changes of the delivery's block `block`, without those the route holds newer.
-
-    Newer is any piece of the change's record taken at a later commit: before the route's
-    transforms a change is its record's first piece only, and a transform may split it (#207 round 6).
-    """
+    """The changes of the delivery's block `block`, without those the route holds newer."""
     delivery = running_delivery(tx, attempt)
     approved = None if delivery.state == "reversing" else _approved_changes(tx, delivery, block, attempt)
     changes = _source_changes(tx, delivery, block, attempt) if approved is None else approved.changes
     newer: set[str] = set()
     if is_guarded(tx, delivery):
-        newer = _keys_held_newer(tx, delivery.route_id, [(change.key, change.commit_number) for change in changes])
-    going = [change for change in changes if change.key not in newer]
+        newer = held_newer(tx, delivery.route_id, [(change.change_id, change.commit_number) for change in changes])
+    going = [change for change in changes if change.change_id not in newer]
     left_out = len(changes) - len(going)
     if approved is None:
         return BlockOfChanges(block, going, left_out)
@@ -693,12 +689,7 @@ def _from_state(tx: Transaction, released: _Released, states: dict[UUID, dict[st
 
 
 def _forced_changes(tx: Transaction, delivery: Delivery, block: int, size: int) -> list[Change]:
-    """The changes of the forced delivery's block `block` of `size` keys: each record's current copy.
-
-    Each carries the delivery's commit, or its own when newer: read as current when sent, it is as
-    new as every commit sealed before the force push. So a route that decided at a later commit to
-    send nothing of it (an old transform's `Delete()` in a restart) still gets it, and a copy of a
-    commit newer than the delivery's keeps that commit, so the route's check still compares it right.
+    """The changes of the forced delivery's block `block` of `size` keys: each record's current copy, with its own commit.
 
     A record no longer present is left out. Raises `RecordsGoneError` for one whose version is no
     longer kept. Each version is read once for all its keys (code review, finding 2).
@@ -721,8 +712,7 @@ def _forced_changes(tx: Transaction, delivery: Delivery, block: int, size: int) 
         if found is None:  # pragma: no cover - record state names the version that changed the record
             raise LookupError(f"the record {copy.key} is not in the version that last changed it")
         number, row, record = found
-        commit = max(copy.commit_number, delivery.commit_number)  # as new as every commit sealed before it was made
-        change = _change(copy.key, record, key_field, (number, row), commit)
+        change = _change(copy.key, record, key_field, (number, row), copy.commit_number)
         changes.append(replace(change, origin=Origin(copy.version_id, delivery.id)))
     return changes
 
@@ -761,27 +751,6 @@ _NEWER = """
         ON c.change_id = x.change_id
     WHERE x.tenant_id = %(tenant_id)s AND x.route_id = %(route_id)s AND x.applied_commit > c.commit_number
 """
-
-
-@dataclass(frozen=True)
-class _Key:
-    """A record's key, as a query gives it."""
-
-    key: str
-
-
-# The keys any of whose pieces the route holds applied at a later commit; a row marked deleted counts.
-_NEWER_KEYS = """
-    SELECT DISTINCT x.key FROM fcon.cross_reference x
-    JOIN unnest(%(keys)s::text[], %(commits)s::bigint[]) AS c (key, commit_number) ON c.key = x.key
-    WHERE x.tenant_id = %(tenant_id)s AND x.route_id = %(route_id)s AND x.applied_commit > c.commit_number
-"""
-
-
-def _keys_held_newer(tx: Transaction, route_id: UUID, changes: Sequence[tuple[str, int]]) -> set[str]:
-    """The keys of which the route already holds a piece applied at a commit above the change's own."""
-    params = {"route_id": route_id, "keys": [key for key, _ in changes], "commits": [commit for _, commit in changes]}
-    return {row.key for row in tx.fetch_all(_Key, _NEWER_KEYS, params)}
 
 
 def held_newer(tx: Transaction, route_id: UUID, changes: Sequence[tuple[str, int]]) -> set[str]:

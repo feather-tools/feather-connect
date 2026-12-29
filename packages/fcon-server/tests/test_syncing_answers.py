@@ -15,8 +15,7 @@ import pytest
 from server_kit import PushedCatalog, a_pushed_catalog
 from test_worker_event_seals import Shop, force_pushed, running_shop, seal_every_slice, synced
 
-from fcon_server.delivery import ledger, order, recording, sending
-from fcon_server.delivery.order import Started
+from fcon_server.delivery import ledger
 from fcon_server.events.claims import set_aside
 from fcon_server.events.inbox import Event
 from fcon_server.store.context import Context
@@ -133,8 +132,8 @@ def test_a_changed_id_names_its_version_and_the_routes_its_live_delivery_goes_to
 
 @pytest.mark.parametrize(
     ("states", "said"),
-    [(("held",), "held"), (("applying", "failed"), "failed")],
-    ids=["held", "failed"],
+    [(("applying", "applied"), "sent"), (("held",), "held"), (("applying", "failed"), "failed")],
+    ids=["sent", "held", "failed"],
 )
 def test_a_route_says_how_far_its_delivery_got(shop: Shop, states: tuple[ledger.DeliveryState, ...], said: str):
     held_and_sealed(shop, "1001")
@@ -146,19 +145,6 @@ def test_a_route_says_how_far_its_delivery_got(shop: Shop, states: tuple[ledger.
 
     [answer] = sync_answers(shop.store, operator(shop.tenant), fetched(shop), started.id).answers
     assert answer.routes[0] == RouteAnswer("crm", said)  # type: ignore[arg-type]
-
-
-def test_a_route_its_delivery_sent_the_id_to_says_sent(shop: Shop):
-    held_and_sealed(shop, "1001")
-    sent_whole(shop, deliveries(shop, "live")["crm"])
-    shop.holds({"1001": {"order_id": 1001, "status": "shipped"}})
-    started = synced(shop, "1001")
-    seal_every_slice(shop)
-
-    sent_whole(shop, deliveries(shop, "live")["crm"])
-
-    [answer] = sync_answers(shop.store, operator(shop.tenant), fetched(shop), started.id).answers
-    assert answer.routes[0] == RouteAnswer("crm", "sent")
 
 
 def test_a_route_paused_says_until_when(shop: Shop):
@@ -195,55 +181,6 @@ def test_a_force_push_behind_a_change_held_for_approval_waits_for_approval(shop:
 
     [answer] = sync_answers(shop.store, operator(shop.tenant), fetched(shop), started.id).answers
     assert answer.routes == (RouteAnswer("crm", "held"),)
-
-
-def sent_whole(shop: Shop, delivery_id: UUID) -> None:
-    """Sends the delivery as a sender does: its changes through the route's check, each applied."""
-    with shop.store.transaction(shop.tenant) as tx:
-        attempt = order.start(tx, delivery_id)
-        assert isinstance(attempt, Started), attempt
-        for block in sending.blocks_to_send(tx, attempt):
-            changes = sending.block_changes(tx, attempt, block.number).changes
-            answers = [recording.Answer.to(each, "applied", dest_id=f"C-{each.key}") for each in changes]
-            recording.block_done(tx, attempt, block.number, answers, sent=changes)
-        recording.finish(tx, attempt)
-
-
-def test_a_force_pushed_id_the_routes_check_left_out_is_answered_left_out_not_sent(shop: Shop):
-    """The answer comes from what was sent of the id, never from the delivery's state alone (#207)."""
-    held_and_sealed(shop, "1001")
-    sent_whole(shop, deliveries(shop, "live")["crm"])
-    started = force_pushed(shop, "1001", routes=("crm",))
-    seal_every_slice(shop)
-    with shop.store.transaction(shop.tenant) as tx:  # a newer copy of 1001 is recorded at the crm meanwhile
-        tx.execute(
-            "UPDATE fcon.cross_reference SET applied_commit = applied_commit + 100"
-            " WHERE tenant_id = %(tenant_id)s AND key = '1001'",
-            {},
-        )
-    forced = deliveries(shop, "forced")["crm"]
-
-    sent_whole(shop, forced)
-
-    [answer] = sync_answers(shop.store, operator(shop.tenant), fetched(shop), started.id).answers
-    assert (shop_state(shop, forced), answer.routes) == ("applied", (RouteAnswer("crm", "left_out"),))
-
-
-def test_a_force_pushed_id_sent_is_answered_sent(shop: Shop):
-    held_and_sealed(shop, "1001")
-    sent_whole(shop, deliveries(shop, "live")["crm"])
-    started = force_pushed(shop, "1001", routes=("crm",))
-    seal_every_slice(shop)
-
-    sent_whole(shop, deliveries(shop, "forced")["crm"])
-
-    [answer] = sync_answers(shop.store, operator(shop.tenant), fetched(shop), started.id).answers
-    assert answer.routes == (RouteAnswer("crm", "sent"),)
-
-
-def shop_state(shop: Shop, delivery_id: UUID) -> str:
-    with shop.store.transaction(shop.tenant) as tx:
-        return ledger.read(tx, delivery_id).state
 
 
 def test_an_id_found_unchanged_without_a_force_push_goes_nowhere(shop: Shop):
