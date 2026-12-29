@@ -138,9 +138,9 @@ def test_a_worker_killed_alone_leaves_nothing_sending(opens: Opens):
 @pytest.fixture
 def silent(database_url: str) -> Iterator[tuple[Relay, Store]]:
     """A way to the database that a test can silence, and a store whose connections take it, as a worker's do."""
-    port = int(str(conninfo_to_dict(database_url)["port"]))
-    with Relay(("127.0.0.1", port)).running() as relay:
-        source = OneConnectionEach(make_conninfo(database_url, port=relay.port), "fcon-crash-test")
+    given = conninfo_to_dict(database_url)  # the relay listens on 127.0.0.1 and passes on to the database's own address
+    with Relay((str(given["host"]), int(str(given["port"])))).running() as relay:
+        source = OneConnectionEach(make_conninfo(database_url, host="127.0.0.1", port=relay.port), "fcon-crash-test")
         yield relay, Store(source, SystemClock(), new_id)
 
 

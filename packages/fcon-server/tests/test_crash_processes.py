@@ -131,13 +131,13 @@ def test_a_worker_frozen_as_it_reads_writes_nothing_when_it_wakes(opens: Opens):
 @pytest.fixture
 def way(database_url: str) -> Iterator[Relay]:
     """A way to the test's database that the test can cut or silence."""
-    port = int(str(conninfo_to_dict(database_url)["port"]))
-    with Relay(("127.0.0.1", port)).running() as relay:
+    given = conninfo_to_dict(database_url)  # the relay listens on 127.0.0.1 and passes on to the database's own address
+    with Relay((str(given["host"]), int(str(given["port"])))).running() as relay:
         yield relay
 
 
 def worker_on(hub: CrashHub, way: Relay) -> RealWorker:
-    return hub.real_worker(database_url=make_conninfo(hub.database_url, port=way.port))
+    return hub.real_worker(database_url=make_conninfo(hub.database_url, host="127.0.0.1", port=way.port))
 
 
 @pytest.mark.parametrize(("flow", "route", "begin", "kind", "moment"), HELD, ids=HELD_IDS)
