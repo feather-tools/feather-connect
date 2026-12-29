@@ -13,9 +13,9 @@ from datetime import datetime
 from typing import Any, Literal, LiteralString, cast
 from uuid import UUID
 
+from fcon_sdk.core.order import DONE_FOR_ORDERING
 from fcon_server.data.blocks import read_columns
-from fcon_server.data.masking import SliceNames, destination_id, slice_names
-from fcon_server.delivery import ledger, order
+from fcon_server.data.masking import destination_id, slice_names
 from fcon_server.delivery.listing import OPEN_NOW, Counts
 from fcon_server.delivery.routes import dataset_of
 from fcon_server.delivery.seen import SeenChange
@@ -42,15 +42,10 @@ class Attempt:
 
 @dataclass(frozen=True)
 class Other:
-    """Another delivery this one names: its id, its version's number when it has one, and its slice when not this one's.
-
-    Where a route's slices apply one at a time, a delivery can wait behind one of another slice
-    (several-triggers, design decision 5); version numbers count per slice, so that one's slice is named.
-    """
+    """Another delivery this one names: its id, and its version's number when it has one."""
 
     id: UUID
     version: int | None
-    slice: str | None = None
 
 
 @dataclass(frozen=True)
@@ -165,26 +160,15 @@ _OTHER = """
     LEFT JOIN fcon.version v ON v.tenant_id = %(tenant_id)s AND v.id = d.version_id
     WHERE d.tenant_id = %(tenant_id)s AND d.id = %(id)s
 """
-# The delivery a waiting one waits behind (`order.waits_behind`), with its slice to name it by.
-_BLOCKING = """
-    SELECT d.id, v.number AS version, d.partition_id, p."values", p.labels FROM fcon.delivery d
-    JOIN fcon.partition p ON p.tenant_id = %(tenant_id)s AND p.id = d.partition_id
+# What a waiting delivery waits behind, as `order.start` finds it: an earlier one of its slice not done, else one applying.
+_BLOCKER = """
+    SELECT d.id, v.number AS version FROM fcon.delivery d
     LEFT JOIN fcon.version v ON v.tenant_id = %(tenant_id)s AND v.id = d.version_id
-    WHERE d.tenant_id = %(tenant_id)s AND d.id = %(id)s
+    WHERE d.tenant_id = %(tenant_id)s AND d.route_id = %(route_id)s AND d.partition_id = %(partition_id)s
+        AND d.id <> %(id)s
+        AND (((d.commit_number, d.id) < (%(commit_number)s, %(id)s) AND d.state <> ALL(%(done)s)) OR d.state = 'applying')
+    ORDER BY d.commit_number, d.id LIMIT 1
 """
-
-
-@dataclass(frozen=True)
-class _Blocking:
-    """The delivery waited behind, as `_BLOCKING` reads it."""
-
-    id: UUID
-    version: int | None
-    partition_id: UUID
-    values: dict[str, Any]
-    labels: dict[str, str]
-
-
 _LAST_TASK = """
     SELECT id, state, row_version FROM fcon.task
     WHERE tenant_id = %(tenant_id)s AND delivery_id = %(id)s ORDER BY created_at DESC, id DESC LIMIT 1
@@ -218,7 +202,7 @@ def show_delivery(store: Store, caller: Caller, delivery_id: UUID) -> ShownDeliv
             reason=row.reason,
             counts=_counts(row),
             attempts=attempts,
-            waits_behind=_waits_behind(tx, row, names),
+            waits_behind=_waits_behind(tx, row),
             superseded_by=_other(tx, row.superseded_by_id),
             replay_of=_other(tx, row.replay_of_id),
             last_task=tx.fetch_one(LastTask, _LAST_TASK, {"id": row.id}) if row.state == "failed" else None,
@@ -247,19 +231,12 @@ def _counts(row: _Row) -> Counts:
     )
 
 
-def _waits_behind(tx: Transaction, row: _Row, names: SliceNames) -> Other | None:
-    """The delivery a waiting one waits behind, its slice named when not this one's.
-
-    None when it could start, or isn't waiting.
-    """
+def _waits_behind(tx: Transaction, row: _Row) -> Other | None:
+    """The delivery a waiting one waits behind; None when it could start, or isn't waiting."""
     if row.state != "waiting":
         return None
-    blocker = order.waits_behind(tx, ledger.read(tx, row.id))
-    if blocker is None:
-        return None
-    [found] = tx.fetch_all(_Blocking, _BLOCKING, {"id": blocker.delivery_id})
-    in_another_slice = found.partition_id != row.partition_id
-    return Other(found.id, found.version, names.of(found.values, found.labels) if in_another_slice else None)
+    place = {"route_id": row.route_id, "partition_id": row.partition_id, "commit_number": row.commit_number}
+    return tx.fetch_one(Other, _BLOCKER, {**place, "id": row.id, "done": sorted(DONE_FOR_ORDERING)})
 
 
 def _other(tx: Transaction, delivery_id: UUID | None) -> Other | None:

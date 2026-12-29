@@ -556,13 +556,13 @@ def waiting_for_lock(database_url: str, count: int) -> None:
     while time.monotonic() < deadline:
         with psycopg.connect(database_url) as connection:
             row = connection.execute(
-                b"SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND classid = ANY(%s)",
-                [[order.ORDER_LOCK_CLASS, order.ROUTE_LOCK_CLASS]],
+                b"SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND classid = %s",
+                [order.ORDER_LOCK_CLASS],
             ).fetchone()
         if row is not None and row[0] == count:
             return
         time.sleep(0.01)
-    pytest.fail("the racers never waited for the route's or the slice's lock")
+    pytest.fail("the racers never waited for the slice's lock")
 
 
 def test_a_held_delivery_that_failed_before_is_caught_up_when_skipped(warehouse: Ledger):
@@ -657,3 +657,67 @@ def test_a_reversed_state_is_pinned_until_the_reverse_ends(reversible: Ledger):
     attempt = reversible.started(start)
     reversible.run(lambda tx: operating.end_reverse(tx, attempt))
     assert (reversible.read(start).state, reversible.read(start).pin_id) == ("reversed", None)
+
+
+# -- a newer delivery of the slice that may have written with nothing recorded (#207) --------------------
+
+
+def written_then_answer_lost(route: Ledger, delivery_id: UUID) -> None:
+    """The destination takes the delivery's changes, but its answer never comes: it fails, nothing recorded."""
+    attempt = route.started(delivery_id)
+    route.run(lambda tx: recording.fail(tx, attempt, "lasting", "the connection dropped"))
+
+
+def test_a_replay_is_refused_while_a_newer_delivery_of_its_slice_failed_after_it_may_have_written(warehouse: Ledger):
+    first = warehouse.seal(an_order(1001))
+    warehouse.apply(first)
+    second = warehouse.seal(an_order(1001, amount="12.00"))
+    written_then_answer_lost(warehouse, second)
+
+    with pytest.raises(OperationRefusedError, match="may have written"):
+        warehouse.run(lambda tx: operating.replay(tx, first, "the warehouse lost it"))
+
+
+def test_a_delivery_made_at_an_earlier_commit_waits_at_its_start_behind_a_later_one_that_failed_after_a_try(
+    warehouse: Ledger,
+):
+    """Whatever made it, as a release is made: the start checks again what a request checked (#207 round 9)."""
+    first = warehouse.seal(an_order(1001))
+    warehouse.apply(first)
+    second = warehouse.seal(an_order(1001, amount="12.00"))
+    written_then_answer_lost(warehouse, second)
+
+    def again(tx: Transaction) -> UUID:
+        earlier = ledger.read(tx, first)
+        new = NewDelivery(earlier.partition_id, earlier.version_id, earlier.commit_number, "replay", "changes")
+        made = add_delivery(tx, earlier.dataset_id, route(tx, earlier.route_id), new)
+        assert made is not None
+        return made
+
+    made = warehouse.run(again)
+
+    assert warehouse.start(made) == order.WaitingBehind(second, "failed")
+
+
+def test_an_older_version_is_not_replayed_while_a_newer_one_of_its_slice_is_being_reversed(reversible: Ledger):
+    first = reversible.seal(an_order(1001))
+    reversible.apply(first)
+    second = reversible.seal(an_order(1001, amount="11.00"))
+    reversible.apply(second)
+    reversible.run(lambda tx: operating.reverse(tx, second, "sent in error"))
+
+    with pytest.raises(OperationRefusedError) as refused:
+        reversible.run(lambda tx: operating.replay(tx, first, "the warehouse lost it"))
+
+    assert str(refused.value) == "version 2 of the slice is reversing"
+
+
+def test_a_later_delivery_of_the_slice_waits_while_one_is_being_reversed(reversible: Ledger):
+    """A reverse sends too: it is waited for as a delivery applying is (#207)."""
+    first = reversible.seal(an_order(1001))
+    reversible.apply(first)
+    reversible.run(lambda tx: operating.reverse(tx, first, "sent in error"))
+    reversible.started(first)
+    second = reversible.seal(an_order(1001, amount="11.00"))
+
+    assert reversible.start(second) == order.WaitingBehind(first, "reversing")

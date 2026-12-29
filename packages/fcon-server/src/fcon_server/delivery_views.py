@@ -183,14 +183,10 @@ def _others(delivery: ShownDelivery) -> tuple[tuple[str, Link], ...]:
     )
     held = () if delivery.holds is None else (("Decided in", _holds_link(delivery.route, delivery.holds)),)
     return held + tuple(
-        (what, Link(_other_text(each), delivery_path(each.id))) for what, each in named if each is not None
+        (what, Link("a delivery" if each.version is None else f"version {each.version}", delivery_path(each.id)))
+        for what, each in named
+        if each is not None
     )
-
-
-def _other_text(other: Other) -> str:
-    """Another delivery's link text: its version, or "a delivery" for a state, and its slice when not this one's."""
-    text = "a delivery" if other.version is None else f"version {other.version}"
-    return text if other.slice is None else f"{text} in slice {other.slice}"
 
 
 def _holds_link(route: str, holds: WaitingHolds) -> Link:

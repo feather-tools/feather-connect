@@ -29,8 +29,8 @@ from fcon_server.data.snapshot import pin
 from fcon_server.delivery import ledger
 from fcon_server.delivery.ledger import FINAL, Delivery
 from fcon_server.delivery.making import NewDelivery, add_delivery, pin_reason
-from fcon_server.delivery.order import Started, lock_route_of, lock_slices
-from fcon_server.delivery.routes import Route, moves_records, route
+from fcon_server.delivery.order import Started, lock_slices
+from fcon_server.delivery.routes import Route, route
 from fcon_server.delivery.sending import check_running, running_delivery
 from fcon_server.store.tables import DELIVERY, DELIVERY_ATTEMPT
 from fcon_server.store.transaction import Transaction
@@ -61,19 +61,18 @@ def retry(tx: Transaction, delivery_id: UUID) -> None:
 def refuse_if_written(tx: Transaction, delivery: Delivery) -> None:
     """Refuses to send the delivery's older copies while a newer delivery may have written with nothing recorded.
 
-    One failed, or waiting again after a try, in the slice or, on a route whose records can move, in
-    any slice: the check before sending could not leave the older copy out (convention 20; #207 round 8).
+    One of its slice failed, or waiting again after a try: the check before sending could not leave
+    the older copy out (convention 20; #207). The start checks it again (`order.start`).
     """
     params = {
         "route_id": delivery.route_id,
         "partition_id": delivery.partition_id,
         "commit_number": delivery.commit_number,
-        "whole_route": moves_records(tx, delivery.dataset_id),
     }
     written = tx.fetch_one(_Newer, _MAY_HAVE_WRITTEN, params)
     if written is not None:
         raise OperationRefusedError(
-            f"version {written.number} of the route is {written.state} and may have written at the destination:"
+            f"version {written.number} of the slice is {written.state} and may have written at the destination:"
             " retry it, or skip it once the destination is checked, first"
         )
 
@@ -240,13 +239,13 @@ _NEWER = """
     ORDER BY d.commit_number DESC, d.id DESC LIMIT 1
 """
 
-# A newer delivery of the slice, or of the route when its records can move, that may have written at
-# the destination with nothing recorded: one failed, or waiting again after an attempt (a budget wait).
+# A newer delivery of the slice that may have written at the destination with nothing recorded: one
+# failed, or waiting again after an attempt (a budget wait).
 _MAY_HAVE_WRITTEN = """
     SELECT d.id, v.number, d.state FROM fcon.delivery d
     LEFT JOIN fcon.version v ON v.tenant_id = %(tenant_id)s AND v.id = d.version_id
     WHERE d.tenant_id = %(tenant_id)s AND d.route_id = %(route_id)s
-        AND (d.partition_id = %(partition_id)s OR %(whole_route)s) AND d.commit_number > %(commit_number)s
+        AND d.partition_id = %(partition_id)s AND d.commit_number > %(commit_number)s
         AND (d.state = 'failed' OR (d.state = 'waiting' AND EXISTS (
             SELECT FROM fcon.delivery_attempt a WHERE a.tenant_id = %(tenant_id)s AND a.delivery_id = d.id)))
     ORDER BY d.commit_number DESC, d.id DESC LIMIT 1
@@ -305,15 +304,13 @@ class _Applied:
     commit_number: int
 
 
-# The deliveries of the slice, or of every slice of the route where they apply one at a time.
 _SLICE = """
     SELECT d.id, d.applied_at, d.state, v.number, d.commit_number,
         EXISTS (SELECT FROM fcon.delivery_block b WHERE b.tenant_id = %(tenant_id)s AND b.delivery_id = d.id)
             AS has_block
     FROM fcon.delivery d
     LEFT JOIN fcon.version v ON v.tenant_id = %(tenant_id)s AND v.id = d.version_id
-    WHERE d.tenant_id = %(tenant_id)s AND d.route_id = %(route_id)s
-        AND (d.partition_id = %(partition_id)s OR %(whole_route)s)
+    WHERE d.tenant_id = %(tenant_id)s AND d.route_id = %(route_id)s AND d.partition_id = %(partition_id)s
 """
 _CLASH = """
     SELECT id FROM fcon.delivery
@@ -329,18 +326,11 @@ def _named(delivery: _Applied) -> str:
 
 
 def _refuse_reverse(tx: Transaction, delivery: Delivery, found: Route) -> None:
-    """Refuses a reverse the design does not allow, naming what stands in the way.
-
-    Where the route's slices apply one at a time, it judges every slice's deliveries, not its own
-    slice's only: only the route's last applied delivery is reversed, and none while another is
-    being sent or reversed, so a reverse never runs beside a newer copy, nor waits in a ring with a
-    replay and a retry (#207 round 6).
-    """
+    """Refuses a reverse the design does not allow, naming what stands in the way."""
     if not found.can_reverse:
         raise OperationRefusedError(f"the destination of {found.name} cannot reverse")
-    whole_route = moves_records(tx, delivery.dataset_id)
     params = {"route_id": delivery.route_id, "partition_id": delivery.partition_id}
-    rows = tx.fetch_all(_Applied, _SLICE, params | {"whole_route": whole_route})
+    rows = tx.fetch_all(_Applied, _SLICE, params)
     this = next(row for row in rows if row.id == delivery.id)
     applied = [row for row in rows if row.applied_at is not None]
     last = max(applied, key=lambda row: (row.applied_at, row.id))
@@ -348,9 +338,7 @@ def _refuse_reverse(tx: Transaction, delivery: Delivery, found: Route) -> None:
         done = "was reversed" if last.state == "reversed" else "was applied"
         raise OperationRefusedError(f"{_named(last)} {done} after this one was applied")
     later = [row for row in rows if (row.commit_number, row.id) > (this.commit_number, this.id)]
-    sending = [row for row in rows if row.id != this.id and row.state in {"applying", "reversing"}]
-    later_busy = [row for row in later if row.state == "applying" or (row.state not in FINAL and row.has_block)]
-    busy = next(iter((sending if whole_route else []) + later_busy), None)
+    busy = next((row for row in later if row.state == "applying" or (row.state not in FINAL and row.has_block)), None)
     if busy is not None:
         raise OperationRefusedError(f"{_named(busy)} is being delivered")
     if delivery.kind in {"starting", "catch_up", "moved_out"}:
@@ -384,7 +372,6 @@ def reverse(tx: Transaction, delivery_id: UUID, reason: str) -> None:
     is no longer kept, when another delivery of the slice was applied or reversed after this one, while a later one is applying or has a
     block done, or when an open delivery of its kind stands at its commit.
     """
-    lock_route_of(tx, ledger.read(tx, delivery_id))  # before the slice's, as a start takes them
     delivery = _locked(tx, delivery_id)
     if delivery.state != "applied":
         raise ledger.StateMoveError(f"a {delivery.state} delivery cannot be reversed")

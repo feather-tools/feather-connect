@@ -6,18 +6,6 @@ own; a seal takes them after its progress row, and `start` before it reads a sli
 (`fcon_sdk.core.order`) and none other is applying; it opens a `running` attempt holding a lease
 on the database's clock (ADR 0029), refuses while another attempt's lease is live, and ends one
 whose lease passed as `crashed` (the design's adversarial review, point 2).
-
-On a route of a dataset whose split can move a record between slices (by a value, a day, a month:
-`moves_records`), deliveries apply in one slice at a time (several-triggers, design decision 5; ADR
-0061 point 4): a delivery does not start while one of another slice is applying or reversing, so an
-older copy of a record is never in flight beside a newer one, whatever made it (a move, a replay, a
-resend, a restart, a supersede, a skip); the destination's check (`sending.block_changes`) then
-refuses an older copy once a newer one is recorded. So that a busy slice can't keep another
-waiting, the earliest delivery by commit that could start in its own slice goes first. The whole
-rule is checked at every start and resume, in one query (`_BLOCKER`, whose comment states it). Such a
-start takes the route's lock (`lock_route_of`) before its slice's, so two never start side by
-side unseen by each other. A route of a dataset split by key hash, or not split, keeps its slices
-side by side: a record never changes slice there.
 """
 
 from collections.abc import Iterable
@@ -30,7 +18,7 @@ from fcon_sdk.core.order import DONE_FOR_ORDERING
 from fcon_server.catalog.known_settings import NONE
 from fcon_server.delivery import ledger
 from fcon_server.delivery.ledger import Delivery, StateMoveError
-from fcon_server.delivery.routes import moves_records, route
+from fcon_server.delivery.routes import route
 from fcon_server.delivery.slices import state_of
 from fcon_server.store.tables import DELIVERY_ATTEMPT
 from fcon_server.store.transaction import Transaction
@@ -41,19 +29,6 @@ _LOCK = """
     SELECT pg_advisory_xact_lock(%(lock_class)s,
         hashtext(%(tenant_id)s || ':' || %(route_id)s::text || ':' || %(partition_id)s::text))
 """
-
-
-ROUTE_LOCK_CLASS = 207  # the advisory lock class of a route's starts, one slice applying at a time (issue 207)
-_ROUTE_LOCK = "SELECT pg_advisory_xact_lock(%(lock_class)s, hashtext(%(tenant_id)s || ':' || %(route_id)s::text))"
-
-
-def lock_route_of(tx: Transaction, delivery: Delivery) -> None:
-    """Takes the lock of the route's starts until the transaction ends, where its slices apply one at a time.
-
-    Every path that starts a delivery takes it before any route-and-slice lock (convention 13).
-    """
-    if moves_records(tx, delivery.dataset_id):
-        tx.execute(_ROUTE_LOCK, {"lock_class": ROUTE_LOCK_CLASS, "route_id": delivery.route_id})
 
 
 def lock_slices(tx: Transaction, slices: Iterable[tuple[UUID, UUID]]) -> None:
@@ -83,10 +58,7 @@ class Started:
 
 @dataclass(frozen=True)
 class WaitingBehind:
-    """The delivery waits behind the first of its route and slice not done for ordering, in that one's state.
-
-    Where slices apply one at a time, it may be one of another slice: applying, or waiting with an earlier turn.
-    """
+    """The delivery waits behind the first of its route and slice not done for ordering, in that one's state."""
 
     delivery_id: UUID
     state: str
@@ -115,65 +87,27 @@ class _Blocker:
     state: str
 
 
-# The one rule of what a delivery waits behind, checked whenever it starts or resumes (`start`), so
-# no request made earlier (a replay, a retry) can go round it. A delivery has *started* once it is
-# applying or reversing, or waiting again after an attempt (a budget wait); it is *live* while an
-# attempt of it holds an unexpired lease; it is *kept going* while it has an open deliver task.
-# In its own slice it waits behind an earlier delivery not done for ordering, unless it has started
-# (a release made since at an earlier commit waits for it instead), and behind another one applying
-# or reversing. In its own slice, and in every slice where slices apply one at a time
-# (`one_at_a_time`), it waits behind a later delivery that failed after an attempt: that one may have
-# written with nothing recorded, so the check before sending could not leave the older copy out; the
-# operator retries or skips it. Where slices apply one at a time it also waits behind a delivery of
-# another slice that is kept going and (1) is live, whatever its commit: its block is at the
-# destination now; or (2) has started and is later: it may have written with nothing recorded, so
-# it finishes and records first, and the earlier one resuming after it has its copies of those
-# records left out by the check before sending (the newest version wins); or (3) is waiting, earlier and first in its own slice, when
-# this one has not started: the earliest that can goes first. One with no open task (its task
-# failed) holds up only its own slice. No two wait for each other: a live one is running and waits
-# for none, (2) points only from earlier to later, (3) only from a later one not started to an
-# earlier one, and a started one never waits by (3) (convention 19).
+# An earlier delivery not done for ordering, or another one sending (applying or reversing); ties at one
+# commit go by id. One sending already passed the first test when it started (a reverse, when it was
+# allowed), so it resumes behind none but another sending: a release made since at an earlier commit
+# waits for it, crashed or not, never the two for each other. Also a later one that failed after an
+# attempt: it may have written with nothing recorded, so the check before sending could not leave an
+# older copy out; the operator retries or skips it (#207). Checked at every start, so a replay or retry
+# requested earlier can't go round it.
 _BLOCKER = """
     SELECT d.id, d.state FROM fcon.delivery AS d
-    WHERE d.tenant_id = %(tenant_id)s AND d.route_id = %(route_id)s AND d.id <> %(id)s
-        AND ((d.partition_id = %(partition_id)s AND (
-                ((d.commit_number, d.id) < (%(commit_number)s, %(id)s) AND d.state <> ALL(%(done)s)
-                    AND %(is_sending)s IS FALSE)
-                OR d.state IN ('applying', 'reversing')))
-            OR ((d.partition_id = %(partition_id)s OR %(one_at_a_time)s)
-                AND (d.commit_number, d.id) > (%(commit_number)s, %(id)s) AND d.state = 'failed'
-                AND EXISTS (
-                    SELECT FROM fcon.delivery_attempt AS tried
-                    WHERE tried.tenant_id = %(tenant_id)s AND tried.delivery_id = d.id))
-            OR (%(one_at_a_time)s AND d.partition_id <> %(partition_id)s AND EXISTS (
-                    SELECT FROM fcon.task AS task
-                    WHERE task.tenant_id = %(tenant_id)s AND task.delivery_id = d.id
-                        AND task.state IN ('queued', 'waiting', 'claimed'))
-                AND (EXISTS (
-                        SELECT FROM fcon.delivery_attempt AS live
-                        WHERE live.tenant_id = %(tenant_id)s AND live.delivery_id = d.id AND live.state = 'running'
-                            AND live.lease_ends_at > statement_timestamp())
-                    OR (((d.commit_number, d.id) > (%(commit_number)s, %(id)s)
-                            AND (d.state IN ('applying', 'reversing') OR (d.state = 'waiting' AND EXISTS (
-                                SELECT FROM fcon.delivery_attempt AS tried
-                                WHERE tried.tenant_id = %(tenant_id)s AND tried.delivery_id = d.id))))
-                        OR (d.state = 'waiting' AND %(is_sending)s IS FALSE
-                            AND (d.commit_number, d.id) < (%(commit_number)s, %(id)s)
-                            AND NOT EXISTS (
-                                SELECT FROM fcon.delivery AS ahead
-                                WHERE ahead.tenant_id = %(tenant_id)s AND ahead.route_id = d.route_id
-                                    AND ahead.partition_id = d.partition_id AND ahead.state <> ALL(%(done)s)
-                                    AND (ahead.commit_number, ahead.id) < (d.commit_number, d.id)))))))
+    WHERE d.tenant_id = %(tenant_id)s AND d.route_id = %(route_id)s AND d.partition_id = %(partition_id)s
+        AND d.id <> %(id)s
+        AND (
+            ((d.commit_number, d.id) < (%(commit_number)s, %(id)s) AND d.state <> ALL(%(done)s)
+                AND %(is_sending)s IS FALSE)
+            OR d.state IN ('applying', 'reversing')
+            OR ((d.commit_number, d.id) > (%(commit_number)s, %(id)s) AND d.state = 'failed' AND EXISTS (
+                SELECT FROM fcon.delivery_attempt AS tried
+                WHERE tried.tenant_id = %(tenant_id)s AND tried.delivery_id = d.id))
+        )
     ORDER BY d.commit_number, d.id LIMIT 1
 """
-_TRIED = "SELECT EXISTS (SELECT FROM fcon.delivery_attempt WHERE tenant_id = %(tenant_id)s AND delivery_id = %(id)s) AS tried"
-
-
-@dataclass(frozen=True)
-class _Tried:
-    """Whether a delivery had an attempt."""
-
-    tried: bool
 
 
 @dataclass(frozen=True)
@@ -240,7 +174,6 @@ def start(
     route in the code is not there.
     """
     found = ledger.read(tx, delivery_id)
-    lock_route_of(tx, found)
     lock_slices(tx, [(found.route_id, found.partition_id)])
     delivery = ledger.read(tx, delivery_id, held=True)
     if delivery.state not in {"waiting", "applying", "reversing"}:
@@ -253,9 +186,9 @@ def start(
     live = next((attempt for attempt in running if attempt.is_live), None)
     if live is not None:
         return BeingDelivered(delivery.id, live.number)
-    blocker = waits_behind(tx, delivery)
+    blocker = tx.fetch_one(_Blocker, _BLOCKER, _order_params(delivery))
     if blocker is not None:
-        return blocker
+        return WaitingBehind(blocker.id, blocker.state)
     for attempt in running:
         tx.update(DELIVERY_ATTEMPT, {"id": attempt.id}, {"state": "crashed", "ended_at": tx.now()}, attempt.row_version)
     planned = int(settings.setting("batch-size"))
@@ -273,29 +206,16 @@ def start(
     return Started(delivery.id, _new_attempt(tx, delivery.id, lease), block_size, is_cut_to_fit, cache)
 
 
-def waits_behind(tx: Transaction, delivery: Delivery) -> WaitingBehind | None:
-    """What the delivery waits behind, as `start` judges it, taking no lock (a page shows it); None for nothing."""
-    params = {
+def _order_params(delivery: Delivery) -> dict[str, object]:
+    """The parameters of the query that finds what the delivery waits behind."""
+    return {
         "id": delivery.id,
         "route_id": delivery.route_id,
         "partition_id": delivery.partition_id,
         "commit_number": delivery.commit_number,
         "done": sorted(DONE_FOR_ORDERING),
-        "is_sending": _has_started(tx, delivery),
-        "one_at_a_time": moves_records(tx, delivery.dataset_id),
+        "is_sending": delivery.state in {"applying", "reversing"},
     }
-    blocker = tx.fetch_one(_Blocker, _BLOCKER, params)
-    return None if blocker is None else WaitingBehind(blocker.id, blocker.state)
-
-
-def _has_started(tx: Transaction, delivery: Delivery) -> bool:
-    """Whether the delivery has started: applying or reversing, or waiting again after an attempt (a budget wait)."""
-    if delivery.state in {"applying", "reversing"}:
-        return True
-    if delivery.state != "waiting":
-        return False
-    found = tx.fetch_one(_Tried, _TRIED, {"id": delivery.id})
-    return found is not None and found.tried
 
 
 def _new_attempt(tx: Transaction, delivery_id: UUID, lease: timedelta) -> int:

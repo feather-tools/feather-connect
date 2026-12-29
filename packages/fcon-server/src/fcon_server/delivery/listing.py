@@ -16,13 +16,13 @@ from datetime import datetime
 from typing import Any, LiteralString
 from uuid import UUID
 
+from fcon_sdk.core.order import DONE_FOR_ORDERING
 from fcon_sdk.core.partitions import business_name
 from fcon_server.data import lookups
 from fcon_server.data.blocks import decode_records
 from fcon_server.data.lookups import LookedUp
 from fcon_server.data.snapshot import SnapshotError, content_as_of
 from fcon_server.data.versions import Dataset
-from fcon_server.delivery import ledger, order
 from fcon_server.delivery.routes import dataset_of
 from fcon_server.store.transaction import Transaction
 
@@ -106,8 +106,6 @@ class DeliveryShown:
     """One delivery as `fcon data deliveries` shows it.
 
     `version` and `waits_behind` and `superseded_by` are version numbers in the slice, or None;
-    `waits_behind_slice` names the slice of the delivery it waits behind when that is another, as
-    where a route's slices apply one at a time (#207, ADR 0061);
     `records` is how many records a state delivery sends, None for another or one that cannot be read;
     `matched_by_rule` is how many of its changes each rule matched, held or only watched, by its name.
     """
@@ -126,7 +124,6 @@ class DeliveryShown:
     records: int | None
     counts: Counts
     matched_by_rule: dict[str, int]
-    waits_behind_slice: str | None = None
     attempts: list[AttemptShown] = field(default_factory=list[AttemptShown])
     lookups: list[LookedUp] = field(default_factory=list[LookedUp])  # its transforms' lookup pins
 
@@ -246,19 +243,17 @@ def deliveries(tx: Transaction, name: str) -> RouteDeliveries:
         attempts.setdefault(attempt.delivery_id, []).append(shown)
     versions = {row.id: row.version for row in rows}
     pins = lookups.looked_up(tx, "delivery_id", [row.id for row in rows])
-    behind = {row.id: _waits_behind(tx, dataset, row, rows) for row in rows}
     shown = [
         DeliveryShown(
             id=row.id,
-            slice=_slice(dataset, row),
+            slice=business_name(dataset.scheme, row.values, row.labels),
             version=row.version,
             commit_number=row.commit_number,
             kind=row.kind,
             content=row.content,
             state=row.state,
             reason=row.reason,
-            waits_behind=behind[row.id][0],
-            waits_behind_slice=behind[row.id][1],
+            waits_behind=_waits_behind(rows, index),
             superseded_by=None if row.superseded_by_id is None else versions.get(row.superseded_by_id),
             replay_of=row.replay_of_id,
             records=_records(tx, dataset, row),
@@ -276,30 +271,24 @@ def deliveries(tx: Transaction, name: str) -> RouteDeliveries:
             attempts=attempts.get(row.id, []),
             lookups=pins.get(row.id, []),
         )
-        for row in rows
+        for index, row in enumerate(rows)
     ]
     return RouteDeliveries(name, tx.fetch_all(StartShown, _STARTS, {"route_id": route.id}), shown)
 
 
-def _waits_behind(
-    tx: Transaction, dataset: Dataset, row: _DeliveryRow, rows: list[_DeliveryRow]
-) -> tuple[int | None, str | None]:
-    """The version a waiting delivery waits behind, and that delivery's slice when it is another; else (None, None).
+def _waits_behind(rows: list[_DeliveryRow], index: int) -> int | None:
+    """The version a waiting delivery waits behind: the first earlier of its slice not done, or one applying.
 
-    As the sender judges it (`order.waits_behind`): where slices apply one at a time, it may be another slice's.
+    `rows` are in slice, then commit, then id order, so the earlier ones of a slice come first.
     """
+    row = rows[index]
     if row.state != "waiting":
-        return None, None
-    blocker = order.waits_behind(tx, ledger.read(tx, row.id))
-    found = next((other for other in rows if blocker is not None and other.id == blocker.delivery_id), None)
-    if found is None:
-        return None, None
-    return found.version, None if found.partition_id == row.partition_id else _slice(dataset, found)
-
-
-def _slice(dataset: Dataset, row: _DeliveryRow) -> str:
-    """The delivery's slice, by the words the business knows it by."""
-    return business_name(dataset.scheme, row.values, row.labels)
+        return None
+    same_slice = [other for other in rows if other.partition_id == row.partition_id and other.id != row.id]
+    earlier = [other for other in same_slice if (other.commit_number, other.id) < (row.commit_number, row.id)]
+    blocker = next((other for other in earlier if other.state not in DONE_FOR_ORDERING), None)
+    blocker = blocker or next((other for other in same_slice if other.state == "applying"), None)
+    return None if blocker is None else blocker.version
 
 
 def _records(tx: Transaction, dataset: Dataset, row: _DeliveryRow) -> int | None:

@@ -468,48 +468,26 @@ def _with_last_content(tx: Transaction, delivery: Delivery, changes: list[Change
 
     The content is the delivery's slice as of the commit before the delete's own, read once per
     commit of the block and only for its deletes' keys, and kept no longer than the block; a key
-    the slice did not hold then is looked for in the slices the version's records moved from, as a
-    delete noted in the whole slice for a record held in another (#207); one held in none keeps
-    only its key. Raises `SnapshotError` when that state can no longer be read.
+    the slice did not hold then keeps only its key. Raises `SnapshotError` when that state can no
+    longer be read.
     """
     deletes = [change for change in changes if change.op == "delete"]
     if not deletes:
         return changes
     dataset = dataset_of(tx, delivery.dataset_id)
-    slices = [delivery.partition_id, *_moved_from(tx, delivery)]
     keys_by_commit: dict[int, set[str]] = {}
     for change in deletes:
         keys_by_commit.setdefault(change.commit_number - 1, set()).add(change.key)
-    contents: dict[int, dict[str, dict[str, Any]]] = {}
-    for before, keys in keys_by_commit.items():
-        found: dict[str, dict[str, Any]] = {}
-        for partition_id in slices:
-            left = keys - found.keys()
-            if left:
-                found |= slice_records_as_of(tx, dataset, partition_id, left, before)
-        contents[before] = found
+    contents = {
+        before: slice_records_as_of(tx, dataset, delivery.partition_id, keys, before)
+        for before, keys in keys_by_commit.items()
+    }
     return [
         replace(change, fields=contents[change.commit_number - 1].get(change.key, change.fields))
         if change.op == "delete"
         else change
         for change in changes
     ]
-
-
-@dataclass(frozen=True)
-class _MovedFrom:
-    """The slices a version's records moved from."""
-
-    moved_from_partition_ids: list[UUID]
-
-
-_MOVED_FROM = "SELECT moved_from_partition_ids FROM fcon.version WHERE tenant_id = %(tenant_id)s AND id = %(id)s"
-
-
-def _moved_from(tx: Transaction, delivery: Delivery) -> list[UUID]:
-    """The slices the records of the delivery's version moved from, as its seal noted them; none for a state."""
-    found = tx.fetch_one(_MovedFrom, _MOVED_FROM, {"id": delivery.version_id})
-    return [] if found is None else found.moved_from_partition_ids
 
 
 def is_guarded(tx: Transaction, delivery: Delivery) -> bool:
@@ -722,13 +700,12 @@ def _forced_changes(tx: Transaction, delivery: Delivery, block: int, size: int) 
     send nothing of it (an old transform's `Delete()` in a restart) still gets it, and a copy of a
     commit newer than the delivery's keeps that commit, so the route's check still compares it right.
 
-    A record no longer present is left out, and one moved to another slice since, as its block is
-    labelled with the delivery's slice: the move's own delivery carries it. Raises `RecordsGoneError` for one whose version is no
+    A record no longer present is left out. Raises `RecordsGoneError` for one whose version is no
     longer kept. Each version is read once for all its keys (code review, finding 2).
     """
     key_field = dataset_of(tx, delivery.dataset_id).key_field
     keys = forcing.forced_keys(tx, delivery.id)[block * size : (block + 1) * size]
-    copies = forcing.current_copies(tx, delivery.dataset_id, keys, delivery.partition_id)
+    copies = forcing.current_copies(tx, delivery.dataset_id, keys)
     for copy in copies:
         if copy.state != "sealed":
             raise RecordsGoneError(f"the record {copy.key} is in version {copy.number}, which is {copy.state}")

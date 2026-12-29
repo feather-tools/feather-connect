@@ -21,7 +21,6 @@ import pytest
 from server_kit import Ledger
 
 from fcon_server.connections.tokens import WaitForSignIn
-from fcon_server.data.partitions import parse_scheme
 from fcon_server.data.reading import start_read
 from fcon_server.data.snapshot import SnapshotError
 from fcon_server.data.versions import Dataset
@@ -364,12 +363,6 @@ class TestTheLedgerSaysFailed:
 
         assert (warehouse.state(delivery_id), warehouse.task(claimed.id).state) == ("failed", "cancelled")
         assert warehouse.received() == []
-
-
-_TRY_SLICE = "SELECT pg_try_advisory_lock(36, hashtext(%(tenant)s || ':' || %(route)s::text || ':' || %(slice)s::text))"
-_UNLOCK_SLICE = (
-    "SELECT pg_advisory_unlock(36, hashtext(%(tenant)s || ':' || %(route)s::text || ':' || %(slice)s::text))"
-)
 
 
 class TestTheLedgerSaysTriedAgain:
@@ -879,111 +872,63 @@ def test_an_unreadable_slice_of_a_delivery_moved_meanwhile_only_queues_the_task(
     assert (warehouse.task(claimed.id).state, warehouse.task(claimed.id).tries_spent) == ("queued", 0)
 
 
-# -- a route whose slices apply one at a time: its starts take the route's lock first (#207) ----------
+# -- a change sent that nothing went out for notes its commit for the key (#207) --------------------------
 
 
-@pytest.fixture
-def by_shop(store: Store, tenant: Context, record_package: Callable[[str], HostedCode], tmp_path: Path) -> Warehouse:
-    """The warehouse's package, its orders split by shop, so a record can move between slices."""
-    folder = tmp_path / "warehouse"
-    folder.mkdir()
-    code = (DATASETS % {"folder": str(folder)}).replace(
-        "change=fc.Full())\norders_flow", 'change=fc.Full(), partition=fc.ByValue("shop"))\norders_flow'
-    )
-    assert 'partition=fc.ByValue("shop")' in code
-    return Warehouse(store, tenant, record_package(code), folder)
+@dataclass(frozen=True)
+class Mark:
+    is_deleted: bool
+    applied_commit: int
 
 
-@pytest.fixture
-def by_shop_host(by_shop: Warehouse) -> Iterator[Host]:
-    started = start_host(by_shop.code)
-    yield started
-    started.close()
+def marks_of(warehouse: Warehouse, key: str) -> list[Mark]:
+    with warehouse.store.transaction(warehouse.tenant) as tx:
+        return tx.fetch_all(
+            Mark,
+            "SELECT is_deleted, applied_commit FROM fcon.cross_reference WHERE tenant_id = %(tenant_id)s AND key = %(key)s",
+            {"key": key},
+        )
 
 
-def test_a_retried_task_takes_its_routes_lock_before_its_slices(
-    by_shop: Warehouse, by_shop_host: Host, force_task: Callable[..., None], database_url: str
-):
-    """As every start does, so it never holds the slice while another start holds the route (convention 13)."""
-    read = start_read(by_shop.store, by_shop.tenant, Dataset(by_shop.entry("orders"), "id", parse_scheme("shop")))
-    read.add([{"id": 1, "shop": 1, "amount": 0}])
-    read.seal()
-    delivery_id = by_shop.ledger.deliveries()[-1]
-    by_shop.switch("refuse")
-    claimed = by_shop.claimed()
-    deliver(by_shop, claimed, by_shop_host)
-    by_shop.switch("refuse", on=False)
-    force_task(by_shop.tenant, claimed.id, state="queued")  # an operator's `fcon retry`
-    retried = by_shop.claimed()
-    delivery = by_shop.ledger.read(delivery_id)
-    keys = {"tenant": by_shop.tenant.tenant_id, "route": delivery.route_id, "slice": delivery.partition_id}
-    assert (order.ROUTE_LOCK_CLASS, order.ORDER_LOCK_CLASS) == (207, 36)
-    with psycopg.connect(database_url) as other_start:  # another start holds the route's lock
-        other_start.execute("SELECT pg_advisory_xact_lock(207, hashtext(%(tenant)s || ':' || %(route)s::text))", keys)
-        starting = threading.Thread(target=deliver, args=(by_shop, retried, by_shop_host))
-        starting.start()
-        time.sleep(1.0)  # long enough for the start to take the locks it takes before the route's
-        with psycopg.connect(database_url, autocommit=True) as other:
-            row = other.execute(_TRY_SLICE, keys).fetchone()
-            free = row is not None and bool(row[0])
-            if free:
-                other.execute(_UNLOCK_SLICE, keys)
-    starting.join()
-
-    assert free
-
-
-def seal_by_shop(by_shop: Warehouse, *orders: dict[str, object]) -> UUID:
-    """Reads and seals the orders, split by shop; gives the newest delivery."""
-    read = start_read(by_shop.store, by_shop.tenant, Dataset(by_shop.entry("orders"), "id", parse_scheme("shop")))
-    read.add(list(orders))
-    read.seal()
-    return by_shop.ledger.deliveries()[-1]
-
-
-def deliver_all(by_shop: Warehouse, host: Host) -> None:
+def deliver_all(warehouse: Warehouse, host: Host) -> None:
     """Runs every deliver task that can be claimed, one after another, until none is left."""
     while True:
-        with by_shop.store.transaction(by_shop.tenant) as tx:
-            found = claim(tx, ENGINE, hosted=[(by_shop.package, "1.0")], kinds=["deliver"])
+        with warehouse.store.transaction(warehouse.tenant) as tx:
+            found = claim(tx, ENGINE, hosted=[(warehouse.package, "1.0")], kinds=["deliver"])
         if found is None:
             return
-        deliver(by_shop, found, host)
+        deliver(warehouse, found, host)
 
 
-def test_a_delete_with_nothing_at_the_destination_keeps_an_older_copy_retried_later_from_being_sent(
-    by_shop: Warehouse, by_shop_host: Host
-):
-    """The delete's commit is noted for the key though no piece was sent, so the retry finds it newer (#207)."""
-    by_shop.switch("refuse")
-    first = seal_by_shop(by_shop, {"id": 1, "shop": 1, "amount": 0})
-    deliver_all(by_shop, by_shop_host)  # it fails, nothing written
-    by_shop.switch("refuse", on=False)
-    moved = seal_by_shop(by_shop, {"id": 1, "shop": 2, "amount": 0})
-    by_shop.ledger.run(lambda tx: operating.skip(tx, moved, "not wanted"))
-    gone = start_read(by_shop.store, by_shop.tenant, Dataset(by_shop.entry("orders"), "id", parse_scheme("shop")))
+def test_a_delete_with_nothing_at_the_destination_notes_its_commit_for_the_key(warehouse: Warehouse, host: Host):
+    """No piece was sent, so an older copy sent later is left out as held newer."""
+    warehouse.switch("refuse")
+    first = warehouse.seal(1)
+    deliver_all(warehouse, host)  # it fails, nothing written
+    warehouse.switch("refuse", on=False)
+    warehouse.ledger.run(lambda tx: operating.skip(tx, first, "not wanted"))
+    gone = start_read(warehouse.store, warehouse.tenant, Dataset(warehouse.entry("orders"), "id"))
     gone.add_deletes(["1"])  # the source says, by its id, order 1 is gone
     gone.seal()
-    deliver_all(by_shop, by_shop_host)
+    deleted = warehouse.ledger.deliveries()[-1]
 
-    by_shop.ledger.run(lambda tx: operating.retry(tx, first))
-    deliver_all(by_shop, by_shop_host)
+    deliver_all(warehouse, host)
 
-    assert [each for each in by_shop.received() if each["key"] == "1"] == []
+    assert marks_of(warehouse, "1") == [Mark(True, warehouse.ledger.read(deleted).commit_number)]
 
 
-def test_a_routes_own_delete_with_nothing_at_the_destination_keeps_an_older_copy_retried_later_from_being_sent(
-    by_shop: Warehouse, by_shop_host: Host
+def test_a_routes_own_delete_with_nothing_at_the_destination_notes_its_commit_for_the_key(
+    warehouse: Warehouse, host: Host
 ):
-    """The route's delete of an inactive order notes its commit for the key though nothing was sent (#207 round 7)."""
-    by_shop.switch("refuse")
-    first = seal_by_shop(by_shop, {"id": 1, "shop": 1, "amount": 0})
-    deliver_all(by_shop, by_shop_host)  # it fails, nothing written
-    by_shop.switch("refuse", on=False)
-    seal_by_shop(by_shop, {"id": 1, "shop": 2, "amount": 0, "inactive": True})
-    deliver_all(by_shop, by_shop_host)
+    """The route deletes an inactive order it never sent: its commit is noted all the same (#207 round 7)."""
+    read = start_read(warehouse.store, warehouse.tenant, Dataset(warehouse.entry("orders"), "id"))
+    read.add([{"id": 1, "amount": 0, "inactive": True}])
+    read.seal()
+    inactive = warehouse.ledger.deliveries()[-1]
 
-    by_shop.ledger.run(lambda tx: operating.retry(tx, first))
-    deliver_all(by_shop, by_shop_host)
+    deliver_all(warehouse, host)
 
-    assert [each for each in by_shop.received() if each["key"] == "1"] == []
+    assert (warehouse.received(), marks_of(warehouse, "1")) == (
+        [],
+        [Mark(True, warehouse.ledger.read(inactive).commit_number)],
+    )
