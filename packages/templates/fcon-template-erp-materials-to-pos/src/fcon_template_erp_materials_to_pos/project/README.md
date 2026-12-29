@@ -144,6 +144,16 @@ administrator, who publishes and installs it under **Packages**, then sets the c
 | `shop-db` | `write.host`, `write.port`, `write.database`, `write.user`, `write.tls_mode` | the database, as in fcon.toml |
 | `shop-db` | secret `write.password` | the database user's password |
 
-A worker that signs in to the simulator over plain http needs `FCON_SIGN_IN_ALLOW_HTTP=true` in
-`deploy/.env`, for a trial only. Then switch the version on, test the connections, and switch the
+A trial on the simulator signs in over plain http, which the server and the worker must both
+allow, for a trial only: `FCON_SIGN_IN_ALLOW_HTTP=true` in `deploy/.env` reaches the worker, and a
+file beside `compose.yaml`, such as `compose.http.yaml`, gives it to the server, so the connection's
+page takes the simulator's addresses (name both files in every `docker compose` command):
+
+```yaml
+services:
+  server:
+    environment:
+      FCON_SIGN_IN_ALLOW_HTTP: "true"
+```
+ Then switch the version on, test the connections, and switch the
 flows on under **Flows**: each runs every 15 minutes, the code's schedule.
