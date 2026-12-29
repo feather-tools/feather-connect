@@ -95,10 +95,17 @@ _COPIES = """
     FROM fcon.record_state s
     JOIN fcon.version v ON v.tenant_id = %(tenant_id)s AND v.id = s.changed_version_id
     WHERE s.tenant_id = %(tenant_id)s AND s.dataset_id = %(dataset_id)s AND s.key = ANY(%(keys)s) AND s.is_present
+        AND (%(partition_id)s::uuid IS NULL OR v.partition_id = %(partition_id)s)
     ORDER BY s.key
 """
 
 
-def current_copies(tx: Transaction, dataset_id: UUID, keys: Sequence[str]) -> list[Copy]:
-    """Where each of the keys' records present now has its current copy, in key order; a record gone is left out."""
-    return tx.fetch_all(Copy, _COPIES, {"dataset_id": dataset_id, "keys": list(keys)})
+def current_copies(
+    tx: Transaction, dataset_id: UUID, keys: Sequence[str], partition_id: UUID | None = None
+) -> list[Copy]:
+    """Where each of the keys' records present now has its current copy, in key order; a record gone is left out.
+
+    Given `partition_id`, a record whose current copy is in another slice is left out too: it moved
+    there since, and the move's own delivery carries it under that slice (#207 round 7).
+    """
+    return tx.fetch_all(Copy, _COPIES, {"dataset_id": dataset_id, "keys": list(keys), "partition_id": partition_id})

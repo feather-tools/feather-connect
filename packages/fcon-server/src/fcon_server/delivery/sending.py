@@ -717,12 +717,13 @@ def _from_state(tx: Transaction, released: _Released, states: dict[UUID, dict[st
 def _forced_changes(tx: Transaction, delivery: Delivery, block: int, size: int) -> list[Change]:
     """The changes of the forced delivery's block `block` of `size` keys: each record's current copy, with its own commit.
 
-    A record no longer present is left out. Raises `RecordsGoneError` for one whose version is no
+    A record no longer present is left out, and one moved to another slice since, as its block is
+    labelled with the delivery's slice: the move's own delivery carries it. Raises `RecordsGoneError` for one whose version is no
     longer kept. Each version is read once for all its keys (code review, finding 2).
     """
     key_field = dataset_of(tx, delivery.dataset_id).key_field
     keys = forcing.forced_keys(tx, delivery.id)[block * size : (block + 1) * size]
-    copies = forcing.current_copies(tx, delivery.dataset_id, keys)
+    copies = forcing.current_copies(tx, delivery.dataset_id, keys, delivery.partition_id)
     for copy in copies:
         if copy.state != "sealed":
             raise RecordsGoneError(f"the record {copy.key} is in version {copy.number}, which is {copy.state}")

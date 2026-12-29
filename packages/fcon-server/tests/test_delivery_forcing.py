@@ -131,6 +131,18 @@ def test_a_record_changed_after_the_force_push_is_sent_as_its_newest_copy(wareho
     assert sent(warehouse, made) == [("1001", "12.00", 2)]
 
 
+def test_a_record_moved_to_another_slice_after_the_force_push_is_left_out_for_the_moves_own_delivery(
+    warehouse: Ledger,
+):
+    """Its block is labelled with the forced delivery's slice, so the copy now of another goes in the move's (#207 round 7)."""
+    warehouse.apply(warehouse.seal(an_order(1001, amount="10.00")))
+    made = forced(warehouse, "1001")
+
+    warehouse.read_in(an_order(1001, amount="12.00", day="2026-10-19"))
+
+    assert sent(warehouse, made) == []
+
+
 def test_a_record_deleted_after_the_force_push_is_left_out(warehouse: Ledger):
     warehouse.apply(warehouse.seal(an_order(1001), an_order(1002)))
     made = forced(warehouse, "1001", "1002")
