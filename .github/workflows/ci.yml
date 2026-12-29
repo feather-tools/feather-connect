@@ -76,16 +76,16 @@ jobs:
   # seconds in scripts/pytest-file-seconds.json (scripts/pytest_shards.py).
   # Each shard keeps its coverage data for the job named "Tests".
   tests-shard:
-    name: Tests (shard ${{ matrix.shard }}/4)
+    name: Tests (shard ${{ matrix.shard }}/7)
     if: github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    # The suite in one job took 31-47 minutes by Dec-2026 (#193); a shard's
-    # tests take about 8 minutes, about 11 with the setup.
+    # The suite in one job took 31-47 minutes by Dec-2026 (#193); with
+    # the crash and fault tests it is about 80 (#47, #207), so 12 minutes a shard.
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6, 7]
     services:
       postgres:
         image: postgres:18
@@ -116,7 +116,7 @@ jobs:
       # A shard covers only part of the code, so the 100% gate is the Tests job's.
       # The files are read first, so that the step fails if the script does.
       - run: |
-          files=$(uv run scripts/pytest_shards.py ${{ matrix.shard }}/4)
+          files=$(uv run scripts/pytest_shards.py ${{ matrix.shard }}/7)
           uv run pytest -m "not isolation" --cov-fail-under=0 $files
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
