@@ -240,7 +240,8 @@ its `pushes=` and `compare=` away meanwhile). Events waiting when the dataset no
 by key are set aside by their seal or the sweeper, saying so. A read of a version whose dataset
 takes no events by key notes no tickets of what it finds unchanged, so it and a read of another way
 never hold a slice together: whichever opened second, seeing the other once its own versions are
-committed, steps back and tries again (#207).
+committed, steps back and tries again, a slice met as the records come included; an event seal's
+read left open, of any way, is cleaned up by the read it holds back (#207).
 
 **Sync by id and force push** (`fcon_server.syncing`, ADR 0060). An operator's sync is stored as a
 request in `fcon.sync_request` (audited: who asked, the ids, a force push's reason, and the routes
@@ -349,7 +350,8 @@ fc.Dataset("orders", source=Shop(), key="order_id", change=fc.Cursor("updated_at
   route wait for each other while one is applying (its start takes the route's lock alone); while
   one waits for its turn, later deliveries of other slices wait behind it. A delivery of a slice's
   state (a start, a catch-up, a superseding delivery) names no move either: it and one applying in
-  another slice at an earlier commit wait for each other. The seal writes where each record moved from into its block,
+  another slice at an earlier commit wait for each other. A delivery skipped or superseded passes
+  what it waited for in other slices to the later ones of its slice, back to the last applied one. The seal writes where each record moved from into its block,
   by record state under its lock, so a slice's snapshot follows the seal, not a stale read. A delete noted in the whole slice for a record held elsewhere moves the record there,
   so the same wait orders it. The delivery's page names what it waits behind and its slice.
 - **On the dashboard**, the dataset's page has a Triggers table: each trigger, its schedule in

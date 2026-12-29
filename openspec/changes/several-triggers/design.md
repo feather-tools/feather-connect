@@ -117,7 +117,10 @@ its turn, with nothing earlier of its own slice in front of it, later deliveries
 wait behind it, so a busy route can't keep it waiting forever. A delivery of a slice's state names no move
 either (a route's start or catch-up, or a delivery that superseded a failed one): it and a delivery applying in
 another slice at an earlier commit wait for each other. At one commit a record is in one slice, so a route's
-starting deliveries never wait for each other. Its page names the delivery it waits behind.
+starting deliveries never wait for each other. A delivery skipped or superseded no longer holds its slice's
+line, so what it waited for in other slices passes to the later deliveries of its slice, back to the slice's
+last applied one. In the slices records moved from, only a delivery at an earlier commit counts. Its page
+names the delivery it waits behind.
 
 The seal, not the read, says where a record moved from: a read notes the slice it found the record held in,
 but another read sealed meanwhile may have moved it, and a delete noted in the whole slice did not know its
@@ -140,7 +143,8 @@ complete read leaves it to its check of what its list lacked, which fetches each
 that takes events by key asks for it again through the inbox, so only the fetch's clear "not there" deletes.
 A split dataset's read of its whole slice reads the whole source, so its deletes are taken this way too, not
 refused as a slice's would be. A comparison through the whole slice works out its missing records across
-every slice of the dataset, a slice found after its slices were counted included.
+every slice of the dataset, a slice found after its slices were counted included. A delete moved to the whole
+slice is sent with the record's last content in the slice it moved from, so the route's transforms get it.
 
 A deployment may add or take away `pushes=` and `compare=` while reads are open or events wait. Each read
 keeps what its own version says, and the edges between are closed, rather than a switch refused (a scheduled
@@ -148,7 +152,9 @@ poll would rarely leave a gap for one):
 
 - a read of a version whose dataset takes no events by key notes no tickets of what it finds unchanged, so it
   and a read of another way (a fetch, a comparison) never hold a slice together: whichever opened second
-  steps back and tries again, as when a read of its own way holds it;
+  steps back and tries again, as when a read of its own way holds it; a slice a read meets as its records come
+  is checked as those it opened first, before anything of it is sealed; an event seal's read left open, of
+  any way, is cleaned up by the read it holds back;
 - a poll whose seal is unsure of a record, when the definition in force no longer takes events by key to ask
   for it again, fails without being sealed: its position stays, and its next poll reads the record again;
 - events waiting when the dataset no longer takes events by key are set aside, by their seal or by the
