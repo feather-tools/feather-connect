@@ -1,9 +1,20 @@
 {
-  "invoices": [
-    {"invoice_id": 460000000000001, "invoice_number": "INV-000001", "date": "2027-01-04", "customer_name": "Asha Traders", "total": "1250.00", "currency_code": "INR", "status": "paid"},
-    {"invoice_id": 460000000000002, "invoice_number": "INV-000002", "date": "2027-01-04", "customer_name": "Walk-in customer", "total": "480.00", "currency_code": "INR", "status": "paid"},
-    {"invoice_id": 460000000000003, "invoice_number": "INV-000003", "date": "2027-01-05", "customer_name": "Ravi Stores", "total": "2199.50", "currency_code": "INR", "status": "sent"},
-    {"invoice_id": 460000000000004, "invoice_number": "INV-000004", "date": "2027-01-05", "customer_name": "Meena Cafe", "total": "75.00", "currency_code": "INR", "status": "draft"},
-    {"invoice_id": 460000000000005, "invoice_number": "INV-000005", "date": "2027-01-06", "customer_name": "Kiran Bakery", "total": "3600.00", "currency_code": "INR", "status": "void"}
+  "bills": [
+    {"bill": "B-0001", "sold_at": "2027-01-04T09:30:00Z", "currency": "INR"},
+    {"bill": "B-0002", "sold_at": "2027-01-04T11:05:00Z", "currency": "INR"},
+    {"bill": "B-0003", "sold_at": "2027-01-05T10:20:00Z", "currency": "INR"},
+    {"bill": "B-0004", "sold_at": "2027-01-05T16:45:00Z", "currency": "INR"},
+    {"bill": "B-0005", "sold_at": "2027-01-06T12:10:00Z", "currency": "INR"}
+  ],
+  "bill-lines": [
+    {"line_id": "B-0001-1", "bill": "B-0001", "line": 1, "material": "TEA-001", "name": "Masala tea", "quantity": 2, "price": "120.00"},
+    {"line_id": "B-0001-2", "bill": "B-0001", "line": 2, "material": "FG-1002", "name": "Coffee grinder", "quantity": 1, "price": "129.00"},
+    {"line_id": "B-0002-1", "bill": "B-0002", "line": 1, "material": "FG-1001", "name": "Espresso machine", "quantity": 1, "price": "349.00"},
+    {"line_id": "B-0002-2", "bill": "B-0002", "line": 2, "material": "FG-1003", "name": "Milk frother", "quantity": 2, "price": "59.00"},
+    {"line_id": "B-0003-1", "bill": "B-0003", "line": 1, "material": "TEA-002", "name": "Ginger tea", "quantity": 3, "price": "110.00"},
+    {"line_id": "B-0004-1", "bill": "B-0004", "line": 1, "material": "FG-1002", "name": "Coffee grinder", "quantity": 2, "price": "129.00"},
+    {"line_id": "B-0004-2", "bill": "B-0004", "line": 2, "material": "TEA-002", "name": "Ginger tea", "quantity": 1, "price": "110.00"},
+    {"line_id": "B-0005-1", "bill": "B-0005", "line": 1, "material": "FG-1001", "name": "Espresso machine", "quantity": 2, "price": "349.00"},
+    {"line_id": "B-0005-2", "bill": "B-0005", "line": 2, "material": "FG-1003", "name": "Milk frother", "quantity": 1, "price": "59.00"}
   ]
 }

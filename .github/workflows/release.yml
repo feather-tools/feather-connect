@@ -1,6 +1,6 @@
 # Keeps a draft release up to date from the merged PRs (.github/release-drafter.yml), from the
-# process template. The owner reads the draft, checks the release checklist (the change-modes
-# skill, § Releases) and publishes it.
+# process template. It is a preview only: never publish it. A release is made by tagging a version
+# (publish.yml; AGENTS.md, Making a release), which writes its own notes and attaches the files.
 name: Release notes
 
 on:

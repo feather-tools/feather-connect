@@ -22,9 +22,9 @@ not build the feature. A change that adds an alert adds its entry here (`change-
 
 Six step-by-step procedures (R15.12). Each says what you see, why it happens, what to do, and how
 to check it worked, and links to the entries below for the details. The commands are written for
-one machine with `deploy/compose.yaml`. A `fcon` command with `--env <name>` runs from your own
+one machine, in the folder of the release's setup (docs/deploy.md). A `fcon` command with `--env <name>` runs from your own
 machine, with an operator's token; one without runs in the server's container, as
-`docker compose -f deploy/compose.yaml exec server fcon ...`.
+`docker compose exec server fcon ...`.
 
 ### Failed deliveries
 
@@ -46,9 +46,9 @@ machine, with an operator's token; one without runs in the server's container, a
   many, a loop does it:
 
   ```sh
-  docker compose -f deploy/compose.yaml exec -T server fcon data deliveries <route> --json \
+  docker compose exec -T server fcon data deliveries <route> --json \
     | python3 -c 'import json, sys; [print(d["id"]) for d in json.load(sys.stdin)["deliveries"] if d["state"] == "failed"]' \
-    | while read -r id; do docker compose -f deploy/compose.yaml exec -T server fcon data retry "$id"; done
+    | while read -r id; do docker compose exec -T server fcon data retry "$id"; done
   ```
 
   Each retry prints `delivery <id> waits again`.
@@ -150,21 +150,19 @@ machine, with an operator's token; one without runs in the server's container, a
   1. Read the release notes, and the release's own steps if it has any.
   2. Check the backups work ([Backing up](#backing-up)): with your own, `pg_stat_archiver` shows WAL being
      archived; note the time in UTC, in case you need to go back to before the upgrade.
-  3. Fetch the release: `git fetch --tags`, then `git checkout v1.2.0` in the checkout.
-  4. Build it: `docker compose -f deploy/compose.yaml build`.
+  3. Download the release's setup file, unpack it beside the one you run, and copy your `.env` into it
+     ([A new version](deploy.md#a-new-version)). Run the next steps in its folder.
+  4. Fetch its image: `docker compose pull`.
   5. See which upgrades wait, with the new image:
-     `docker compose -f deploy/compose.yaml run --rm migrate db status`. It changes nothing.
+     `docker compose run --rm migrate db status`. It changes nothing.
   6. Upgrade and start: if the list shows `20261226T1800Z_newest_version_wins` waiting, follow
      [The upgrade that stops the workers first](deploy.md#the-upgrade-that-stops-the-workers-first);
-     otherwise [A new version](deploy.md#a-new-version), from its third command:
-     `docker compose -f deploy/compose.yaml run --rm migrate`, then
-     `docker compose -f deploy/compose.yaml up -d`. The old version serves until the last one.
+     otherwise upgrade with `docker compose run --rm migrate`, then start it with
+     `docker compose up -d`. The old version serves until the last one.
 - **Check it worked:** the upgrade printed `the database is up to date: N upgrades applied.`
   (or `the database was already up to date.`); `fcon db status` ends with `0 waiting.`;
   `https://connect.example.com/readyz` answers `ready`; `fcon workers` shows the workers live.
-- **Going back:** check out the previous release, build and start it:
-  `git checkout v1.1.0`, `docker compose -f deploy/compose.yaml build`,
-  `docker compose -f deploy/compose.yaml up -d`. The database is not changed back: `fcon db
+- **Going back:** start the previous release again: `docker compose up -d` in its folder. The database is not changed back: `fcon db
   status` lists the new upgrades as `newer`, and the old version ignores what they added. A few
   changes need a step of their own when going back; the release notes say so, and this runbook
   has them: after the newest-version upgrade (the deploy guide's section above), and after the
@@ -290,22 +288,22 @@ machine, with an operator's token; one without runs in the server's container, a
 - **When:** `FCON_ENCRYPTION_KEY` leaked, or a person who knew it left. Connection secrets, OAuth2
   tokens and package indexes' passwords are encrypted with it. When the key leaked together with
   a copy of the database, the secrets themselves are known: change each at its own system too.
-- **What to do**, on one machine with `deploy/compose.yaml`; elsewhere the same, on every server
+- **What to do**, on one machine, in the setup's folder; elsewhere the same, on every server
   and worker:
   1. Make a new key: `python -c "import base64, os; print(base64.urlsafe_b64encode(os.urandom(32)).decode())"`.
      Keep a copy where the old one is kept, apart from the database's backups.
-  2. In `deploy/.env`, set `FCON_ENCRYPTION_KEY_PREVIOUS` to the old key and `FCON_ENCRYPTION_KEY`
+  2. In `.env`, set `FCON_ENCRYPTION_KEY_PREVIOUS` to the old key and `FCON_ENCRYPTION_KEY`
      to the new one.
-  3. Restart the server and every worker: `docker compose -f deploy/compose.yaml up -d`. Everything
+  3. Restart the server and every worker: `docker compose up -d`. Everything
      keeps working: both keys open. One left on the old key alone can't open what is encrypted
      under the new one.
   4. Encrypt the stored secrets again, in the server's container so it has the server's keys, giving
      your own user name, an administrator's, and why:
-     `docker compose -f deploy/compose.yaml exec server fcon secrets reseal --by <you> --reason "..."`.
+     `docker compose exec server fcon secrets reseal --by <you> --reason "..."`.
      It is safe while everything runs, and to stop and run again.
   5. Check: run it once more. It must say "no secret was left to seal again" and that
      `FCON_ENCRYPTION_KEY_PREVIOUS` can be removed.
-  6. Remove `FCON_ENCRYPTION_KEY_PREVIOUS` from `deploy/.env` and restart as in step 3. Keep the old
+  6. Remove `FCON_ENCRYPTION_KEY_PREVIOUS` from `.env` and restart as in step 3. Keep the old
      key as long as a backup made before step 4 may be restored: that backup's secrets need it.
 - **"Keep FCON_ENCRYPTION_KEY_PREVIOUS":** something was encrypted under another key while it ran,
   so a server or worker still runs with the old one. Restart it with the new settings; run it again.
@@ -339,9 +337,8 @@ machine, with an operator's token; one without runs in the server's container, a
   credentials"; for sides that sign in with OAuth2, one client id on both: "both sides sign in
   with the same client id". The test still passes. It is a choice the operator may make when the
   other system offers only one key, but then a read could change data with the credentials it
-  holds. A package whose write side signs in with the read side's client by default (SAP S4 CPI,
-  where CPI's roles and each entry point's allow-list keep the sides apart) is not warned about
-  one client id: its write side's Sign-in line says "same client as the read side" instead.
+  holds. A package whose write side signs in with the read side's client by default (where the
+  other system's own roles keep the sides apart) is not warned about one client id: its write side's Sign-in line says "same client as the read side" instead.
 - **First checks:** `fcon connections show <name>`, or the connection's page, shows the last
   test's lines; ask who looks after the other system whether it can give a user that can only
   read.
@@ -358,8 +355,7 @@ machine, with an operator's token; one without runs in the server's container, a
   set" and "the sign-in's secrets were not saved for its token and base addresses" mean the
   secrets are missing or were set for an address the side no longer uses; "the token address
   must use https" means the address is plain http on a server not set up for development. On a
-  write side that uses the read side's client (SAP S4 CPI, its own client id and secret left
-  empty), "the client secret isn't set" can mean the write side's token or base address differs
+  write side that uses the read side's client (its own client id and secret left empty), "the client secret isn't set" can mean the write side's token or base address differs
   from the read side's: the read side's secret goes only to the addresses it was entered for, and
   the page shows the write side's client secret as "Not set", "the read side's is for other
   addresses". Make the addresses the read side's, or set the write side's own secret. Every
@@ -445,22 +441,21 @@ machine, with an operator's token; one without runs in the server's container, a
 - **What to do:** get a refresh token of its own for this side from the system (below), and save
   that.
 
-### Getting a Zakya refresh token
+### Getting a refresh token
 
-Zakya (Zoho's POS) signs in by refresh token, which the operator gets once (A15):
+A system that signs in by refresh token gives the operator one once, from its own developer or
+API console:
 
-1. In Zoho's API console for the account's region (accounts.zoho.com, .in, .eu and so on: the
-   region of the Zakya organization), add a **Self Client**. Note its client id and client secret.
-2. Generate a code for the scopes the flows need (Zakya's read scopes for the read side, its
-   write scopes for the write side), with a short lifetime. This code is **not** a refresh token:
-   it lasts minutes and works once.
-3. Trade the code for a refresh token at the same region's accounts address:
-   `POST https://accounts.zoho.<region>/oauth/v2/token` with `grant_type=authorization_code`,
-   `client_id`, `client_secret` and `code`. The answer's `refresh_token` is the value to save.
+1. In the system's console, register a client for the hub. Note its client id and client secret.
+2. Ask for a code for the scopes the flows need (read scopes for the read side, write scopes for
+   the write side). Where the system gives a short-lived code first, it is **not** a refresh
+   token: it lasts minutes and works once.
+3. Trade the code for a refresh token at the system's token address, with
+   `grant_type=authorization_code`, `client_id`, `client_secret` and `code`. The answer's
+   `refresh_token` is the value to save.
 4. Save the client id as a setting and the client secret and refresh token as secrets of the side
    (`fcon connections set-secret <name> read.refresh-token --reason "..."`), and set the token
-   address to that region's `https://accounts.zoho.<region>/oauth/v2/token`. Do the same, with
-   its own code and refresh token, for the write side.
+   address to the system's. Do the same, with its own code and refresh token, for the write side.
 
 Pasting the code instead of the refresh token fails the first sign-in with "the system refused
 the sign-in".
@@ -507,7 +502,7 @@ the sign-in".
   at a time may write a DuckDB file, and none may write while another reads it. The connector waits
   10 seconds for the file, then the task is tried again, 6 times over about half an hour.
 - **First checks:** a program inside the worker's container is named with its process number there:
-  `docker compose -f deploy/compose.yaml exec worker cat /proc/<number>/cmdline` shows it. "Another
+  `docker compose exec worker cat /proc/<number>/cmdline` shows it. "Another
   program" is one outside it, on the machine itself or in another container: on the machine,
   `sudo fuser -v <the file's path there>` lists who has the file open.
 - **What to do:** close it there: often a DuckDB command line or a report tool left open. The next
@@ -521,7 +516,7 @@ the sign-in".
   may not open <path>": the package hosts' users have no right to the file or its folder. The
   connector never makes a file.
 - **First checks:** `fcon connections show <name>` gives the path; look for it on the machine named
-  (under Docker Compose that name is the worker's container id), inside the worker's container (`docker compose -f deploy/compose.yaml exec worker ls -l <path>`).
+  (under Docker Compose that name is the worker's container id), inside the worker's container (`docker compose exec worker ls -l <path>`).
 - **What to do:** correct the path, the volume or the rights as `docs/deploy.md`, "A DuckDB file",
   says; test the connection, then retry.
 
@@ -532,37 +527,6 @@ the sign-in".
 - **What to do:** create it with the SQL in the package's README
   (`fcon_connector_duckdb/change_table.sql`), in the same file or MotherDuck database, test the
   connection again, then retry the delivery.
-
-### An SAP read fails because SAP Integration Suite refused it
-
-- **What it means:** "SAP Integration Suite refused reading the products (or prices), because its
-  allow-list does not let the call through": the customer's iFlow lacks a call this package
-  version makes. "the client may not call the iFlow's read entry point": CPI's role check refused
-  it. "it answered <status>" is another failure of CPI's own (its route to SAP, Cloud Connector).
-- **First checks:** the task's log line gives the read's correlation id; find the message with
-  that application id in CPI's message monitor. Test the connection: its read side's line names
-  the calls the iFlow's allow-list lacks.
-- **What to do:** import the iFlow archive this package version builds
-  (`python -m fcon_connector_sap_s4_cpi.iflow fcon-iflow.zip`) and deploy it; check the technical
-  user has the role `fcon.read`. Never widen the read allow-list by hand. A posting that fails the
-  same way ("refused posting the sales orders") is the write entry point's: its role is
-  `fcon.write`, and its allow-list is never widened by hand either.
-
-### An SAP read fails because SAP refused it
-
-- **What it means:** "SAP refused reading the products: <SAP's message>": the iFlow passed the call
-  and SAP answered with an error, such as a missing authorization of the SAP user behind the iFlow.
-- **First checks:** SAP's message in the task's failure; the message in CPI's monitor by the
-  read's correlation id.
-- **What to do:** ask the SAP basis team to give the iFlow's SAP user the display rights the
-  message names (display only, R13.20), then retry.
-
-### An SAP connection test says the iFlow is older than the package needs
-
-- **What it means:** "the iFlow is version <v> and the package needs <need>": the archive deployed
-  in CPI was built by another package version.
-- **What to do:** build the archive with the installed package version and import it into CPI,
-  then test again.
 
 ### A web API read stops for a page, a cursor or a link seen before
 
@@ -628,53 +592,6 @@ the sign-in".
 - **What to do:** where the API marks deleted records, or can send an event for one, the flow's
   developer adds it. Else remove the record at the destinations by hand if it does harm there. Never
   read the dataset with `change=fc.Full()` instead: that deletes whatever a list leaves out.
-
-### An SAP posting fails because SAP refused the security token
-
-- **What it means:** "SAP refused the security token for posting the sales orders (or the goods
-  movements), after fetching it again": SAP turned down the token the connector fetched for the
-  block, and the one it fetched again for the same document. The connector never fetches a third
-  time, so nothing loops. A session SAP drops at once (a load balancer without sticky sessions in
-  front of SAP, a session timeout set very short) causes it.
-- **First checks:** the task's log line gives the block's correlation id; find the message with
-  that application id in CPI's message monitor and see SAP's answer to the post. Test the
-  connection: its write side fetches a token on each operation's documents.
-- **What to do:** have the SAP basis team check that SAP keeps the session the token was fetched in
-  (sticky sessions to one application server, the session timeout); then retry the delivery. The
-  sales already posted are found by their reference and not posted again.
-
-### A sale is refused by SAP
-
-- **What it means:** the delivery's outcome for that sale is refused with SAP's own message, such as
-  "The material FG-9999 does not exist or is not activated.": SAP turned down that document (400,
-  404, 409 or 422). The other sales of the block were posted.
-- **First checks:** the delivery's outcomes (`fcon deliveries`), the message for the sale.
-- **What to do:** correct what SAP names, in SAP (the product, the customer) or in the flow's route
-  transform (the order type, the plant, the movement type); the sale is sent again with its next
-  change, or by replaying the delivery.
-
-### A posted sale changed, and its change was refused
-
-- **What it means:** "posted as sales order 1000000001 (or material document 2026/4900000001):
-  change or cancel it in SAP": the sale had been posted, and a later version of it, or its delete,
-  reached the operation. The hub never changes or deletes a posted document.
-- **What to do:** make the correction in SAP: change or cancel the sales order, or reverse the
-  material document there. The refusal stays as the delivery's outcome; nothing else to do in the
-  hub.
-
-### A posting fails because SAP holds two documents for one sale
-
-- **What it means:** "SAP holds two sales orders (or material documents) for INV-000001,
-  1000000001 and 1000000002: remove the one posted twice in SAP, or change its customer reference so it
-  no longer names the sale, then retry": a block that may have
-  reached SAP was looked up before it was sent again, and SAP held two documents with that sale's
-  reference. Someone posted the sale by hand, or another system used the same reference.
-- **First checks:** both documents in SAP; which one is this hub's (its creation time, the CPI
-  message by the block's correlation id).
-- **What to do:** delete the extra sales order in SAP, or change its customer reference; for a
-  material document, reverse the extra one and change its reference document, since a reversal
-  keeps the original with its reference. When one document names the sale, retry the delivery: it
-  finds that one and keeps its number.
 
 ### The dashboard says other files are being uploaded
 
@@ -807,7 +724,7 @@ the sign-in".
 
 ### Work waits, and no worker runs it
 
-Open the dashboard's Workers page, or run `fcon workers` (with `docker compose -f deploy/compose.yaml exec worker` before it on one
+Open the dashboard's Workers page, or run `fcon workers` (with `docker compose exec worker` before it on one
 machine). A worker shown as gone has been silent for 30 s: look at its logs, and restart it. A
 version listed as one no worker hosts needs a worker started with that package's folder; until
 installed versions are hosted (#68), the setup's worker hosts none, though it installs them. A read that ends with "its
@@ -923,7 +840,7 @@ A flow runs an event's work before its scheduled reads, and those before its ful
   so it runs each package host as one of them, and a step it needs for that failed. It names the
   step, what it found and what to do. Nothing was written: it never reached the database.
 - **First checks:** run the same steps by hand and read them, one per line, `ok` or `no`:
-  `docker compose -f deploy/compose.yaml run --rm --no-deps worker worker --check-isolation`
+  `docker compose run --rm --no-deps worker worker --check-isolation`
   (docs/deploy.md, "Package hosts kept apart"). `root` or `rights`: the worker's container lost
   `user: "0:0"` or its `cap_add`. `tasks at once`: `FCON_WORKER_TASKS` is above the pool's size.
   `folders`: `/var/lib/fcon/hosts` is not root's, or others can write to it. `test host`: the
@@ -1457,7 +1374,7 @@ server: the old one stays untouched until the restored one is checked, so you ca
    dates every change the product made; a change made by hand in SQL is only in Postgres's own log,
    if it logs statements. When unsure, choose earlier. Every change after the point is lost.
 2. **Stop the product writing to the damaged database**, so nothing more is read or sent from it:
-   `docker compose -f deploy/compose.yaml stop worker server` (on a cloud host, stop its service).
+   `docker compose stop worker server` (on a cloud host, stop its service).
    The site answers with an error until step 6.
 3. **Restore into a new server.**
    - With the host's backups: restore to that time, as a new Postgres 18 server. Note its address.
@@ -1486,7 +1403,7 @@ server: the old one stays untouched until the restored one is checked, so you ca
    - `fcon db status`: nothing waiting. A point from before an upgrade ran shows it waiting:
      `fcon db upgrade`.
    - Start one server on it that only you reach, such as `docker run --rm --env-file restored.env
-     -p 127.0.0.1:8081:8080 fcon:local` on the machine, and check that
+     -p 127.0.0.1:8081:8080 <the image compose.yaml names>` on the machine, and check that
      `http://127.0.0.1:8081/readyz` answers `ready`. Stop it afterwards.
    - Check what came back and what is gone: what the mistake changed is back (`fcon users list`,
      `fcon data deliveries <route>`, as fits the mistake); every change after the point is gone.
@@ -1496,8 +1413,8 @@ server: the old one stays untouched until the restored one is checked, so you ca
      stay.
 5. **Deal with what was sent after the point** (next section) before the workers start.
 6. **Switch the site over.** Set `FCON_DATABASE_URL` and `FCON_MIGRATION_DATABASE_URL` in
-   `deploy/.env` (or the host's settings) to the new server, then
-   `docker compose -f deploy/compose.yaml up -d`. `https://connect.example.com/readyz` answers
+   `.env` (or the host's settings) to the new server, then
+   `docker compose up -d`. `https://connect.example.com/readyz` answers
    `ready`. Keep the old server, stopped, until you are sure; then remove it.
 7. **Back up the new server.** Switch archiving on for it as before and take a base backup at
    once; with a host, check that backups are on for the new server, which may start without them.

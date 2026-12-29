@@ -179,11 +179,11 @@ Then the read used the key "r34d-k3y"
 And the read was never given "wr1te-k3y"
 ```
 
-#### Scenario: The invoices read never holds the refresh token
+#### Scenario: The bills read never holds the refresh token
 
 ```gherkin
 Given the operator has set the read side of "shop-pos" with the client details and refresh token POS 1 accepts
-When a run of the flow that reads the invoices of "shop-pos" ends
+When a run of the flow that reads the bills of "shop-pos" ends
 Then the read held an access token from POS 1
 And the read was never given the client secret or the refresh token
 And the run's log never shows the access token

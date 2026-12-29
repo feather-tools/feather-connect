@@ -274,7 +274,7 @@ The system SHALL copy a template, a complete project ready to change, into an em
 
 ```gherkin
 Given an empty folder named "shop-feed"
-When the developer starts a project from the template "sap-product-feed" in it
+When the developer starts a project from the template "erp-materials-to-pos" in it
 Then the project's tests pass
 ```
 
@@ -284,9 +284,9 @@ The system SHALL make the copy the developer's own package, named after its fold
 #### Scenario: The copy's flows carry the folder's name
 
 ```gherkin
-Given the developer has started a project from the template "sap-product-feed" in an empty folder named "shop-feed"
+Given the developer has started a project from the template "erp-materials-to-pos" in an empty folder named "shop-feed"
 When the developer checks the project
-Then the check passes, listing the flows "products-feed" and "prices-feed" of the package "shop-feed"
+Then the check passes, listing the flows "materials-feed" and "prices-feed" of the package "shop-feed"
 ```
 
 ### Requirement: An unknown template is named, with the templates there are
@@ -296,8 +296,8 @@ The system SHALL refuse a template it does not have, name the templates it has, 
 
 ```gherkin
 Given an empty folder named "shop-feed"
-When the developer starts a project from the template "sap-products" in it
-Then the command says there is no template "sap-products", and lists "sap-product-feed"
+When the developer starts a project from the template "erp-materials" in it
+Then the command says there is no template "erp-materials", and lists "erp-materials-to-pos" and "pos-sales-posting"
 And the folder is left empty
 ```
 
@@ -308,7 +308,7 @@ The system SHALL refuse to start a project from a template in a folder that alre
 
 ```gherkin
 Given the developer has started the flow "orders-sync" in an empty folder named "shop-feed"
-When the developer starts a project from the template "sap-product-feed" in it
+When the developer starts a project from the template "erp-materials-to-pos" in it
 Then the command says the folder already holds the project "shop-feed"
 And the folder's files are as they were
 ```
@@ -322,4 +322,26 @@ The system SHALL warn, without failing the check, of a dataset polled in full, n
 Given a project whose orders are polled in full from a source that can't fetch an order by its key
 When the developer checks the project
 Then the check passes with a warning that orders deleted at the source are kept, and to add a fetch by key to the source
+```
+
+### Requirement: A new project finds the product's packages
+A new project SHALL get each of the product's packages from the product's package index (the address that lists every release's packages) and never from anywhere else, with nothing for the developer to set up.
+
+#### Scenario: The first lock of a new project
+
+```gherkin
+Given version "0.1.0" of the product is released
+When the developer starts the flow "orders-sync" in an empty folder named "shop-flows"
+And locks the project's libraries, fixing the exact version of each
+Then the flow library and the command line come from the product's package index, at version "0.1.0"
+And the public package index was asked for none of the product's packages
+```
+
+#### Scenario: A connector added later
+
+```gherkin
+Given version "0.1.0" of the product is released
+And the developer has started the flow "orders-sync" in an empty folder named "shop-flows"
+When the developer adds the Postgres connector to the project
+Then it comes from the product's package index, at version "0.1.0"
 ```

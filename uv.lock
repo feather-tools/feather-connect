@@ -13,10 +13,13 @@ members = [
     "fcon-connector-duckdb",
     "fcon-connector-http",
     "fcon-connector-postgres",
-    "fcon-connector-sap-s4-cpi",
     "fcon-sdk",
     "fcon-server",
-    "fcon-template-sap-product-feed",
+    "fcon-template-api-to-warehouse",
+    "fcon-template-erp-materials-to-pos",
+    "fcon-template-pos-sales-posting",
+    "fcon-template-table-to-warehouse",
+    "fcon-template-webhook-to-api",
     "fcon-workspace",
 ]
 
@@ -396,7 +399,7 @@ wheels = [
 
 [[package]]
 name = "fcon-cli"
-version = "0.0.0"
+version = "0.1.0rc1"
 source = { editable = "packages/fcon-cli" }
 dependencies = [
     { name = "fcon-sdk" },
@@ -415,7 +418,7 @@ requires-dist = [
 
 [[package]]
 name = "fcon-connector-duckdb"
-version = "0.1.0"
+version = "0.1.0rc1"
 source = { editable = "packages/connectors/fcon-connector-duckdb" }
 dependencies = [
     { name = "duckdb" },
@@ -430,7 +433,7 @@ requires-dist = [
 
 [[package]]
 name = "fcon-connector-http"
-version = "0.1.0"
+version = "0.1.0rc1"
 source = { editable = "packages/connectors/fcon-connector-http" }
 dependencies = [
     { name = "fcon-sdk" },
@@ -441,7 +444,7 @@ requires-dist = [{ name = "fcon-sdk", editable = "packages/fcon-sdk" }]
 
 [[package]]
 name = "fcon-connector-postgres"
-version = "0.1.0"
+version = "0.1.0rc1"
 source = { editable = "packages/connectors/fcon-connector-postgres" }
 dependencies = [
     { name = "fcon-sdk" },
@@ -455,19 +458,8 @@ requires-dist = [
 ]
 
 [[package]]
-name = "fcon-connector-sap-s4-cpi"
-version = "0.2.0"
-source = { editable = "packages/connectors/fcon-connector-sap-s4-cpi" }
-dependencies = [
-    { name = "fcon-sdk" },
-]
-
-[package.metadata]
-requires-dist = [{ name = "fcon-sdk", editable = "packages/fcon-sdk" }]
-
-[[package]]
 name = "fcon-sdk"
-version = "0.0.0"
+version = "0.1.0rc1"
 source = { editable = "packages/fcon-sdk" }
 dependencies = [
     { name = "packaging" },
@@ -491,7 +483,7 @@ provides-extras = ["testing"]
 
 [[package]]
 name = "fcon-server"
-version = "0.0.0"
+version = "0.1.0rc1"
 source = { editable = "packages/fcon-server" }
 dependencies = [
     { name = "argon2-cffi" },
@@ -525,9 +517,29 @@ requires-dist = [
 ]
 
 [[package]]
-name = "fcon-template-sap-product-feed"
-version = "0.1.0"
-source = { editable = "packages/templates/fcon-template-sap-product-feed" }
+name = "fcon-template-api-to-warehouse"
+version = "0.1.0rc1"
+source = { editable = "packages/templates/fcon-template-api-to-warehouse" }
+
+[[package]]
+name = "fcon-template-erp-materials-to-pos"
+version = "0.1.0rc1"
+source = { editable = "packages/templates/fcon-template-erp-materials-to-pos" }
+
+[[package]]
+name = "fcon-template-pos-sales-posting"
+version = "0.1.0rc1"
+source = { editable = "packages/templates/fcon-template-pos-sales-posting" }
+
+[[package]]
+name = "fcon-template-table-to-warehouse"
+version = "0.1.0rc1"
+source = { editable = "packages/templates/fcon-template-table-to-warehouse" }
+
+[[package]]
+name = "fcon-template-webhook-to-api"
+version = "0.1.0rc1"
+source = { editable = "packages/templates/fcon-template-webhook-to-api" }
 
 [[package]]
 name = "fcon-workspace"
@@ -546,8 +558,11 @@ dev = [
     { name = "fcon-connector-duckdb" },
     { name = "fcon-connector-http" },
     { name = "fcon-connector-postgres" },
-    { name = "fcon-connector-sap-s4-cpi" },
-    { name = "fcon-template-sap-product-feed" },
+    { name = "fcon-template-api-to-warehouse" },
+    { name = "fcon-template-erp-materials-to-pos" },
+    { name = "fcon-template-pos-sales-posting" },
+    { name = "fcon-template-table-to-warehouse" },
+    { name = "fcon-template-webhook-to-api" },
     { name = "httpx2" },
     { name = "pyright", extra = ["nodejs"] },
     { name = "pytest" },
@@ -570,8 +585,11 @@ dev = [
     { name = "fcon-connector-duckdb", editable = "packages/connectors/fcon-connector-duckdb" },
     { name = "fcon-connector-http", editable = "packages/connectors/fcon-connector-http" },
     { name = "fcon-connector-postgres", editable = "packages/connectors/fcon-connector-postgres" },
-    { name = "fcon-connector-sap-s4-cpi", editable = "packages/connectors/fcon-connector-sap-s4-cpi" },
-    { name = "fcon-template-sap-product-feed", editable = "packages/templates/fcon-template-sap-product-feed" },
+    { name = "fcon-template-api-to-warehouse", editable = "packages/templates/fcon-template-api-to-warehouse" },
+    { name = "fcon-template-erp-materials-to-pos", editable = "packages/templates/fcon-template-erp-materials-to-pos" },
+    { name = "fcon-template-pos-sales-posting", editable = "packages/templates/fcon-template-pos-sales-posting" },
+    { name = "fcon-template-table-to-warehouse", editable = "packages/templates/fcon-template-table-to-warehouse" },
+    { name = "fcon-template-webhook-to-api", editable = "packages/templates/fcon-template-webhook-to-api" },
     { name = "httpx2" },
     { name = "pyright", extras = ["nodejs"] },
     { name = "pytest" },

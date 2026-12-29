@@ -123,6 +123,20 @@ weekly as a report, the Windows and macOS tests do not block, Dependabot propose
 § Releases: the restore drill has run since the last release, its timings recorded
 (`docs/runbook.md`, The restore drill).
 
+**Making a release** (owner, 28-Dec-2026, #235; ADR 0062). Only the owner tags.
+
+1. In a pull request, `uv run scripts/release.py set-version 0.2.0rc1` for a trial, or `0.2.0`. The
+   templates are released with the product (`RELEASED` in `scripts/release.py`); only the simulator
+   keeps its own version: it is not released.
+2. After its merge, the owner tags the merge commit on `main` and pushes the tag:
+   `git tag v0.2.0rc1 && git push origin v0.2.0rc1`. "Publish a release" (`publish.yml`) does the rest.
+   Started by hand on `main` instead, it is a dry run: it builds and tests, and publishes nothing.
+3. A trial comes first when `publish.yml`, `pages.yml`, the Dockerfile or `scripts/release.py` changed
+   since the last release. A project tries it by pinning `fcon-sdk`, `fcon-server` and `fcon-cli` to it.
+4. When a run fails: after a passing fault, run its failed jobs again. A fault in the code or the
+   workflow needs a new version, since a tag is never moved. When only "Package index" failed, the
+   release is out: run "Pages site" (`pages.yml`) again.
+
 **Conventions** (one line each; the reasons are in [`adr/`](adr/)):
 
 1. Settings come only from `FCON_*` environment variables, and from `.env` in development.
@@ -135,8 +149,9 @@ weekly as a report, the Windows and macOS tests do not block, Dependabot propose
 7. Database calls are sync, through psycopg, with plain SQL in the store layer.
 8. Tests that need a database are marked as such, and never skip.
 9. Examples and names are generic: no real organisation, customer, vendor system or site. The
-   exception is a built-in connector package, simulator or template, which names the system it
-   connects to or simulates under `docs/requirements.md` R13.17. Checked by review.
+   exception is a ready-made connector package, its simulated system or template, which names the
+   system it connects to or simulates under `docs/requirements.md` R13.17; it lives in
+   fcon-ready-made-integrations, not here. Checked by review.
 10. Technical names use `fcon`: the packages, imports, the command, `FCON_*` settings, and
     anything new such as the database schema, loggers, cookies and images. Text people read says
     Feather Connect.

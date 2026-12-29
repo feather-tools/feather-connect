@@ -110,7 +110,7 @@ package = ConnectorPackage(
         client_secret="client_secret",
         refresh_token="refresh_token",
         base_url="base_url",
-        auth_scheme="Zoho-oauthtoken",
+        auth_scheme="Shop-oauthtoken",
     ),
 )
 """
@@ -343,7 +343,7 @@ def test_a_read_signs_in_with_the_sides_access_token(shop: Shop, token_address: 
 
     claimed = shop.read()
 
-    assert (shop.task(claimed.id).state, api.authorizations) == ("done", [f"Zoho-oauthtoken {ACCESS_TOKEN}"])
+    assert (shop.task(claimed.id).state, api.authorizations) == ("done", [f"Shop-oauthtoken {ACCESS_TOKEN}"])
 
 
 def test_a_read_is_never_handed_the_sign_ins_secrets(shop: Shop, token_address: TokenAddress, api: _Api):
@@ -438,7 +438,7 @@ def test_a_delivery_signs_in_with_the_sides_access_token(shop: Shop, token_addre
 
     claimed = shop.deliver()
 
-    assert (shop.delivery(claimed).state, api.authorizations) == ("applied", [f"Zoho-oauthtoken {ACCESS_TOKEN}"])
+    assert (shop.delivery(claimed).state, api.authorizations) == ("applied", [f"Shop-oauthtoken {ACCESS_TOKEN}"])
 
 
 def test_a_failed_sign_in_fails_the_delivery_sending_nothing(shop: Shop, token_address: TokenAddress, api: _Api):

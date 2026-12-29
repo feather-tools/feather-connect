@@ -12,13 +12,13 @@ What the page holds for ERP 1 (its card, `<section>` labelled by its `<h2>` "ERP
 - Its address as a full URL (`http://127.0.0.1:<port>/systems/erp-1/`), a switch named
   "Automatic mode" (checked in automatic mode) and a pill "Flaky: off" or "Flaky: <n> on".
 - Tab links, one shown at a time; the one shown is chosen in the address's query, one
-  parameter per system (`/?erp-1=prices`): the first tab, its products, needs none.
-- On the products tab a table captioned "Products" (columns Product, Description, ...), on the
-  prices tab one captioned "Prices" (columns Condition record, Product, Amount, ...), a row per
-  entry with a link "Edit" and a button "Delete". "Edit" opens the row in place as a form with a
-  field labelled "Amount" and a button "Save"; both answer with the page again, on that tab.
+  parameter per system (`/?erp-1=prices`): the first tab, its materials, needs none.
+- On the materials tab a table captioned "Materials" (columns Material, Name, Unit), on the
+  prices tab one captioned "Prices" (columns Material, Amount, Currency), a row per entry with a
+  link "Edit" and a button "Delete". "Edit" opens the row in place as a form with a field per
+  column ("Amount", "Name") and a button "Save"; both answer with the page again, on that tab.
 - On the received tab a table captioned "Calls received, newest first" (columns When, Call,
-  X-Fcon-Source, Answer, Time), the Call naming the method and the path under its address.
+  Answer, Time), the Call naming the method and the path under its address ("GET /api/prices").
 - The tables refresh themselves every 2 seconds (HTMX), without the page being reloaded.
 """
 
@@ -29,23 +29,23 @@ from playwright.sync_api import expect
 
 SYSTEM_TITLE = "ERP 1"
 SYSTEM_ADDRESS = "/systems/erp-1/"
-PRODUCTS_TAB = "/"  # the first tab needs no query
+MATERIALS_TAB = "/"  # the first tab needs no query
 PRICES_TAB = "/?erp-1=prices"
 RECEIVED_TAB = "/?erp-1=received"
 AUTOMATIC_SWITCH = "Automatic mode"
 FLAKY_PILL = re.compile(r"Flaky: (off|(\d+) on)")
 
-PRODUCTS_CAPTION = "Products"
+MATERIALS_CAPTION = "Materials"
 PRICES_CAPTION = "Prices"
 CALLS_CAPTION = "Calls received, newest first"
-PRODUCT, RECORD, AMOUNT = "Product", "Condition record", "Amount"
+MATERIAL, AMOUNT, NAME = "Material", "Amount", "Name"
 CALL, ANSWER, TIME = "Call", "Answer", "Time"
 
-EDIT = re.compile(r"^Edit\b")  # "Edit 0000001002": the row's key follows, for a screen reader
+EDIT = re.compile(r"^Edit\b")  # "Edit FG-1002": the row's key may follow, for a screen reader
 DELETE = re.compile(r"^Delete\b")
 SAVE = "Save"
 
-READ_OF_THE_PRICES = ("GET", "/http/fcon/read/", "A_SlsPrcgCndnRecdValidity")
+READ_OF_THE_PRICES = "GET /api/prices"  # a read of the prices list, as the Call column shows it, before any query
 REFUSED = "refused"  # the answer's words, in any case: "Refused call"
 TIME_TAKEN = re.compile(r"\d+(?:\.\d+)?\s*(?:ms|s)\b")
 
@@ -65,7 +65,7 @@ class SimulatorControlPage:
         self.accessibility = accessibility
         self.page = None
 
-    def open(self, tab=PRODUCTS_TAB):
+    def open(self, tab=MATERIALS_TAB):
         """Opens the control page at ERP 1's `tab` in the user's browser and checks it for accessibility."""
         self.page = self.world.signed_out()
         self.page.goto(self.simulator.url(tab))
@@ -104,8 +104,8 @@ class SimulatorControlPage:
             rows.append(dict(zip(headers, texts, strict=False)))
         return rows
 
-    def _row_of(self, caption, product):
-        return self._table(caption).get_by_role("row").filter(has_text=product)
+    def _row_of(self, caption, material):
+        return self._table(caption).get_by_role("row").filter(has_text=material)
 
     def shows_system(self):
         """(yes?, what it shows): ERP 1's card, with its full address."""
@@ -130,39 +130,48 @@ class SimulatorControlPage:
         return int(found.group(2) or 0)
 
     def prices(self):
-        """The prices the page shows, as sorted (condition record, product, amount) rows, on the prices tab."""
+        """The prices the page shows, as sorted (material, amount) rows, on the prices tab."""
         self.open(PRICES_TAB)
-        return sorted((row.get(RECORD), row.get(PRODUCT), row.get(AMOUNT)) for row in self._rows(PRICES_CAPTION))
+        return sorted((row.get(MATERIAL), row.get(AMOUNT)) for row in self._rows(PRICES_CAPTION))
 
-    def prices_of(self, product):
-        """The amounts of `product`'s prices the open page shows on the prices tab."""
+    def prices_of(self, material):
+        """The amounts of `material`'s prices the open page shows on the prices tab."""
         if self.page is None:
             self.open(PRICES_TAB)
-        return [row.get(AMOUNT) for row in self._rows(PRICES_CAPTION) if row.get(PRODUCT) == product]
+        return [row.get(AMOUNT) for row in self._rows(PRICES_CAPTION) if row.get(MATERIAL) == material]
 
-    def change_price(self, product, amount):
-        """Edits `product`'s price in place on the prices tab, gives it `amount` ("135.00") and saves it."""
+    def change_price(self, material, amount):
+        """Edits `material`'s price in place on the prices tab, gives it `amount` ("135.00") and saves it."""
         self.open(PRICES_TAB)
-        self._row_of(PRICES_CAPTION, product).get_by_role("link", name=EDIT).click()
+        self._row_of(PRICES_CAPTION, material).get_by_role("link", name=EDIT).click()
         prices = self._table(PRICES_CAPTION)
         prices.get_by_label(AMOUNT).fill(amount)
         prices.get_by_role("button", name=SAVE).click()
-        expect(self._row_of(PRICES_CAPTION, product)).to_contain_text(amount, timeout=ANSWERED_WITHIN_MS)
+        expect(self._row_of(PRICES_CAPTION, material)).to_contain_text(amount, timeout=ANSWERED_WITHIN_MS)
 
-    def delete_product(self, product):
-        """Deletes `product` with its row's button on the products tab."""
-        self.open(PRODUCTS_TAB)
-        self._row_of(PRODUCTS_CAPTION, product).get_by_role("button", name=DELETE).click()
-        expect(self._row_of(PRODUCTS_CAPTION, product)).to_have_count(0, timeout=ANSWERED_WITHIN_MS)
+    def rename_material(self, material, name):
+        """Edits `material` in place on the materials tab, gives it the name `name` and saves it."""
+        self.open(MATERIALS_TAB)
+        self._row_of(MATERIALS_CAPTION, material).get_by_role("link", name=EDIT).click()
+        materials = self._table(MATERIALS_CAPTION)
+        materials.get_by_label(NAME, exact=True).fill(name)
+        materials.get_by_role("button", name=SAVE).click()
+        expect(self._row_of(MATERIALS_CAPTION, material)).to_contain_text(name, timeout=ANSWERED_WITHIN_MS)
 
-    def shows_price_within(self, product, amount, seconds):
-        """(yes?, amounts shown): whether the open page comes to show `product`'s
+    def delete_material(self, material):
+        """Deletes `material` with its row's button on the materials tab."""
+        self.open(MATERIALS_TAB)
+        self._row_of(MATERIALS_CAPTION, material).get_by_role("button", name=DELETE).click()
+        expect(self._row_of(MATERIALS_CAPTION, material)).to_have_count(0, timeout=ANSWERED_WITHIN_MS)
+
+    def shows_price_within(self, material, amount, seconds):
+        """(yes?, amounts shown): whether the open page comes to show `material`'s
         price at `amount` within `seconds`, without being reloaded."""
         try:
-            expect(self._row_of(PRICES_CAPTION, product)).to_contain_text(amount, timeout=seconds * 1000)
+            expect(self._row_of(PRICES_CAPTION, material)).to_contain_text(amount, timeout=seconds * 1000)
         except AssertionError:
             pass
-        shown = self.prices_of(product)
+        shown = self.prices_of(material)
         return shown == [amount], shown
 
     def was_not_reloaded(self):
@@ -180,7 +189,7 @@ class SimulatorControlPage:
         found = [
             call
             for call in calls
-            if all(part in call.get(CALL, "") for part in READ_OF_THE_PRICES)
+            if call.get(CALL, "").split("?", 1)[0] == READ_OF_THE_PRICES
             and REFUSED in call.get(ANSWER, "").lower()
             and TIME_TAKEN.search(call.get(TIME, ""))
         ]

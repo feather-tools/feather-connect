@@ -1,0 +1,65 @@
+# Builds and publishes this repository's GitHub Pages site (#235, ADR 0062). Publishing replaces the
+# whole site, so this one workflow owns all of it: today the package index under /simple/, rebuilt
+# from the wheels attached to every published release. The documentation site (#233) joins it here.
+#
+# publish.yml starts it after a release. Running it again by hand is always safe, and is the repair
+# when the index is missing a release.
+name: Pages site
+run-name: Pages site${{ inputs.asked_by && format(' for release run {0}', inputs.asked_by) }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      asked_by:
+        description: The release run that asks, by which it finds this one. Leave it empty by hand.
+        required: false
+        type: string
+
+# One at a time, the newest last: each one reads every release there is when it starts.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Fetch the wheels of every published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir wheels
+          # A release published by hand has no wheels: it is passed over, or no version could be published again.
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+            --jq '.[] | select((.draft | not) and any(.assets[]; .name | endswith(".whl"))) | .tag_name' > tags.txt
+          while read -r tag; do
+            gh release download "$tag" --pattern '*.whl' --dir wheels
+          done < tags.txt
+      - run: uv run --no-project scripts/release.py index --wheels wheels --output site
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: site
+
+  deploy:
+    name: Publish
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        id: deployment

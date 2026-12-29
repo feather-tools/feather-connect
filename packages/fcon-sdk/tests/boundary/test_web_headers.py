@@ -1,6 +1,6 @@
-"""The shared web client keeps every header an answer repeats, and retries a call cut short (sap-s4-cpi-writes, design 6, 3c).
+"""The shared web client keeps every header an answer repeats, and retries a call cut short.
 
-SAP sends several `Set-Cookie` headers, its session id and `sap-usercontext`: an answer's
+A system may send several `Set-Cookie` headers, say a session id and a user context: an answer's
 headers join a name's repeated values, `set-cookie`'s with a line break, since a cookie's
 `Expires` holds a comma, any other's with `, `. Both a success and a refusal keep them. The tests
 call a local web API that answers with repeated headers.
@@ -15,8 +15,8 @@ import pytest
 from fcon_sdk.boundary.web import WebClient
 from fcon_sdk.changes import Retry
 
-SESSION = "SAP_SESSIONID_ERP1_100=s3ss10n; path=/; expires=Sat, 26 Dec 2026 10:00:00 GMT"
-CONTEXT = "sap-usercontext=sap-client=100; path=/"
+SESSION = "SESSIONID=s3ss10n; path=/; expires=Sat, 26 Dec 2026 10:00:00 GMT"
+CONTEXT = "usercontext=client=100; path=/"
 
 
 class _Answers(BaseHTTPRequestHandler):

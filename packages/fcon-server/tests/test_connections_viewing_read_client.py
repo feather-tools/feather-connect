@@ -1,4 +1,4 @@
-"""Seeing a connection whose write side takes the read side's client (spec: sap-s4-cpi-connector; issue 218).
+"""Seeing a connection whose write side takes the read side's client (issue 218).
 
 write-side-read-client design decisions 1 and 2, as `show_connection` gives them to the page and
 `fcon connections show`: the write side's unset client id shows the read side's, its source "read

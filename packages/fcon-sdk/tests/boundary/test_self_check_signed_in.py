@@ -75,7 +75,7 @@ package = ConnectorPackage(
         client_secret="client_secret",
         refresh_token="refresh_token",
         base_url="base_url",
-        auth_scheme="Zoho-oauthtoken",
+        auth_scheme="Shop-oauthtoken",
     ),
 )
 """
@@ -149,7 +149,7 @@ def signed_in(api: _Api, token: str) -> dict[str, object]:
     return {
         "settings": {"environment": {"base_url": address(api)}},
         "secrets": {"access_token": token},
-        "sign_in": {"scheme": "Zoho-oauthtoken", "origin": address(api), "allow_http": True},
+        "sign_in": {"scheme": "Shop-oauthtoken", "origin": address(api), "allow_http": True},
     }
 
 
@@ -190,10 +190,10 @@ def test_each_side_signed_in_checks_with_its_own_access_token(install: Install, 
         CheckLine("operation", "prices", "ok"),
     ]
     assert sorted(api.calls) == [
-        ("/invoices", f"Zoho-oauthtoken {READ_TOKEN}"),
-        ("/items", f"Zoho-oauthtoken {WRITE_TOKEN}"),
-        ("/organizations", f"Zoho-oauthtoken {READ_TOKEN}"),
-        ("/organizations", f"Zoho-oauthtoken {WRITE_TOKEN}"),
+        ("/invoices", f"Shop-oauthtoken {READ_TOKEN}"),
+        ("/items", f"Shop-oauthtoken {WRITE_TOKEN}"),
+        ("/organizations", f"Shop-oauthtoken {READ_TOKEN}"),
+        ("/organizations", f"Shop-oauthtoken {WRITE_TOKEN}"),
     ]
 
 

@@ -128,12 +128,16 @@ proposal to archive:
    its own ports and its own database, so it can run beside the main checkout and other
    worktrees.
 1. **Planning**: the planning artifacts (proposal, specs, design, adr, tasks), one commit each.
-   When the last is approved, push the branch and open the PR; it stays open.
+   When the last is approved, push the branch and open the PR as a draft; it stays open. A
+   draft runs no CI.
 2. **Build**: the code, tests and `tasks.md` ticks, on the same branch. **Push at agreed
    points**, two or three per change, named in the build brief: for example when the
    foundation passes, after the riskiest batch, and before the verifier and the review. Not
-   after every commit: CI runs a few times per change, and each run tells something. In
+   after every commit. A push runs no CI: while building, the checks run locally. In
    autopilot the subagents commit and never push; the session pushes.
+   **CI runs once**, when the end-of-change checks pass locally and the session marks the PR
+   ready (`.github/workflows/ci.yml`). After a failed run, push the fix and add the label
+   `run-ci` to run it again.
 3. **Review videos**: the acceptance suite's review videos are recorded (the
    `acceptance-test-authoring` skill) and the owner watches them.
 4. **Archive**: after the owner has watched the videos, sync the specs and archive the change,

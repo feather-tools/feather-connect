@@ -88,6 +88,10 @@ class ContainerHost:
         """The scenario's own network, where its Postgres is reached by its container name."""
         return self._containers().network
 
+    def start_container(self, role, image, publish=()):
+        """Another container on the scenario's network, such as an image registry; removed with the rest."""
+        return self._containers().start(role, image, {}, publish=publish)
+
     def close(self):
         """Removes the scenario's containers and network (environment.py, after the scenario)."""
         if self._scenario is not None:

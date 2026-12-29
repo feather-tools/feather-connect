@@ -2,25 +2,27 @@
 to the simulator's systems (openspec/changes/oauth2-tokens, design decisions 1 and 7).
 
 - The POS 1 connector package, `fcon-connector-pos-one`: the connection class `PosConnection` (the
-  token address, the base address and the organization, by default the scenario's POS 1; the
-  client id; the secrets "client-secret" and "refresh-token"), signing in by refresh token with
-  the client's details in the form and the access token sent as `Zoho-oauthtoken <token>`, as
-  POS 1 asks; the stream "invoices" (key `invoice_id`, read whole), the operation "prices" (key
-  `sku`: each record's `rate` put on its `item_id`), and a sign-in `check` reading one page of
-  invoices. Its variants for the refusals: the client secret declared as a plain setting, the
+  token address and the base address, by default the scenario's POS 1; the client id; the secrets
+  "client-secret" and "refresh-token"), signing in by refresh token with the client's details in
+  the form and the access token sent as `Bearer <token>`, as POS 1 asks; the stream "bills" (key
+  `bill`, read whole from `api/bills`, a page at a time), the operation "prices" (key `material`:
+  each record's `amount` put to `api/prices/<material>`), and a sign-in `check` reading one page
+  of one bill. Its variants for the refusals: the client secret declared as a plain setting, the
   connection declaring a secret of its own for the access token, or the token address held in
   another setting (so the package signs in to "shop-pos" another way).
 - The ERP 1 connector package, `fcon-connector-erp-one`: the connection class `ErpConnection` (the
   token address and the base address, by default the scenario's ERP 1; the client id; the secret
   "client-secret"), signing in with its client details in a basic header, the access token sent
-  as `Bearer <token>`; the stream "prices" (key `ConditionRecord`, read whole through the read
-  iFlow).
+  as `Bearer <token>`; the stream "prices" (key `material`, read whole from `api/prices`, a page at
+  a time) and the operation "sales" (key `bill`: each sale put to `api/sales/<bill>`). Its write side
+  signs in with the read side's client unless the operator sets its own (the kit's
+  `write_uses_read_client`, issue 218), so one client may serve both sides.
 
 Every call is a signed-in call (`ctx.http.signed_in`): the package's code never holds a token.
 Each task notes, in the scenario's notes folder (`given.jsonl`), what it was given of each of its
 connection's fields as the SHA-256 digest of the value, or null for one it was not given, never a
 value: so a step can tell it was never given the client secret or the refresh token. A switches
-file there (`switches.json`) can make the invoices read first ask for a page at another address.
+file there (`switches.json`) can make the bills read first ask for a page at another address.
 Every name, code text and phrase of the packages that the steps rely on lives here.
 """
 
@@ -38,12 +40,12 @@ POS_SYSTEM = "POS 1"
 POS_VERSION = "1.0"
 OTHER_WAY_VERSION = "1.1"  # the version whose token address is held in another setting
 POS_CONNECTION = "shop-pos"
-INVOICES = "invoices"
-INVOICE_KEY = "invoice_id"
+BILLS = "bills"
+BILL_KEY = "bill"
 PRICES = "prices"
-PRICE_KEY = "sku"
-ITEM_ID, PRICE = "item_id", "rate"
-POS_SCHEME = "Zoho-oauthtoken"
+PRICE_KEY = "material"
+AMOUNT = "amount"
+POS_SCHEME = "Bearer"
 
 # The fields of a side's connection, and the secrets' names, as `fcon connections` names them.
 TOKEN_URL, BASE_URL, CLIENT_ID = "token_url", "base_url", "client_id"
@@ -68,19 +70,23 @@ ERP_SYSTEM = "ERP 1"
 ERP_VERSION = "1.0"
 ERP_CONNECTION = "shop-erp"
 ERP_PRICES = "prices"
-ERP_PRICE_KEY = "ConditionRecord"
+ERP_PRICE_KEY = "material"
+ERP_SALES = "sales"
+ERP_SALE_KEY = "bill"
 
 # -- the notes the packages' code leaves -----------------------------------------------------
 
 GIVEN_FILE = "given.jsonl"  # one line per task: {"task": ..., "given": {field: digest or null}}
 SWITCHES_FILE = "switches.json"
-ASK_ELSEWHERE = "ask_elsewhere"  # the address the invoices read first asks for a page at
-READ_INVOICES, WRITE_PRICE, CHECK_SIGN_IN, READ_PRICES = "read invoices", "write price", "check", "read prices"
+ASK_ELSEWHERE = "ask_elsewhere"  # the address the bills read first asks for a page at
+READ_BILLS, WRITE_PRICE, CHECK_SIGN_IN, READ_PRICES = "read bills", "write price", "check", "read prices"
+WRITE_SALE = "write sale"
+PAGE_SIZE = 200  # the largest page the light systems give
 
 _POS_MODULE = '''"""The connector for POS 1, written by the acceptance suite: version %(version)s.
 
 The hub signs in for it with OAuth2, by refresh token, and sends POS 1 the access token as
-`Zoho-oauthtoken <token>`; every call is signed in, so this code never holds a token. Each task
+`Bearer <token>`; every call is signed in, so this code never holds a token. Each task
 notes, in the suite's notes folder, the SHA-256 digest of what it was given of each field of its
 connection (null for one it was not given), never a value.
 """
@@ -100,7 +106,6 @@ class PosConnection(fc.Settings):
 
     %(token_field)s: str = %(token_url)r
     base_url: str = %(base_url)r
-    organization_id: str = %(organization)r
     client_id: str
     client_secret: %(client_secret_type)s
     refresh_token: fc.Secret = fc.Secret("%(refresh_token_name)s")
@@ -128,48 +133,50 @@ def _switches():
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
 
-def _url(ctx, path, **query):
-    """The address of `path` under the side's base address, naming the organization."""
-    asked = "&".join("%%s=%%s" %% (name, value) for name, value in {"organization_id": ctx.settings.organization_id, **query}.items())
-    return "%%s/%%s?%%s" %% (ctx.settings.base_url.rstrip("/"), path, asked)
+def _url(ctx, path, query=""):
+    """The address of `path` under the side's base address, with `query` when one is given."""
+    return "%%s/%%s%%s" %% (ctx.settings.base_url.rstrip("/"), path, "?" + query if query else "")
 
 
 def _answered(answer):
     """POS 1's JSON answer to a signed-in call; a refusal other than a token turned down fails the task."""
-    if answer.status not in (200, 201):
+    if answer.status != 200:
         raise fc.Fail("POS 1 answered %%d" %% answer.status)
     return json.loads(answer.body)
 
 
 def check(ctx):
-    """Signs in to POS 1 with the side's access token: one page of one invoice."""
+    """Signs in to POS 1 with the side's access token: one page of one bill."""
     _note(ctx, "%(check)s")
-    _answered(ctx.http.signed_in("GET", _url(ctx, "api/v1/invoices", per_page=1)))
+    _answered(ctx.http.signed_in("GET", _url(ctx, "api/bills", "per_page=1")))
 
 
-class Invoices(fc.Source):
-    """POS 1's invoices, read whole in one page."""
+class Bills(fc.Source):
+    """POS 1's bills, each with its lines, read whole a page at a time."""
 
     def read(self, ctx, pos, partition=None):
-        """Every invoice POS 1 holds, in one block; first a page at another address, when the suite says so."""
-        _note(ctx, "%(read_invoices)s")
+        """Every bill POS 1 holds, in one block; first a page at another address, when the suite says so."""
+        _note(ctx, "%(read_bills)s")
         elsewhere = _switches().get("%(ask_elsewhere)s")
         if elsewhere:
             ctx.http.signed_in("GET", elsewhere)
-        invoices = _answered(ctx.http.signed_in("GET", _url(ctx, "api/v1/invoices")))["invoices"]
-        yield fc.Block(invoices, last=True)
+        bills, page, more = [], 1, True
+        while more:
+            answer = _answered(ctx.http.signed_in("GET", _url(ctx, "api/bills", "page=%%d&per_page=%(page_size)d" %% page)))
+            bills, page, more = bills + answer["bills"], page + 1, answer["has_more"]
+        yield fc.Block(bills, last=True)
 
 
 class Prices(fc.Destination):
-    """POS 1's selling prices: each record's rate put on its item."""
+    """POS 1's selling prices: each record's amount put to its material's price."""
 
     repeat_safe = "update_by_key"
 
     def write_each(self, ctx, change):
-        """Puts the record's rate on the item it names."""
+        """Puts the record's amount, in rupees, to the price of the material it names."""
         _note(ctx, "%(write_price)s")
-        body = json.dumps({"rate": float(change.record["%(price)s"])}).encode("utf-8")
-        url = _url(ctx, "api/v1/items/%%s" %% change.record["%(item_id)s"])
+        body = json.dumps({"amount": str(change.record["%(amount)s"]), "currency": "INR"}).encode("utf-8")
+        url = _url(ctx, "api/prices/%%s" %% change.record["%(price_key)s"])
         _answered(ctx.http.signed_in("PUT", url, headers={"Content-Type": "application/json"}, body=body))
         return fc.Outcome("applied")
 
@@ -180,7 +187,7 @@ package = ConnectorPackage(
     connection=PosConnection,
     check=check,
     capabilities=Capabilities(read_modes=("full",), repeat_safe="update_by_key"),
-    streams=[Stream("%(invoices)s", Invoices, key="%(invoice_key)s", change=fc.Full())],
+    streams=[Stream("%(bills)s", Bills, key="%(bill_key)s", change=fc.Full())],
     operations=[Operation("%(prices)s", Prices, key="%(price_key)s")],
     sign_in=OAuth2(
         grant="%(grant)s",
@@ -198,8 +205,9 @@ package = ConnectorPackage(
 _ERP_MODULE = '''"""The connector for ERP 1, written by the acceptance suite: version %(version)s.
 
 The hub signs in for it with OAuth2, by its client details in a basic header, and sends ERP 1
-the access token as `Bearer <token>`; every call is signed in. Each task notes, in the suite's
-notes folder, the SHA-256 digest of what it was given of each field of its connection.
+the access token as `Bearer <token>`; every call is signed in. The write side signs in with the
+read side's client unless the operator sets its own. Each task notes, in the suite's notes folder,
+the SHA-256 digest of what it was given of each field of its connection.
 """
 
 import hashlib
@@ -207,7 +215,7 @@ import json
 from pathlib import Path
 
 import fcon_sdk as fc
-from fcon_sdk.kit import Capabilities, ConnectorPackage, OAuth2, Stream
+from fcon_sdk.kit import Capabilities, ConnectorPackage, OAuth2, Operation, Stream
 
 NOTES = Path(%(notes)r)
 
@@ -237,26 +245,46 @@ def _note(ctx, task):
 
 
 class Prices(fc.Source):
-    """ERP 1's prices, read whole through its read iFlow."""
+    """ERP 1's prices, one per material, read whole a page at a time."""
 
     def read(self, ctx, pos, partition=None):
         """Every price ERP 1 holds, in one block."""
         _note(ctx, "%(read_prices)s")
-        url = ctx.settings.base_url.rstrip("/") + "/%(prices_path)s?$format=json"
-        answer = ctx.http.signed_in("GET", url)
+        prices, page, more = [], 1, True
+        while more:
+            url = ctx.settings.base_url.rstrip("/") + "/api/prices?page=%%d&per_page=%(page_size)d" %% page
+            answer = ctx.http.signed_in("GET", url)
+            if answer.status != 200:
+                raise fc.Fail("ERP 1 answered %%d" %% answer.status)
+            body = json.loads(answer.body)
+            prices, page, more = prices + body["prices"], page + 1, body["has_more"]
+        kept = ("material", "amount", "currency")
+        yield fc.Block([{name: each.get(name) for name in kept} for each in prices], last=True)
+
+
+class Sales(fc.Destination):
+    """ERP 1's sales: each record put whole to its bill's sale."""
+
+    repeat_safe = "update_by_key"
+
+    def write_each(self, ctx, change):
+        """Puts the sale to ERP 1 by its bill number."""
+        _note(ctx, "%(write_sale)s")
+        url = ctx.settings.base_url.rstrip("/") + "/api/sales/%%s" %% change.record["%(sale_key)s"]
+        body = json.dumps(change.record).encode("utf-8")
+        answer = ctx.http.signed_in("PUT", url, headers={"Content-Type": "application/json"}, body=body)
         if answer.status != 200:
             raise fc.Fail("ERP 1 answered %%d" %% answer.status)
-        held = json.loads(answer.body)["d"]["results"]
-        kept = ("ConditionRecord", "Material", "ConditionRateValue")
-        yield fc.Block([{name: each.get(name) for name in kept} for each in held], last=True)
+        return fc.Outcome("applied")
 
 
 package = ConnectorPackage(
     "%(package)s",
     system="%(system)s",
     connection=ErpConnection,
-    capabilities=Capabilities(read_modes=("full",)),
+    capabilities=Capabilities(read_modes=("full",), repeat_safe="update_by_key"),
     streams=[Stream("%(prices)s", Prices, key="%(price_key)s", change=fc.Full())],
+    operations=[Operation("%(sales)s", Sales, key="%(sale_key)s")],
     sign_in=OAuth2(
         grant="%(grant)s",
         token_url="token_url",
@@ -265,6 +293,7 @@ package = ConnectorPackage(
         client_auth="basic",
         auth_scheme="Bearer",
         base_url="base_url",
+        write_uses_read_client=True,
     ),
 )
 '''
@@ -276,7 +305,7 @@ def pos_code(variant, version, simulator_address, notes_folder):
         raise AssertionError("the suite's POS 1 package has the variants %r, not %r" % (POS_VARIANTS, variant))
     plain = variant == PLAIN_CLIENT_SECRET
     names = {
-        "version": version, "notes": str(notes_folder), "organization": pos.ORGANIZATION,
+        "version": version, "notes": str(notes_folder),
         "token_field": OTHER_TOKEN_URL if variant == ANOTHER_TOKEN_ADDRESS else TOKEN_URL,
         "token_url": simulator_address + pos.TOKEN_PATH, "base_url": simulator_address + pos.ADDRESS,
         "client_secret_type": 'str = ""' if plain else 'fc.Secret = fc.Secret("%s")' % CLIENT_SECRET_NAME,
@@ -284,10 +313,9 @@ def pos_code(variant, version, simulator_address, notes_folder):
         "access_token_line": ('    access_token: fc.Secret = fc.Secret("%s")\n' % ACCESS_TOKEN_NAME
                               if variant == OWN_ACCESS_TOKEN else ""),
         "given_file": GIVEN_FILE, "switches_file": SWITCHES_FILE, "ask_elsewhere": ASK_ELSEWHERE,
-        "check": CHECK_SIGN_IN, "read_invoices": READ_INVOICES, "write_price": WRITE_PRICE, "price": PRICE,
-        "item_id": ITEM_ID, "package": POS_PACKAGE, "system": POS_SYSTEM, "invoices": INVOICES,
-        "invoice_key": INVOICE_KEY, "prices": PRICES, "price_key": PRICE_KEY, "grant": REFRESH_GRANT,
-        "scheme": POS_SCHEME,
+        "check": CHECK_SIGN_IN, "read_bills": READ_BILLS, "write_price": WRITE_PRICE, "amount": AMOUNT,
+        "package": POS_PACKAGE, "system": POS_SYSTEM, "bills": BILLS, "bill_key": BILL_KEY, "prices": PRICES,
+        "price_key": PRICE_KEY, "grant": REFRESH_GRANT, "scheme": POS_SCHEME, "page_size": PAGE_SIZE,
     }  # fmt: skip
     return _POS_MODULE % names
 
@@ -297,9 +325,9 @@ def erp_code(simulator_address, notes_folder):
     names = {
         "version": ERP_VERSION, "notes": str(notes_folder), "token_url": simulator_address + erp.TOKEN_PATH,
         "base_url": simulator_address + erp.ADDRESS, "client_secret_name": CLIENT_SECRET_NAME,
-        "given_file": GIVEN_FILE, "read_prices": READ_PRICES, "prices_path": "http/fcon/read/" + erp.PRICES,
+        "given_file": GIVEN_FILE, "read_prices": READ_PRICES, "page_size": PAGE_SIZE,
         "package": ERP_PACKAGE, "system": ERP_SYSTEM, "prices": ERP_PRICES, "price_key": ERP_PRICE_KEY,
-        "grant": CLIENT_GRANT,
+        "grant": CLIENT_GRANT, "write_sale": WRITE_SALE, "sales": ERP_SALES, "sale_key": ERP_SALE_KEY,
     }  # fmt: skip
     return _ERP_MODULE % names
 
@@ -320,7 +348,7 @@ class PackageNotes:
         self.folder.mkdir(parents=True, exist_ok=True)
 
     def ask_elsewhere(self, address):
-        """From now on, the invoices read first asks for a page at `address`, with the side's access token."""
+        """From now on, the bills read first asks for a page at `address`, with the side's access token."""
         (self.folder / SWITCHES_FILE).write_text(json.dumps({ASK_ELSEWHERE: address}), encoding="utf-8")
 
     def given(self):

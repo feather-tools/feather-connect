@@ -6,6 +6,7 @@ dates (ISO 8601) as strings, decimals as strings with fixed places ("25.00"), wh
 ints. A value that cannot be kept is a `Refusal`, which says what is wrong. Holds no state.
 """
 
+import dataclasses
 import random
 import re
 from collections import defaultdict
@@ -72,10 +73,15 @@ class AlreadyThere(Refusal):
 
 @dataclass(frozen=True)
 class Making:
-    """What a maker may see of its system as it makes an entry: today on the system's clock, the keys held per kind."""
+    """What a maker may see of its system as it makes an entry: today on its clock, the keys and entries held per kind.
+
+    `entries` holds each kind's entries sorted by key, for a maker that must read their fields
+    (a line's bill); empty when the maker is called with no system.
+    """
 
     today: date
     held: Mapping[str, tuple[str, ...]]
+    entries: Mapping[str, tuple[Entry, ...]] = dataclasses.field(default_factory=dict[str, tuple[Entry, ...]])
 
 
 @dataclass(frozen=True)

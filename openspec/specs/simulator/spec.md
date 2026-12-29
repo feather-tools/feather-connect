@@ -3,13 +3,13 @@
 ## Purpose
 The simulator is an app of its own, apart from the product, that stands in for outside systems
 (an ERP, a point-of-sale app) while flows and connectors are developed, tested and shown. Each
-simulated system holds entries (the records it serves, such as a product's prices) and answers
+simulated system holds entries (the records it serves, such as a material's price) and answers
 a program at its own address the way the real system does, so a connector pointed at it needs no
 change. One control page, and the same controls through an API for tests, show and steer every
 simulated system: its mode, its failure scenarios (ways it misbehaves on purpose, such as
 refusing calls or saying too many calls were made), what it holds, what it was sent, the calls
 it answered and the calls a program can make to it. Its scenarios use ERP 1, a simulated ERP
-that serves products and their prices; one of its products is the Coffee grinder, FG-1002,
+that serves materials and their prices; one of its materials is the Coffee grinder, FG-1002,
 priced at 129.00 rupees.
 Covers R9.3, R13.4 and R13.9 (for the simulator), R13.21 (the app) and UC-14.
 
@@ -69,31 +69,31 @@ When the user changes the price of "FG-1002" to 135.00 on the control page
 Then a program reading the prices at ERP 1's address gets "FG-1002" at 135.00
 ```
 
-#### Scenario: A deleted product is gone for a program
+#### Scenario: A deleted material is gone for a program
 
 ```gherkin
 Given the simulator is running with ERP 1
-When the user deletes the product "FG-1002" on the control page
-Then a program reading the products at ERP 1's address no longer gets "FG-1002"
+When the user deletes the material "FG-1002" on the control page
+Then a program reading the materials at ERP 1's address no longer gets "FG-1002"
 ```
 
 ### Requirement: Automatic mode: entries change at a set interval and mix
 The system SHALL, in automatic mode, add, change and delete a simulated system's entries at the interval and in the mix that were set, until it is put back in manual mode.
 
-#### Scenario: Products are added every second
+#### Scenario: Materials are added every second
 
 ```gherkin
 Given the simulator is running with ERP 1
 When a test puts ERP 1 in automatic mode, adding 2 entries of each kind every second
-Then after 3 seconds a program reading the products gets at least 4 more products than at the start, "FG-1002" among them
+Then after 3 seconds a program reading the materials gets at least 4 more materials than at the start, "FG-1002" among them
 ```
 
-#### Scenario: Back in manual mode, the products stay as they are
+#### Scenario: Back in manual mode, the materials stay as they are
 
 ```gherkin
 Given a test has put ERP 1 in automatic mode, adding 2 entries of each kind every second
 When the test puts it back in manual mode
-Then a program reading the products twice, 3 seconds apart, gets the same products both times
+Then a program reading the materials twice, 3 seconds apart, gets the same materials both times
 ```
 
 ### Requirement: The page keeps itself current
@@ -223,20 +223,20 @@ The system SHALL reset a simulated system to its starting set, in manual mode, w
 #### Scenario: Reset brings the Coffee grinder back
 
 ```gherkin
-Given the user has deleted the product "FG-1002"
+Given the user has deleted the material "FG-1002"
 When a test resets ERP 1
-Then a program reading the products gets "FG-1002"
+Then a program reading the materials gets "FG-1002"
 ```
 
 ### Requirement: Kept across a restart
 The system SHALL keep what each simulated system holds, was sent and answered, its mode, its failure scenarios and whether its flaky calls are on when the simulator is stopped and started again.
 
-#### Scenario: A deleted product stays deleted after a restart
+#### Scenario: A deleted material stays deleted after a restart
 
 ```gherkin
-Given a test has deleted the product "FG-1002" from ERP 1
+Given a test has deleted the material "FG-1002" from ERP 1
 When the simulator is stopped and started again
-Then a program reading the products does not get "FG-1002"
+Then a program reading the materials does not get "FG-1002"
 ```
 
 ### Requirement: The same seed, the same automatic changes

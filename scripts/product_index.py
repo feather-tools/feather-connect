@@ -1,14 +1,14 @@
-"""Serve the product's libraries as a local package index, until releases publish them (#125, design 4).
+"""Serve the checkout's libraries as a local package index, to try a project on unreleased changes.
 
     uv run scripts/product_index.py                 # build, then serve on http://127.0.0.1:8140/
     uv run scripts/product_index.py --port 8150 --folder some/where
 
-A copy of a template depends on fcon-sdk and the connector packages, none of them on a public
-index yet. This builds a wheel of fcon-sdk, fcon-cli, fcon-server and every package under
-packages/connectors/ from this checkout, into dist/product-index/ (their old wheels cleared first), and
-serves that folder on 127.0.0.1 only. The folder's listing is a flat index: a template's
-pyproject.toml names it with `format = "flat"` and `explicit = true`. Issue #170 replaces this
-with PyPI and removes the script.
+A released version is on the published index (scripts/release.py); this serves what the checkout
+holds now. It builds a wheel of fcon-sdk, fcon-cli, fcon-server and every package under
+packages/connectors/ from this checkout, into dist/product-index/ (their old wheels cleared
+first), and serves that folder on 127.0.0.1 only. The folder's listing is a flat index: a
+project's pyproject.toml names it with `format = "flat"` and `explicit = true`.
+scripts/release.py builds a release's wheels with `build_wheels`.
 """
 
 import argparse
@@ -21,7 +21,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_PORT = 8140  # the address a template's pyproject.toml names
+DEFAULT_PORT = 8140  # the address a project's pyproject.toml names
 PRODUCT = ["fcon-sdk", "fcon-cli", "fcon-server"]
 
 type Runner = Callable[..., object]

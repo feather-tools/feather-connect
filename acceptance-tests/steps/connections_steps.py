@@ -11,7 +11,8 @@ connector packages' project (pages/connector_project.py); given the shop
 database's connection "shop-db", testing it goes to the Postgres connector's
 project (pages/postgres_project.py), and "shop-file" to the DuckDB-connector scenarios'
 (pages/duckdb_project.py); given "shop-pos" or "shop-erp", which sign
-in with OAuth2, to the oauth2-sign-in project (pages/oauth2_project.py); given "shop-api", a web
+in with OAuth2, to the oauth2-sign-in project (pages/oauth2_project.py), whose ERP 1 package's write
+side signs in with the read side's client unless the operator sets its own; given "shop-api", a web
 API's, to the HTTP connector's project (pages/http_project.py).
 
 Five step texts are shared with catalog-and-settings: '"shop-flows 1.0" has
@@ -30,6 +31,8 @@ from behave import given, register_type, then, when
 from pages import connection_commands as cc
 from pages import connection_project as cp
 from pages import connector_packages as cpk
+from pages import oauth2_packages as o2
+from pages import oauth2_project as op
 
 
 @parse.with_pattern(r'[^"]+')
@@ -140,6 +143,18 @@ def step_has_set_address_and_secret(context, name, address, secret, value):
     context.connections.has_set_secret(name, secret, value)
 
 
+@given('the read side of "{name:CText}" has been set with client details ERP 1 accepts')
+def step_erp_read_side_client(context, name):
+    assert name == o2.ERP_CONNECTION, "ERP 1's connection is %s" % o2.ERP_CONNECTION
+    context.oauth2_project.use_erp_side(op.READ, op.ERP_CLIENT_DETAILS)
+
+
+@given('the write side of "{name:CText}" has been set with ERP 1\'s addresses only')
+def step_erp_write_side_addresses(context, name):
+    assert name == o2.ERP_CONNECTION, "ERP 1's connection is %s" % o2.ERP_CONNECTION
+    context.oauth2_project.use_erp_side(op.WRITE, op.ERP_ADDRESSES_ONLY)
+
+
 @given("the server has no key to encrypt secrets with")
 def step_no_key(context):
     context.connection_project.ensure_recorded()
@@ -200,9 +215,7 @@ def step_second_sets(context, value):
 
 @when('the operator tests the connection "{name:CText}"')
 def step_tests(context, name):
-    if context.sap_project.in_use and context.sap_project.is_connection(name):  # "shop-erp" read through SAP S4 CPI
-        context.sap_project.test()
-    elif context.connector_project.is_connection(name):
+    if context.connector_project.is_connection(name):
         context.connector_project.test()
     elif context.postgres_project.is_connection(name):
         context.postgres_project.test()

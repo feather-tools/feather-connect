@@ -117,7 +117,7 @@ def apis(servers: tuple[_Api, _Api]) -> tuple[Api, Api]:
 
 
 def client(api: Api, *, allow_http: bool = True, meter: CallMeter | None = None) -> WebClient:
-    return WebClient(SignIn(TOKEN, "Zoho-oauthtoken", origin_of(api.address), allow_http=allow_http), meter=meter)
+    return WebClient(SignIn(TOKEN, "Shop-oauthtoken", origin_of(api.address), allow_http=allow_http), meter=meter)
 
 
 @pytest.mark.parametrize(
@@ -137,7 +137,7 @@ def test_a_signed_in_call_sends_the_access_token_after_its_scheme(apis: tuple[Ap
 
     answer = client(side).signed_in("GET", f"{side.address}/ok")
 
-    assert (answer.status, side.asked) == (200, [("/ok", f"Zoho-oauthtoken {TOKEN}")])
+    assert (answer.status, side.asked) == (200, [("/ok", f"Shop-oauthtoken {TOKEN}")])
 
 
 def test_a_signed_in_call_takes_a_body_and_headers(apis: tuple[Api, Api]):

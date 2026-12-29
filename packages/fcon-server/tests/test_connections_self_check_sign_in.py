@@ -91,14 +91,14 @@ package = ConnectorPackage(
         client_secret="client_secret",
         refresh_token="refresh_token",
         base_url="base_url",
-        auth_scheme="Zoho-oauthtoken",
+        auth_scheme="Shop-oauthtoken",
     ),
 )
 """
 
 # The POS package whose write side signs in with the read side's client unless given its own (issue 218).
 ONE_CLIENT_PACKAGE = POS_PACKAGE.replace(
-    'auth_scheme="Zoho-oauthtoken",', 'auth_scheme="Zoho-oauthtoken",\n        write_uses_read_client=True,'
+    'auth_scheme="Shop-oauthtoken",', 'auth_scheme="Shop-oauthtoken",\n        write_uses_read_client=True,'
 )
 
 FLOWS = """
@@ -122,7 +122,7 @@ class _Answers(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: V105  # http.server calls it
         said = self.headers.get("Authorization")
         cast(_Api, self.server).authorizations.append(said)
-        accepted = said in (f"Zoho-oauthtoken {READ_TOKEN}", f"Zoho-oauthtoken {WRITE_TOKEN}")
+        accepted = said in (f"Shop-oauthtoken {READ_TOKEN}", f"Shop-oauthtoken {WRITE_TOKEN}")
         self.send_response(200 if accepted else 403)
         self.send_header("Content-Length", "0")
         self.end_headers()
@@ -228,8 +228,8 @@ def test_each_set_side_signs_in_before_the_check(shop: Shop, token_address: Toke
 
     assert (outcome, lines[:2]) == ("ok", (CheckLine("side", "read", "ok"), CheckLine("side", "write", "ok")))
     assert sorted(cast(list[str], api.authorizations)) == [
-        f"Zoho-oauthtoken {READ_TOKEN}",
-        f"Zoho-oauthtoken {WRITE_TOKEN}",
+        f"Shop-oauthtoken {READ_TOKEN}",
+        f"Shop-oauthtoken {WRITE_TOKEN}",
     ]
 
 

@@ -1,13 +1,13 @@
 [project]
 name = "fcon-cli"
-version = "0.0.0"
+version = "0.1.0rc1"
 description = "Feather Connect's command line: the fcon command."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.14"
 dependencies = [
-    "fcon-sdk",
-    "fcon-server",
+    "fcon-sdk==0.1.0rc1",
+    "fcon-server==0.1.0rc1",
     "psycopg>=3.3.9",
     "uvicorn",
 ]

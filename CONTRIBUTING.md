@@ -126,6 +126,7 @@ are generic, never a real organisation, customer, vendor system or site. Never c
 | How a change moves, step by step and role by role | [`docs/process.md`](docs/process.md) |
 | How the team works | [`AGENTS.md`](AGENTS.md), [`CLAUDE.md`](CLAUDE.md), [`.agents/skills/`](.agents/skills/) |
 | The acceptance suite | [`acceptance-tests/README.md`](acceptance-tests/README.md) |
+| The simulated systems, ERP 1 and POS 1 | [`simulator/README.md`](simulator/README.md) |
 
 A code of conduct, a private way to report a security problem, and named owners for
 security-sensitive code come with requirement R15.8.
