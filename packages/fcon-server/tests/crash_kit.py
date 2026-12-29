@@ -237,7 +237,7 @@ def known_fault(issue: str, what: str) -> pytest.MarkDecorator:
     anything else that goes wrong fails the test as ever. The issue is named by its number (#202), with the letter of the
     fault in design.md when it has no issue of its own yet.
     """
-    assert re.fullmatch(r"#\d+( [A-F])?", issue), f"a known fault names its issue, not {issue!r}"
+    assert re.fullmatch(r"#\d+( [A-G])?", issue), f"a known fault names its issue, not {issue!r}"
     return pytest.mark.xfail(strict=True, raises=KnownFaultError, reason=f"{issue}: {what}")
 
 

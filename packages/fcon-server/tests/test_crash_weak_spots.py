@@ -216,3 +216,31 @@ def test_an_event_that_kills_its_worker_every_time_is_set_aside(opens: Opens):
             hub.take_over()
 
         must(hub.states("event") != ["waiting"], f"it still waits, its seals {hub.states('task')}")
+
+
+@known_fault("#47 G", "nothing wakes a delivery when the one ahead of it is done: each look costs its queue a minute")
+def test_a_delivery_goes_as_soon_as_the_one_ahead_of_it_is_done(opens: Opens):
+    with opens("orders-copy") as hub:
+        for each in (1, 2):
+            hub.outside.change({"id": each})
+            hub.push(each)
+            hub.run_next(hub.worker(), "seal")
+        hub.outside.hold("write", most=1)
+        first = hub.claimed(["deliver"])
+        assert first is not None
+        sending = hub.worker().in_background(first)
+        hub.outside.wait_held("write")
+        hub.run_next(hub.worker(), "deliver")  # it looks, and waits behind the first
+        assert hub.states("delivery") == ["applying", "waiting"]
+
+        hub.outside.let_go("write")
+        sending.join(30)
+
+        assert hub.states("delivery") == ["applied", "waiting"]
+        must(not hub.ids(STILL_WAITS), "its turn has come, and it waits out its minute all the same")
+
+
+STILL_WAITS = """
+    SELECT id FROM fcon.task
+    WHERE tenant_id = %(tenant_id)s AND kind = 'deliver' AND state = 'queued' AND not_before > statement_timestamp()
+"""
