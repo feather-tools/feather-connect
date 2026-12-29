@@ -170,7 +170,7 @@ def step_none_removed(context):
     _ok(_crashes(context).holds_none_removed())
 
 
-@then('the warehouse was never sent order 1001 as "paid" after "shipped"')
+@then("no order reached the warehouse in an older state after a newer one")
 def step_never_backwards(context):
     _ok(_crashes(context).never_backwards())
 
