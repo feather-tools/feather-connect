@@ -111,7 +111,7 @@ class OutsideSystems:
     @contextmanager
     def running(self) -> Generator[OutsideSystems]:
         """Serves while the block runs; every request still held is dropped at its end."""
-        thread = threading.Thread(target=self._server.serve_forever, name="outside-systems", daemon=True)
+        thread = threading.Thread(target=self._server.serve_forever, args=(0.05,), name="outside-systems", daemon=True)
         thread.start()
         try:
             yield self

@@ -27,6 +27,10 @@ from psycopg import conninfo, sql
 
 ACCEPTANCE = Path(__file__).resolve().parents[1]
 REPO_ROOT = ACCEPTANCE.parent
+sys.path.append(str(REPO_ROOT / "scripts"))
+
+import process_tree  # noqa: E402 - the repo's own script, shared with the durability run
+
 LOGS = ACCEPTANCE / "reports" / "logs"
 
 PORT = int(os.environ.get("ACCEPTANCE_PORT", "8030"))
@@ -373,32 +377,10 @@ def _stop(process):
         pass  # already gone
 
 
-def _descendants(pid):
-    """Every process started by this one, by those it started, and so on, whatever group or session they are in."""
-    listed = subprocess.run(["ps", "-e", "-o", "pid=,ppid="], capture_output=True, text=True, check=True).stdout
-    children = {}
-    for line in listed.splitlines():
-        child, parent = map(int, line.split())
-        children.setdefault(parent, []).append(child)
-    found, look = [], [pid]
-    while look:
-        started = children.get(look.pop(), [])
-        found += started
-        look += started
-    return found
-
-
 def kill_tree(process):
     """Kills a process this run started and everything under it at once, with no warning, as a container's end
     does: a worker's packages run in sessions of their own, which killing its group would miss."""
-    if sys.platform == "win32":
-        subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], check=False, capture_output=True)
-    else:
-        for pid in [process.pid, *_descendants(process.pid)]:
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass  # it ended by itself meanwhile
+    process_tree.kill_tree(process.pid)
     process.wait(timeout=15)
     forget(process)
 

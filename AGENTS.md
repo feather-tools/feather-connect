@@ -121,7 +121,8 @@ weekly as a report, the Windows and macOS tests do not block, Dependabot propose
 
 **Release checklist** (owner, 27-Dec-2026, #128), in addition to the `change-modes` skill's
 § Releases: the restore drill has run since the last release, its timings recorded
-(`docs/runbook.md`, The restore drill).
+(`docs/runbook.md`, The restore drill), and the hour's durability run has passed on the commit to
+release, its report on the release's pull request (`docs/runbook.md`, How durable is it; #47).
 
 **Making a release** (owner, 28-Dec-2026, #235; ADR 0062). Only the owner tags.
 

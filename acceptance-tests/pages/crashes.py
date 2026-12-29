@@ -16,13 +16,14 @@ Every address, state, table and limit the steps rely on lives here.
 
 import http.client
 import json
-import sys
 import threading
 import time
 from urllib.parse import urlsplit
 
 import psycopg
+from outside_systems import OutsideSystems, backwards, doubled  # scripts/, on the path since support/stack.py
 from psycopg import conninfo
+from relay import Relay
 
 from pages import approval_rules as rules
 from pages import crash_project as cp
@@ -33,10 +34,6 @@ from pages.shop_webhook import CONTENT_TYPE, HOOKS_PATH, REPEATED, SIGNATURE_HEA
 from support import docker, stack
 from support.scenario_database import ScenarioDatabase
 
-sys.path.append(str(stack.REPO_ROOT / "scripts"))
-
-from outside_systems import OutsideSystems, backwards, doubled  # noqa: E402
-from relay import Relay  # noqa: E402
 
 SECRET = "whsec-0f-the-crash-shop-0003"
 CALL_TIMEOUT_S = 60

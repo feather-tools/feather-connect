@@ -1496,6 +1496,39 @@ each route before the workers start, with the destination's owner when in doubt:
   containers: `docker rm -f -v $(docker ps -aq --filter label=fcon-restore-drill)` and
   `docker volume rm $(docker volume ls -q --filter label=fcon-restore-drill)`.
 
+### How durable is it
+
+- **What it is:** `scripts/durability_run.py` runs a hub of its own (a Postgres in Docker, two servers, two workers)
+  under load for an hour, and about every 90 seconds breaks something: a worker or server killed, both of them
+  killed, the database killed, its connection slowed or cut. The shop and the warehouse are outside the hub, so what
+  they say is the truth. At the end it compares them, order by order.
+- **When:** every Sunday, by the workflow "Durability" (its report is in the run's summary, the logs with it), and
+  before each release (the release checklist, in the `AGENTS.md` § Project). By hand, on Linux, with Docker and
+  `postgres:18` pulled: `uv run scripts/durability_run.py`; `--minutes 10` for a shorter try, `--json` for the
+  report as JSON, `--logs <folder>` to keep the hub's logs.
+- **What must be 0**, or the run fails with exit code 1:
+
+  | Count | What it means |
+  |---|---|
+  | Lost | An order's newest state in the shop never reached the warehouse |
+  | Doubled | One change took effect twice |
+  | Sent without approval | A price that waited for a person, or was refused, arrived all the same |
+  | Backwards | An older change landed after a newer one of the same order |
+  | Stuck | Work failed, or still not done an hour after the last failure |
+
+- **What is only reported:** changes skipped because a newer one of the same order went in their place (normal); what
+  was sent again and recognised by the warehouse; the work that needed another try; the polls and comparisons given up
+  after losing their worker three times, whose work the next one did. *Usual delay* is from a change to its arrival
+  when nothing was wrong. *Recovery* is from each failure until everything that was waiting when it struck, or came
+  while it lasted, had arrived.
+- **What it leaves out:** the end of the report names the failures the product has a known fault for. The crash tests
+  show each of them (`packages/fcon-server/tests/test_crash_weak_spots.py`); once one is fixed, its failure joins the run.
+- **If it fails:** the report names examples and its seed. `--seed <n>` gives the same failures in the same order, not
+  at the same exact moments, so look in the logs around the failure before the example's time first. Open an issue
+  with the report and the logs, and write the fault as a crash test: those repeat exactly. Exit code 2: the run could
+  not finish, and says at which step. One killed outright can leave its container:
+  `docker rm -f -v $(docker ps -aq --filter label=fcon-durability-run)`.
+
 ## Alerts
 
 None yet. Each alert a change adds gets an entry here: what it means, who is affected, first
