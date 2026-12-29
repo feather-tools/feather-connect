@@ -46,3 +46,19 @@ def test_automatic_mode_makes_a_material_then_its_price_from_none(state: SystemS
 def test_a_price_is_not_made_while_no_material_is_held():
     with pytest.raises(Refusal, match="no material"):
         PRICES.make(random.Random(1), 1, (), Making(date(2027, 1, 31), {"materials": (), "prices": ()}))
+
+
+def test_a_made_price_is_for_a_material_without_one():
+    held = Making(date(2027, 1, 31), {"materials": ("FG-1001", "FG-1002", "FG-1003"), "prices": ("FG-1001", "FG-1003")})
+
+    priced = {PRICES.make(random.Random(seed), 1, (), held)["material"] for seed in range(20)}
+
+    assert priced == {"FG-1002"}
+
+
+def test_a_made_price_is_for_any_material_when_every_one_has_a_price():
+    held = Making(date(2027, 1, 31), {"materials": ("FG-1001", "FG-1002"), "prices": ("FG-1001", "FG-1002")})
+
+    priced = {PRICES.make(random.Random(seed), 1, (), held)["material"] for seed in range(20)}
+
+    assert priced == {"FG-1001", "FG-1002"}

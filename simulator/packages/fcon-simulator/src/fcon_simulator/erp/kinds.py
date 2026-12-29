@@ -3,7 +3,8 @@
 A material is keyed by its material number; a price is the one current price of a material, in
 rupees; a sale is kept flat, by bill number, with the count of its lines (an entry holds no list;
 the sale's lines are checked when it is posted, sales.py). Automatic mode's makers number a new
-material after the FG- materials held, and price a material held, from the seeded random numbers.
+material after the FG- materials held, and price a material held, one without a price first, from
+the seeded random numbers.
 """
 
 import random
@@ -29,12 +30,17 @@ def make_material(rng: random.Random, _number: int, making: Making) -> dict[str,
 
 
 def make_price(rng: random.Random, _number: int, making: Making) -> dict[str, object]:
-    """A price for a material held, in rupees; Refusal while no material is held, so automatic mode goes on."""
+    """A price for a material held, in rupees; Refusal while no material is held, so automatic mode goes on.
+
+    The material is one without a price, so the price is new; when every material has one, any
+    material, and automatic mode leaves the price out as one it holds already.
+    """
     materials = making.held["materials"]
     if not materials:
         raise Refusal("ERP 1 holds no material to price.")
+    unpriced = [material for material in materials if material not in making.held["prices"]]
     amount = Decimal(rng.randint(LOWEST_PAISE, HIGHEST_PAISE)) / 100
-    return {"material": rng.choice(materials), "amount": f"{amount:.2f}", "currency": CURRENCY}
+    return {"material": rng.choice(unpriced or materials), "amount": f"{amount:.2f}", "currency": CURRENCY}
 
 
 MATERIALS = EntryKind(
