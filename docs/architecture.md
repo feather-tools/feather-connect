@@ -241,7 +241,8 @@ by key are set aside by their seal or the sweeper, saying so. A read of a versio
 takes no events by key notes no tickets of what it finds unchanged, so it and a read of another way
 never hold a slice together: whichever opened second, seeing the other once its own versions are
 committed, steps back and tries again, a slice met as the records come included; an event seal's
-read left open, of any way, is cleaned up by the read it holds back (#207).
+read left open, of any way, is cleaned up by the read it holds back, a slice met mid-read too; a
+wait for a read of another way spends a try, so one that never ends gives a lasting failure (#207).
 
 **Sync by id and force push** (`fcon_server.syncing`, ADR 0060). An operator's sync is stored as a
 request in `fcon.sync_request` (audited: who asked, the ids, a force push's reason, and the routes

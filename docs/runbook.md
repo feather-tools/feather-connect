@@ -1206,7 +1206,9 @@ flight ends with a visible answer, never a wait:
   its next read reads them again". Its position stays, so its next poll reads them.
 - Around such a deployment, a poll planned under the earlier version and a webhook's fetch or a
   comparison take turns on a slice: the read or seal task waits with "another read holds a slice
-  of the dataset", then goes on by itself.
+  of the dataset", then goes on by itself. A read left open by an event seal that no longer runs
+  is cleaned up by the read it holds back. Each such wait spends a try, so one behind a read that
+  never ends fails at last, saying so: look for a stuck worker holding that slice.
 - **What to do:** nothing, for the poll: its next run reads the records again. For the set-aside
   records, if the change was a mistake, publish a version that puts the lines back, then dismiss the
   set-aside records with a reason; their next change at the source comes with the next poll.
