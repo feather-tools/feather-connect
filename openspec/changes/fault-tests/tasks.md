@@ -35,7 +35,7 @@
 
 ## 5. Completion
 
-- [ ] 5.1 The new scenarios pass, zero pending or undefined steps; the times recorded for the shards, and the merge queue's extra time measured
+- [x] 5.1 The new scenarios pass, zero pending or undefined steps; the times recorded for the shards, and the merge queue's extra time measured
 - [x] 5.2 Every end-of-change check of the Python column passes for the files the change touches; the new tests five times in a row with no failure
 - [x] 5.3 Docs: `docs/requirements.md` (R6.1, Q-04, Q-05: Done, or Partial naming the issue of each weak spot shown), the acceptance suite's README
 - [x] 5.4 The code review (AGENTS.md § Review guidelines), at most three rounds, its findings triaged
