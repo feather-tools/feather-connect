@@ -1520,9 +1520,11 @@ each route before the workers start, with the destination's owner when in doubt:
 - **The tools:** `fcon data deliveries <route>` lists a route's deliveries; `fcon data skip
   <delivery> --reason "..."` stops one that must not go again; `fcon data replay <delivery>
   --reason "..."` sends a kept version again to a destination that lost it (refused while a newer
-  version of the slice is waiting, applying or applied there); `fcon data reverse <delivery>
-  --reason "..."` undoes an applied delivery, on a route whose destination can undo it. No command
-  decides this for you.
+  version of the slice is waiting, applying, applied or being undone there); `fcon data reverse <delivery>
+  --reason "..."` undoes an applied delivery, on a route whose destination can undo it. On a route
+  that sends one slice at a time, only the route's last applied delivery, whatever its slice, is
+  undone, and none while another delivery is being sent or undone: the refusal names that one; wait
+  for it, or undo the later one first. No command decides this for you.
 - **Lost versions** (R6.9): a version whose stored data a restore took away should be marked
   lost, with its deliveries, rather than skipped. The command that finds them comes with #222;
   until then the drill leaves them out, and it checks them once #222 lands.

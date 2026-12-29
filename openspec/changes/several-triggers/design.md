@@ -118,7 +118,13 @@ earlier delivery or one sending, and one sending never waits for one waiting, so
 other. A route of a dataset split by key hash, or not split, keeps its slices side by side: a record never
 changes slice there. An urgent delivery lends its urgency to the earlier deliveries of every slice of such a
 route, as it does to those of its slice. A start takes the route's lock before its slice's, so two never
-start side by side unseen; an operator's retry of a delivery takes them in that order too. Its page names the
+start side by side unseen; an operator's retry or reverse of a delivery takes them in that order too. A
+reverse sends too: on such a route only the route's last applied delivery is reversed, and none while
+another is sending, so a reverse never runs beside a newer copy; once reversing, it waits as one applying
+does, and a replay is refused while a newer delivery of its slice is reversed, so a reverse, a replay or
+resend and a retry never wait in a ring. The check before sending compares any piece of a record, since a
+transform may split it, and a confirmed delete with nothing at the destination still notes its commit for
+the key, so an older copy retried later is left out. Its page names the
 delivery it waits behind, and that one's slice when it is another.
 
 *Owner, 29-Dec-2026:* this replaces per-slice waits behind the slices records moved from. Five review rounds

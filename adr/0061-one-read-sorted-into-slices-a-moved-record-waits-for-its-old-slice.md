@@ -43,7 +43,8 @@ Chosen option: "the whole slice as home, and one slice applying at a time". In s
    slice, so a busy slice can't keep another waiting; one sending never waits for one waiting, so no two wait
    for each other. With no older copy in flight beside a newer one, the destination's check, which leaves out
    an older copy once a newer one is recorded, covers whatever made it. A route of a dataset split by key hash,
-   or not split, keeps its slices side by side. Where a record moved from is the seal's word, written into its
+   or not split, keeps its slices side by side. A reverse sends too: on such a route only the route's last
+   applied delivery is reversed, none while another is sending. Where a record moved from is the seal's word, written into its
    block, not the read's: snapshots and a delete's last content follow it. A delete noted in the whole slice
    for a record held in another slice moves the record there. Refined on 29-Dec-2026 (the owner): the first
    build made a delivery wait behind the slices its version's records moved from, and five review rounds kept
