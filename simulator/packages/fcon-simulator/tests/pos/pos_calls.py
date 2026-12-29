@@ -7,7 +7,7 @@ refresh token for an access token and makes its calls under `/api/`, carrying th
 import httpx2
 from fastapi.testclient import TestClient
 
-REFRESH_TOKEN = "pos-1-refresh-token"  # noqa: S105  # POS 1's made-up refresh token
+REFRESH_TOKEN = "pos-1-refresh-token"  # POS 1's made-up refresh token
 
 
 class Program:
@@ -19,7 +19,9 @@ class Program:
 
     def ask_for_token(self, **form: str) -> httpx2.Response:
         """Trade the refresh token at the token address, `form` changing what is sent."""
-        return self.client.post("/oauth/token", data={"grant_type": "refresh_token", "refresh_token": REFRESH_TOKEN, **form})
+        return self.client.post(
+            "/oauth/token", data={"grant_type": "refresh_token", "refresh_token": REFRESH_TOKEN, **form}
+        )
 
     def sign_in(self) -> str:
         """Get an access token and keep it for the calls that follow."""

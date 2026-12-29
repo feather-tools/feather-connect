@@ -42,8 +42,22 @@ def test_b_0001_sold_two_masala_tea_and_a_coffee_grinder(signed_in: Program):
         "total": "369.00",
         "changed_at": START_TEXT,
         "lines": [
-            {"line": 1, "material": "TEA-001", "name": "Masala tea", "quantity": 2, "price": "120.00", "amount": "240.00"},
-            {"line": 2, "material": "FG-1002", "name": "Coffee grinder", "quantity": 1, "price": "129.00", "amount": "129.00"},
+            {
+                "line": 1,
+                "material": "TEA-001",
+                "name": "Masala tea",
+                "quantity": 2,
+                "price": "120.00",
+                "amount": "240.00",
+            },
+            {
+                "line": 2,
+                "material": "FG-1002",
+                "name": "Coffee grinder",
+                "quantity": 1,
+                "price": "129.00",
+                "amount": "129.00",
+            },
         ],
     }
 
@@ -51,7 +65,9 @@ def test_b_0001_sold_two_masala_tea_and_a_coffee_grinder(signed_in: Program):
 def test_only_b_0001_sells_masala_tea(signed_in: Program):
     bills = signed_in.get("bills").json()["bills"]
 
-    assert [bill["bill"] for bill in bills if any(line["material"] == "TEA-001" for line in bill["lines"])] == ["B-0001"]
+    assert [bill["bill"] for bill in bills if any(line["material"] == "TEA-001" for line in bill["lines"])] == [
+        "B-0001"
+    ]
 
 
 def test_every_bill_is_the_sum_of_its_lines_and_under_ten_thousand(signed_in: Program):
@@ -77,7 +93,10 @@ def test_a_bill_it_does_not_serve_is_not_there(signed_in: Program):
 def test_a_bill_without_lines_totals_nought(signed_in: Program, pos: SystemState):
     pos.add("bills", {"bill": "B-0100", "sold_at": "2027-01-31T10:00:00Z", "currency": "INR"})
 
-    assert (signed_in.get("bills/B-0100").json()["total"], signed_in.get("bills/B-0100").json()["lines"]) == ("0.00", [])
+    assert (signed_in.get("bills/B-0100").json()["total"], signed_in.get("bills/B-0100").json()["lines"]) == (
+        "0.00",
+        [],
+    )
 
 
 def test_a_bill_rung_up_by_hand_is_read_with_its_line(signed_in: Program, pos: SystemState, clock: Clock):
@@ -91,20 +110,22 @@ def test_a_bill_rung_up_by_hand_is_read_with_its_line(signed_in: Program, pos: S
     assert [(bill["bill"], bill["total"], len(bill["lines"])) for bill in bills] == [("B-0006", "405.00", 1)]
 
 
-@pytest.mark.parametrize(
-    "change",
-    [
-        lambda pos: pos.change("bill-lines", "B-0003-1", {"quantity": 4}),
-        lambda pos: pos.delete("bill-lines", "B-0003-1"),
-        lambda pos: pos.add(
-            "bill-lines",
-            {"line_id": "B-0003-9", "bill": "B-0003", "line": 9, "material": "TEA-002", "name": "Ginger tea", "quantity": 1, "price": "110.00"},
-        ),
-    ],
-    ids=["changed", "deleted", "added"],
-)
+def change_a_line(pos: SystemState) -> None:
+    pos.change("bill-lines", "B-0003-1", {"quantity": 4})
+
+
+def delete_a_line(pos: SystemState) -> None:
+    pos.delete("bill-lines", "B-0003-1")
+
+
+def add_a_line(pos: SystemState) -> None:
+    line = {"line_id": "B-0003-9", "bill": "B-0003", "line": 9, "material": "TEA-002", "name": "Ginger tea"}
+    pos.add("bill-lines", {**line, "quantity": 1, "price": "110.00"})
+
+
+@pytest.mark.parametrize("change", [change_a_line, delete_a_line, add_a_line], ids=["changed", "deleted", "added"])
 def test_a_line_changed_makes_its_bill_changed(
-    signed_in: Program, pos: SystemState, clock: Clock, change: Callable[[SystemState], object]
+    signed_in: Program, pos: SystemState, clock: Clock, change: Callable[[SystemState], None]
 ):
     clock.advance(60)
     change(pos)

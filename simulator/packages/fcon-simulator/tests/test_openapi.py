@@ -32,7 +32,9 @@ def description(system: SimulatedSystem) -> dict[str, Any]:
 def operations(document: dict[str, Any]) -> dict[Operation, dict[str, Any]]:
     """Every operation the document's paths name, by method and path."""
     paths = cast("dict[str, dict[str, Any]]", document["paths"])
-    return {(method.upper(), path): item[method] for path, item in paths.items() for method in item if method in OPERATIONS}
+    return {
+        (method.upper(), path): item[method] for path, item in paths.items() for method in item if method in OPERATIONS
+    }
 
 
 def served(system: SimulatedSystem) -> set[Operation]:

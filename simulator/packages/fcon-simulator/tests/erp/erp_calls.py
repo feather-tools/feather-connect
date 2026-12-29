@@ -15,7 +15,13 @@ CLIENT = ("a-client", "a-secret")  # any client id and secret are accepted
 def sale(bill: str, *lines: tuple[str, int, str]) -> dict[str, object]:
     """A sale of `bill` as a program posts it: each line a material, a quantity and a price."""
     posted = [
-        {"line": number, "material": material, "quantity": quantity, "price": price, "amount": str(quantity * Decimal(price))}
+        {
+            "line": number,
+            "material": material,
+            "quantity": quantity,
+            "price": price,
+            "amount": str(quantity * Decimal(price)),
+        }
         for number, (material, quantity, price) in enumerate(lines, start=1)
     ]
     total = sum((Decimal(str(line["amount"])) for line in posted), Decimal("0.00"))

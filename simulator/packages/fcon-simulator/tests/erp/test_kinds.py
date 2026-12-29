@@ -1,7 +1,13 @@
 """Tests of ERP 1's kinds of entry as automatic mode makes them (task 3.2)."""
 
+import random
+from datetime import date
+
+import pytest
+
 from fcon_simulator.automatic import make_round
-from fcon_simulator.kit import SystemState
+from fcon_simulator.erp.kinds import PRICES
+from fcon_simulator.kit import Making, Refusal, SystemState
 from fcon_simulator.state import Mix
 
 
@@ -25,7 +31,7 @@ def test_automatic_mode_prices_a_material_held(state: SystemState):
     assert price["currency"] == "INR"
 
 
-def test_automatic_mode_goes_on_with_no_material_to_price(state: SystemState):
+def test_automatic_mode_makes_a_material_then_its_price_from_none(state: SystemState):
     for kind in ("materials", "prices"):
         for key in state.keys(kind):
             state.delete(kind, key)
@@ -35,3 +41,8 @@ def test_automatic_mode_goes_on_with_no_material_to_price(state: SystemState):
 
     assert len(state.keys("materials")) == 1
     assert state.keys("prices") == [state.keys("materials")[0]]
+
+
+def test_a_price_is_not_made_while_no_material_is_held():
+    with pytest.raises(Refusal, match="no material"):
+        PRICES.make(random.Random(1), 1, (), Making(date(2027, 1, 31), {"materials": (), "prices": ()}))

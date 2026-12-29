@@ -21,7 +21,7 @@ from fcon_simulator.kit import Refusal, Setting, SimulatedSystem, SystemState
 from fcon_simulator.store import Store
 from fcon_simulator.tokens import ACCESS_TOKENS_EXPIRED, REFRESH_REFUSED, add_token_route, token_desk
 
-REFRESH_TOKEN = "made-up-refresh-token"  # noqa: S105  # a test's made-up refresh token
+REFRESH_TOKEN = "made-up-refresh-token"  # a test's made-up refresh token
 CLIENT = {"grant_type": "client_credentials", "client_id": "a-client", "client_secret": "a-secret"}
 REFRESH = {"grant_type": "refresh_token", "refresh_token": REFRESH_TOKEN}
 
