@@ -42,6 +42,7 @@ from fcon_server.data.versions import (
     VERSION_COLUMNS,
     Dataset,
     NewBlock,
+    OtherWayInProgressError,
     ReadInProgressError,
     SliceTakenOverError,
     VersionKind,
@@ -272,6 +273,8 @@ class Read:
         self.seal_fence: Callable[[Transaction], object] | None = None
         # How its own seals ask again for what they were not sure of: a read task's, as its run's seal does; None asks nothing.
         self.asks_again: AskAgain | None = None
+        # Cleans up the read holding a version (its slice, its id) when no task will seal it; whether it did (a read task's).
+        self.frees: Callable[[UUID, UUID], bool] | None = None
         self._store = store
         self._context = context
         self._dataset = dataset
@@ -621,21 +624,31 @@ class Read:
         self._refuse_other_ways([partition])
 
     def _refuse_other_ways(self, opened: Sequence[Partition]) -> None:
-        """Cleans up the read, raising `ReadInProgressError`, when a read of another way holds a slice it opened, one taking no events.
+        """Cleans up the read, raising `OtherWayInProgressError`, when a read of another way holds a slice it opened, one taking no events.
 
-        Either of the two takes no events by key in its own version (#207). Such a read notes no tickets of what it finds unchanged, so a fetch or a comparison beside it
-        could leave an older copy last: a poll planned before a deployment gave its dataset webhooks,
-        and a webhook's fetch after it, take turns. Checked once the versions are committed, so of
-        two reads opened at once the later always sees the earlier; both may step back, and try again.
+        Either of the two takes no events by key in its own version (#207). Such a read notes no
+        tickets of what it finds unchanged, so a fetch or a comparison beside it could leave an older
+        copy last: a poll planned before a deployment gave its dataset webhooks, and a webhook's fetch
+        after it, take turns. Checked once the versions are committed, so of two reads opened at once
+        the later always sees the earlier; both may step back, and try again. A read no task will seal
+        (`frees`), such as a cancelled event seal's, is cleaned up first, once.
         """
         params = {"partition_ids": [each.id for each in opened], "way": self.way, "is_pushed": self._dataset.is_pushed}
+        found = self._other_way(params)
+        if found is not None and self.frees is not None and self.frees(found.partition_id, found.id):
+            found = self._other_way(params)
+        if found is None:
+            return
         with self._transaction() as tx:
-            found = tx.fetch_one(_OtherWay, _OTHER_WAY, params)
-            if found is None:
-                return
             clean_up_in(tx, self.read_id)
         partition = next(each for each in opened if each.id == found.partition_id)
-        raise ReadInProgressError(business_name(self._dataset.scheme, partition.values, partition.labels), found.id)
+        name = business_name(self._dataset.scheme, partition.values, partition.labels)
+        raise OtherWayInProgressError(name, found.id, f'a read of another way holds the slice "{name}": {found.id}')
+
+    def _other_way(self, params: Mapping[str, object]) -> _OtherWay | None:
+        """The first open version of another way of the slices the read must not share (`_OTHER_WAY`); None for none."""
+        with self._transaction() as tx:
+            return tx.fetch_one(_OtherWay, _OTHER_WAY, params)
 
     def resume(self, tx: Transaction, versions: Sequence[VersionRow]) -> None:
         """Takes over the claimed open versions of a read whose worker died, renewing their leases.

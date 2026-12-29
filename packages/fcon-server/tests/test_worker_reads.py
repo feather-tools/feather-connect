@@ -448,34 +448,92 @@ def test_a_comparison_read_cleans_up_a_read_left_open_by_a_failed_event_seal_and
     assert ended == Ended("done", 2)
 
 
-def test_a_poll_cleans_up_a_fetch_left_open_by_a_cancelled_event_seal_once_the_dataset_takes_no_events(
-    store: Store, tenant: Context, recorded: HostedCode, host: Host, force_task: Callable[..., None]
-):
-    """Else, with no fetch to come, every poll would wait for that read for good (#207, convention 19)."""
-    package = recorded.hosted.package
+def fetch_of_an_event_seal_then_no_events(
+    store: Store,
+    tenant: Context,
+    force_task: Callable[..., None],
+    package: str,
+    name: str = "stale",
+    values: dict[str, object] | None = None,
+    *,
+    is_running: bool = False,
+) -> None:
+    """An event seal's fetch open on the slice of `values` of the dataset `name`; then a deployment took its compare= away.
+
+    The seal was cancelled, its worker dead, for a later seal; or, `is_running`, a fetch that goes on.
+    """
     with store.transaction(tenant) as tx:
-        flow = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.stale-copy"})
-        dataset = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.stale"})
+        flow = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.{name}-copy"})
+        dataset = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.{name}"})
         assert flow is not None and dataset is not None
-        whole = ensure_partition(tx, dataset.id, parse_scheme(""), {})
+        scheme = parse_scheme(",".join(values or {}))
+        held = ensure_partition(tx, dataset.id, scheme, values or {})
         run_id = add_run(tx, NewRun(flow_id=flow.id, started_by="backfill"))
-        seal_id = add_task(tx, NewTask("seal", flow.id, "1.0", run_id=run_id, partition_id=whole.id, is_hosted=True))
+        seal_id = add_task(tx, NewTask("seal", flow.id, "1.0", run_id=run_id, partition_id=held.id, is_hosted=True))
     assert seal_id is not None
-    force_task(tenant, seal_id, state="cancelled")  # its worker died; the sweeper cancelled it for a later seal
-    start_read(store, tenant, Dataset(dataset.id, "id", is_pushed=True), read_id=seal_id, way="fetch").open_changes({})
-    with store.transaction(tenant) as tx:  # a deployment took its compare= away
+    force_task(tenant, seal_id, state="cancelled")
+    read_id = new_id() if is_running else seal_id  # a read of no task is never taken as left open
+    fetch = start_read(store, tenant, Dataset(dataset.id, "id", scheme, is_pushed=True), read_id=read_id, way="fetch")
+    fetch.open_changes(values or {})
+    with store.transaction(tenant) as tx:
         tx.execute(
             "UPDATE fcon.catalog_definition SET definition = definition - 'event_kind' - 'compare'"
             " WHERE tenant_id = %(tenant_id)s AND entry_id = %(id)s",
             {"id": dataset.id},
         )
+
+
+@dataclass(frozen=True)
+class Tried:
+    state: str
+    tries_spent: int
+
+
+_TRIED = "SELECT state, tries_spent FROM fcon.task WHERE tenant_id = %(tenant_id)s AND id = %(id)s"
+
+
+def tried(store: Store, tenant: Context, task_id: UUID) -> Tried | None:
+    with store.transaction(tenant) as tx:
+        return tx.fetch_one(Tried, _TRIED, {"id": task_id})
+
+
+def test_a_poll_cleans_up_a_fetch_left_open_by_a_cancelled_event_seal_once_the_dataset_takes_no_events(
+    store: Store, tenant: Context, recorded: HostedCode, host: Host, force_task: Callable[..., None]
+):
+    """Else, with no fetch to come, every poll would wait for that read for good (#207, convention 19)."""
+    package = recorded.hosted.package
+    fetch_of_an_event_seal_then_no_events(store, tenant, force_task, package)
     claimed = claimed_read(store, tenant, package, "stale")
 
     run_read(store, tenant, RunningTask(claimed, default_settings()), host, recorded)
 
-    with store.transaction(tenant) as tx:
-        ended = tx.fetch_one(Ended, _ENDED, {"id": claimed.id})
-    assert ended is not None and ended.state == "done"
+    assert tried(store, tenant, claimed.id) == Tried("done", 0)
+
+
+def test_a_poll_through_the_whole_slice_cleans_up_a_fetch_left_open_in_a_slice_it_meets(
+    store: Store, tenant: Context, recorded: HostedCode, host: Host, force_task: Callable[..., None]
+):
+    """The slice it opens as its records come is cleaned up as the slices it opened first (#207 round 5)."""
+    package = recorded.hosted.package
+    fetch_of_an_event_seal_then_no_events(store, tenant, force_task, package, "parted", {"shop": 1})
+    claimed = claimed_read(store, tenant, package, "parted", scheme="shop")
+
+    run_read(store, tenant, RunningTask(claimed, default_settings()), host, recorded)
+
+    assert tried(store, tenant, claimed.id) == Tried("done", 0)
+
+
+def test_a_poll_meeting_a_read_of_another_way_spends_a_try_so_it_fails_at_last_if_that_one_never_ends(
+    store: Store, tenant: Context, recorded: HostedCode, host: Host, force_task: Callable[..., None]
+):
+    """Around a deployment only, two ways take turns; one that never clears ends in a lasting failure (convention 19)."""
+    package = recorded.hosted.package
+    fetch_of_an_event_seal_then_no_events(store, tenant, force_task, package, "parted", {"shop": 1}, is_running=True)
+    claimed = claimed_read(store, tenant, package, "parted", scheme="shop")
+
+    run_read(store, tenant, RunningTask(claimed, default_settings()), host, recorded)
+
+    assert tried(store, tenant, claimed.id) == Tried("queued", 1)
 
 
 def test_a_read_of_a_pushed_dataset_lists_every_record_as_a_complete_read(

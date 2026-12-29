@@ -61,7 +61,7 @@ from fcon_server.data import lookups
 from fcon_server.data.lookups import PinnedLookups
 from fcon_server.data.reading import Read, clean_up_in
 from fcon_server.data.sealing import seal_in
-from fcon_server.data.versions import ReadInProgressError, Way
+from fcon_server.data.versions import OtherWayInProgressError, ReadInProgressError, Way
 from fcon_server.engine.attempts import PassingError, finish, finish_cancelled, retry, sign_in_rerun_used
 from fcon_server.engine.claims import ClaimedTask
 from fcon_server.engine.errors import LeaseLostError
@@ -228,8 +228,9 @@ def _started(
     try:
         read = start_task_read(store, context, dataset, claimed, cast(Values, partition.values), complete=None, way=way)
     except ReadInProgressError as err:
+        spends_try = isinstance(err, OtherWayInProgressError)  # a read of another way may never end (convention 19)
         with store.transaction(context) as tx:
-            retry(tx, claimed, task.settings, PassingError(str(err), spends_try=False))
+            retry(tx, claimed, task.settings, PassingError(str(err), spends_try=spends_try))
         return None
     return read, fetches
 

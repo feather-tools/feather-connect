@@ -153,6 +153,15 @@ class ReadInProgressError(Exception):
         self.version_id = version_id
 
 
+class OtherWayInProgressError(ReadInProgressError):
+    """A read of another way holds a slice, one of the two taking no events by key: they take turns (#207).
+
+    Only around a deployment that gave or took a dataset's webhooks or comparison. Unlike a read of
+    the same way, waiting for it spends a try, so one that never ends gives a lasting failure
+    (convention 19).
+    """
+
+
 class SliceTakenOverError(ReadInProgressError):
     """A command's read, silent past its lease, found its version cleaned up by another read: it stops.
 

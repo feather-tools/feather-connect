@@ -69,7 +69,7 @@ from fcon_sdk.values import JsonValue, Partition, is_count
 from fcon_server.budgets import MustWait
 from fcon_server.data.lookups import LookupFailedError
 from fcon_server.data.reading import Read
-from fcon_server.data.versions import AskAgainRefusedError, Dataset, ReadInProgressError
+from fcon_server.data.versions import AskAgainRefusedError, Dataset, OtherWayInProgressError, ReadInProgressError
 from fcon_server.engine.claims import ClaimedTask
 from fcon_server.engine.errors import LeaseLostError
 from fcon_server.engine.leases import renew
@@ -782,7 +782,7 @@ def run_read(  # noqa: PLR0913  # what one read task needs: the host, the claim,
                     session.done,
                     outcome="passing",
                     reason=f"another read holds a slice of the dataset: {err}",
-                    spends_try=False,
+                    spends_try=isinstance(err, OtherWayInProgressError),  # one that may never end (convention 19)
                 ),
             )
         except _Lasting as err:

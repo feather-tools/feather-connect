@@ -30,6 +30,7 @@ import logging
 import threading
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
+from functools import partial
 from typing import cast
 from uuid import UUID
 
@@ -51,7 +52,7 @@ from fcon_server.connections.tokens import (
 from fcon_server.data import lookups
 from fcon_server.data.lookups import PinnedLookups
 from fcon_server.data.reading import Read, clean_up_in, park_read, resume_parked, start_read
-from fcon_server.data.versions import Dataset, ReadInProgressError, Way
+from fcon_server.data.versions import Dataset, OtherWayInProgressError, ReadInProgressError, Way
 from fcon_server.engine.attempts import (
     LastingError,
     PassingError,
@@ -448,6 +449,11 @@ def _clean_up_ended_read(store: Store, context: Context, version_id: UUID) -> bo
     return bool(found)
 
 
+def _free(store: Store, context: Context, partition_id: UUID, version_id: UUID) -> bool:
+    """Cleans up the read holding the slice's version when no task will seal it: an ended run's, an event seal's left open."""
+    return _clean_up_ended_read(store, context, version_id) or clean_up_seal_orphans(store, context, partition_id)
+
+
 def fetches_in_force(store: Store, context: Context, partition: PartitionDefinition) -> bool:
     """Whether the task's pushed dataset can fetch by key in its definition in force, the catalog's latest, whatever the task's version."""
     with store.transaction(context) as tx:
@@ -501,6 +507,7 @@ def start_task_read(  # noqa: PLR0913  # where it runs, what it reads, the task,
 
     def opened() -> Read:
         read = start_read(store, context, dataset, complete, read_id=task.id, way=way)
+        read.frees = partial(_free, store, context)
         if complete is None:
             read.open_changes(values)
         return read
@@ -508,8 +515,7 @@ def start_task_read(  # noqa: PLR0913  # where it runs, what it reads, the task,
     try:
         return opened()
     except ReadInProgressError as err:
-        cleaned = _clean_up_ended_read(store, context, err.version_id)
-        if not cleaned and not clean_up_seal_orphans(store, context, partition_id):
+        if not _free(store, context, partition_id, err.version_id):
             raise
         return opened()
 
@@ -610,8 +616,9 @@ def _opened(
         read.asks_again = _AskingAgain(store, context, partition.dataset_name)
         return read
     except (ReadInProgressError, StoreError) as err:  # another read of the slice is open, or the database failed
+        spends_try = isinstance(err, OtherWayInProgressError)  # waiting is no failure, but for one that may never end
         with store.transaction(context) as tx:
-            retry(tx, task.claimed, task.settings, PassingError(str(err), spends_try=False))  # waiting is no failure
+            retry(tx, task.claimed, task.settings, PassingError(str(err), spends_try=spends_try))
         return None
 
 
