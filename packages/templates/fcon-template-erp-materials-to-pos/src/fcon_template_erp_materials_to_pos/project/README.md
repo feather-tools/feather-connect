@@ -121,7 +121,8 @@ ERP 1's five materials, `TEA-001` "Masala tea" at 120.00 rupees among them. POS 
 `http://127.0.0.1:8131/`, lists the same items and prices.
 
 **9. Change a price.** On the control page, change ERP 1's price of `TEA-001` to 135.00, then run
-`fcon run prices-feed` again: it sends only that price, to the POS and to the database.
+`fcon run prices-feed` again: the POS and the database have `TEA-001` at 135.00. Every local run is
+a first run, so it sends all 5 prices again; on a server, a later run sends only what changed.
 
 ### Part 2: run it on a server
 

@@ -234,19 +234,19 @@ def test_new_takes_a_template_or_a_kind_and_a_name(
     assert list(folder.iterdir()) == []
 
 
-def test_the_installed_sap_product_feed_becomes_the_folders_own_package(
-    folder: Path, monkeypatch: pytest.MonkeyPatch, fcon: Fcon
+@pytest.mark.parametrize("name", ["erp-materials-to-pos", "pos-sales-posting", "sap-product-feed"])
+def test_an_installed_template_becomes_the_folders_own_package(
+    folder: Path, monkeypatch: pytest.MonkeyPatch, fcon: Fcon, name: str
 ) -> None:
     monkeypatch.chdir(folder)
-    code, output = fcon("new", "--template", "sap-product-feed", "--json")
+    code, output = fcon("new", "--template", name, "--json")
     assert code == 0, output
     answer = json.loads(output)
     assert answer["package"] == "shop-feed"
     assert "src/shop_feed/flows.py" in answer["files"]
     assert 'name = "shop-feed"' in (folder / "pyproject.toml").read_text(encoding="utf-8")
-    still_named = [
-        path for path in folder.rglob("*") if path.is_file() and "sap_product_feed" in path.read_text("utf-8")
-    ]
+    module = name.replace("-", "_")
+    still_named = [path for path in folder.rglob("*") if path.is_file() and module in path.read_text("utf-8")]
     assert still_named == []
 
 
