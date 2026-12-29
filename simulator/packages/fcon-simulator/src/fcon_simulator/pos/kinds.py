@@ -3,7 +3,9 @@
 A bill and a bill line are each added with the control page's ordinary form (design decision 4);
 a line names its bill, and a bill is served with its lines (bills.py). Items and prices are kept by
 material number, the ERP's number for the item. Automatic mode's makers number a new bill after the
-B- bills held, sold today, and add a line, of one of CATALOGUE's materials, to a bill held.
+B- bills held, sold today, and add a line, of one of CATALOGUE's materials, to the newest bill
+without lines (a bill made in the same round), else to a bill held drawn at random: ERP 1 refuses
+a sale without lines.
 """
 
 import random
@@ -34,12 +36,19 @@ def make_bill(rng: random.Random, _number: int, making: Making) -> dict[str, obj
 
 
 def make_bill_line(rng: random.Random, _number: int, making: Making) -> dict[str, object]:
-    """A new line of a bill held, numbered after its lines; Refusal while no bill is held, so automatic mode goes on."""
+    """A new line of a bill held, numbered after its lines; Refusal while no bill is held, so automatic mode goes on.
+
+    The line goes on the newest bill without lines, so each bill made gets one; when every bill
+    has lines, on one drawn at random.
+    """
     bills = making.held["bills"]
     if not bills:
         raise Refusal("POS 1 holds no bill to add a line to.")
-    bill = rng.choice(bills)
-    taken = [key.removeprefix(f"{bill}-") for key in making.held["bill-lines"] if key.startswith(f"{bill}-")]
+    lines = making.held["bill-lines"]
+    lined = {key.rpartition("-")[0] for key in lines}  # a line's key is its bill's, a dash and its number
+    without_lines = [bill for bill in bills if bill not in lined]
+    bill = without_lines[-1] if without_lines else rng.choice(bills)
+    taken = [key.removeprefix(f"{bill}-") for key in lines if key.startswith(f"{bill}-")]
     line = max((int(number) for number in taken if number.isdigit()), default=0) + 1
     material, name, price = rng.choice(CATALOGUE)
     return {

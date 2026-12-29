@@ -204,6 +204,35 @@ def test_automatic_mode_makes_bills_with_lines(pos: SystemState):
     assert len(pos.keys("bill-lines")) == 10
 
 
+def test_automatic_mode_gives_each_new_bill_a_line(pos: SystemState):
+    pos.set_mode("automatic", Mix(adds=1, changes=0))
+
+    for _round in range(3):
+        make_round(pos)
+
+    lined = {str(line["bill"]) for line in pos.entries("bill-lines")}
+    assert {"B-0006", "B-0007", "B-0008"} <= lined
+
+
+def making(bills: tuple[str, ...], lines: tuple[str, ...]) -> Making:
+    """What POS 1's line maker sees: the bills and the bill lines held, by key."""
+    return Making(date(2027, 1, 31), {"bills": bills, "bill-lines": lines})
+
+
+def test_a_made_line_goes_on_the_newest_bill_without_lines():
+    line = BILL_LINES.make(random.Random(1), 1, (), making(("B-0001", "B-0002", "B-0003"), ("B-0002-1",)))
+
+    assert (line["bill"], line["line_id"]) == ("B-0003", "B-0003-1")
+
+
+def test_a_made_line_goes_on_a_bill_drawn_at_random_when_every_bill_has_lines():
+    held = making(("B-0001", "B-0002"), ("B-0001-1", "B-0002-1"))
+
+    drawn = {BILL_LINES.make(random.Random(seed), 1, (), held)["bill"] for seed in range(20)}
+
+    assert drawn == {"B-0001", "B-0002"}
+
+
 def test_automatic_mode_numbers_the_first_bill_when_none_is_held(pos: SystemState):
     for kind in ("bill-lines", "bills"):
         for key in pos.keys(kind):
