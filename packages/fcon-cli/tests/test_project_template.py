@@ -234,7 +234,9 @@ def test_new_takes_a_template_or_a_kind_and_a_name(
     assert list(folder.iterdir()) == []
 
 
-@pytest.mark.parametrize("name", ["erp-materials-to-pos", "pos-sales-posting"])
+@pytest.mark.parametrize(
+    "name", ["erp-materials-to-pos", "pos-sales-posting", "table-to-warehouse", "api-to-warehouse", "webhook-to-api"]
+)
 def test_an_installed_template_becomes_the_folders_own_package(
     folder: Path, monkeypatch: pytest.MonkeyPatch, fcon: Fcon, name: str
 ) -> None:

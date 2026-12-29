@@ -35,7 +35,13 @@ from product_index import build_wheels
 ROOT = Path(__file__).resolve().parent.parent
 PRODUCT = ("fcon-sdk", "fcon-server", "fcon-cli")
 CONNECTORS = ("fcon-connector-duckdb", "fcon-connector-http", "fcon-connector-postgres")
-TEMPLATES = ("fcon-template-erp-materials-to-pos", "fcon-template-pos-sales-posting")
+TEMPLATES = (
+    "fcon-template-erp-materials-to-pos",
+    "fcon-template-pos-sales-posting",
+    "fcon-template-table-to-warehouse",
+    "fcon-template-api-to-warehouse",
+    "fcon-template-webhook-to-api",
+)
 RELEASED = (*PRODUCT, *CONNECTORS, *TEMPLATES)
 IMAGE = "ghcr.io/feather-tools/fcon"
 REPOSITORY = "https://github.com/feather-tools/feather-connect"
