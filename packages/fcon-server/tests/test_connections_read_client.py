@@ -1,4 +1,4 @@
-"""The write side's client from the read side's, in the worker's snapshot (spec: sap-s4-cpi-connector; issue 218).
+"""The write side's client from the read side's, in the worker's snapshot (issue 218).
 
 write-side-read-client design decisions 1 and 2. Each test records a package version whose
 connection signs in by client credentials, its write side using the read side's client unless the

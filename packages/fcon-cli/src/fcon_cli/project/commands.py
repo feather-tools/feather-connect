@@ -31,7 +31,8 @@ def add_parsers(commands: Any) -> None:
     new_parser.add_argument("kind", nargs="?", choices=["flow", "connector"], help="what to start")
     new_parser.add_argument("name", nargs="?", help="its name: a letter, then up to 63 of a-z, 0-9, - and _")
     new_parser.add_argument(
-        "--template", help="start the project from this template instead, such as sap-product-feed (no kind or name)"
+        "--template",
+        help="start the project from this template instead, such as erp-materials-to-pos (no kind or name)",
     )
     new_parser.add_argument("--package", help="the new project's package name (default: the folder's name)")
     check_parser = commands.add_parser(

@@ -1,12 +1,11 @@
 """`fcon new --template <name>`: a new project, copied from a template installed beside `fcon` (R13.11, R13.18).
 
 A template is a package that names a module under the entry point group `fcon.templates`; the
-module holds a complete project in its folder `project/` (change template-sap-product-feed,
-design decisions 1 and 2). The copy writes every file of it into the folder and makes it the
-developer's own: the template's module folder (`src/sap_product_feed`) takes the new module's
-name, the template's module name is replaced in every text file, and its package name in
-`pyproject.toml`, checked by reading the file back. The template's names are read from its own
-`pyproject.toml`, never assumed.
+module holds a complete project in its folder `project/`. The copy writes every file of it into
+the folder and makes it the developer's own: the template's module folder
+(`src/erp_materials_to_pos`) takes the new module's name, the template's module name is replaced
+in every text file, and its package name in `pyproject.toml`, checked by reading the file back.
+The template's names are read from its own `pyproject.toml`, never assumed.
 """
 
 import re
@@ -33,7 +32,7 @@ PRIVATE_ENV = ".env"  # private environment files, `.env` and `.env.<name>`; one
 
 @dataclass(frozen=True)
 class Names:
-    """A project's package name (`sap-product-feed`) and its module's (`sap_product_feed`)."""
+    """A project's package name (`erp-materials-to-pos`) and its module's (`erp_materials_to_pos`)."""
 
     package: str
 
