@@ -93,17 +93,17 @@ Then the dataset's page shows the full comparison as off
 And no full comparison starts, while the polls go on
 ```
 
-### Requirement: A dataset split into slices is read once
-The system SHALL read a polled dataset split by a field, a day, a month or a spread of its keys in one read of its source, and put each record into its slice. Each slice is then stored and delivered on its own.
+### Requirement: A dataset split by its keys is read once
+The system SHALL read a polled dataset spread over slices by its keys in one read of its source, and put each record into its slice. Each slice is then stored and delivered on its own.
 
-#### Scenario: Orders of two shops come from one read
+#### Scenario: Orders spread over two slices come from one read
 
 ```gherkin
-Given a dataset of orders polled from the shop, split by the shop the order belongs to
-And the shop's system has order 1001 of shop 1 and order 1002 of shop 2
+Given a dataset of orders polled from the shop, spread over two slices by their keys
+And the shop's system has orders 1001 and 1002
 When the poll runs
 Then the shop's system was asked for the orders once
-And the slice of shop 1 holds order 1001, and the slice of shop 2 holds order 1002
+And each order is held in its slice
 ```
 
 #### Scenario: A full comparison of a pushed dataset lists the orders once
@@ -115,14 +115,13 @@ Then the shop's system was asked for the list of orders once
 And each order is held in its slice
 ```
 
-### Requirement: A record that moves to another slice arrives newest last
-The system SHALL send a record that moved to another slice from its new slice only once what was still being sent from its old slice has ended, so an older version never lands last.
+### Requirement: Other triggers on a split by a value, a day or a month are refused
+The system SHALL refuse webhooks and a full comparison on a polled dataset split by a field, a day or a month, saying to split it by its keys or take them away. A record could move between such slices; that is left for a later change.
 
-#### Scenario: Order 1001 moves from shop 1 to shop 2 while its old version is still being sent
+#### Scenario: Webhooks on orders split by shop are refused
 
 ```gherkin
-Given a dataset of orders polled from the shop, split by the shop the order belongs to, delivered to the route "warehouse"
-And order 1001 of shop 1, status "paid", is still being sent to the warehouse, which is slow to answer
-When order 1001 moves to shop 2, status "shipped", and the poll runs
-Then the warehouse ends holding order 1001 of shop 2, status "shipped"
+Given a flow whose orders are polled from the shop, split by the shop the order belongs to, and take the shop's webhook
+When the developer checks the flow
+Then the check refuses the webhook, saying webhooks and a comparison go on a dataset split by its keys only
 ```

@@ -268,9 +268,8 @@ for a dataset fed by events whose source fetches by key, and for a polled datase
 
 **Which slice** (`fcon_sdk.core.partitions.slice_of`). One function gives a record's slice: from the
 record's own values when it has the record, and from the key alone only when the key decides it
-(no split, or the key's hash). `slice_of_key` gives the *whole slice* for a key of a value, day or
-month split, a partition with no values, named "All": its events wait there, and a record they
-bring is sorted into its own slice when sealed.
+(no split, or the key's hash); a dataset that takes events by key is split no other way. A read of
+a key-hash split holds its position in the *whole slice*, a partition with no values, named "All".
 
 **Ways** (`fcon.version.way`, ADR 0054). A slice has one open read of each way: `read` (a poll or
 batch read), `comparison` (a pushed dataset's full read) and `fetch` (an event seal's fetch by key).
@@ -316,7 +315,7 @@ flow reads. Where the source has no `fetch`, an event that itself says a record 
 trusted, as the source's own word. The in-memory engine asks the source by key the same way, and
 `fcon data read` of a whole file says its deletes itself. Where the source fetches, a delete a read's
 own blocks report is only a candidate (#207): a complete read leaves it to this check, and a poll of a
-dataset that takes events by key asks for it again through the inbox. A split dataset's read of its
+dataset that takes events by key asks for it again through the inbox. A key-hash split's read of its
 whole slice is a read of the whole source: its deletes go the same way, and a comparison through it
 works out its missing records across every slice of the dataset.
 
@@ -326,7 +325,7 @@ A polled dataset can also take webhooks and a scheduled full comparison (#207, A
 
 ```python
 fc.Dataset("orders", source=Shop(), key="order_id", change=fc.Cursor("updated_at"),
-           partition=fc.ByValue("shop"),
+           partition=fc.ByKeyHash(4),
            pushes=fc.Events(secret=fc.Secret("shop_webhook"), signature="hmac-sha256"),
            compare=fc.Compare(schedule="0 2 * * *"))
 ```
@@ -343,29 +342,26 @@ fc.Dataset("orders", source=Shop(), key="order_id", change=fc.Cursor("updated_at
   marked `fcon.run.is_comparison` and counted apart from the polls, so a long comparison never
   holds back the next poll. A slice has one open seal task of a comparison and one of anything
   else, so polls are read and sealed while the comparison reads.
-- **Read once** (`fcon_server.worker.plans`, `fcon_server.worker.reads`). A dataset split by
-  `partition=` without a table is read by one task on the whole slice, which holds the poll's
-  position; the read sorts each record into its own slice, opening a version there. A comparison
-  is one read on the whole slice, complete over every slice the dataset has (and every bucket of a
-  key-hash split), so its missing records and deletes are worked out across all of them. A
+- **Read once** (`fcon_server.worker.plans`, `fcon_server.worker.reads`). A dataset split by its
+  key's hash is read by one task on the whole slice, which holds the poll's position; the read
+  sorts each record into its bucket, opening a version there. A comparison is one read on the whole
+  slice, complete over every bucket, so its missing records and deletes are worked out across all of
+  them. A
   complete read is refused as empty only when all its slices together kept nothing. A table of
   slices still reads a row each.
-- **One slice at a time** (`fcon_server.delivery.order`, ADR 0061 point 4). On a route of a
-  dataset whose split can move a record (by a value, a day, a month: `routes.moves_records`), a
-  delivery doesn't start while one of another slice is applying or reversing, and the next to start
-  is the earliest by commit that could start in its own slice. No older copy is then ever in flight
-  beside a newer one, and the destination's check (`sending.held_newer`) leaves out an older copy
-  once a newer one is recorded, whatever made it: a move, a replay, a resend, a restart, a
-  supersede, a skip. Every sender takes a block through that check (`sending.block_changes`) and
-  records it through `recording.block_done`, told what it sent: a change sent that nothing went out
-  for, of a key the route holds nothing of, notes its commit, so an older copy retried later is left
-  out too (a test reads the code to keep every sender on that path). A forced copy whose record moved
-  to another slice since is left out, for the move's own delivery. A failure stops its own slice only. Such a start takes the route's lock
-  (`lock_route_of`) before its slice's, and so does an operator's retry. A route of a dataset split
-  by key hash, or not split, keeps its slices side by side. A version still notes the slices its
-  records moved from (`moved_from_partition_ids`), written by the seal into its blocks, so a slice's
-  snapshot follows the seal and a delete moved to the whole slice is sent with its last content. The
-  delivery's page names what it waits behind and its slice.
+- **Splits by a value, a day or a month stay refused** (ADR 0061 point 4). `pushes=` and `compare=`
+  go on a dataset split by its key's hash only (`triggers-on-split`), and the plan of a poll of a
+  dataset split by a day, a month or a value fails for good, "not built yet". A record never changes
+  slice on what this reads, so each route's slices keep their own delivery lines side by side;
+  records moving between slices are designed in #250.
+- **Within a slice** (`fcon_server.delivery.order`). Each start and resume checks the slice's
+  order: an earlier delivery not done, another one applying or reversing, and a later one that
+  failed after a try (it may have written with nothing recorded); a replay or retry asked while
+  such a failure stands is refused at once in the same words. Every sender takes a block through
+  the destination's check (`sending.block_changes`, by record key) and records it through
+  `recording.block_done`, told what it sent: a change sent that nothing went out for, of a key the
+  route holds nothing of, notes its commit, so an older copy sent later is left out too (a test
+  reads the code to keep every sender on that path).
 - **On the dashboard**, the dataset's page has a Triggers table: each trigger, its schedule in
   force (or "Off") and who set it, with a link to change it for a role that may.
 

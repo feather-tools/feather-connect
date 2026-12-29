@@ -5,9 +5,8 @@
 
 ## Review Summary
 
-One new ADR, 0061: a read of several slices goes through the dataset's whole slice, an event whose key can't
-say its slice waits there, a slice keeps one open run seal for polls and one for comparisons, and a moved
-record's delivery waits for its old slice. Declaring the triggers, the comparison's schedule as a setting, and
+One new ADR, 0061: a read of a key-hash split goes through the dataset's whole slice, a slice keeps one open
+run seal for polls and one for comparisons, and splits by a value, a day or a month stay refused, left for #250. Declaring the triggers, the comparison's schedule as a setting, and
 sync by id on such a dataset need none: they follow decisions already in force.
 
 ## In-Force ADRs Reviewed
@@ -21,4 +20,4 @@ sync by id on such a dataset need none: they follow decisions already in force.
 
 ## New Durable ADRs Created
 
-- [0061 One read is sorted into slices; a moved record's delivery waits for its old slice](../../../adr/0061-one-read-sorted-into-slices-a-moved-record-waits-for-its-old-slice.md)
+- [0061 One read of a key-hash split is sorted into its buckets; value, day and month splits wait for #250](../../../adr/0061-one-read-of-a-key-hash-split-sorted-into-its-buckets.md)

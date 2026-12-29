@@ -19,8 +19,8 @@ flowchart LR
   hook["Webhook: a notice"] --> inbox[("inbox")]
   sync["Sync by id"] --> inbox
   inbox -->|"event seal, way fetch"| whole
-  whole["the dataset's whole slice: one read, its position"] -->|"each record by slice_of"| s1["slice: shop 1"]
-  whole --> s2["slice: shop 2"]
+  whole["the dataset's whole slice: one read, its position"] -->|"each record by slice_of"| s1["slice: bucket 0"]
+  whole --> s2["slice: bucket 1"]
   s1 --> seal["seal: tickets, newest wins"]
   s2 --> seal
   seal -->|"deliveries per route and slice"| routes["routes"]
@@ -29,12 +29,12 @@ flowchart LR
 ## Goals / Non-Goals
 
 **Goals:** a poll, webhooks and a scheduled full comparison on one polled dataset, each making the same
-versions; read once for `partition=` splits, a pushed dataset's comparison included; the comparison's schedule
-as a dataset setting; a moved record never delivered older-last; sync by id on such a dataset; the page shows
-the triggers.
+versions; read once for a split by the key's hash, a pushed dataset's comparison included; the comparison's
+schedule as a dataset setting; sync by id on such a dataset; the page shows the triggers.
 
 **Non-Goals:** the SAP feed's move and a comparison started by hand (#227); triggers on a dataset read from a
-table of slices; a `Full()` dataset split by `partition=`, whose plan still fails for good, saying so.
+table of slices; a `Full()` dataset split by `partition=`, whose plan still fails for good, saying so; a
+polled dataset split by a value, a day or a month, read once, and records moving between slices (#250).
 
 ## Decisions
 
@@ -69,15 +69,15 @@ while a comparison runs"). The source fetches by id, so tickets order whatever t
 *Rejected:* a second flow for the comparison (more flows to run, and records read twice, #164 point 1); a
 comparison as a task of the poll's run (the run's page, overlap and catch-up would mix the two).
 
-### 3. Read once, through the dataset's whole slice
+### 3. Read once, through the dataset's whole slice, for a split by its key's hash
 
-The plan of a poll of a dataset split by `partition=` makes one read task on the dataset's whole slice, its
+The plan of a poll of a dataset split by its key's hash makes one read task on the dataset's whole slice, its
 values empty. That slice keeps the poll's position, as the one slice of an unsplit dataset does; the read opens
-its version there first, as its lock, and sorts every record into the slice its values say. A comparison is a
-complete read of the whole slice and of every slice the dataset has; a slice it finds for the first time gets
-a changes-only version, as nothing was held there. A pushed dataset's comparison does the same over its
-buckets. R3.9's rule becomes the read's: a complete read is refused when it kept nothing in all its slices
-together, since one source read once may rightly leave a slice empty.
+its version there first, as its lock, and sorts every record into its bucket. A comparison is a complete read
+of the whole slice and of every slice the dataset has; a slice it finds for the first time gets a changes-only
+version, as nothing was held there. A pushed dataset's comparison does the same over its buckets. R3.9's rule
+becomes the read's: a complete read is refused when it kept nothing in all its slices together, since one
+source read once may rightly leave a slice empty.
 
 *Rejected:* a read per slice that lists everything and keeps its own (today's comparison per bucket: the
 source read once per slice); a read task per slice fed by one host (several tasks sharing one stream, with no
@@ -85,85 +85,39 @@ single place to fail or resume).
 
 *Accepted cost (#164 point 3):* a read that fails holds up every slice until its retry.
 
-### 4. An event whose key can't say its slice waits in the whole slice
+### 4. Splits by a value, a day or a month are left for #250
 
-A key decides its slice only for a split by the key's hash. For a split by a field's value, a day or a month,
-the inbox keeps the event in the dataset's whole slice, and that slice's event seal fetches the record and
-sorts it into its slice. A "not there" answer for a key the hub never held is noted in the whole slice. Sync
-by id, webhooks and the hub asking again all follow the one rule.
+A key decides its slice only for a split by the key's hash. A polled dataset split by a field's value, a day
+or a month can have a record move between slices, and the review rounds kept finding orderings across slices
+where an older copy could land last. *Owner, 29-Dec-2026:* such splits leave this change for #250 (M1.1),
+with a design of their own. Here they stay refused as before: `pushes=` and `compare=` are refused, when the
+dataset is made, on a dataset split by anything but its key's hash (`triggers-on-split`), and the plan of a
+poll of a dataset split by a day, a month or a value fails for good, "not built yet". So such a dataset takes
+no events, no sync by id and no comparison, and every record keeps one slice for good.
 
-A delete noted in the whole slice for a record held in another slice moves the record's state to the whole
-slice, and that version names the old slice as moved from (its delivery finds the record's last content there); decision 5's one slice at a time orders the delete after the
-record it deletes (found by the race test).
+### 5. Deliveries of a slice, and what a check at the start covers
 
-*Rejected:* refusing webhooks on such a split (#227's prices are split by sales area and take webhooks);
-looking up the slice the hub holds the key in (a key it doesn't hold still needs a home, so two rules for one
-job).
+A record never changes slice on the datasets this change reads, so each route's slices keep their own lines,
+side by side, as before. Within a slice the commit order stays, and the start checks it every time a delivery
+starts or resumes. A delivery waits behind an earlier one of its slice not done, unless it has started, and
+behind another one sending: applying, or reversing, as a reverse sends too. It also waits behind a later
+delivery of its slice that failed after a try: that one may have written with nothing recorded, which the
+check before sending can't see, so the operator retries it or skips it. A replay or retry requested while such
+a failure stands is refused at once in the same words, and a replay while a newer delivery of the slice is
+reversed.
 
-### 5. A route whose records can move between slices applies one slice at a time (fault test first)
+The check before sending compares any piece of a record, since a transform may split it, and a change sent
+that nothing went out for (a confirmed delete or the route's own `Delete()` with nothing at the destination,
+or a record the route skipped) still notes its commit for the key. Every sender (the worker, an approval, the
+command line) takes a block's changes through that check and records it through the one function that notes
+this; a test reads the code so that no sender goes round it. A forced copy carries the forced delivery's
+commit, or its own when newer: read as current when sent, it is as new as every commit sealed before the force
+push, so a later note that the route sent nothing of it never keeps it out.
 
-The fault test runs version 1 of order 1001 still being sent from slice A while version 2 is sent from slice
-B. Each block is checked against what the route holds before it is sent, but two blocks in flight together
-pass that check both, and the older can land last. So on a route of a dataset whose split can move a record
-(by a value, a day or a month), deliveries apply in one slice at a time: a delivery does not start while one
-of another slice is applying or reversing. Within a slice the commit order stays. With no older copy ever in
-flight beside a newer one, the destination's check, which leaves out an older copy once a newer one is
-recorded, covers whatever made the older copy: a move, a replay, a resend, a restart, a catch-up, a supersede,
-a skip, or a chain of moves after any of them. A failure stops its own slice only; once retried, its older
-copies are left out where a newer one landed meanwhile.
-
-So that one busy slice can't keep another waiting (convention 19), the next delivery to start is the earliest
-by commit that could start in its own slice: a later one of another slice waits behind it. Every wait is on an
-earlier delivery or one sending, and one sending never waits for one waiting, so no two ever wait for each
-other. A route of a dataset split by key hash, or not split, keeps its slices side by side: a record never
-changes slice there. An urgent delivery lends its urgency to the earlier deliveries of every slice of such a
-route, as it does to those of its slice. A start takes the route's lock before its slice's, so two never
-start side by side unseen; an operator's retry or reverse of a delivery takes them in that order too. A
-reverse sends too: on such a route only the route's last applied delivery is reversed, and none while
-another is sending, so a reverse never runs beside a newer copy; once reversing, it waits as one applying
-does, and a replay is refused while a newer delivery of its slice is reversed, so a reverse, a replay or
-resend and a retry never wait in a ring. 
-
-The whole rule is checked in one place, whenever a delivery starts or resumes, so no request made earlier
-(a replay, a retry) can go round it. A delivery has *started* once it is applying or reversing, or waiting
-again after a try; it is *live* while an attempt of it holds an unexpired lease; it is *kept going* while it
-has an open deliver task. In its own slice it waits behind an earlier delivery not done, unless it has
-started, and behind another one sending. In its own slice, and in every slice of such a route, it waits
-behind a later delivery that failed after a try: that one may have written with nothing recorded, which the
-check before sending can't see; the operator retries or skips it. On such a route it also waits behind a
-delivery of another slice that is kept going and is live, whatever its commit; or has started and is later,
-so it finishes first and records what it wrote, and the earlier one, resuming after it, has its copies of
-those records left out by the check before sending (the older copy never lands last); or, when this one has not started, is waiting, earlier and first in its
-own slice. One with no open task (its task failed) holds up only its own slice. No two wait for each other: a
-live one waits for none, a started one waits only for later ones, and only one not started waits for an
-earlier one waiting. A retry or replay requested while such a failure stands is refused at once, with the
-same words.
-
- The check before sending compares any piece of a record, since a
-transform may split it, and a change sent that nothing went out for (a confirmed delete or the route's own
-`Delete()` with nothing at the destination, or a record the route skipped) still notes its commit for the key,
-so an older copy retried later is left out. Every sender (the worker, an approval, the command line) takes a
-block's changes through that check and records it through the one function that notes this. A forced copy
-whose record moved to another slice since is left out, for the move's own delivery; one sent carries the
-forced delivery's commit, or its own when newer, so such a note at a later commit never keeps it out. Its page names the
-delivery it waits behind, and that one's slice when it is another.
-
-*Owner, 29-Dec-2026:* this replaces per-slice waits behind the slices records moved from. Five review rounds
-kept finding older copies that named no move (replays, resends, restarts, supersedes, skips, chains of moves,
-a supersede committed while a start read its waits), each closed by one more special case; one slice at a
-time closes the whole class, slower but simpler. Where else work runs side by side and sequence is simpler
-and safe, sequence is preferred.
-
-The seal, not the read, says where a record moved from: a read notes the slice it found the record held in,
-but another read sealed meanwhile may have moved it, and a delete noted in the whole slice did not know its
-slice. The seal writes its own word into the block's row, and a slice's snapshot follows that.
-
-*Rejected:* a wait per key (each delivery would have to list its keys for others to look up); waits behind the
-slices a version's records moved from (the special cases above); one delivery line per route for the whole
-dataset, a failure stopping every slice (against #164 point 3): a failure here stops its own slice only.
-
-*Accepted cost:* on such a route, slices no longer send side by side, so a route with many busy slices
-delivers slower; a key-hash split keeps them side by side.
+*Owner, 29-Dec-2026:* the first build of this change made a route whose records can move apply one slice at
+a time; ten review rounds kept finding orderings across slices it did not close (writes still in flight past
+an expired lease, whole-slice replacement, failed tasks with unrecorded writes). That rule and everything it
+needed left with the splits, for #250.
 
 ### 6. Sync by id on a polled dataset that takes events by key
 
@@ -174,10 +128,9 @@ fetches and comparisons overlap. A plain polled dataset still can't be synced.
 Where the source fetches by key, a delete a read's own blocks report is only a candidate (convention 21): a
 complete read leaves it to its check of what its list lacked, which fetches each record; a poll of a dataset
 that takes events by key asks for it again through the inbox, so only the fetch's clear "not there" deletes.
-A split dataset's read of its whole slice reads the whole source, so its deletes are taken this way too, not
+A key-hash split's read of its whole slice reads the whole source, so its deletes are taken this way too, not
 refused as a slice's would be. A comparison through the whole slice works out its missing records across
-every slice of the dataset, a slice found after its slices were counted included. A delete moved to the whole
-slice is sent with the record's last content in the slice it moved from, so the route's transforms get it.
+every slice of the dataset, a slice found after its slices were counted included.
 
 A deployment may add or take away `pushes=` and `compare=` while reads are open or events wait. Each read
 keeps what its own version says, and the edges between are closed, rather than a switch refused (a scheduled
@@ -216,8 +169,7 @@ secret; every new query carries the tenant from the context; no new right; audit
 
 ## Risks / Trade-offs
 
-- **Many slices in one read.** Each block opens a version in every slice it meets; a block of 5,000 records
-  over 300 sales areas writes 300 small blocks. Accepted: the speed prototype's block size stays, and a split
-  that wide is rare.
+- **Many slices in one read.** Each block opens a version in every bucket it meets. Accepted: a key-hash split
+  has few buckets.
 - **The whole slice shows on the dataset's page** with no records. It is named "All" and kept, because it
   holds the poll's position; the slices list leaves it out while it has no records.

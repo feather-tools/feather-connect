@@ -1052,27 +1052,20 @@ only there (other routes and slices go on).
 - **When to escalate:** a delivery that fails again after a retry, with an error that names the
   product rather than the destination, goes to the developers with its attempts' output.
 
-### A delivery waits behind another slice
+### A newer delivery failed after a try, and an older one waits or is refused
 
-On a route of a dataset split by a value, a day or a month, a record can move to another slice (its
-order's day changed, say), so the route sends one slice at a time: a delivery waits while one of
-another slice is being sent, and the next to go is the earliest waiting one that can. Otherwise an
-older copy, still being sent from one slice, could land after the newer one from another and
-overwrite it. A route of a dataset split by key hash, or not split, sends its slices side by side.
+A delivery that failed after a try may have written at the destination with nothing recorded (the
+destination took the change, but its answer was lost). An older delivery of the same slice sent
+after it could then overwrite the newer copy, so it waits behind it, and a replay or retry asked
+meanwhile is refused, naming it.
 
-- **First checks:** on the dashboard, the waiting delivery's page shows "Waits behind" with the
-  version and the slice, for example "version 1 in slice 18 Oct 2026", and links to that delivery.
-  The deliver task's waiting reason, `waiting behind delivery <id>, <state>`, names it too. A wait
-  behind a delivery that is being sent ends by itself when that one ends.
-- **What to do:** usually nothing: the route works through its slices in order. A failed or held
-  delivery stops its own slice only; settle it as the section above says. If a route waits long
-  behind one delivery being sent, look at that delivery: a slow destination, or a budget it waits
-  for. A failed delivery retried later never overwrites a newer copy sent meanwhile: the sender
-  leaves out what the route holds newer. A delivery left "applying" whose deliver task failed (its
-  workers stopped three times with no recorded end) holds up only its own slice: retry its task
-  once the cause is found. While a newer delivery of the route failed, or waits again after a try,
-  it may have written at the destination with nothing recorded, so a retry or replay of an older
-  one is refused, naming it: retry that one first, or check the destination and skip it.
+- **First checks:** the waiting delivery's page shows "Waits behind" with the failed one's version,
+  and the deliver task's waiting reason, `waiting behind delivery <id>, failed`, names it too. A
+  refused `fcon data replay` or `fcon data retry` says "version N of the slice is failed and may have
+  written at the destination".
+- **What to do:** retry the failed one first; once it is applied, the older copies are left out.
+  If it can't go again, check at the destination what it holds of the records, then skip it with a
+  reason; the older one goes then.
 
 ### Changes wait for approval
 
@@ -1316,6 +1309,18 @@ and `fetch`; a plan of a comparison run whose source lacks them fails for good i
 The developer adds the calls named, or takes `pushes=` or `compare=` away, and publishes again. The
 poll goes on meanwhile.
 
+### A check refuses `triggers-on-split`, or a poll fails "not built yet"
+
+Webhooks and a full comparison go on a polled dataset split by its key's hash only, or not split. On
+one split by a value, a day or a month, a record could move between slices; that is left for a later
+change (#250). So `fcon check` refuses `pushes=` or `compare=` there ("webhooks and a comparison go
+on a dataset split by its key's hash only"), and a poll of such a dataset fails its plan for good:
+"planning a dataset split by a day, a month or a value is not built yet; read it from a table, or
+split it by its key's hash".
+
+- **What to do:** the developer splits the dataset by `ByKeyHash(buckets)`, or leaves `partition=`
+  out, or reads it from a table of slices, and publishes again.
+
 ### A read fails: "the source's list is incomplete"
 
 When a full read's list leaves records out, the hub asks the source for them. If more than 50 of
@@ -1528,13 +1533,10 @@ each route before the workers start, with the destination's owner when in doubt:
   <delivery> --reason "..."` stops one that must not go again; `fcon data replay <delivery>
   --reason "..."` sends a kept version again to a destination that lost it (refused while a newer
   version of the slice is waiting, applying, applied or being undone there, and while a newer one
-  failed, or waiting again after a try, may have written there with nothing recorded: in the slice,
-  or in any slice on a route that sends one slice at a time. Retry that one, or check the
-  destination and skip it, then replay); `fcon data reverse <delivery>
-  --reason "..."` undoes an applied delivery, on a route whose destination can undo it. On a route
-  that sends one slice at a time, only the route's last applied delivery, whatever its slice, is
-  undone, and none while another delivery is being sent or undone: the refusal names that one; wait
-  for it, or undo the later one first. No command decides this for you.
+  failed, or waiting again after a try, may have written there with nothing recorded. Retry that
+  one, or check the destination and skip it, then replay); `fcon data reverse <delivery>
+  --reason "..."` undoes an applied delivery, on a route whose destination can undo it. No command
+  decides this for you.
 - **Lost versions** (R6.9): a version whose stored data a restore took away should be marked
   lost, with its deliveries, rather than skipped. The command that finds them comes with #222;
   until then the drill leaves them out, and it checks them once #222 lands.
