@@ -17,10 +17,10 @@ from outside_systems import Effect, backwards, doubled
 
 EXAMPLES = 5  # how many of what is wrong the report names
 LEFT_OUT = (
-    "a worker killed while its package's process lives on, and a worker frozen and woken (an old value can land late)",
-    "a connection to the database that goes silent without closing (a worker keeps its task too long)",
-    "a server frozen while it schedules (no other server takes over until its process ends)",
-    "a record that kills its worker every time (its delivery is left as being sent, #202; its event is tried for ever)",
+    "a worker killed while its package's process lives on, and a worker frozen and woken (an old value can land late, #255)",
+    "a connection to the database that goes silent without closing (a worker keeps its task too long, #256)",
+    "a server frozen while it schedules (no other server takes over until its process ends, #257)",
+    "a record that kills its worker every time (its delivery is left as being sent, #202; its event is tried for ever, #258)",
     "a destination that shows a posting late, and can only be searched (posted twice, #220)",
 )
 

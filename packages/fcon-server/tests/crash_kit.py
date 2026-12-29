@@ -234,10 +234,9 @@ def known_fault(issue: str, what: str) -> pytest.MarkDecorator:
     """Marks a test that shows a fault the product has: it must fail until the issue is fixed, and pass from then on.
 
     Strictly: once it passes the run turns red until the mark is removed. Only the fault itself counts (`must`);
-    anything else that goes wrong fails the test as ever. The issue is named by its number (#202), with the letter of the
-    fault in design.md when it has no issue of its own yet.
+    anything else that goes wrong fails the test as ever. The issue is named by its number (#202).
     """
-    assert re.fullmatch(r"#\d+( [A-G])?", issue), f"a known fault names its issue, not {issue!r}"
+    assert re.fullmatch(r"#\d+", issue), f"a known fault names its issue, not {issue!r}"
     return pytest.mark.xfail(strict=True, raises=KnownFaultError, reason=f"{issue}: {what}")
 
 

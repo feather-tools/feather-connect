@@ -72,7 +72,7 @@ def test_a_post_that_a_search_does_not_show_yet_is_not_posted_twice(opens: Opens
         must(not doubled(hub.outside.effects()), "the warehouse has the order twice")
 
 
-@known_fault("#47 C", "a worker frozen as it sends goes on when it wakes, its delivery long finished by another")
+@known_fault("#255", "a worker frozen as it sends goes on when it wakes, its delivery long finished by another")
 def test_a_worker_that_wakes_up_sends_nothing_older_than_what_was_sent_since(opens: Opens):
     with opens("orders-copy") as hub:
         hub.outside.change({"id": 1})
@@ -112,7 +112,7 @@ def is_sending(hub: CrashHub) -> bool:
     return found is not None
 
 
-@known_fault("#47 C", "a worker's process killed alone leaves its package's process sending the rest of its block")
+@known_fault("#255", "a worker's process killed alone leaves its package's process sending the rest of its block")
 def test_a_worker_killed_alone_leaves_nothing_sending(opens: Opens):
     orders = (1, 2, 3)
     with opens("orders-each") as hub:
@@ -144,7 +144,7 @@ def silent(database_url: str) -> Iterator[tuple[Relay, Store]]:
         yield relay, Store(source, SystemClock(), new_id)
 
 
-@known_fault("#47 D", "a renewal on a silent connection never returns, so the task is not given up")
+@known_fault("#256", "a renewal on a silent connection never returns, so the task is not given up")
 def test_a_worker_that_the_database_stops_answering_gives_its_task_up_before_its_lease_ends(
     opens: Opens, silent: tuple[Relay, Store]
 ):
@@ -186,7 +186,7 @@ def leading_process(arguments: Sequence[str]) -> subprocess.Popen[bytes]:
     return process
 
 
-@known_fault("#47 E", "a frozen server's database session lives on, so its lock stays and no other server schedules")
+@known_fault("#257", "a frozen server's database session lives on, so its lock stays and no other server schedules")
 def test_another_server_schedules_once_the_one_that_did_is_frozen(empty_database_url: str):
     upgrade(empty_database_url, SystemClock())
     with leading_process([empty_database_url]) as frozen:
@@ -202,7 +202,7 @@ def test_another_server_schedules_once_the_one_that_did_is_frozen(empty_database
     must(term == 2, f"no server scheduled for {NOTICED_WITHIN_S:.0f} seconds")
 
 
-@known_fault("#47 F", "an event whose seal kills its worker each time is tried for ever, and never set aside")
+@known_fault("#258", "an event whose seal kills its worker each time is tried for ever, and never set aside")
 def test_an_event_that_kills_its_worker_every_time_is_set_aside(opens: Opens):
     with opens("orders-copy") as hub:
         hub.outside.change({"id": 1})
@@ -218,7 +218,7 @@ def test_an_event_that_kills_its_worker_every_time_is_set_aside(opens: Opens):
         must(hub.states("event") != ["waiting"], f"it still waits, its seals {hub.states('task')}")
 
 
-@known_fault("#47 G", "nothing wakes a delivery when the one ahead of it is done: each look costs its queue a minute")
+@known_fault("#254", "nothing wakes a delivery when the one ahead of it is done: each look costs its queue a minute")
 def test_a_delivery_goes_as_soon_as_the_one_ahead_of_it_is_done(opens: Opens):
     with opens("orders-copy") as hub:
         for each in (1, 2):

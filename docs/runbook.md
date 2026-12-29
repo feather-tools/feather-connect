@@ -1445,7 +1445,7 @@ each route before the workers start, with the destination's owner when in doubt:
   recognised; 135 approvals decided; one comparison given up and done by the next. Usual delay 12 seconds in the
   middle, recovery 41 minutes in the middle and 46 at most. The recovery is slow because of a known fault: a delivery waiting behind
   an earlier one of its slice looks again only once a minute, so a busy slice's queue sends 2 or 3 a minute, and grows
-  (`test_crash_weak_spots.py`, "#47 G"). Until it is fixed, compare a later run's recovery with this one.
+  (#254). Until it is fixed, compare a later run's recovery with this one.
 - **What it leaves out:** the end of the report names the failures the product has a known fault for. The crash tests
   show each of them (`packages/fcon-server/tests/test_crash_weak_spots.py`); once one is fixed, its failure joins the run.
 - **If it fails:** the report names examples and its seed. `--seed <n>` gives the same failures in the same order, not

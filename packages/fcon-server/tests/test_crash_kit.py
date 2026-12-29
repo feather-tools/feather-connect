@@ -132,7 +132,7 @@ def test_a_kill_that_never_comes_and_a_double_are_both_said(opens: Opens):
 class TestAKnownFault:
     def test_names_its_issue(self):
         assert known_fault("#202", "it sticks").kwargs["reason"] == "#202: it sticks"
-        assert known_fault("#47 C", "it lands late").kwargs["strict"] is True
+        assert known_fault("#255", "it lands late").kwargs["strict"] is True
         with pytest.raises(AssertionError, match="names its issue, not 'someday'"):
             known_fault("someday", "it sticks")
 
