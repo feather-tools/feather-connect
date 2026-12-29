@@ -289,9 +289,15 @@ def _end_no_longer_pushed(store: Store, context: Context, task: RunningTask) -> 
 def _next_task(tx: Transaction, dataset_name: str, partition_id: UUID, at_least: timedelta = SEAL_EVERY) -> None:
     """Adds the slice's next seal task while events of it wait, starting once the first of them may be claimed.
 
-    It starts `at_least` from now, at the soonest.
+    It starts `at_least` from now, at the soonest. Where a deployment took the dataset's webhooks and
+    comparison away meanwhile, the seal stays and no task is added: any events still waiting are set
+    aside, saying so, as nothing will fetch them (convention 19).
     """
-    dataset = pushed_dataset(tx, dataset_name)
+    try:
+        dataset = pushed_dataset(tx, dataset_name)
+    except NotPushedError:
+        set_aside_no_longer_pushed(tx, partition_id)
+        return
     wait = next_wait(tx, partition_id, fetches=dataset.event_kind == "trigger")
     if wait is None:
         return

@@ -14,6 +14,7 @@ import pytest
 from psycopg.types.json import Jsonb
 from test_worker_event_seals import Shop, task_state
 
+from fcon_server.catalog.recording import hold_catalog
 from fcon_server.data.partitions import parse_scheme
 from fcon_server.data.reading import start_read
 from fcon_server.data.versions import Dataset
@@ -21,7 +22,7 @@ from fcon_server.engine.sweeper import add_missing_seal_tasks
 from fcon_server.events.inbox import Event
 from fcon_server.store.context import Context
 from fcon_server.store.tables import CATALOG_DEFINITION, PACKAGE_VERSION
-from fcon_server.store.transaction import Store
+from fcon_server.store.transaction import Store, Transaction
 from fcon_server.worker.hosts import HostedCode, start_host
 
 pytestmark = [pytest.mark.database, pytest.mark.usefixtures("empty_queue")]
@@ -135,6 +136,24 @@ def test_an_event_waiting_with_no_seal_when_the_dataset_stops_taking_events_is_s
     add_missing_seal_tasks(shop.store, shop.tenant)
 
     assert event_states(shop) == [EventState("set_aside", GONE_AWAY)]
+
+
+def test_a_fetch_whose_dataset_stops_taking_events_before_its_seal_still_seals_what_it_fetched(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+):
+    """A deployment took the webhooks away between the source's answer and the seal: the answer is kept, no next seal."""
+    shop.holds({"1001": order(1001, "A", "paid")})
+    shop.push("orders", Event("evt-1", key="1001"))
+
+    def deployed_first(tx: Transaction, package: str) -> None:
+        no_longer_takes_events(shop)
+        hold_catalog(tx, package)
+
+    monkeypatch.setattr("fcon_server.worker.event_seals.hold_catalog", deployed_first)
+
+    seal = shop.sealed()
+
+    assert (event_states(shop), task_state(shop, seal.id)) == ([EventState("done", None)], "done")
 
 
 # -- an event seal refused by a read of another way: the event holds the bound, not the task (convention 19) --
