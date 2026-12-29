@@ -62,9 +62,59 @@ And no work is left waiting or failed
 Examples:
   | doing                                                    |
   | asking the shop for order 1001, which an event named     |
-  | reading the shop's orders on their schedule              |
+  | reading the shop's orders in their normal scheduled poll |
   | changing order 1001 into the warehouse's own form        |
   | waiting for the warehouse to answer for order 1001       |
+```
+
+### Requirement: A long comparison goes on after a crash
+The system SHALL finish a full comparison whose worker was killed, whether it was still reading or already sending what changed, and never put an older copy over an event's newer one that came meanwhile.
+
+#### Scenario: The worker is killed half-way through reading 20,000 orders
+
+```gherkin
+Given the warehouse holds 20,000 orders, of which the shop has since changed 12,000 and removed 1,000 without sending an event
+And the operator has said that a mass delete on "warehouse" is over 5,000 records
+And two workers are running
+And a comparison of the orders has read half of them, order 1001 among them as "paid"
+When the worker reading them is killed, and the shop ships order 1001 and sends an event naming it
+Then within 10 minutes the warehouse holds order 1001, status "shipped", and every other order as the shop has it
+And the warehouse holds no order the shop removed
+And the warehouse was never sent order 1001 as "paid" after "shipped"
+```
+
+#### Scenario: The worker is killed while it sends the 12,000 changes
+
+```gherkin
+Given the warehouse holds 20,000 orders, of which the shop has since changed 12,000 and removed 1,000 without sending an event
+And the operator has said that a mass delete on "warehouse" is over 5,000 records
+And two workers are running
+And the comparison of the orders has ended, and the warehouse has taken the first 5,000 of its changes
+When the worker sending them is killed, and the shop ships order 1001 and sends an event naming it
+Then within 10 minutes the warehouse holds order 1001, status "shipped", and every other order as the shop has it
+And no change took effect twice at the warehouse
+```
+
+### Requirement: A change that waits for approval survives a crash
+The system SHALL keep a change waiting for its approver through a crash, and send it once when it is approved.
+
+#### Scenario: Everything is killed while a doubled price waits
+
+```gherkin
+Given the new price of item 1001 waits for approval on the route "tills", because it doubled
+When the server and the worker are killed at once, and started again
+Then the new price of item 1001 still waits, and the tills still have the old one
+And once it is approved, within 3 minutes the tills have the new price, sent once
+```
+
+#### Scenario: Everything is killed just after the approval
+
+```gherkin
+Given the new price of item 1001 waits for approval on the route "tills", because it doubled
+And the approver has approved it, and it is not sent yet
+When the server and the worker are killed at once, and started again
+Then within 3 minutes the tills have the new price of item 1001, sent once
+And nothing asks for its approval again
 ```
 
 ### Requirement: Work goes on after the database restarts
