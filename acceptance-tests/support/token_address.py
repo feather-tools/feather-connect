@@ -1,7 +1,7 @@
 """A token address of the scenario's own, standing in for a system's accounts server where the
 simulators' own don't behave as a scenario needs (openspec/changes/oauth2-tokens, design
-decision 11): a plain HTTP server on 127.0.0.1 and a free port, run on a thread, like
-support/hub_receiver.py, closed when the scenario ends.
+decision 11): a plain HTTP server on 127.0.0.1 and a free port, run on a thread, closed when
+the scenario ends.
 
 It answers the token calls the hub makes, as a scenario has set it to answer (`answer_as`):
 

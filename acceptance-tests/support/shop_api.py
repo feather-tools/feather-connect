@@ -1,6 +1,6 @@
 """A stub shop API for the call-budgets scenarios (openspec/changes/call-budgets): a plain HTTP
-server of the scenario's own on 127.0.0.1 and a free port, run on a thread like
-support/hub_receiver.py, closed when the scenario ends.
+server of the scenario's own on 127.0.0.1 and a free port, run on a thread, closed when the
+scenario ends.
 
 The test package's code (pages/budget_project.py) calls it through the product's shared web
 client, so every call counts against the budget "shop-api". It answers every GET with 200 and a
