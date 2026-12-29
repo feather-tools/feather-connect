@@ -132,7 +132,8 @@ started, and behind another one sending. In its own slice, and in every slice of
 behind a later delivery that failed after a try: that one may have written with nothing recorded, which the
 check before sending can't see; the operator retries or skips it. On such a route it also waits behind a
 delivery of another slice that is kept going and is live, whatever its commit; or has started and is later,
-so its unrecorded write lands last; or, when this one has not started, is waiting, earlier and first in its
+so it finishes first and records what it wrote, and the earlier one, resuming after it, has its copies of
+those records left out by the check before sending (the older copy never lands last); or, when this one has not started, is waiting, earlier and first in its
 own slice. One with no open task (its task failed) holds up only its own slice. No two wait for each other: a
 live one waits for none, a started one waits only for later ones, and only one not started waits for an
 earlier one waiting. A retry or replay requested while such a failure stands is refused at once, with the

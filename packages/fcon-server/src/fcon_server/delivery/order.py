@@ -126,8 +126,9 @@ class _Blocker:
 # written with nothing recorded, so the check before sending could not leave the older copy out; the
 # operator retries or skips it. Where slices apply one at a time it also waits behind a delivery of
 # another slice that is kept going and (1) is live, whatever its commit: its block is at the
-# destination now; or (2) has started and is later: its unrecorded write must land last, so an
-# earlier one resuming goes after it; or (3) is waiting, earlier and first in its own slice, when
+# destination now; or (2) has started and is later: it may have written with nothing recorded, so
+# it finishes and records first, and the earlier one resuming after it has its copies of those
+# records left out by the check before sending (the newest version wins); or (3) is waiting, earlier and first in its own slice, when
 # this one has not started: the earliest that can goes first. One with no open task (its task
 # failed) holds up only its own slice. No two wait for each other: a live one is running and waits
 # for none, (2) points only from earlier to later, (3) only from a later one not started to an
