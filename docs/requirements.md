@@ -242,7 +242,7 @@ The change that closes an issue updates the Issues and Status of its requirement
 
 | ID | Requirement | M | Issues | Status |
 |---|---|---|---|---|
-| R6.1 | Killing any process loses no work that was acknowledged. | M1 | #43, #82, #47 | Partial: leases and reclaim built; plan, seal and deliver tasks end with their effect in one fenced transaction (#82); fault tests missing (#47) |
+| R6.1 | Killing any process loses no work that was acknowledged. | M1 | #43, #82, #47 | Partial: leases and reclaim built; plan, seal and deliver tasks end with their effect in one fenced transaction (#82); proven by the crash tests and the weekly durability run (#47), which show what is left: a delivery whose worker dies three times stays as being sent (#202), a posting shown late can be made twice (#220), four rarer ones (#255 to #258), and a queue of deliveries that drains slowly, though nothing in it is lost (#254) |
 | R6.2 | Failed calls are retried with growing, randomised waits that honour what the other system asks for. Steps have time limits. | M1 | #43, #45, #82 | Done: reads, seals and deliveries retried with growing, randomised waits that honour a retry-after; a time limit per kind of task (#82) |
 | R6.3 | Each version takes effect on each route once, even if a process dies between writing and recording it. | M1 | #36, #82 | Done: blocks recorded once with idempotency keys (#36), on workers by deliver tasks (#82) |
 | R6.4 | Nothing fails silently. Every scheduled start and every delivery is recorded, skipped ones too, with the reason. | M1 | #43, #44, #36 | Partial: runs, tasks and every delivery recorded, skipped ones with the reason; skipped starts with theirs (#44) |
@@ -452,8 +452,8 @@ Each must pass before the milestone it belongs to is released.
 | Q-01 | Webhook received to destination updated: 30 s or less for 95 in 100 events (aim: 5 s), at 50 events a second | Performance tests | M1 |
 | Q-02 | At least 15,000 rows a second per worker from source to spool in M1, and 20,000 in M2 (owner, 30-Nov-2026; #48) | Performance tests | M1 |
 | Q-03 | At least 5 million records a day per environment on the smallest supported deployment | Performance tests | M1 |
-| Q-04 | No delivery lost or doubled when any process is killed, the database restarts, or the network is slow | Fault tests | M1 |
-| Q-05 | A server restart costs a running task at most one retry. At most 5 minutes of data lost and 1 hour to restore after a failure | Fault tests, restore rehearsal | M1 |
+| Q-04 | No delivery lost or doubled when any process is killed, the database restarts, or the network is slow | The crash tests, and the weekly durability run (#47) | M1 |
+| Q-05 | A server restart costs a running task at most one retry. At most 5 minutes of data lost and 1 hour to restore after a failure | The crash tests (#47), restore rehearsal | M1 |
 | Q-06 | From a clean install, a demo flow is on the dashboard within 5 minutes | Release checklist | M1 |
 | Q-07 | One required database, with no extensions, so a managed one works | Design review | M1 |
 | Q-08 | The code that flows are written against is fully typed; test coverage gates are enforced in CI | CI | M1 |

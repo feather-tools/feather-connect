@@ -379,6 +379,13 @@ class World:
             self.screen.note("that database upgraded (fcon db upgrade, as setup)")
         return self._database
 
+    def use_database(self, database):
+        """The scenario's own database is this one, which it made itself: it has its address (`url`) and is dropped
+        when the scenario ends (`drop`)."""
+        if self._database is not None:
+            raise RuntimeError("the scenario already has a database of its own")
+        self._database = database
+
     def edit_an_applied_upgrade(self):
         name = self.own_database_state().edit_an_applied_upgrade()
         self.screen.note("an applied upgrade (%s) edited since it ran" % self.own_database_state().edited_upgrade)
@@ -450,6 +457,14 @@ class World:
         self._servers.remove(self.scenario_server)
         stack.stop(self.scenario_server)
         self.scenario_server = None
+
+    def kill_own_product(self):
+        """The product the scenario started killed at once, with no warning; start_own_product starts it again at
+        the same address."""
+        self._servers.remove(self.scenario_server)
+        stack.kill_tree(self.scenario_server)
+        self.scenario_server = None
+        self.screen.note("the server's process killed without warning")
 
     def scenario_server_still_running(self):
         """The server started on the scenario's own database has not stopped
