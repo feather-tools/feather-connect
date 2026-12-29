@@ -202,7 +202,7 @@ exact moments, so a failure it finds becomes a test of kind 1, 2 or 3.
 
 ## Weak spots expected
 
-Found by reading the code for this plan and its review. None has been reproduced yet; T7 does that first.
+Found by reading the code for this plan and its review. T7 reproduced all six; the first full run found a seventh, G.
 
 | | What | Effect | Where it stands |
 |---|---|---|---|
@@ -212,14 +212,15 @@ Found by reading the code for this plan and its review. None has been reproduced
 | D | A connection to the database that goes silent instead of closing: no time limit on the worker's connections (`store/pool.py` `OneConnectionEach`), while a renewal is only judged once its call returns (`worker/renewal.py`) | The worker doesn't let its task go at 20 seconds as designed, and its package goes on sending while another worker starts the same delivery. A task silent in mid-query keeps one of the worker's four places | New |
 | E | A server process that freezes while it schedules, its machine still running: the database sees its connection alive, so its lock stays (`engine/leader.py`) | Nothing is lost, but no server starts runs or hands on a dead worker's tasks until that process ends | New; a frozen machine is noticed |
 | F | An event whose seal kills its worker every time: the third failure ends the task, and the sweep adds a new one with a fresh count (`engine/sweeper.py` `add_missing_seal_tasks`) | It goes on for ever, killing a worker each time, and the event is never set aside (against R6.15) | New |
+| G | A delivery behind another of its slice looks again only after 30 to 60 seconds, and nothing wakes it when its turn comes (`worker/deliveries.py` `_wait`). Found by the first full run, not by reading | Nothing is lost, but a slice with a queue sends 2 or 3 deliveries a minute, whatever the load: at 8 new ones a minute the queue grows without a failure | New |
 
 ## Risks / Trade-offs
 
 - **The merge queue gets slower.** By about 3 minutes a scenario machine (about 20 now, stopped at 30). Measured in the build; if one would take over 5 minutes
   more, scenarios move to inner tests before the change is handed over.
 - **#207 merges first and changes a step.** The tests check what arrives, not how. The kills after each write count the writes at run time.
-- **A slice's queue may drain slowly.** A delivery behind another looks again only every 30 to 60 seconds. If
-  the long run shows a backlog that doesn't clear after a failure, that is a finding for the owner, not a reason to lower the load.
+- **A slice's queue may drain slowly.** A delivery behind another looks again only every 30 to 60 seconds. It
+  did: the first full run took 43 minutes to clear 600 waiting deliveries (weak spot G, for the owner). The load stays as it is.
 - **A test of silence can be read as our relay's doing.** It is: a silent database is played by a relay that
   accepts and never answers, as a database whose disk hangs does. A dead machine, which answers nothing at all, would be noticed
   sooner by some fixes than others; the issue for D says so.
