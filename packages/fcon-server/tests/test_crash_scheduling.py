@@ -36,7 +36,7 @@ class Server:
 
     def step(self) -> bool:
         """What it does every 5 seconds; whether it was killed at it, its session with the database then gone."""
-        self.connections.belongs_to_this_thread()
+        self.connections.count_the_writes_of(threading.current_thread())
         try:
             self._loop.step()
         except WorkerKilled:

@@ -8,7 +8,7 @@ A write added to the product later is covered with no new test.
 from itertools import count, cycle
 
 import pytest
-from crash_kit import CrashHub, Opens, Worker, kill_around_each_write, operator
+from crash_kit import CrashHub, Opens, Worker, freeze_around_each_write, kill_around_each_write, operator
 
 from fcon_sdk.core.partitions import Field, Scheme
 from fcon_server.api.environment import Environment
@@ -43,11 +43,18 @@ def test_a_poll_of_several_pages_its_seal_and_its_delivery_of_several_blocks(ope
     with opens("polled-copy") as hub:
         hub.set("polled-out", batch_size="2")
 
+        sent: list[int] = []
+
         def begin() -> None:
+            sent.append(len(hub.outside.requests("write")))
             hub.outside.change(*({"id": each} for each in range(1, 6)))
             hub.start("polled-copy")
 
-        killed = kill_around_each_write(hub, begin, lambda: hub.settled("polled-out"))
+        def check() -> None:
+            hub.settled("polled-out")
+            assert len(hub.outside.requests("write")) - sent[-1] <= 3 + 1  # three blocks, one of them sent again
+
+        killed = kill_around_each_write(hub, begin, check)
 
         assert killed.called_out >= 6  # three pages read, three blocks sent
 
@@ -317,3 +324,21 @@ def test_a_poll_whose_worker_loses_the_database_for_a_moment(opens: Opens):
             hub.start("polled-copy")
 
         kill_around_each_write(hub, begin, lambda: hub.settled("polled-out"), lives_on=True)
+
+
+def test_a_worker_frozen_after_any_write_writes_nothing_that_counts_once_it_wakes(opens: Opens):
+    with opens("polled-copy") as hub:
+
+        def begin() -> None:
+            hub.outside.change({"id": 1}, {"id": 2})
+            hub.start("polled-copy")
+
+        def check() -> None:
+            assert hub.outside.records("polled-out") == hub.outside.orders()
+            begin()  # one that wakes as it starts to read leaves a read open, which the next poll clears away
+            next_one = hub.worker()
+            hub.run_until_quiet(next_one)
+            next_one.close()
+            hub.settled("polled-out")
+
+        assert freeze_around_each_write(hub, begin, check) > 10

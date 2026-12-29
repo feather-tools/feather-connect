@@ -314,9 +314,9 @@ class Killable:
             self.is_dead = True
         self._end_if_dead(is_counted=True)
 
-    def belongs_to_this_thread(self) -> None:
-        """Counts the transactions of the calling thread from now on."""
-        self._thread = threading.current_thread()
+    def count_the_writes_of(self, thread: threading.Thread) -> None:
+        """Counts the transactions of this thread from now on, in place of the one that made it."""
+        self._thread = thread
 
     def _dies_before_the_next(self) -> bool:
         if isinstance(self.kill, Kill):
@@ -392,12 +392,8 @@ class Worker:
 
     def in_background(self, claimed: ClaimedTask) -> threading.Thread:
         """Runs the claimed task on a thread of its own, whose transactions now count as the process's."""
-
-        def run() -> None:
-            self.connections.belongs_to_this_thread()
-            self.run(claimed)
-
-        thread = threading.Thread(target=run, name="crash-worker", daemon=True)
+        thread = threading.Thread(target=self.run, args=(claimed,), name="crash-worker", daemon=True)
+        self.connections.count_the_writes_of(thread)
         thread.start()
         return thread
 
@@ -651,6 +647,19 @@ class CrashHub:
         with self.store.transaction(self.tenant) as tx:
             return [row.id for row in tx.fetch_all(_Id, query)]
 
+    def written(self) -> list[tuple[object, ...]]:
+        """What the hub has written of the tenant's work: each task, its ended tries, each delivery and each sealed version."""
+        query: LiteralString = """
+            SELECT 'task', id::text, state, row_version FROM fcon.task WHERE tenant_id = %(tenant_id)s
+            UNION ALL SELECT 'try', id::text, outcome, 1 FROM fcon.task_attempt WHERE tenant_id = %(tenant_id)s
+            UNION ALL SELECT 'delivery', id::text, state, row_version FROM fcon.delivery WHERE tenant_id = %(tenant_id)s
+            UNION ALL SELECT 'version', id::text, state, 1 FROM fcon.version
+                WHERE tenant_id = %(tenant_id)s AND state = 'sealed'
+            ORDER BY 1, 2
+        """
+        with psycopg.connect(self.database_url) as connection:
+            return connection.execute(query, {"tenant_id": self.tenant.tenant_id}).fetchall()
+
     def holds_waiting(self) -> list[UUID]:
         """The tenant's holds nobody has decided, oldest first."""
         return self.ids(
@@ -791,6 +800,50 @@ def _record(store: Store, tenant: Context, folder: Path, code: str) -> HostedCod
             del sys.modules[name]
     record(store, Caller(tenant, Role.OPERATOR), read_definitions(definitions))
     return HostedCode(Hosted(package, "1.0"), folder, module)
+
+
+def freeze_around_each_write(hub: CrashHub, begin: Callable[[], None], check: Callable[[], None]) -> int:
+    """Does a piece of work once for each of its writes, the worker frozen after it while another does the work, then woken.
+
+    `check` sees what became of it once the first has woken and ended. Gives how many writes it froze after.
+    """
+    write = 0
+    while True:
+        write += 1
+        begin()
+        frozen, wakes = threading.Event(), threading.Event()
+
+        def freeze(
+            ended: int, at: int = write, frozen: threading.Event = frozen, wakes: threading.Event = wakes
+        ) -> None:
+            if ended == at:
+                frozen.set()
+                wakes.wait(60)
+
+        sleeper, other = hub.worker(), hub.worker()
+        sleeper.connections.after_each = freeze
+        running = threading.Thread(target=hub.run_until_quiet, args=(sleeper,), daemon=True)
+        sleeper.connections.count_the_writes_of(running)
+        running.start()
+        while running.is_alive() and not frozen.wait(0.05):
+            pass
+        if not frozen.is_set():
+            check()
+            return write - 1
+        hub.take_over()
+        hub.run_until_quiet(other)
+        written = hub.written()
+        wakes.set()
+        running.join(60)
+        try:
+            assert not running.is_alive(), "the woken worker never ended"
+            assert hub.written() == written, "the woken worker wrote what another had done"
+            check()
+        except AssertionError as err:
+            raise AssertionError(f"frozen after write {write}: {err}") from err
+        finally:
+            sleeper.close()
+            other.close()
 
 
 type Opens = Callable[..., AbstractContextManager[CrashHub]]  # the fixture `opens`: a hub with the flows it is given
