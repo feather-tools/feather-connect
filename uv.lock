@@ -16,6 +16,8 @@ members = [
     "fcon-connector-sap-s4-cpi",
     "fcon-sdk",
     "fcon-server",
+    "fcon-template-erp-materials-to-pos",
+    "fcon-template-pos-sales-posting",
     "fcon-template-sap-product-feed",
     "fcon-workspace",
 ]
@@ -525,6 +527,16 @@ requires-dist = [
 ]
 
 [[package]]
+name = "fcon-template-erp-materials-to-pos"
+version = "0.1.0rc1"
+source = { editable = "packages/templates/fcon-template-erp-materials-to-pos" }
+
+[[package]]
+name = "fcon-template-pos-sales-posting"
+version = "0.1.0rc1"
+source = { editable = "packages/templates/fcon-template-pos-sales-posting" }
+
+[[package]]
 name = "fcon-template-sap-product-feed"
 version = "0.1.0"
 source = { editable = "packages/templates/fcon-template-sap-product-feed" }
@@ -547,6 +559,8 @@ dev = [
     { name = "fcon-connector-http" },
     { name = "fcon-connector-postgres" },
     { name = "fcon-connector-sap-s4-cpi" },
+    { name = "fcon-template-erp-materials-to-pos" },
+    { name = "fcon-template-pos-sales-posting" },
     { name = "fcon-template-sap-product-feed" },
     { name = "httpx2" },
     { name = "pyright", extra = ["nodejs"] },
@@ -571,6 +585,8 @@ dev = [
     { name = "fcon-connector-http", editable = "packages/connectors/fcon-connector-http" },
     { name = "fcon-connector-postgres", editable = "packages/connectors/fcon-connector-postgres" },
     { name = "fcon-connector-sap-s4-cpi", editable = "packages/connectors/fcon-connector-sap-s4-cpi" },
+    { name = "fcon-template-erp-materials-to-pos", editable = "packages/templates/fcon-template-erp-materials-to-pos" },
+    { name = "fcon-template-pos-sales-posting", editable = "packages/templates/fcon-template-pos-sales-posting" },
     { name = "fcon-template-sap-product-feed", editable = "packages/templates/fcon-template-sap-product-feed" },
     { name = "httpx2" },
     { name = "pyright", extras = ["nodejs"] },

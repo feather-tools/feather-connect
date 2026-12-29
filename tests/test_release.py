@@ -68,7 +68,13 @@ def test_a_new_project_takes_every_released_package_from_the_index():
     uv = tomllib.loads(skeleton.read_text(encoding="utf-8"))["tool"]["uv"]
 
     assert uv["index"] == [{"name": "feather-connect", "url": release.PACKAGE_INDEX, "explicit": True}]
-    assert uv["sources"] == {name: {"index": "feather-connect"} for name in release.RELEASED}
+    assert uv["sources"] == {name: {"index": "feather-connect"} for name in (*release.PRODUCT, *release.CONNECTORS)}
+
+
+def test_a_released_template_is_found_under_packages_templates(tmp_path: Path):
+    folder = release.package_folder(tmp_path, "fcon-template-erp-materials-to-pos")
+
+    assert folder == tmp_path / "packages" / "templates" / "fcon-template-erp-materials-to-pos"
 
 
 def test_the_released_packages_have_one_version_and_name_each_other_at_it():
