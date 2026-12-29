@@ -64,7 +64,7 @@ def test_a_sale_needs_a_token(program: Program, state: SystemState):
         "no lines",
         "lines not a list",
         "line not an object",
-        "no quantity",
+        "quantity nought",
         "price not a number",
         "not an object",
     ],
