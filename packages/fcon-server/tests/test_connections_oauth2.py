@@ -95,9 +95,9 @@ def test_a_client_credentials_grant_posts_no_refresh_token(token_address: TokenA
 def test_the_scope_is_posted_when_given(token_address: TokenAddress):
     token_address.answers(body=A_TOKEN)
 
-    sign_in(token_address.url, scope="ZohoInventory.items.READ")
+    sign_in(token_address.url, scope="inventory.items.read")
 
-    assert token_address.received[0].form["scope"] == ["ZohoInventory.items.READ"]
+    assert token_address.received[0].form["scope"] == ["inventory.items.read"]
 
 
 def test_the_client_signs_in_with_a_basic_header_by_default(token_address: TokenAddress):

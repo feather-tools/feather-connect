@@ -25,8 +25,10 @@ from psycopg.rows import dict_row
 
 TOKEN_TABLE = "fcon.connection_token"
 POS_SYSTEM, ERP_SYSTEM = "pos-1", "erp-1"
-TOKEN_PATHS = {POS_SYSTEM: "/oauth/v2/token", ERP_SYSTEM: "/oauth/token"}  # each system's token address
-POS_INVOICES_PATH = "/api/v1/invoices"
+TOKEN_PATH = "/oauth/token"  # each system's token address, under its own address
+POS_BILLS_PATH = "/api/bills"
+POS_PRICE_PATH = "/api/prices/%s"  # a price POS 1 is sent, by its material
+PUT = "PUT"
 CALLS_PATH = "/api/systems/%s/calls"
 OK = 200
 NOT_AUTHORIZED = 401
@@ -210,12 +212,18 @@ class GivenTokens:
 
     def token_calls(self, system):
         """The calls of the system's token address since the mark, oldest first: each its status."""
-        return [call for call in self.calls_since_mark(system) if call.get("path", "").endswith(TOKEN_PATHS[system])]
+        return [call for call in self.calls_since_mark(system) if call.get("path", "").endswith(TOKEN_PATH)]
 
     def tokens_given(self, system):
         """How many access tokens the system gave since the mark."""
         return sum(1 for call in self.token_calls(system) if call.get("status") == OK)
 
-    def invoices_calls(self):
-        """The calls of POS 1's invoices since the mark, oldest first."""
-        return [call for call in self.calls_since_mark(POS_SYSTEM) if call.get("path", "").endswith(POS_INVOICES_PATH)]
+    def bills_calls(self):
+        """The calls of POS 1's bills since the mark, oldest first."""
+        return [call for call in self.calls_since_mark(POS_SYSTEM) if call.get("path", "").endswith(POS_BILLS_PATH)]
+
+    def prices_kept(self, material):
+        """How many prices of `material` POS 1 kept (each a `PUT` it answered 200) since the mark."""
+        path = POS_PRICE_PATH % material
+        return sum(1 for call in self.calls_since_mark(POS_SYSTEM)
+                   if call.get("method") == PUT and call.get("path", "").endswith(path) and call.get("status") == OK)  # fmt: skip

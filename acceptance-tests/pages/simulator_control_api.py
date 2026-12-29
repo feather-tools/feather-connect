@@ -6,15 +6,17 @@ openspec/changes/simulator-app, design decisions 5, 6 and 10); the steps only sa
 what a test does, in the spec's words.
 
 Routes, under /api/systems/erp-1: `GET` (its whole state: `flaky`, `scenarios` as
-`[{"name", "on", "share"}]`, `serves.products`, `serves.prices`), `PUT mode`,
+`[{"name", "on", "share"}]`, `serves.materials`, `serves.prices`), `PUT mode`,
 `POST automatic/rounds`, `PUT scenarios/<scenario>` (`{"on", "share"}`), `PUT scenarios`
 (every one at once: `{"on"}`, `{"share"}` or both), `PUT flaky` (`{"on"}`), `PUT` and `DELETE
-entries/<kind>/<key>`, `POST reset` and `GET openapi.json` (its OpenAPI 3.1 description). Every
+entries/<kind>/<key>` (a material or a price by its material number), `POST reset` and `GET openapi.json` (its OpenAPI 3.1 description). Every
 change answers 2xx; anything else fails the step with what the simulator said.
 """
 
 from decimal import Decimal
 from urllib.parse import quote
+
+from pages.erp_program import AMOUNT
 
 SYSTEM = "erp-1"
 SYSTEM_PATH = "/api/systems/%s" % SYSTEM
@@ -27,8 +29,7 @@ ENTRY_PATH = SYSTEM_PATH + "/entries/%s/%s"
 RESET_PATH = SYSTEM_PATH + "/reset"
 DESCRIPTION_PATH = SYSTEM_PATH + "/openapi.json"
 
-PRODUCTS, PRICES = "products", "prices"
-PRODUCT, RECORD, MATERIAL, AMOUNT = "Product", "ConditionRecord", "Material", "ConditionRateValue"
+MATERIALS, PRICES = "materials", "prices"
 MANUAL, AUTOMATIC = "manual", "automatic"
 
 # The failure scenarios by the spec's words, and their names in the API.
@@ -81,13 +82,6 @@ class SimulatorControlApi:
         """ERP 1's whole state, as the API gives it."""
         return self._send("GET", SYSTEM_PATH)
 
-    def price_record_of(self, product):
-        """The condition record of `product`'s one price ERP 1 holds."""
-        records = [price[RECORD] for price in self.state()["serves"][PRICES] if price.get(MATERIAL) == product]
-        if len(records) != 1:
-            raise AssertionError("expected one price of %s, ERP 1 holds %r" % (product, records))
-        return records[0]
-
     def put_in_automatic_mode(self, adds, interval_s):
         """Automatic mode: `adds` entries of each kind added every `interval_s` seconds, none changed or deleted."""
         self._send("PUT", MODE_PATH, {"mode": AUTOMATIC, "interval_seconds": interval_s, "adds": adds,
@@ -129,14 +123,13 @@ class SimulatorControlApi:
         """Switches ERP 1's flaky calls off (no failure scenario applies, each kept as set) or back on."""
         self._send("PUT", FLAKY_PATH, {"on": on})
 
-    def change_price(self, product, amount):
-        """Changes `product`'s one price to `amount` ("135.00")."""
-        record = self.price_record_of(product)
-        self._send("PUT", ENTRY_PATH % (PRICES, quote(record, safe="")), {AMOUNT: str(Decimal(amount))})
+    def change_price(self, material, amount):
+        """Changes `material`'s one price to `amount` ("135.00")."""
+        self._send("PUT", ENTRY_PATH % (PRICES, quote(material, safe="")), {AMOUNT: str(Decimal(amount))})
 
-    def delete_product(self, product):
-        """Deletes `product`."""
-        self._send("DELETE", ENTRY_PATH % (PRODUCTS, quote(product, safe="")))
+    def delete_material(self, material):
+        """Deletes `material`."""
+        self._send("DELETE", ENTRY_PATH % (MATERIALS, quote(material, safe="")))
 
     def reset(self):
         """Resets ERP 1 to its starting set, with the default seed."""

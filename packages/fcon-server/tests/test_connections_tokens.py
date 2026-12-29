@@ -82,7 +82,7 @@ def declared(grant: str = "refresh_token") -> OAuth2:
         client_secret="client_secret",
         refresh_token="refresh_token" if grant == "refresh_token" else None,
         base_url="base_url",
-        auth_scheme="Zoho-oauthtoken",
+        auth_scheme="Shop-oauthtoken",
     )
 
 
@@ -195,7 +195,7 @@ def test_a_side_signs_in_with_the_token_its_token_address_gives(
 
     assert (token.access_token, token.scheme, token.origin) == (
         ACCESS_TOKEN,
-        "Zoho-oauthtoken",
+        "Shop-oauthtoken",
         "https://pos.example.test",
     )
 

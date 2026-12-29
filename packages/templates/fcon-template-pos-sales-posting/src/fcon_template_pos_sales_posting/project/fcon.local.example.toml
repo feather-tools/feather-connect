@@ -1,0 +1,24 @@
+# Your own settings and secrets for a local run, `fcon run <flow>`: copy this file to
+# fcon.local.toml, which git ignores, and fill in your values. A table here is laid over the same
+# table of fcon.toml; [secrets] holds the secrets' values, never kept in git.
+#
+# POS 1's and ERP 1's token addresses are plain http, on this machine: let the run sign in there by
+# setting the environment variable FCON_SIGN_IN_ALLOW_HTTP to true (PowerShell:
+# $env:FCON_SIGN_IN_ALLOW_HTTP = "true"). A real system's token address is https, and needs nothing
+# of the kind.
+
+# The sales report: the full path of its DuckDB file on this machine, made in README.md, step 5.
+# For MotherDuck, "md:<database>", and the secret motherduck-token below.
+[settings.bills-to-duckdb]
+database = "D:/Trials/shop-sales/sales-report.duckdb"
+
+[secrets]
+# The client secret the ERP gave you; ERP 1 takes any. A local run gives the POS the same one,
+# with its refresh token: POS 1 takes any client secret too. On a server, each connection has its own.
+client-secret = "erp-1-client-secret"
+# The POS's refresh token: POS 1's made-up one.
+refresh-token = "pos-1-refresh-token"
+# The password of the shop's database user (fcon.toml's user).
+password = "change-me"
+# MotherDuck's access token, only for a database "md:<name>".
+# motherduck-token = "..."

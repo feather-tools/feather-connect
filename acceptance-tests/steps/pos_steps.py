@@ -1,63 +1,76 @@
-"""Steps of the pos-simulator capability (openspec/changes/pos-simulator):
-POS 1, a plug-in of the simulator app.
+"""Steps of the pos-simulator capability (openspec/changes/light-simulator): the light POS 1, a
+plug-in of the simulator app, with its bills and their lines and the items and prices it is sent.
 
-"A program" calls POS 1 at its own address as a connector would
-(pages/pos_program.py), "a test" drives it through the simulator's control
-API (pages/pos_control_api.py), and "the control page" is a person's
-browser on its section (pages/pos_control_page.py). The simulator is
-started for each scenario with POS 1 alone (support/simulator.py).
+"A program" calls POS 1 at its own address, as a connector would (pages/pos_program.py); "a
+test" drives the control API (pages/pos_control_api.py); "the user" is a person on the control
+page, at POS 1's card (pages/pos_control_page.py). The simulator is started for each scenario
+(support/simulator.py) with POS 1 alone.
+
+'a test has switched on ..., for every call of POS 1' is also a step of the oauth2-sign-in
+scenarios, which sign in to POS 1.
 """
 
-from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import parse
 from behave import given, register_type, then, when
-from pages.pos_program import as_decimal
 
-SYSTEMS_SETTING = "FCON_SIMULATOR_SYSTEMS"
-POS_1 = "pos-1"
-NOT_AUTHORIZED = (401, 57)  # the POS's status and code for a token it does not take
-NO_SUCH_ORGANIZATION = (400, 6041)
-INVALID_VALUE = (400, 1001)
-NO_SUCH_INVOICE = (404, 1002)
-DAILY_LIMIT = (429, 45)
-REFRESH_TOKEN_INVALID = (400, "invalid_code")
-FAILED_CALL = 500
-MIDNIGHT_SLACK_S = 5  # how far "after midnight UTC" may be from midnight, for the call's own time
+from pages.pos_program import BILL, INVALID_GRANT, OK, TOTAL, UNAUTHORIZED, as_decimal, lines_of
+
+BILL_LINE = r'\d+ "[^"]+" at \d+\.\d{2} rupees'  # one line of a bill in words: 2 "TEA-001" at 120.00 rupees
 
 
-@parse.with_pattern(r"-?\d+\.\d{2}")
+@parse.with_pattern(r"\d+\.\d{2}")
 def _money(text):
+    """An amount in rupees, as the words give it: "135.00"."""
     return Decimal(text)
 
 
-register_type(Money=_money)
+@parse.with_pattern(r'[^"]+')
+def _text(text):
+    """A quoted value: any text without a quote."""
+    return text
+
+
+@parse.with_pattern(r"%s(?: and %s)*" % (BILL_LINE, BILL_LINE))
+def _bill_lines(text):
+    """The lines of a bill the words name, each as (quantity, material, price "120.00")."""
+    found = parse.findall('{quantity:d} "{material}" at {price} rupees', text)
+    return [(one["quantity"], one["material"], one["price"]) for one in found]
+
+
+register_type(Money=_money, PosText=_text, BillLines=_bill_lines)
 
 
 def _start(context):
     """Starts the scenario's simulator with POS 1 alone, unless it already runs."""
-    context.simulator.name_in_settings(SYSTEMS_SETTING, POS_1)
-    context.simulator.start()
+    context.pos_api.start()
+
+
+def _program(context):
+    return context.pos_program
 
 
 def _program_with_token(context):
     """The simulator started and the program holding an access token."""
     _start(context)
-    context.pos_program.has_access_token()
-    return context.pos_program
+    _program(context).has_access_token()
+    return _program(context)
 
 
-def _told(answer, status, code):
-    """Fails the step unless `answer` has `status` and the POS's `code`."""
-    assert answer.status == status and answer.code == code, "expected %d with code %r, the program got %r" % (
-        status,
-        code,
-        answer,
-    )
+def _read_bills_problem(read, count):
+    """Why a read did not get `count` bills, if it did not."""
+    if not read.answered():
+        return "the bills could not be read: %r" % read
+    return None if len(read.bills()) == count else "expected %d bills, the program got %r" % (count, read.numbers())
 
 
-# -- the simulator and the access token --------------------------------------
+def _told_to_sign_in(answer):
+    """Fails the step unless `answer` tells the program to sign in (401, with what is wrong)."""
+    assert answer.status == UNAUTHORIZED and answer.error, "expected to be told to sign in (401), got %r" % answer
+
+
+# -- the simulator, and the access token ----------------------------------------------------------
 
 
 @given("the simulator is running with POS 1")
@@ -65,72 +78,79 @@ def step_simulator_running_with_pos_1(context):
     _start(context)
 
 
-@given("a program has got an access token with the POS's refresh token")
 @given("a program has an access token for POS 1")
 def step_program_has_token(context):
     _program_with_token(context)
 
 
-@when("a program gets an access token with the POS's refresh token")
-@given("the program has then got a new access token with its refresh token")
-def step_program_gets_token(context):
-    context.pos_program.get_access_token()
+@given("a program has an access token for POS 1 and has noted the time")
+def step_program_has_token_noted_time(context):
+    _program_with_token(context).note_time()
 
 
-@then("it is told the access token lasts {seconds:d} seconds")
-def step_told_token_lasts(context, seconds):
-    answer = context.pos_program.token_answer
-    lifetime = context.pos_program.token_lifetime()
-    assert answer.status == 200 and lifetime == seconds, "expected an access token lasting %d s, got %r" % (
-        seconds,
-        answer,
-    )
+@when("a program trades its refresh token for an access token and reads the bills of POS 1")
+def step_trades_and_reads(context):
+    _program_with_token(context).read_bills()
 
 
-@then("it is told the refresh token is invalid, and gets no access token")
-def step_told_refresh_token_invalid(context):
-    answer = context.pos_program.token_answer
-    error, has_token = context.pos_program.token_refusal()
-    status, expected = REFRESH_TOKEN_INVALID
-    assert answer.status == status and error == expected, "expected %d with the error %r, got %r" % (
-        status,
-        expected,
-        answer,
-    )
-    assert not has_token, "a refused refresh token gives no access token, got %r" % answer
+@when("a program reads the bills of POS 1 without an access token")
+def step_reads_without_token(context):
+    _start(context)
+    _program(context).read_bills()
 
 
-@given("a test has then made the POS's access tokens expire now")
-def step_test_expires_tokens(context):
+@when("the program trades its refresh token again")
+def step_trades_again(context):
+    _program(context).get_access_token()
+
+
+@then("it was told its access token lasts {seconds:d} seconds")
+def step_told_lifetime(context, seconds):
+    lifetime = _program(context).token_lifetime()
+    assert lifetime == seconds, "expected an access token lasting %d seconds, the answer said %r: %r" % (
+        seconds, lifetime, _program(context).token_answer)  # fmt: skip
+
+
+@then("it is told the refresh token is not accepted, and gets no access token")
+def step_told_refresh_token_not_accepted(context):
+    error, got_token = _program(context).token_refusal()
+    answer = _program(context).token_answer
+    assert error == INVALID_GRANT and not got_token, "expected invalid_grant and no access token, got %r" % answer
+
+
+@then("it is told it must sign in, and gets no bill")
+def step_told_to_sign_in_no_bill(context):
+    read = _program(context).read
+    _told_to_sign_in(read.last)
+    assert not read.bills(), "the program got bills without an access token: %r" % read
+
+
+@then("it is told it must sign in again")
+def step_told_to_sign_in_again(context):
+    _told_to_sign_in(_program(context).read.last)
+
+
+@then("after trading its refresh token again it gets the {count:d} bills")
+def step_trades_again_gets_bills(context, count):
+    program = _program(context)
+    program.forget_access_token()
+    program.has_access_token()
+    problem = _read_bills_problem(program.read_bills(), count)
+    assert problem is None, problem
+
+
+@then("it still gets the {count:d} bills with the access token it had")
+def step_still_gets_bills(context, count):
+    problem = _read_bills_problem(_program(context).read_bills(), count)
+    assert problem is None, problem
+
+
+# -- a test, through the control API ------------------------------------------------------------
+
+
+@given("a test has made every access token of POS 1 expire now")
+def step_tokens_expire_now(context):
     context.pos_api.expire_access_tokens_now()
-
-
-@given("a test has made a program's access token for POS 1 expire now")
-def step_test_has_expired_programs_token(context):
-    _program_with_token(context)
-    context.pos_api.expire_access_tokens_now()
-
-
-@when("a test gives every failure scenario of POS 1 {share}, in one step, leaving each on or off as it was")
-def step_test_gives_every_scenario_share(context, share):
-    context.pos_api.give_every_scenario_share(share)
-
-
-@then("the program reading the invoices with its new access token gets the {count:d} invoices")
-def step_program_with_new_token_gets_invoices(context, count):
-    read = context.pos_program.read_invoices()
-    assert read.answered, "the invoices could not be read with the new access token: %r" % read
-    assert len(read.invoices()) == count, "expected %d invoices, the program got %r" % (count, read.numbers())
-
-
-@then("it is told it is not authorized, and gets no invoices")
-def step_told_not_authorized(context):
-    read = context.pos_program.read
-    _told(read.last, *NOT_AUTHORIZED)
-    assert not read.invoices(), "a refused read gets no invoices, the program got %r" % read
-
-
-# -- failure scenarios, switched on by a test --------------------------------
 
 
 @given("a test has switched on {scenario}, for {share} of POS 1")
@@ -139,274 +159,99 @@ def step_test_has_switched_on(context, scenario, share):
     context.pos_api.switch_on(scenario, share)
 
 
-@given("a test has then switched on {scenario}, for {share} of POS 1")
-def step_test_has_then_switched_on(context, scenario, share):
-    context.pos_api.switch_on(scenario, share)
+# -- the bills ----------------------------------------------------------------------------------
 
 
-@then("it is told it made too many calls today, and to try again after midnight UTC")
-def step_told_daily_limit(context):
-    answer = context.pos_program.read.last
-    _told(answer, *DAILY_LIMIT)
-    assert "daily" in answer.message.lower(), "expected the POS's message about the daily limit, got %r" % answer
-    retry_after = (answer.retry_after or "").strip()
-    assert retry_after.isdigit(), "expected when to try again (Retry-After in seconds), got %r" % answer.retry_after
-    try_again_at = datetime.now(UTC) + timedelta(seconds=int(retry_after))
-    nearest_midnight = (try_again_at + timedelta(hours=12)).replace(hour=0, minute=0, second=0, microsecond=0)
-    off_by = abs((try_again_at - nearest_midnight).total_seconds())
-    assert off_by <= MIDNIGHT_SLACK_S, "expected to try again at midnight UTC, Retry-After %s s says %s" % (
-        retry_after,
-        try_again_at.isoformat(timespec="seconds"),
-    )
+@when("the program reads the bills with its access token")
+def step_reads_bills(context):
+    _program(context).read_bills()
 
 
-@then("it is told the call failed, in the POS's words: a code and a message")
-def step_told_failed_in_pos_words(context):
-    answer = context.pos_program.read.last
-    code = answer.code
-    assert answer.status == FAILED_CALL, "expected a failed call (%d), the program got %r" % (FAILED_CALL, answer)
-    assert isinstance(code, int) and not isinstance(code, bool) and code != 0, (
-        "expected the POS's code (a number other than 0), got %r" % answer
-    )
-    assert answer.message.strip(), "expected the POS's message, got %r" % answer
-    assert "detail" not in answer.json, "expected the POS's format, not the simulator's own, got %r" % answer
+@when('the program reads the bill "{number:PosText}" alone')
+def step_reads_bill_alone(context, number):
+    _program(context).read_bill(number)
 
 
-# -- the invoices --------------------------------------------------------------
+@when("the program reads the bills {per_page:d} to a page")
+def step_reads_bill_pages(context, per_page):
+    _program(context).read_bills(per_page=per_page)
 
 
-@when("the program reads the invoices with its access token")
-def step_program_reads_invoices(context):
-    context.pos_program.read_invoices()
+@when("the program reads the bills changed since the noted time")
+def step_reads_bills_changed_since(context):
+    _program(context).read_bills_changed_since_noted()
 
 
-@then('it gets the {count:d} invoices, among them "{number}" for {total:Money}')
-def step_gets_invoices(context, count, number, total):
-    read = context.pos_program.read
-    assert read.answered, "the invoices could not be read: %r" % read
-    assert len(read.invoices()) == count, "expected %d invoices, the program got %r" % (count, read.numbers())
-    assert read.totals_of(number) == [total], "expected %r for %s, the program got %r" % (
-        number,
-        total,
-        read.totals_of(number),
-    )
+@then('it gets {count:d} bills, among them "{number:PosText}" for {total:Money} rupees')
+def step_gets_bills(context, count, number, total):
+    read = _program(context).read
+    problem = _read_bills_problem(read, count)
+    assert problem is None, problem
+    assert read.totals_of(number) == [total], "expected %s for %s, the program got %r" % (number, total, read)
 
 
-@when("the program reads the invoices of the organization {organization:d}")
-def step_program_reads_other_organization(context, organization):
-    context.pos_program.read_invoices(organization=str(organization))
+@then('it gets "{number:PosText}" for {total:Money} rupees, with {lines:BillLines}')
+def step_gets_bill_with_lines(context, number, total, lines):
+    answer = _program(context).last
+    bill = answer.json
+    assert answer.status == OK and bill.get(BILL) == number, "expected the bill %s, got %r" % (number, answer)
+    expected = [(quantity, material, Decimal(price)) for quantity, material, price in lines]
+    assert as_decimal(bill.get(TOTAL)) == total, "expected %s for %s, got %r" % (number, total, answer)
+    assert lines_of(bill) == expected, "expected the lines %r, got %r" % (expected, lines_of(bill))
 
 
-@then("it is told the organization does not exist")
-def step_told_no_such_organization(context):
-    read = context.pos_program.read
-    _told(read.last, *NO_SUCH_ORGANIZATION)
-    assert not read.invoices(), "a refused read gets no invoices, the program got %r" % read
-
-
-@given("a program has an access token for POS 1 and has noted the time")
-def step_program_has_token_and_noted_time(context):
-    _program_with_token(context).note_time()
-
-
-@given('a test has then changed the total of "{number}" to {total:Money}')
-def step_test_changes_total(context, number, total):
-    context.pos_api.change_total(number, str(total))
-
-
-@when("the program reads the invoices changed since the noted time")
-def step_program_reads_changed_since(context):
-    context.pos_program.read_invoices_changed_since_noted()
-
-
-@then('it gets "{number}" for {total:Money} alone')
-def step_gets_invoice_alone(context, number, total):
-    read = context.pos_program.read
-    assert read.answered, "the invoices could not be read: %r" % read
-    assert read.numbers() == [number], "expected %r alone, the program got %r" % (number, read.numbers())
-    assert read.totals_of(number) == [total], "expected %r for %s, the program got %r" % (
-        number,
-        total,
-        read.totals_of(number),
-    )
-
-
-@when("the program reads the invoices {per_page:d} to a page")
-def step_program_reads_by_page(context, per_page):
-    context.pos_program.read_invoices(per_page=per_page)
-
-
-@then("it gets {pages:d} pages of {sizes} invoices, the last saying no more follow")
-def step_gets_pages(context, pages, sizes):
-    read = context.pos_program.read
+@then("it gets {pages:d} pages of {sizes} bills, the last saying no more follow")
+def step_gets_pages_of_bills(context, pages, sizes):
+    read = _program(context).read
     expected = [int(size) for size in sizes.replace(" and ", ", ").split(", ")]
-    assert read.answered, "the pages could not be read: %r" % read
-    assert len(read.pages) == pages and read.page_sizes() == expected, "expected %d pages of %r, got %r" % (
-        pages,
-        expected,
-        read.page_sizes(),
-    )
-    assert not read.more_follow(), "the last page should say no more follow: %r" % read.last
+    assert read.answered(), "the bills could not be read: %r" % read
+    assert len(expected) == pages and read.page_sizes() == expected, "expected pages of %s, the program got %r" % (
+        expected, read.page_sizes())  # fmt: skip
+    assert not read.more_follow(), "the last page said more follow: %r" % read.last
 
 
-@then("it gets each of the {count:d} invoices once")
-def step_gets_each_once(context, count):
-    numbers = context.pos_program.read.numbers()
-    assert len(numbers) == count and len(set(numbers)) == count, "expected %d invoices once each, got %r" % (
-        count,
-        numbers,
-    )
+@then('it gets "{number:PosText}" alone, for {total:Money} rupees, with its one line')
+def step_gets_bill_alone(context, number, total):
+    read = _program(context).read
+    assert read.answered() and read.numbers() == [number], "expected only %s, the program got %r" % (number, read)
+    bill = read.bills()[0]
+    assert read.totals_of(number) == [total], "expected %s for %s, the program got %r" % (number, total, read)
+    assert len(lines_of(bill)) == 1, "expected %s with one line, the program got %r" % (number, bill)
 
 
-# -- the items and prices POS 1 was sent ---------------------------------------
+@given('the user has then added the bill "{number:PosText}" and its line, {lines:BillLines}, on the control page')
+def step_user_added_bill(context, number, lines):
+    context.pos_page.add_bill(number, lines)
 
 
-@given('a program has created the item "{name}" with the SKU "{sku}" at {rate:Money} in POS 1')
-def step_program_has_created_item(context, name, sku, rate):
-    answer = _program_with_token(context).create_item(name, sku, str(rate))
-    assert answer.status == 201, "the item %r was not created: %r" % (name, answer)
+# -- items and prices sent ------------------------------------------------------------------------
 
 
-@when('the program creates the item "{name}" with the SKU "{sku}" at {rate:Money}')
-@when('a program creates the item "{name}" with the SKU "{sku}" at {rate:Money}')
-def step_program_creates_item(context, name, sku, rate):
-    _start(context)
-    context.pos_program.create_item(name, sku, str(rate))
+@given('a program has an access token for POS 1 and has sent the item "{material:PosText}" "{name:PosText}" at '
+       "{amount:Money} rupees")  # fmt: skip
+def step_program_has_sent_item(context, material, name, amount):
+    program = _program_with_token(context)
+    program.sent(program.send_item(material, name), "the item %s" % material)
+    program.sent(program.send_price(material, "%.2f" % amount), "the price of %s" % material)
 
 
-@when('the program changes the price of "{sku}" to {rate:Money}')
-def step_program_changes_price(context, sku, rate):
-    context.pos_program.change_price(sku, str(rate))
+@when('the program sends the price of "{material:PosText}" as {amount:Money} rupees')
+def step_program_sends_price(context, material, amount):
+    program = _program(context)
+    program.sent(program.send_price(material, "%.2f" % amount), "the price of %s" % material)
 
 
-@then('a test reading what POS 1 was sent gets the price {rate:Money} for "{sku}", beside the item "{name}"')
-def step_test_reads_price_sent(context, rate, sku, name):
-    prices = context.pos_api.prices_sent_for(sku)
-    assert rate in prices, "expected the price %s for %r among what POS 1 was sent, got %r" % (rate, sku, prices)
+@when('a program creates the item "{name:PosText}" with the SKU "{material:PosText}" at {amount:Money}')
+def step_program_creates_item(context, name, material, amount):
+    program = _program_with_token(context)
+    program.sent(program.send_item(material, name), "the item %s" % material)
+    program.sent(program.send_price(material, "%.2f" % amount), "the price of %s" % material)
+
+
+@then('POS 1 was sent the item "{name:PosText}" and one price for "{material:PosText}", {amount:Money} rupees')
+def step_pos_was_sent(context, name, material, amount):
     items = context.pos_api.items_sent()
-    assert (name, sku) in items, "expected the item %r (%s) among what POS 1 was sent, got %r" % (name, sku, items)
+    prices = context.pos_api.prices_sent_for(material)
+    assert (material, name) in items, "expected the item %s %r among what POS 1 was sent: %r" % (material, name, items)
+    assert prices == [amount], "expected one price for %s, %s; POS 1 was sent %r" % (material, amount, prices)
 
-
-@then(
-    'the control page shows the item "{name}" and the price {rate:Money} for "{sku}" among what POS 1 was sent'
-)
-def step_page_shows_sent(context, name, rate, sku):
-    items = context.pos_page.items_sent()
-    assert (name, sku) in items, "expected the item %r (%s) on the page, it shows %r" % (name, sku, items)
-    prices = context.pos_page.prices_sent_for(sku)
-    assert rate in prices, "expected the price %s for %r on the page, it shows %r" % (rate, sku, prices)
-
-
-@then('"{name}" is refused, the program told its price is invalid')
-def step_item_refused_price_invalid(context, name):
-    answer = context.pos_program.last
-    _told(answer, *INVALID_VALUE)
-    said = answer.message.lower()
-    assert "rate" in said and "invalid" in said, "expected to be told the rate of %r is invalid, got %r" % (
-        name,
-        answer,
-    )
-
-
-@then('"{name}" is refused, the program told one of its values is invalid')
-def step_item_refused_value_invalid(context, name):
-    answer = context.pos_program.last
-    _told(answer, *INVALID_VALUE)
-    assert "invalid" in answer.message.lower(), "expected to be told a value of %r is invalid, got %r" % (
-        name,
-        answer,
-    )
-
-
-@then('POS 1 was sent "{kept}", and not "{refused}"')
-def step_pos_1_was_sent_one_not_other(context, kept, refused):
-    names = [name for name, _sku in context.pos_api.items_sent()]
-    assert kept in names, "expected %r among the items POS 1 was sent, got %r" % (kept, names)
-    assert refused not in names, "expected no %r among the items POS 1 was sent, got %r" % (refused, names)
-
-
-@then("POS 1 was sent no item")
-def step_pos_1_was_sent_no_item(context):
-    items = context.pos_api.items_sent()
-    assert not items, "expected no item among what POS 1 was sent, got %r" % items
-
-
-# -- one invoice with its line items (design decision 8) ---------------------------------
-
-
-def _line_items(answer):
-    """The line items of the one invoice an answer holds, or []."""
-    invoice = answer.json.get("invoice")
-    lines = invoice.get("line_items") if isinstance(invoice, dict) else None
-    return lines if isinstance(lines, list) else []
-
-
-def _sells(line, quantity, name, sku, rate):
-    """Whether a line item sells `quantity` of the item `name` with `sku` at `rate`."""
-    return (
-        line.get("quantity") == quantity
-        and line.get("name") == name
-        and line.get("sku") == sku
-        and as_decimal(line.get("rate")) == rate
-    )
-
-
-@when('the program reads the invoice "{number}" alone')
-def step_program_reads_invoice_by_number(context, number):
-    program = context.pos_program
-    program.read_invoice(program.invoice_id_of(number))
-
-
-@when("the program reads the invoice {invoice_id:d} alone")
-def step_program_reads_invoice_by_id(context, invoice_id):
-    context.pos_program.read_invoice(str(invoice_id))
-
-
-@then('it gets "{number}" with {count:d} line items')
-def step_gets_invoice_with_lines(context, number, count):
-    answer = context.pos_program.last
-    invoice = answer.json.get("invoice") if answer.status == 200 and answer.code == 0 else None
-    assert isinstance(invoice, dict) and invoice.get("invoice_number") == number, (
-        "expected the invoice %r, the program got %r" % (number, answer)
-    )
-    lines = _line_items(answer)
-    assert len(lines) == count, "expected %d line items, the program got %r" % (count, lines)
-
-
-@then('a line item sells {quantity:d} "{name}", SKU "{sku}", at {rate:Money}, {total:Money} in all')
-def step_line_item_sells(context, quantity, name, sku, rate, total):
-    lines = _line_items(context.pos_program.last)
-    found = [line for line in lines if _sells(line, quantity, name, sku, rate)]
-    assert found and as_decimal(found[0].get("item_total")) == total, (
-        "expected a line item selling %d %r (%s) at %s, %s in all; the program got %r"
-        % (quantity, name, sku, rate, total, lines)
-    )
-    assert found[0].get("item_id"), "expected the line item to name its item_id, the program got %r" % found
-
-
-@then("it is told the invoice does not exist")
-def step_told_no_such_invoice(context):
-    answer = context.pos_program.last
-    _told(answer, *NO_SUCH_INVOICE)
-    assert "invoice" not in answer.json, "a refused read gets no invoice, the program got %r" % answer
-
-
-@when("a test makes a round of automatic changes adding {count:d} invoice")
-def step_test_makes_round_adding_invoices(context, count):
-    context.pos_invoices_before = context.pos_api.invoice_ids()
-    context.pos_api.make_round_adding(count)
-
-
-@then(
-    'a program reading the new invoice alone gets one line item, selling "{name}", SKU "{sku}", at {rate:Money}'
-)
-def step_new_invoice_sells(context, name, sku, rate):
-    new = context.pos_api.invoice_ids() - context.pos_invoices_before
-    assert len(new) == 1, "expected one new invoice, POS 1 added %r" % sorted(new)
-    answer = context.pos_program.read_invoice(str(new.pop()))
-    lines = _line_items(answer)
-    assert len(lines) == 1 and any(_sells(line, line.get("quantity"), name, sku, rate) for line in lines), (
-        "expected one line item selling %r (%s) at %s, the program got %r" % (name, sku, rate, answer)
-    )
-    quantity = lines[0].get("quantity")
-    assert isinstance(quantity, int) and quantity >= 1, "expected a quantity of 1 or more, got %r" % lines

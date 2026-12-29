@@ -158,7 +158,10 @@ def step_check_json(context):
 
 @when('the developer runs the flow "{flow:Code}"')
 def step_run(context, flow):
-    _project(context).fcon("run", flow)
+    if _template(context).runs_flow(flow):  # a flow of a project started from a template
+        _template(context).run(flow)
+    else:
+        _project(context).fcon("run", flow)
 
 
 @when('a program runs the flow "{flow:Code}"')
@@ -231,9 +234,9 @@ def step_check_lists_flows(context, first, second, package):
     _ok(_template(context).check_lists(package, [first, second]))
 
 
-@then('the command says there is no template "{template:Code}", and lists "{known:Code}"')
-def step_no_template(context, template, known):
-    _ok(_template(context).says_no_template(template, known))
+@then('the command says there is no template "{template:Code}", and lists "{first:Code}" and "{second:Code}"')
+def step_no_template(context, template, first, second):
+    _ok(_template(context).says_no_template(template, (first, second)))
 
 
 @then("the folder is left empty")

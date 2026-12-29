@@ -51,13 +51,7 @@ def run(environ: Mapping[str, str], serve_app: Serve) -> int:
         return PROBLEM_EXIT_CODE
     try:
         hosts = (settings.host, *settings.allowed_hosts)
-        app = build_app(systems, seed=settings.seed, hosts=hosts, store=store)
-    except Problem as problem:  # an entry the state file holds that a system no longer takes
-        store.close()
-        print(problem.text(), file=sys.stderr)
-        return PROBLEM_EXIT_CODE
-    try:
-        serve_app(app, settings)
+        serve_app(build_app(systems, seed=settings.seed, hosts=hosts, store=store), settings)
     finally:
         store.close()
     return 0

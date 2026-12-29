@@ -3,7 +3,7 @@
 ## Purpose
 A release is a version of Feather Connect that people can install without its source code: its
 container image (a packaged copy of the product), its setup for one machine, and its Python packages,
-which are the flow library, the server, the command line and the built-in connectors. A maintainer
+which are the flow library, the server, the command line, the built-in connectors and the templates. A maintainer
 makes one by putting a tag on the code: a name, such as v0.1.0, that marks that exact state of it.
 Developers and servers get the packages from the product's package index: an address that lists every
 release's packages. A trial release, such as 0.2.0rc1, is one made to try the next version. Covers
@@ -19,7 +19,7 @@ Everything a release publishes SHALL carry the release's version, so a person wh
 ```gherkin
 Given the code's version is "0.1.0"
 When the maintainer releases it with the tag "v0.1.0"
-Then the release holds the flow library, the server, the command line and each built-in connector, all at version "0.1.0"
+Then the release holds the flow library, the server, the command line, each built-in connector and each template, all at version "0.1.0"
 ```
 
 ### Requirement: A tag that doesn't match releases nothing

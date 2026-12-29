@@ -1,19 +1,18 @@
-"""POS 1, a module of the simulator app (issue 133, openspec change pos-simulator).
+"""POS 1, a light, generic simulated point of sale (light-simulator, issue 243).
 
-Answers a program at `/systems/pos-1/` the way POS 1 does: a refresh token traded for access
-tokens, the invoices it serves, and the items and prices it is sent; openapi.json describes each
-call (kept in step by a test). `system()` is what the entry
-point `pos-1` in the group `fcon_simulator.systems` gives the app.
+Serves its bills, each with its lines, and takes the items and prices a program sends it, in the
+plain JSON of json_api.py, behind a refresh-token sign-in (tokens.py); openapi.json describes each
+call (kept in step by a test). `system()` is what the entry point `pos-1` in the group
+`fcon_simulator.systems` gives the app.
 """
 
 from importlib.resources import files
 
+from fcon_simulator.json_api import COMMON_ANSWERS
 from fcon_simulator.kit import SimulatedSystem
-from fcon_simulator.pos.answers import COMMON_ANSWERS
-from fcon_simulator.pos.invoices import INVOICES
-from fcon_simulator.pos.items import ITEMS_SENT, PRICES_SENT
+from fcon_simulator.pos.kinds import BILL_LINES, BILLS, ITEMS, PRICES
 from fcon_simulator.pos.routes import routes
-from fcon_simulator.pos.scenarios import POS_SCENARIOS
+from fcon_simulator.tokens import ACCESS_TOKENS_EXPIRED, REFRESH_REFUSED
 
 
 def system() -> SimulatedSystem:
@@ -21,11 +20,11 @@ def system() -> SimulatedSystem:
     return SimulatedSystem(
         name="pos-1",
         title="POS 1",
-        serves=(INVOICES,),
-        receives=(ITEMS_SENT, PRICES_SENT),
+        serves=(BILLS, BILL_LINES),
+        receives=(ITEMS, PRICES),
         routes=routes,
         starting_set=files(__package__) / "starting_set.json",
-        scenarios=POS_SCENARIOS,
+        scenarios=(ACCESS_TOKENS_EXPIRED, REFRESH_REFUSED),
         answers=COMMON_ANSWERS,
         api_description=files(__package__) / "openapi.json",
     )

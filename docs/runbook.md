@@ -337,9 +337,8 @@ machine, with an operator's token; one without runs in the server's container, a
   credentials"; for sides that sign in with OAuth2, one client id on both: "both sides sign in
   with the same client id". The test still passes. It is a choice the operator may make when the
   other system offers only one key, but then a read could change data with the credentials it
-  holds. A package whose write side signs in with the read side's client by default (SAP S4 CPI,
-  where CPI's roles and each entry point's allow-list keep the sides apart) is not warned about
-  one client id: its write side's Sign-in line says "same client as the read side" instead.
+  holds. A package whose write side signs in with the read side's client by default (where the
+  other system's own roles keep the sides apart) is not warned about one client id: its write side's Sign-in line says "same client as the read side" instead.
 - **First checks:** `fcon connections show <name>`, or the connection's page, shows the last
   test's lines; ask who looks after the other system whether it can give a user that can only
   read.
@@ -356,8 +355,7 @@ machine, with an operator's token; one without runs in the server's container, a
   set" and "the sign-in's secrets were not saved for its token and base addresses" mean the
   secrets are missing or were set for an address the side no longer uses; "the token address
   must use https" means the address is plain http on a server not set up for development. On a
-  write side that uses the read side's client (SAP S4 CPI, its own client id and secret left
-  empty), "the client secret isn't set" can mean the write side's token or base address differs
+  write side that uses the read side's client (its own client id and secret left empty), "the client secret isn't set" can mean the write side's token or base address differs
   from the read side's: the read side's secret goes only to the addresses it was entered for, and
   the page shows the write side's client secret as "Not set", "the read side's is for other
   addresses". Make the addresses the read side's, or set the write side's own secret. Every
@@ -443,22 +441,21 @@ machine, with an operator's token; one without runs in the server's container, a
 - **What to do:** get a refresh token of its own for this side from the system (below), and save
   that.
 
-### Getting a Zakya refresh token
+### Getting a refresh token
 
-Zakya (Zoho's POS) signs in by refresh token, which the operator gets once (A15):
+A system that signs in by refresh token gives the operator one once, from its own developer or
+API console:
 
-1. In Zoho's API console for the account's region (accounts.zoho.com, .in, .eu and so on: the
-   region of the Zakya organization), add a **Self Client**. Note its client id and client secret.
-2. Generate a code for the scopes the flows need (Zakya's read scopes for the read side, its
-   write scopes for the write side), with a short lifetime. This code is **not** a refresh token:
-   it lasts minutes and works once.
-3. Trade the code for a refresh token at the same region's accounts address:
-   `POST https://accounts.zoho.<region>/oauth/v2/token` with `grant_type=authorization_code`,
-   `client_id`, `client_secret` and `code`. The answer's `refresh_token` is the value to save.
+1. In the system's console, register a client for the hub. Note its client id and client secret.
+2. Ask for a code for the scopes the flows need (read scopes for the read side, write scopes for
+   the write side). Where the system gives a short-lived code first, it is **not** a refresh
+   token: it lasts minutes and works once.
+3. Trade the code for a refresh token at the system's token address, with
+   `grant_type=authorization_code`, `client_id`, `client_secret` and `code`. The answer's
+   `refresh_token` is the value to save.
 4. Save the client id as a setting and the client secret and refresh token as secrets of the side
    (`fcon connections set-secret <name> read.refresh-token --reason "..."`), and set the token
-   address to that region's `https://accounts.zoho.<region>/oauth/v2/token`. Do the same, with
-   its own code and refresh token, for the write side.
+   address to the system's. Do the same, with its own code and refresh token, for the write side.
 
 Pasting the code instead of the refresh token fails the first sign-in with "the system refused
 the sign-in".
@@ -531,37 +528,6 @@ the sign-in".
   (`fcon_connector_duckdb/change_table.sql`), in the same file or MotherDuck database, test the
   connection again, then retry the delivery.
 
-### An SAP read fails because SAP Integration Suite refused it
-
-- **What it means:** "SAP Integration Suite refused reading the products (or prices), because its
-  allow-list does not let the call through": the customer's iFlow lacks a call this package
-  version makes. "the client may not call the iFlow's read entry point": CPI's role check refused
-  it. "it answered <status>" is another failure of CPI's own (its route to SAP, Cloud Connector).
-- **First checks:** the task's log line gives the read's correlation id; find the message with
-  that application id in CPI's message monitor. Test the connection: its read side's line names
-  the calls the iFlow's allow-list lacks.
-- **What to do:** import the iFlow archive this package version builds
-  (`python -m fcon_connector_sap_s4_cpi.iflow fcon-iflow.zip`) and deploy it; check the technical
-  user has the role `fcon.read`. Never widen the read allow-list by hand. A posting that fails the
-  same way ("refused posting the sales orders") is the write entry point's: its role is
-  `fcon.write`, and its allow-list is never widened by hand either.
-
-### An SAP read fails because SAP refused it
-
-- **What it means:** "SAP refused reading the products: <SAP's message>": the iFlow passed the call
-  and SAP answered with an error, such as a missing authorization of the SAP user behind the iFlow.
-- **First checks:** SAP's message in the task's failure; the message in CPI's monitor by the
-  read's correlation id.
-- **What to do:** ask the SAP basis team to give the iFlow's SAP user the display rights the
-  message names (display only, R13.20), then retry.
-
-### An SAP connection test says the iFlow is older than the package needs
-
-- **What it means:** "the iFlow is version <v> and the package needs <need>": the archive deployed
-  in CPI was built by another package version.
-- **What to do:** build the archive with the installed package version and import it into CPI,
-  then test again.
-
 ### A web API read stops for a page, a cursor or a link seen before
 
 - **What it means:** "the cursor came back a second time, reading <path>", "the link came back a
@@ -626,53 +592,6 @@ the sign-in".
 - **What to do:** where the API marks deleted records, or can send an event for one, the flow's
   developer adds it. Else remove the record at the destinations by hand if it does harm there. Never
   read the dataset with `change=fc.Full()` instead: that deletes whatever a list leaves out.
-
-### An SAP posting fails because SAP refused the security token
-
-- **What it means:** "SAP refused the security token for posting the sales orders (or the goods
-  movements), after fetching it again": SAP turned down the token the connector fetched for the
-  block, and the one it fetched again for the same document. The connector never fetches a third
-  time, so nothing loops. A session SAP drops at once (a load balancer without sticky sessions in
-  front of SAP, a session timeout set very short) causes it.
-- **First checks:** the task's log line gives the block's correlation id; find the message with
-  that application id in CPI's message monitor and see SAP's answer to the post. Test the
-  connection: its write side fetches a token on each operation's documents.
-- **What to do:** have the SAP basis team check that SAP keeps the session the token was fetched in
-  (sticky sessions to one application server, the session timeout); then retry the delivery. The
-  sales already posted are found by their reference and not posted again.
-
-### A sale is refused by SAP
-
-- **What it means:** the delivery's outcome for that sale is refused with SAP's own message, such as
-  "The material FG-9999 does not exist or is not activated.": SAP turned down that document (400,
-  404, 409 or 422). The other sales of the block were posted.
-- **First checks:** the delivery's outcomes (`fcon deliveries`), the message for the sale.
-- **What to do:** correct what SAP names, in SAP (the product, the customer) or in the flow's route
-  transform (the order type, the plant, the movement type); the sale is sent again with its next
-  change, or by replaying the delivery.
-
-### A posted sale changed, and its change was refused
-
-- **What it means:** "posted as sales order 1000000001 (or material document 2026/4900000001):
-  change or cancel it in SAP": the sale had been posted, and a later version of it, or its delete,
-  reached the operation. The hub never changes or deletes a posted document.
-- **What to do:** make the correction in SAP: change or cancel the sales order, or reverse the
-  material document there. The refusal stays as the delivery's outcome; nothing else to do in the
-  hub.
-
-### A posting fails because SAP holds two documents for one sale
-
-- **What it means:** "SAP holds two sales orders (or material documents) for INV-000001,
-  1000000001 and 1000000002: remove the one posted twice in SAP, or change its customer reference so it
-  no longer names the sale, then retry": a block that may have
-  reached SAP was looked up before it was sent again, and SAP held two documents with that sale's
-  reference. Someone posted the sale by hand, or another system used the same reference.
-- **First checks:** both documents in SAP; which one is this hub's (its creation time, the CPI
-  message by the block's correlation id).
-- **What to do:** delete the extra sales order in SAP, or change its customer reference; for a
-  material document, reverse the extra one and change its reference document, since a reversal
-  keeps the original with its reference. When one document names the sale, retry the delivery: it
-  finds that one and keeps its number.
 
 ### The dashboard says other files are being uploaded
 

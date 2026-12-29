@@ -35,8 +35,6 @@ FCON_ENVIRONMENT=development FCON_SIMULATOR_SYSTEMS=erp-1,pos-1 FCON_SIMULATOR_D
 | `FCON_SIMULATOR_ALLOWED_HOSTS` | | A comma list of host names it answers at besides `127.0.0.1`, `localhost`, `[::1]` and `FCON_SIMULATOR_HOST` (`simulator` in a test environment). A request to any other host name is refused (400), so a web page cannot reach it through a name that resolves to this machine. |
 | `FCON_SIMULATOR_DATABASE` | `fcon-simulator.sqlite3` | The SQLite file each system's state is kept in, in the folder it starts in unless a path is given. `:memory:` keeps nothing. |
 | `FCON_ENVIRONMENT` | | `production` refuses to start. |
-| `FCON_SIMULATOR_ERP_1_WEBHOOK_URL` | | The hub's webhook address ERP 1 pushes price changes to (`http` or `https` only, with a host, a port from 1 to 65535 if it names one, and no user name, password, space, control character or non-ASCII path, else it refuses to start, without showing the address). Unset: nothing is pushed, and each change is an event "not sent: no hub address". |
-| `FCON_SIMULATOR_ERP_1_WEBHOOK_SECRET` | | The key ERP 1 signs each push with (`X-Fcon-Signature: sha256=<hex HMAC-SHA256 of the body>`), the hub's webhook secret. Unset: pushes go unsigned. Never shown or logged. |
 
 Each call a system answers is one line on stderr: `simulator <system> <METHOD> <path> <status> <ms>ms`.
 
@@ -46,7 +44,9 @@ its mode and mix, its failure scenarios, whether its flaky calls are on, its las
 its module keeps of its own) is
 written to the state file as it is made. Started again on the same file, each system takes up
 what it held, and one left in automatic mode goes on; a system the file does not hold starts
-from its starting set. Reset clears what the file holds of the system and writes its starting
+from its starting set, and so does one whose saved data no longer fits it (written by an older
+version of the simulator: an entry of a shape it no longer takes, or of a kind it no longer
+serves), saying so once in the log; the other systems keep theirs. Reset clears what the file holds of the system and writes its starting
 set. The random numbers are not kept: after a restart they start again from the seed. The file
 is for one simulator at a time: a second one started on it is refused, saying the file is in
 use. Delete the file to start every system afresh. A file written before the flaky switch
@@ -64,115 +64,51 @@ then points at `http://simulator:8131/systems/<name>`.
 | `erp-1` | ERP 1 | `fcon_simulator.erp` (issue 132) | Below. |
 | `pos-1` | POS 1 | `fcon_simulator.pos` (issue 133) | Below. |
 
-**ERP 1**, at `/systems/erp-1/`, as the customer's the integration
-layer puts it in front of the ERP (design: `openspec/changes/erp-simulator/`):
+Both answer in the same plain JSON (design: `openspec/changes/light-simulator/`). Every call under
+`/api/` carries `Authorization: Bearer <access token>`, got from `POST /oauth/token` and valid an
+hour; without a current one it answers 401. Errors are `{"error": "<what is wrong>"}` with their
+status (400, 401, 404, 422; the common failure scenarios' 403, 429 with `Retry-After: 60`, 500
+and 401 too). Money is text with two places (`"120.00"`) in rupees (`INR`); times are ISO 8601
+in UTC. A list, `GET /api/<kind>?changed_since=&page=&per_page=` (`page` from 1, `per_page` 1 to
+200, default 100), answers `{"<kind>": [...], "has_more": true|false}`, oldest change first, then
+by key, each record with its `changed_at`; a query value it cannot use is 400. Access tokens are
+random, the 1,000 newest kept with the system's state, so they last across a restart and a reset.
 
-- `POST oauth/token`: OAuth 2.0 client credentials (any client id and secret, in basic auth) give
-  a bearer token valid an hour; every other call answers 401 without one.
-- `http/fcon/read/` and `http/fcon/write/`, the read and the write iFlow, before
-  `API_PRODUCT_SRV/A_Product`, `API_SLSPRICINGCONDITIONRECORD_SRV/A_SlsPrcgCndnRecdValidity` and
-  `API_SLSPRICINGCONDITIONRECORD_SRV/A_SlsPrcgConditionRecord`:
-  OData V2 JSON lists and single entities (`('<key>')`; each entity's `__metadata.uri` leads back
-  to it, its key percent-encoded inside the quotes), with `$filter`, `$orderby`, `$top`,
-  `$skip`, `$inlinecount`, `$select`, `$expand` and `$format=json`; any other option is refused
-  (400). `$filter` is comparisons (`eq`, `gt`, `ge`, `lt`, `le`) joined by `and`, on the set's
-  fields and `LastChangeDateTime`, with `'text'` (quotes doubled), a whole number, `datetimeoffset'<ISO>'` or
-  `datetime'<ISO>'` (a date field compared by its day, the change time to the millisecond), so a
-  program reads page by page after a key (`Product gt 'FG-1003'`); `$orderby` is a comma list of
-  those fields (`LastChangeDateTime,Product`), ascending. Anything else, or any call while
-  `allow-list-refused` is on, is the integration layer's plain-text 403.
-- A product is served with its related records when `$expand` names them, built from its flat
-  entry (issue 124): `to_Description` (English), `to_SalesDelivery` (one per sales area, with its
-  sales status), `to_ProductSalesTax` (India, `JOIG`), `to_ProductUnitsOfMeasure` and, under it,
-  `to_ProductUnitsOfMeasure/to_InternationalArticleNumber` (its barcode, marked main). The flat
-  fields they come from (`GlobalTradeItemNumber`, `SalesAreas` as `1000/10, 2000/10:02`, a sales
-  status after the colon, `TaxClassification`) are not served at the top level. A price has its
-  `SalesOrganization` and `DistributionChannel`, and `Customer` (empty for the general price, a
-  customer's number for that customer's own price, filterable), and `$expand=to_SlsPrcgConditionRecord` gives its
-  condition record (rate and currency).
-- A price's condition record, `A_SlsPrcgConditionRecord` (key `ConditionRecord`), has its
-  `ConditionType`, `ConditionRateValue`, `ConditionCurrency` and `CreationDate` (the day the price
-  was made), no change time; `$expand=to_SlsPrcgCndnRecdValidity` gives its validity (product,
-  sales area, days). A filter may also ask SAP's day count, `NumberOfDaysSinceLastChange`: -1 for
-  a price never changed since it was made, else the whole days in UTC from its last change to
-  today (`NumberOfDaysSinceLastChange ge 0 and NumberOfDaysSinceLastChange le 3`).
-- `GET http/fcon/<iflow>/_info`, signed in, is the iFlow's description of itself:
-  `{"version": "1.0.0", "entry_point", "allow_list"}`: exactly the calls the iFlow lets through,
-  each `<METHOD> <path>`. The read list names the reads (products, prices, each service's
-  `$metadata`, and the documents posted); the write list the same reads, its changes (PATCH of one
-  entity by key) and its posts. `GET <service>/$metadata` of the products and prices services answers a small EDMX
-  document naming their entity sets and each one's properties and navigations.
-- Each answer's `X-Fcon-Source` header says who gave it: `cpi` for the integration layer's own
-  (the sign-in, an allow-list refusal, a call not signed in, `_info`), `sap` for the ERP's, its
-  refusals included.
-- Changes: a `GET` with `X-CSRF-Token: Fetch` gets the sign-in's security token, with a session
-  cookie (`SAP_SESSIONID_ERP1_100`) the ERP does not check; a `PATCH` of one
-  product or price through the write iFlow sends it and `If-Match` with the version read (the
-  `ETag`), and answers 204 with the new one (403 without the token, 428 without `If-Match`, 412
-  when stale).
-- Postings (design decision 10): a `POST` through the write iFlow, with the security token, of a
-  sales order to `API_SALES_ORDER_SRV/A_SalesOrder` (items in `to_Item`) or of a goods movement
-  to `API_MATERIAL_DOCUMENT_SRV/A_MaterialDocumentHeader` (items in `to_MaterialDocumentItem`),
-  as one deep insert: 201 with the document numbered (sales orders from 1000000001, material
-  documents from 4900000001) and its items; a material it does not hold, or anything else it
-  cannot take, 400 with nothing kept. A sales order item may carry its pricing conditions in
-  `to_PricingElement` (`ConditionType`, `ConditionRateValue`, `ConditionCurrency`); a goods
-  movement its `ReferenceDocument` (at most 16 characters). Read back with `$expand=to_Item`
-  (`to_Item/to_PricingElement` for the items' prices too, or `to_MaterialDocumentItem`), and
-  found by `$filter=PurchaseOrderByCustomer eq '...'` or `ReferenceDocument eq '...'` through
-  either iFlow; a material document's key names its year and its number. The documents show as
-  the tabs "Sales orders" and "Material documents", their items and the items' prices among what
-  ERP 1 was sent.
-- Its own scenarios: `allow-list-refused`, `stale-etag`, `csrf-fetch-failed`,
-  `csrf-token-expired`, `csrf-token-expired-once` (the next posting's or change's token refused,
-  then off), `answer-lost` (the next document posted is made, then answered 504 by the integration
-  layer, then off), `old-iflow` (`_info` says version 0.9.0, where the iFlows are 1.1.0) and
-  `erp-refuses-products` (a read of the products answered 403 by the ERP, "No authorization for
-  API_PRODUCT_SRV"); the common call faults answer in the ERP's error object.
-- Each call's `X-Fcon-Source` header is kept in its call log. Each price added or changed is
-  pushed to `FCON_SIMULATOR_ERP_1_WEBHOOK_URL` in the background: one `POST` of the hub's event
-  `{"id", "key", "time", "source": "erp-1", "type": "price.changed"}`, the key
-  `<Material>|<SalesOrganization>|<DistributionChannel>|<ConditionType>|<start day>`
-  (`FG-1001|1000|10|PPR0|2026-01-01`), then `|Customer=<customer>` for a customer's price, `%`
-  written `%25` and `|` `%7C` in every part, with `X-Fcon-Source: erp-1`, signed with
-  `FCON_SIMULATOR_ERP_1_WEBHOOK_SECRET` when it is set, a 5-second timeout and no retry;
-  each push, and the hub's answer, is shown on its Sent tab, in the table "Events sent to the hub", and at
-  `GET /api/systems/erp-1/events`. A deleted price pushes nothing.
-- It starts with five products (FG-1001 to FG-1005, FG-1001 sold in the sales areas 1000/10 and
-  2000/10) and eight prices, FG-1001's among them in 2000/10 and of the condition type ZPR1;
-  automatic mode makes products sold in 1000/10, each with a valid barcode, and prices in 1000/10
-  valid from the system's today up to 30 days ahead.
-
-**POS 1**, at `/systems/pos-1/`, answering as POS 1's public API documents (each call
-shape is an assumption the owner checks: `openspec/changes/pos-simulator/design.md`, Open
-questions). Its one organization is `60001`; its refresh token is `1000.simulated-refresh-token`.
+**ERP 1**, at `/systems/erp-1/`:
 
 | Call | Does |
 |---|---|
-| `POST /oauth/v2/token` | A form: `grant_type=refresh_token`, `client_id`, `client_secret` (any), `refresh_token`. Answers `access_token`, `expires_in` 3600, `token_type` Bearer; another refresh token 400 `{"error": "invalid_code"}`. |
-| `GET /api/v1/invoices` | `?organization_id=60001`, optional `last_modified_time` (ISO 8601), `page`, `per_page` (1 to 200, default 200): the invoices changed since that time, oldest change first, with `page_context.has_more_page`. No deletions are served. |
-| `GET /api/v1/invoices/<invoice_id>` | `?organization_id=60001`: one invoice with its `line_items` (`item_id`, `sku`, `name`, `quantity`, `rate`, `item_total`); 404 code 1002 for an invoice it does not serve. |
-| `POST /api/v1/items` | One item, JSON `name`, `sku`, `rate` (optional `description`, `unit`): 201 with the `item` and its new `item_id`. |
-| `PUT /api/v1/items/<item_id>` | Changes an item's fields; a change of `rate` is also kept as a price. |
+| `POST /oauth/token` | A form, `grant_type=client_credentials`, the client id and secret in a Basic header or as `client_id` and `client_secret` (any non-empty values; none kept). 400 `unsupported_grant_type`, 401 `invalid_client`. |
+| `GET /api/materials`, `GET /api/prices` | The materials (`material`, `name`, `unit`) and their prices (`material`, `amount`, `currency`), one current price per material, changed since a time, a page at a time. |
+| `GET /api/materials/<material>`, `GET /api/prices/<material>` | One alone, or 404. |
+| `PUT /api/sales/<bill>` | A sale with its lines: `{"bill", "sold_at", "currency", "total", "lines": [{"line", "material", "quantity", "price", "amount"}]}`. Kept by bill with its lines (posting it again replaces the sale and its lines whole, a line it no longer has forgotten) and answered `{"sale": ...}`; refused whole, 422, when a line names a material ERP 1 does not hold (`ERP 1 holds no material "TEA-999".`), two lines share a line number, or it cannot be taken. Shown as "Sales", with the count of its lines, and its lines as "Sale lines", keyed `<bill>-<line>` (`B-0001-1`). |
 
-Every call under `/api/v1/` carries `Authorization: Zoho-oauthtoken <access_token>` and is answered
-`{"code": 0, "message": "success", ...}`, or refused `{"code": <n>, "message": "..."}`: 401 code 57
-for an access token it does not take, 400 code 6041 for another organization, 400 code 1001 for a
-value it cannot use (`"rate is invalid"`, and not kept), 404 code 1002 for an unknown item or invoice. What it
-was sent shows as "Sent to it: Items" and "Sent to it: Prices", one row per call. Access tokens live
-in memory, the 1,000 newest, and a reset leaves them as they are.
+It starts with five materials and their prices: FG-1001 Espresso machine 349.00, FG-1002 Coffee
+grinder 129.00, FG-1003 Milk frother 59.00, TEA-001 Masala tea 120.00, TEA-002 Ginger tea 110.00.
+Automatic mode numbers new materials after the FG- ones held and prices materials held. Its own
+failure scenario: `access-tokens-expired`.
 
-Its own failure scenarios, and its answers to the common ones:
+**POS 1**, at `/systems/pos-1/`:
+
+| Call | Does |
+|---|---|
+| `POST /oauth/token` | A form, `grant_type=refresh_token&refresh_token=pos-1-refresh-token` (made up; a client id and secret may be sent, any taken). 400 `invalid_grant` for another refresh token, `unsupported_grant_type` for another grant. |
+| `GET /api/bills` | The bills changed since a time, a page at a time, each `{"bill", "sold_at", "currency", "total", "changed_at", "lines": [{"line", "material", "name", "quantity", "price", "amount"}]}`. A line's amount is its quantity times its price; the total is the sum of the lines. A bill counts as changed when one of its lines is added, changed or deleted. A bill without lines is not rung up yet and is left out. |
+| `GET /api/bills/<bill>` | One bill with its lines, or 404, as for a bill it does not hold, when the bill has no lines. |
+| `PUT /api/items/<material>`, `PUT /api/prices/<material>` | An item (`name`, `unit`) or a price (`amount`, `currency`), kept by material number (sending it again replaces it), answered `{"item": ...}` or `{"price": ...}`; 422 for a value it cannot keep. |
+
+Bills and bill lines (key `line_id`, such as `B-0001-1`, naming their bill) are two kinds, each
+added with the page's ordinary form. It starts with bills B-0001 (2 TEA-001 at 120.00 and 1
+FG-1002 at 129.00: 369.00) to B-0005, and has been sent no item or price. Automatic mode makes
+bills, sold today, and lines of the bills held; a new bill is numbered past every bill number a bill
+or a line names, so it never takes the lines a deleted bill left.
+
+Its own failure scenarios:
 
 | Name | Label | While on |
 |---|---|---|
-| `access-tokens-expired` | Access tokens expired | at the first call after it is switched on, every access token given so far expires; a new one works (to expire again, switch it on again; saving every scenario with it left on expires nothing) |
-| `refresh-refused` | Refresh token refused | the token address answers 400 `invalid_code`; calls with a current access token are still answered |
-| `record-refused` | Record refused (validation) | an item call is refused, 400 code 1001 `name is invalid`, the item not kept |
-| `day-limit-reached` | Daily limit reached | calls under `/api/v1/` answer 429 code 45, `Retry-After` the seconds to midnight UTC |
-| `call-limit-reached` | Call limit reached | the POS's per-minute limit: 429 code 44, `Retry-After: 60` |
-| `refused-call`, `failed-call` | | 403 code 9403, 500 code 9500 (codes of the simulator's own) |
-| `sign-in-expired`, `sign-in-refused` | | 401 code 57 |
+| `access-tokens-expired` | Access tokens expired | at the first call after it is switched on, every access token given so far is turned away; a new one works (to expire again, switch it on again; saving every scenario with it left on expires nothing) |
+| `refresh-refused` | Refresh token refused | the token address answers 400 `invalid_grant`; calls with a current access token are still answered |
 
 ## What it serves
 
@@ -266,8 +202,8 @@ A simulated system's module writes:
    `Field`s (`text`, `integer`, `decimal` with its `places`, or `date` in ISO 8601), and optionally
    a `maker(rng, number)` that makes a new entry for automatic mode from the seeded random numbers.
    A `seeing_maker(rng, number, making)`, declared in its place, also sees the system's today
-   (`making.today`, on its clock) and the keys each kind holds (`making.held["<kind>"]`): for
-   dates near today, or an entry that names one held. Without a maker, each field makes its own
+   (`making.today`, on its clock), the keys each kind holds (`making.held["<kind>"]`) and its
+   entries (`making.entries["<kind>"]`): for dates near today, or an entry that names one held. Without a maker, each field makes its own
    value; a text key is `<kind>-<number>`, a whole-number key the next number after those the
    kind holds.
 2. **Its starting set**: a JSON file in its module, `{"<kind>": [entry, ...]}`.
@@ -275,7 +211,7 @@ A simulated system's module writes:
    against its `SystemState`: `state.served(kind, changed_since=...)` (with the data faults applied),
    `state.served_one(kind, key)` (one entry read alone, the same faults but duplicates; `NotFound`
    while late rows hold it back), `state.deletions(kind, since)`, `state.add`, `state.change`, `state.delete`,
-   `state.receive(kind, values)`, `state.entry(kind, key)`, and `state.hits("<scenario>")` for a
+   `state.receive(kind, values)`, `state.forget_received(kind, key)`, `state.entry(kind, key)`, and `state.hits("<scenario>")` for a
    scenario its routes apply themselves. `json_object(request)` and `parse_time(text)` check what a
    program sends; raising `Refusal` answers 422 (`NotFound` 404, `AlreadyThere` 409). A route may
    be `async def` or plain `def` (FastAPI runs those on a thread pool): every read and change of
@@ -394,7 +330,7 @@ reset, and an event the job running at a reset logs is not kept). Each push is r
 page shows them on its Sent tab, in the table "Events sent to the hub" (with
 `hub_address` beside it), and `state.events()` and the control API give the
 last 200, newest first, cleared by reset. `routes(state)` runs each time an app is built on the
-state, so a plug-in adds its listeners once per state (ERP 1 keeps a weak map).
+state, so a plug-in adds its listeners once per state (POS 1's bills keep a weak map).
 
 **A plug-in's own parts.** `state.changed_at(kind, key)` is when an entry last changed, and
 `state.revision(kind, key)` its revision, one more at each change and from 1 again after a reset
@@ -402,7 +338,7 @@ state, so a plug-in adds its listeners once per state (ERP 1 keeps a weak map).
 counts the times a failure scenario was switched on (each time it is set on alone; only from off to
 on when every scenario is set at once, as the page's Save does; and when the flaky calls come back
 on with it set): a plug-in that acts when a scenario is switched on compares it with the count it
-saw last, as POS 1's `access-tokens-expired` does. `state.reset_listeners` are called after each reset, for what a plug-in
+saw last, as the light systems' `access-tokens-expired` does. `state.reset_listeners` are called after each reset, for what a plug-in
 keeps of its own (sign-ins, say). A plug-in's own setting is read in its system function from the
 environment; one it cannot use raises `SettingsError(what, todo)` (in the kit), and the command
 prints it and refuses to start.

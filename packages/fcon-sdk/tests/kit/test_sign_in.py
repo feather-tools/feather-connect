@@ -53,7 +53,7 @@ def refusal(make: Callable[[], object]) -> fc.FlowCodeError:
 
 
 def test_a_package_names_how_its_connection_signs_in():
-    sign_in = by_refresh_token(scope="scope", auth_scheme="Zoho-oauthtoken")
+    sign_in = by_refresh_token(scope="scope", auth_scheme="Shop-oauthtoken")
 
     assert pos_package(sign_in).sign_in is sign_in
 

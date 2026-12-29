@@ -1,4 +1,4 @@
-"""A connection's page whose write side takes the read side's client, through the whole app (spec: sap-s4-cpi-connector; issue 218).
+"""A connection's page whose write side takes the read side's client, through the whole app (issue 218).
 
 write-side-read-client design decisions 1, 2 and 4. "shop-flows 1.0" posts its sales through
 "shop-erp" in the pages' own tenant, its read side set in full and its write side's addresses

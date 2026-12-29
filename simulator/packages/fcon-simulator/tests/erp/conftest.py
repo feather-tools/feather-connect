@@ -1,17 +1,12 @@
-"""The ERP simulator's inner tests' fixtures: the system with a clock a test moves, its state, a client.
-
-A test that pushes to the hub gives `erp_system` a fake sender (test_webhook.py); the rest run
-with no hub address.
-"""
-
-from collections.abc import Iterator
+"""Fixtures of ERP 1's inner tests: its state on a clock a test moves, and a program calling it."""
 
 import pytest
+from erp_calls import Program
 from fastapi.testclient import TestClient
 from shop_system import Clock
 
-from fcon_simulator.erp import erp_system
-from fcon_simulator.kit import SimulatedSystem, SystemState
+from fcon_simulator.erp import system
+from fcon_simulator.kit import SystemState
 
 
 @pytest.fixture
@@ -20,16 +15,16 @@ def clock() -> Clock:
 
 
 @pytest.fixture
-def erp() -> SimulatedSystem:
-    return erp_system({})
+def state(clock: Clock) -> SystemState:
+    return SystemState(system(), clock=clock)
 
 
 @pytest.fixture
-def state(erp: SimulatedSystem, clock: Clock) -> SystemState:
-    return SystemState(erp, clock=clock)
+def program(state: SystemState) -> Program:
+    return Program(TestClient(state.system.app(state)))
 
 
 @pytest.fixture
-def client(state: SystemState) -> Iterator[TestClient]:
-    with TestClient(state.system.app(state)) as client:
-        yield client
+def signed_in(program: Program) -> Program:
+    program.sign_in()
+    return program

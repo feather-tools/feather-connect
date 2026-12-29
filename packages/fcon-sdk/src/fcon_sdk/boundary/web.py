@@ -61,7 +61,7 @@ class WebAnswer:
     """What the other system answered: its status, its headers (names in lower case) and its body.
 
     A header the answer repeats holds every value: `set-cookie`'s joined by a line break, since a
-    cookie's `Expires` holds a comma, any other's by `, ` (sap-s4-cpi-writes, design decision 6).
+    cookie's `Expires` holds a comma, any other's by `, `.
     `redirected_to` is the address that gave it, when another than the one called: its answer says
     nothing of what the called address names, a "not found" there is no "not found" here, and a
     link in it without an address is from there.

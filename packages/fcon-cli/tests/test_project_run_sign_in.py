@@ -100,7 +100,7 @@ package = ConnectorPackage(
         refresh_token="refresh_token",
         client_auth="body",
         base_url="base_url",
-        auth_scheme="Zoho-oauthtoken",
+        auth_scheme="Shop-oauthtoken",
     ),
 )
 """
@@ -212,7 +212,7 @@ def test_a_local_runs_read_calls_with_the_access_token(shop: Path, token_address
 
     fcon("run", "invoices-in")
 
-    assert api.authorizations == [f"Zoho-oauthtoken {ACCESS_TOKEN}"]
+    assert api.authorizations == [f"Shop-oauthtoken {ACCESS_TOKEN}"]
 
 
 def test_a_local_runs_read_is_never_given_the_sign_ins_fields(
@@ -236,14 +236,14 @@ def test_a_local_run_never_prints_the_access_token(shop: Path, token_address: To
 
     code, output = fcon("run", "echoes-in")
 
-    assert (code, "the POS answered Zoho-oauthtoken" in output, ACCESS_TOKEN in output) == (1, True, False)
+    assert (code, "the POS answered Shop-oauthtoken" in output, ACCESS_TOKEN in output) == (1, True, False)
 
 
 def test_a_deliverys_sender_masks_the_access_token(shop: Path, token_address: TokenAddress, api: _Api):
     local_settings(shop, token_address, api)
     sender = delivering.load_sender(shop, "shop-flows.prices", {"FCON_SIGN_IN_ALLOW_HTTP": "true"})
 
-    assert ACCESS_TOKEN not in sender.mask.text(f"the POS refused Zoho-oauthtoken {ACCESS_TOKEN}")
+    assert ACCESS_TOKEN not in sender.mask.text(f"the POS refused Shop-oauthtoken {ACCESS_TOKEN}")
 
 
 def test_a_refused_sign_in_stops_the_run_before_it_reads(
@@ -313,7 +313,7 @@ def test_a_deliverys_destination_calls_with_the_access_token(shop: Path, token_a
 
     outcomes_of(sender.destination, sender.ctx, _block(), reversing=False)
 
-    assert api.authorizations == [f"Zoho-oauthtoken {ACCESS_TOKEN}"]
+    assert api.authorizations == [f"Shop-oauthtoken {ACCESS_TOKEN}"]
 
 
 def test_a_deliverys_failed_sign_in_is_a_problem(shop: Path, token_address: TokenAddress, api: _Api):

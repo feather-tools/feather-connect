@@ -5,7 +5,9 @@ same file takes up what the last one held; reset clears it and writes the starti
 keeps values of its own; a file in use, or of another version, is refused.
 """
 
+import logging
 import sqlite3
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
@@ -77,6 +79,14 @@ def test_an_entry_added_again_after_a_delete_is_no_longer_a_deletion(shop: Simul
     state.add("products", {"code": "P-1", "name": "Kettle", "price": "30"})
 
     assert again(shop, store, clock).deletions("products", since=clock() - timedelta(1)) == []
+
+
+def test_a_received_entry_forgotten_is_gone_after_a_restart(shop: SimulatedSystem, store: Store, clock: Clock):
+    state = SystemState(shop, clock=clock, store=store)
+    state.receive("orders", {"code": "O-1", "quantity": 3})
+    state.forget_received("orders", "O-1")
+
+    assert again(shop, store, clock).received("orders") == []
 
 
 def test_what_was_sent_the_mode_the_scenarios_the_calls_and_the_count_made_are_there_after_a_restart(
@@ -198,33 +208,96 @@ def test_two_systems_on_one_file_keep_their_own_state(shop: SimulatedSystem, sto
     assert SystemState(other, seed=7, clock=clock, store=store).keys("products") == ["X"]
 
 
-def test_what_a_system_no_longer_declares_is_left_out_when_the_file_is_read(
-    shop: SimulatedSystem, store: Store, clock: Clock, tmp_path: Path
+def test_a_scenario_a_system_no_longer_declares_is_left_out_when_the_file_is_read(
+    shop: SimulatedSystem, store: Store, clock: Clock
 ):
     SystemState(shop, seed=7, clock=clock, store=store).set_scenario("failed-call", Setting(on=True))
     with store.changes():
-        store.put_entry("shop", "gone", "G-1", Kept({"code": "G-1"}, clock(), 1))
         store.put_setting("shop", "gone-scenario", Setting(on=True))
 
     restarted = again(shop, store, clock)
 
     assert restarted.setting("failed-call") == Setting(on=True)
-    assert [kind.name for kind in shop.serves] == ["products"]
 
 
-def test_an_entry_the_system_no_longer_takes_is_refused_saying_what_to_do(
+def save_an_entry_of_a_kind_no_longer_declared(store: Store, clock: Clock) -> None:
+    """Write an entry of a kind the shop no longer serves, as an older simulator's file would hold it."""
+    with store.changes():
+        store.put_entry("shop", "invoices", "I-1", Kept({"invoice": "I-1"}, clock(), 1))
+
+
+def test_a_system_whose_saved_entries_are_of_a_kind_it_no_longer_declares_starts_from_its_starting_set(
     shop: SimulatedSystem, store: Store, clock: Clock
 ):
-    SystemState(shop, seed=7, clock=clock, store=store)
+    SystemState(shop, seed=7, clock=clock, store=store).add("products", {"code": "P-3", "name": "Mug", "price": "8"})
+    save_an_entry_of_a_kind_no_longer_declared(store, clock)
+
+    restarted = again(shop, store, clock)
+
+    assert restarted.keys("products") == ["P-1", "P-2"]
+    assert sorted(store.load("shop").entries) == ["products"]
+
+
+def test_a_system_whose_entries_were_all_deleted_stays_empty_after_a_restart(
+    shop: SimulatedSystem, store: Store, clock: Clock
+):
+    state = SystemState(shop, seed=7, clock=clock, store=store)
+    state.delete("products", "P-1")
+    state.delete("products", "P-2")
+
+    assert again(shop, store, clock).keys("products") == []
+
+
+def save_an_old_shaped_product(store: Store, clock: Clock) -> None:
+    """Write a product of a shape the shop no longer takes, as an older simulator's file would hold it."""
     with store.changes():
         store.put_entry(
-            "shop", "products", "P-1", Kept({"code": "P-1", "name": "Kettle", "price": "a lot"}, clock(), 1)
+            "shop", "products", "P-9", Kept({"code": "P-9", "name": "Kettle", "price": "a lot"}, clock(), 1)
         )
 
-    with pytest.raises(StoreError, match="no longer takes") as refused:
+
+def test_a_system_whose_saved_entries_no_longer_fit_starts_from_its_starting_set(
+    shop: SimulatedSystem, store: Store, clock: Clock
+):
+    SystemState(shop, seed=7, clock=clock, store=store).add("products", {"code": "P-3", "name": "Mug", "price": "8"})
+    save_an_old_shaped_product(store, clock)
+
+    restarted = again(shop, store, clock)
+
+    assert restarted.keys("products") == ["P-1", "P-2"]
+    assert sorted(store.load("shop").entries["products"]) == ["P-1", "P-2"]
+
+
+@pytest.mark.parametrize("save_old_data", [save_an_old_shaped_product, save_an_entry_of_a_kind_no_longer_declared])
+def test_a_system_whose_saved_entries_no_longer_fit_says_so_once_in_the_log(
+    shop: SimulatedSystem,
+    store: Store,
+    clock: Clock,
+    caplog: pytest.LogCaptureFixture,
+    save_old_data: Callable[[Store, Clock], None],
+):
+    SystemState(shop, seed=7, clock=clock, store=store)
+    save_old_data(store, clock)
+
+    with caplog.at_level(logging.WARNING, logger="fcon_simulator.state"):
         again(shop, store, clock)
 
-    assert refused.value.todo.startswith("Reset Shop")
+    assert len(caplog.messages) == 1
+    assert caplog.messages[0].startswith(
+        "simulator shop: Shop's saved data was from an older version of the simulator"
+        " and was replaced by its starting set ("
+    )
+
+
+def test_another_system_keeps_its_saved_data_when_one_starts_afresh(shop: SimulatedSystem, store: Store, clock: Clock):
+    other = SimulatedSystem(name="other-shop", title="Other shop", serves=shop.serves, routes=shop.routes)
+    SystemState(shop, seed=7, clock=clock, store=store)
+    SystemState(other, seed=7, clock=clock, store=store).add("products", {"code": "X", "name": "X", "price": "1"})
+    save_an_old_shaped_product(store, clock)
+
+    again(shop, store, clock)
+
+    assert SystemState(other, seed=7, clock=clock, store=store).keys("products") == ["X"]
 
 
 def test_a_change_that_fails_partway_leaves_the_file_as_it_was(store: Store, clock: Clock):

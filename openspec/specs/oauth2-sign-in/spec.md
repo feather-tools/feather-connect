@@ -21,7 +21,7 @@ The system SHALL record, with a connector package, that its connection signs in 
 
 ```gherkin
 Given a connector package whose connection signs in to POS 1 with a refresh token, sending the access token as POS 1 asks
-When the developer records "shop-flows 1.0", which reads the stream "invoices" of that package through the connection "shop-pos"
+When the developer records "shop-flows 1.0", which reads the stream "bills" of that package through the connection "shop-pos"
 Then the catalog shows that "shop-pos" signs in with a refresh token, at the token address its settings give
 ```
 
@@ -32,7 +32,7 @@ The system SHALL refuse a package whose sign-in names a setting its connection d
 
 ```gherkin
 Given a connector package whose connection signs in to POS 1 with a refresh token, its client secret declared as a plain setting
-When the developer records "shop-flows 1.0", which reads the stream "invoices" of that package through the connection "shop-pos"
+When the developer records "shop-flows 1.0", which reads the stream "bills" of that package through the connection "shop-pos"
 Then recording "shop-flows 1.0" is refused, saying the client secret of the sign-in must be a secret
 ```
 
@@ -50,7 +50,7 @@ The system SHALL refuse to record a package that signs in to a connection differ
 #### Scenario: A second package with another token address is refused
 
 ```gherkin
-Given "shop-flows 1.0" has been recorded, reading invoices from POS 1 through the connection "shop-pos"
+Given "shop-flows 1.0" has been recorded, reading bills from POS 1 through the connection "shop-pos"
 When the developer records "stock-flows 1.0", whose package signs in to "shop-pos" at another token address
 Then recording "stock-flows 1.0" is refused, saying "shop-pos" already signs in another way in "shop-flows"
 ```
@@ -62,8 +62,8 @@ The system SHALL ask the system for one access token per side of a connection an
 
 ```gherkin
 Given the operator has set the read side of "shop-pos" with the client details and refresh token POS 1 accepts, and two workers are running
-When two runs of the flow that reads the invoices of "shop-pos" end, one on each worker
-Then both runs read the 5 invoices
+When two runs of the flow that reads the bills of "shop-pos" end, one on each worker
+Then both runs read the 5 bills
 And POS 1 gave one access token
 ```
 
@@ -71,7 +71,7 @@ And POS 1 gave one access token
 
 ```gherkin
 Given only the read side of "shop-pos" has been set, with the client details and refresh token POS 1 accepts
-When the operator tests the connection "shop-pos", and then a run of the flow that reads the invoices of "shop-pos" ends
+When the operator tests the connection "shop-pos", and then a run of the flow that reads the bills of "shop-pos" ends
 Then the test says OK, with the read side signed in and the write side not configured
 And POS 1 gave one access token
 ```
@@ -92,8 +92,8 @@ The system SHALL try to get a new access token before a task's first call when t
 
 ```gherkin
 Given the read side of "shop-pos" holds an access token with 4 minutes left
-When a run of the flow that reads the invoices of "shop-pos" ends
-Then the run read the 5 invoices with a new access token
+When a run of the flow that reads the bills of "shop-pos" ends
+Then the run read the 5 bills with a new access token
 And the read never sent the old one
 ```
 
@@ -101,8 +101,8 @@ And the read never sent the old one
 
 ```gherkin
 Given the read side of "shop-pos" holds an access token with 4 minutes left, and its token address answers that it is busy
-When a run of the flow that reads the invoices of "shop-pos" ends
-Then the run read the 5 invoices with the token it held
+When a run of the flow that reads the bills of "shop-pos" ends
+Then the run read the 5 bills with the token it held
 And the connection "shop-pos" doesn't show the read side's sign-in as failed
 ```
 
@@ -113,7 +113,7 @@ The system SHALL keep a new refresh token the system gives with an access token,
 
 ```gherkin
 Given the read side of "shop-pos" signs in at a token address that gives a new refresh token with each access token
-When two runs of the flow that reads the invoices of "shop-pos" end, the second after the first run's token has run out
+When two runs of the flow that reads the bills of "shop-pos" end, the second after the first run's token has run out
 Then the second run signed in with the refresh token the first sign-in was given
 And the connection "shop-pos" still shows the read side's refresh token as set, never its value
 ```
@@ -136,8 +136,8 @@ The system SHALL, when the system turns down the access token a task sent, get a
 
 ```gherkin
 Given the read side of "shop-pos" holds an access token, and a test has made every access token of POS 1 expire now
-When a run of the flow that reads the invoices of "shop-pos" ends
-Then the run read the 5 invoices
+When a run of the flow that reads the bills of "shop-pos" ends
+Then the run read the 5 bills
 And the read spent no try
 ```
 
@@ -157,7 +157,7 @@ The system SHALL fail a task whose new access token is turned down too, saying "
 
 ```gherkin
 Given the read side of "shop-pos" signs in at a token address whose access tokens POS 1 always turns down
-When a run of the flow that reads the invoices of "shop-pos" ends
+When a run of the flow that reads the bills of "shop-pos" ends
 Then the read fails with "the system refused the sign-in: check the connection's client details"
 And a second run within 5 minutes fails the same way without calling POS 1
 ```
@@ -169,9 +169,9 @@ The system SHALL, when the system refuses the sign-in itself, fail the side's ta
 
 ```gherkin
 Given a test has switched on the refresh token being refused, for every call of POS 1, and the read side of "shop-pos" holds no access token
-When a run of the flow that reads the invoices of "shop-pos" ends
-Then the read fails with "sign-in failed: the system refused the sign-in. Fix the connection's secrets"
-And POS 1 was asked for its invoices no time
+When a run of the flow that reads the bills of "shop-pos" ends
+Then the read fails with "sign-in failed: the refresh token or grant is not accepted. Fix the connection's secrets"
+And POS 1 was asked for its bills no time
 ```
 
 ### Requirement: A failed sign-in is tried again at most every 5 minutes
@@ -181,7 +181,7 @@ The system SHALL ask the token address again for a side whose sign-in failed no 
 
 ```gherkin
 Given the read side of "shop-pos" failed its sign-in 2 minutes ago
-When a run of the flow that reads the invoices of "shop-pos" ends
+When a run of the flow that reads the bills of "shop-pos" ends
 Then the read fails with "sign-in failed: the system refused the sign-in. Fix the connection's secrets"
 And POS 1 was asked for no new token
 And a run 4 minutes later asks POS 1 for a token again
@@ -194,7 +194,7 @@ The system SHALL show, for a refused sign-in, the reason the system gave only wh
 
 ```gherkin
 Given the read side of "shop-pos" signs in at a token address that refuses its client as unknown
-When a run of the flow that reads the invoices of "shop-pos" ends
+When a run of the flow that reads the bills of "shop-pos" ends
 Then the read fails with "sign-in failed: the client is not accepted. Fix the connection's secrets"
 ```
 
@@ -205,7 +205,7 @@ The system SHALL call a side's token address at most 5 times in any 10 minutes, 
 
 ```gherkin
 Given the token address of the read side of "shop-pos" was called 5 times from 10:00 to 10:04, each answering that it is busy, and the side holds no good token
-When a run of the flow that reads the invoices of "shop-pos" starts at 10:05
+When a run of the flow that reads the bills of "shop-pos" starts at 10:05
 Then the token address is not called again, and the read is put off until 10:10
 And the read spends no try
 ```
@@ -217,7 +217,7 @@ The system SHALL refuse, as a failed sign-in, an access token that lasts 5 minut
 
 ```gherkin
 Given the read side of "shop-pos" signs in at a token address that gives access tokens lasting 300 seconds
-When a run of the flow that reads the invoices of "shop-pos" ends
+When a run of the flow that reads the bills of "shop-pos" ends
 Then the read fails with "sign-in failed: the system's tokens last 5 minutes or less, which isn't supported. Fix the connection's secrets"
 ```
 
@@ -228,7 +228,7 @@ The system SHALL send the client secret and the refresh token only to the side's
 
 ```gherkin
 Given the server is not set up for development, and the token address of the read side of "shop-pos" is a plain http address
-When a run of the flow that reads the invoices of "shop-pos" ends
+When a run of the flow that reads the bills of "shop-pos" ends
 Then the read fails with "sign-in failed: the token address must use https. Fix the connection's settings"
 And nothing was sent to the token address
 ```
@@ -240,7 +240,7 @@ The system SHALL send the access token only to the side's base address, over htt
 
 ```gherkin
 Given the read side of "shop-pos" holds an access token, and the package's code asks for a page at an address other than the side's base address
-When a run of the flow that reads the invoices of "shop-pos" ends
+When a run of the flow that reads the bills of "shop-pos" ends
 Then the read fails, saying a signed-in call may go only to the side's base address
 And nothing was sent to the other address
 ```
@@ -264,8 +264,8 @@ The system SHALL record in the audit log each new access token a side gets and e
 
 ```gherkin
 Given a test has switched on the refresh token being refused, for every call of POS 1
-When a run of the flow that reads the invoices of "shop-pos" ends
-Then the audit log shows the read side of "shop-pos" failed its sign-in, the system having refused it
+When a run of the flow that reads the bills of "shop-pos" ends
+Then the audit log shows the read side of "shop-pos" failed its sign-in, its refresh token not accepted
 And the audit record holds no token or secret
 ```
 
@@ -278,7 +278,7 @@ The system SHALL drop a side's access token, and its failure or pause, when the 
 Given the read side of "shop-pos" has failed its sign-in
 When the operator replaces the read side's client secret with one POS 1 accepts, giving the reason "new client secret"
 Then the connection "shop-pos" no longer shows the read side's sign-in as failed
-And the next run of the flow that reads the invoices of "shop-pos" reads the 5 invoices
+And the next run of the flow that reads the bills of "shop-pos" reads the 5 bills
 ```
 
 ### Requirement: A replaced refresh token outlives other edits
@@ -288,7 +288,7 @@ The system SHALL keep a refresh token the system gave through the operator's oth
 
 ```gherkin
 Given the read side of "shop-pos" signs in at a token address that gives a new refresh token with each access token, and has signed in once
-When the operator replaces the read side's client secret, and a run of the flow that reads the invoices of "shop-pos" ends
+When the operator replaces the read side's client secret, and a run of the flow that reads the bills of "shop-pos" ends
 Then the run signed in with the refresh token the first sign-in was given
 ```
 
@@ -301,7 +301,7 @@ The system SHALL clear a side's client secret and refresh token when the operato
 Given the operator has set the read side of "shop-pos" with the client details and refresh token POS 1 accepts
 When the operator changes the read side's token address, giving the reason "moved to the EU accounts server"
 Then the connection "shop-pos" shows the read side's client secret and refresh token as not set
-And the next run of the flow that reads the invoices of "shop-pos" fails before any call with "sign-in failed: the client secret and refresh token aren't set. Fix the connection's secrets"
+And the next run of the flow that reads the bills of "shop-pos" fails before any call with "sign-in failed: the client secret and refresh token aren't set. Fix the connection's secrets"
 ```
 
 ### Requirement: One refresh token serves one side
@@ -319,11 +319,11 @@ And the write side's refresh token stays not set
 ### Requirement: A local run signs in the same way
 The system SHALL sign a local run of a flow in with the secrets in the project's local settings, and hand the package's code only the access token.
 
-#### Scenario: A local run reads the invoices
+#### Scenario: A local run reads the bills
 
 ```gherkin
 Given the project's local settings hold the client details and refresh token POS 1 accepts for the read side of "shop-pos"
-When the developer runs the flow that reads the invoices of "shop-pos" locally
-Then the run reads the 5 invoices
+When the developer runs the flow that reads the bills of "shop-pos" locally
+Then the run reads the 5 bills
 And the read was never given the client secret or the refresh token
 ```
