@@ -11,8 +11,11 @@ waits behind one applying in another slice whose version moved records from its 
 replay of the old slice made while the new one sends; that one locked this slice when it started.
 A delivery an operator makes of an older copy out of line (`OUT_OF_LINE`: a replay, a set-aside
 record sent again) and a delivery of any other slice of the route wait for each other while one is
-applying; such a delivery's start takes the route's lock alone, every other start shares it, so they
-see each other.
+applying; while one waits for its turn, later deliveries of the route's other slices wait behind it,
+so a busy route lets it in. A delivery of a slice's state with no version's moves (`STATE_KINDS`: a
+route's start, a catch-up; or one that superseded another) and an applying delivery of another slice
+at an earlier commit wait for each other. Such deliveries' starts take the route's lock alone, every
+other start shares it, so they see each other.
 `held_with_its_waits` gives what a delivery waits for in other slices, for an operator's skip to refuse. `start` opens a
 `running` attempt holding a lease on the database's clock (ADR 0029), refuses while another
 attempt's lease is live, and ends one whose lease passed as `crashed` (the design's adversarial
@@ -46,6 +49,9 @@ REPLAY_LOCK_CLASS = 207  # the advisory lock class of a route's starts as an out
 # The kinds an operator makes of an older copy, out of its version's line: an old version replayed, a
 # set-aside record sent again. A later version names no move back to their slice, so they wait apart.
 OUT_OF_LINE = ("replay", "released")
+# The kinds that send a slice's state with no version's moves: a route's start, a catch-up after a skip. A
+# delivery that superseded another sends its slice's state too.
+STATE_KINDS = ("starting", "catch_up")
 _ROUTE_LOCK = "SELECT pg_advisory_xact_lock(%(lock_class)s, hashtext(%(tenant_id)s || ':' || %(route_id)s::text))"
 _ROUTE_LOCK_SHARED = (
     "SELECT pg_advisory_xact_lock_shared(%(lock_class)s, hashtext(%(tenant_id)s || ':' || %(route_id)s::text))"
@@ -130,7 +136,10 @@ class _Blocker:
 # applying at once only the later waits, so again never the two for each other. An out-of-line delivery
 # (a replay or a resend, rare) and a delivery of any other slice of the route wait for each other while one
 # is applying, the same way: an older copy names no move, nor does a later version once the move between
-# was skipped.
+# was skipped. While an out-of-line delivery waits with nothing earlier of its own slice in front of it,
+# every later delivery of another slice waits behind it, so it gets its turn on a busy route. A delivery of
+# a slice's state names no move either: it and an applying delivery of another slice at an earlier commit
+# wait for each other; at one commit a record is in one slice, so a route's starting deliveries never do.
 _BLOCKER = """
     SELECT id, state FROM ((SELECT id, state, commit_number FROM fcon.delivery
     WHERE tenant_id = %(tenant_id)s AND route_id = %(route_id)s AND partition_id = ANY(%(partition_ids)s::uuid[])
@@ -150,11 +159,25 @@ _BLOCKER = """
         AND (%(is_applying)s IS FALSE OR (d.commit_number, d.id) < (%(commit_number)s, %(id)s))
     ORDER BY d.commit_number, d.id LIMIT 1)
     UNION ALL
-    (SELECT id, state, commit_number FROM fcon.delivery
-    WHERE tenant_id = %(tenant_id)s AND route_id = %(route_id)s AND state = 'applying'
-        AND partition_id <> %(partition_id)s AND (kind = ANY(%(out_of_line)s) OR %(is_out_of_line)s)
-        AND (%(is_applying)s IS FALSE OR (commit_number, id) < (%(commit_number)s, %(id)s))
-    ORDER BY commit_number, id LIMIT 1)) AS found
+    (SELECT d.id, d.state, d.commit_number FROM fcon.delivery d
+    WHERE d.tenant_id = %(tenant_id)s AND d.route_id = %(route_id)s AND d.state = 'applying'
+        AND d.partition_id <> %(partition_id)s
+        AND (%(is_applying)s IS FALSE OR (d.commit_number, d.id) < (%(commit_number)s, %(id)s))
+        AND (d.kind = ANY(%(out_of_line)s) OR %(is_out_of_line)s
+            OR (%(sends_state)s AND d.commit_number < %(commit_number)s)
+            OR (d.commit_number > %(commit_number)s AND (d.kind = ANY(%(state_kinds)s) OR EXISTS (
+                SELECT FROM fcon.delivery s WHERE s.tenant_id = %(tenant_id)s AND s.superseded_by_id = d.id))))
+    ORDER BY d.commit_number, d.id LIMIT 1)
+    UNION ALL
+    (SELECT r.id, r.state, r.commit_number FROM fcon.delivery r
+    WHERE r.tenant_id = %(tenant_id)s AND r.route_id = %(route_id)s AND r.state = 'waiting'
+        AND r.partition_id <> %(partition_id)s AND r.kind = ANY(%(out_of_line)s) AND %(is_applying)s IS FALSE
+        AND (r.commit_number, r.id) < (%(commit_number)s, %(id)s)
+        AND NOT EXISTS (
+            SELECT FROM fcon.delivery o
+            WHERE o.tenant_id = %(tenant_id)s AND o.route_id = r.route_id AND o.partition_id = r.partition_id
+                AND (o.commit_number, o.id) < (r.commit_number, r.id) AND o.state <> ALL(%(done)s))
+    ORDER BY r.commit_number, r.id LIMIT 1)) AS found
     ORDER BY commit_number, id LIMIT 1
 """
 
@@ -236,7 +259,7 @@ def start(
     """
     found = ledger.read(tx, delivery_id)
     moved_from = _moved_from(tx, found)
-    _lock_route(tx, found.route_id, is_out_of_line=found.kind in OUT_OF_LINE)
+    _lock_route(tx, found.route_id, is_out_of_line=found.kind in OUT_OF_LINE or _sends_state(tx, found))
     lock_slices(tx, [(found.route_id, partition_id) for partition_id in (found.partition_id, *moved_from)])
     delivery = ledger.read(tx, delivery_id, held=True)
     if delivery.state not in {"waiting", "applying", "reversing"}:
@@ -284,14 +307,14 @@ def held_with_its_waits(tx: Transaction, delivery_id: UUID) -> tuple[Delivery, W
     moved_from = _moved_from(tx, found)
     lock_slices(tx, [(found.route_id, partition_id) for partition_id in (found.partition_id, *moved_from)])
     delivery = ledger.read(tx, delivery_id, held=True)
-    params = _order_params(delivery, moved_from) | {"partition_ids": moved_from}  # other slices only
+    params = _order_params(tx, delivery, moved_from) | {"partition_ids": moved_from}  # other slices only
     blocker = tx.fetch_one(_Blocker, _BLOCKER, params)
     return delivery, None if blocker is None else WaitingBehind(blocker.id, blocker.state)
 
 
 def _waits_behind(tx: Transaction, delivery: Delivery, moved_from: list[UUID]) -> WaitingBehind | None:
     """The first delivery of its slice, or of those its records moved from, the delivery waits behind; None for none."""
-    blocker = tx.fetch_one(_Blocker, _BLOCKER, _order_params(delivery, moved_from))
+    blocker = tx.fetch_one(_Blocker, _BLOCKER, _order_params(tx, delivery, moved_from))
     return None if blocker is None else WaitingBehind(blocker.id, blocker.state)
 
 
@@ -301,7 +324,27 @@ def _moved_from(tx: Transaction, delivery: Delivery) -> list[UUID]:
     return [partition_id for version in found for partition_id in version.moved_from_partition_ids]
 
 
-def _order_params(delivery: Delivery, moved_from: list[UUID]) -> dict[str, object]:
+_SUPERSEDED_ANOTHER = (
+    "SELECT EXISTS (SELECT FROM fcon.delivery WHERE tenant_id = %(tenant_id)s AND superseded_by_id = %(id)s) AS found"
+)
+
+
+@dataclass(frozen=True)
+class _Found:
+    """Whether a row was found."""
+
+    found: bool
+
+
+def _sends_state(tx: Transaction, delivery: Delivery) -> bool:
+    """Whether the delivery sends its slice's state with no version's moves: a route's start, a catch-up, a superseder."""
+    if delivery.kind in STATE_KINDS:
+        return True
+    found = tx.fetch_one(_Found, _SUPERSEDED_ANOTHER, {"id": delivery.id})
+    return found is not None and found.found
+
+
+def _order_params(tx: Transaction, delivery: Delivery, moved_from: list[UUID]) -> dict[str, object]:
     """The parameters of the query that finds what the delivery waits behind, in its slice or those it moved from."""
     return {
         "id": delivery.id,
@@ -313,6 +356,8 @@ def _order_params(delivery: Delivery, moved_from: list[UUID]) -> dict[str, objec
         "is_applying": delivery.state == "applying",
         "is_out_of_line": delivery.kind in OUT_OF_LINE,
         "out_of_line": list(OUT_OF_LINE),
+        "sends_state": _sends_state(tx, delivery),
+        "state_kinds": list(STATE_KINDS),
     }
 
 
