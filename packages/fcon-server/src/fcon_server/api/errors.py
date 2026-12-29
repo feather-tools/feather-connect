@@ -17,6 +17,7 @@ from starlette.responses import JSONResponse, Response
 
 from fcon_server.api.environment import NeedsAReasonError
 from fcon_server.budgets.limits import LimitsRefusedError
+from fcon_server.delivery.acting import NeedsWhyError
 from fcon_server.delivery.deciding import (
     DecisionNeedsReasonError,
     HoldDecidedError,
@@ -24,6 +25,8 @@ from fcon_server.delivery.deciding import (
     NoSuchHoldError,
     NotDecidedInPartError,
 )
+from fcon_server.delivery.ledger import StateMoveError as LedgerMoveError
+from fcon_server.delivery.operating import OperationRefusedError
 from fcon_server.delivery.parts import NothingOfItWaitsError
 from fcon_server.engine.errors import StateMoveError
 from fcon_server.registry.install_refusals import VersionActionRefusedError
@@ -104,6 +107,18 @@ def _change_refused(err: NeedsAReasonError | LimitsRefusedError) -> ApiError:
     return ApiError(422, "limits-refused", str(err), "See fcon budgets set --help for the names and limits taken.")
 
 
+def _move_refused(err: StateMoveError | NeedsWhyError | OperationRefusedError | LedgerMoveError) -> ApiError:
+    """The API's refusal of a move: a task's retry the engine refuses, or a delivery's or set-aside record's move.
+
+    422 for a move without the reason it needs, else 409, saying why.
+    """
+    if isinstance(err, StateMoveError):
+        return ApiError(409, "not-retryable", str(err), "See the task's run: fcon runs.")
+    if isinstance(err, NeedsWhyError):
+        return ApiError(422, "needs-a-reason", str(err), "Say why with --reason.")
+    return ApiError(409, "move-refused", str(err), "See the delivery as it is now: fcon deliveries show <id>.")
+
+
 def _not_allowed(err: NotAllowedError) -> ApiError:
     """The API's refusal of a caller without the right: the least role, or a publishing token's limit."""
     if isinstance(err, MayOnlyPublishError):
@@ -179,8 +194,8 @@ def as_api_error(err: Exception) -> ApiError | None:
         return _change_refused(err)
     if isinstance(err, SyncRefusedError):
         return _sync_refused(err)
-    if isinstance(err, StateMoveError):
-        return ApiError(409, "not-retryable", str(err), "See the task's run: fcon runs.")
+    if isinstance(err, (StateMoveError, NeedsWhyError, OperationRefusedError, LedgerMoveError)):
+        return _move_refused(err)
     if isinstance(err, StoreError):
         return _store_error(err)
     return None

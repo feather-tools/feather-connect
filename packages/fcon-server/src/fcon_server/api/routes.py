@@ -9,14 +9,14 @@ it. `ApiRoute` answers every refusal in the API's form. The gate opens
 worker thread, as every store call does, off the event loop. The install route waits a bounded
 time for its outcome, in a worker thread too (package-install, design decision 5). The switch route
 switches a package's version, or cancels or restarts its switch (package-switch, design decision 7).
-The syncs route starts a sync by id or a force push (sync-by-id; issue 208).
+The syncs route starts a sync by id or a force push (sync-by-id; issue 208). The deliveries'
+and set-aside records' routes are in `fcon_server.api.deliveries` (#209).
 """
 
 import asyncio
 import logging
 import re
-from collections.abc import AsyncIterator, Callable, Iterator
-from dataclasses import replace
+from collections.abc import AsyncIterator, Iterator
 from typing import Annotated, cast
 from uuid import UUID
 
@@ -25,10 +25,12 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect, Request
 from starlette.responses import Response
 
-from fcon_server.api import runs
-from fcon_server.api.access import api_caller, json_body
+from fcon_server.api import bodies, runs
+from fcon_server.api.access import api_caller
+from fcon_server.api.bodies import Body, Calling, allowed, store_of
 from fcon_server.api.check import CheckFinding, ProjectToCheck, check_project
-from fcon_server.api.environment import LONGEST_REASON, Environment, is_plain_text, require_a_reason
+from fcon_server.api.deliveries import add_delivery_routes
+from fcon_server.api.environment import Environment, is_plain_text, require_a_reason
 from fcon_server.api.errors import ApiError, ApiRoute, bad_request
 from fcon_server.api.status import Status, environment_status
 from fcon_server.budgets.limits import ListedBudget, NewLimits, clear_limits, list_budgets, set_limits
@@ -46,7 +48,7 @@ from fcon_server.store.tables import HOLD, PACKAGE_STATE, PUBLISHED_VERSION
 from fcon_server.store.transaction import Store
 from fcon_server.syncing import SyncAsked, sync_records
 from fcon_server.syncing.answers import IdAnswer, SyncAnswers, sync_answers
-from fcon_server.users.rights import Action, Caller, require, require_hold_approver
+from fcon_server.users.rights import Action, Caller, require_hold_approver
 
 logger = logging.getLogger("fcon.api")
 
@@ -54,51 +56,6 @@ PREFIX = "/api/"  # what the gate opens to the API's own check (design decision 
 LONGEST_FLOW_NAME = 300  # characters: a flow's full name asked for is never longer
 LONGEST_VERSION = 64  # characters: a package version's number is never longer (package-registry)
 CHECKSUM = re.compile("[0-9a-f]{64}")  # X-Fcon-Checksum: the package file's SHA-256
-
-type Calling = Annotated[Caller, Depends(api_caller)]
-type Body = Annotated[dict[str, object], Depends(json_body)]
-
-
-def _store(request: Request) -> Store:
-    """The app's store."""
-    return cast(Store, request.app.state.store)
-
-
-def _allowed(action: Action) -> Callable[[Request, Caller], None]:
-    """A dependency refusing a caller whose role is below `action`'s, put before the body's.
-
-    So a caller without the right gets 403 whatever it sends, before its body is read; the
-    service checks again, as it does for every caller.
-    """
-
-    def allowed(request: Request, caller: Calling) -> None:
-        """Raises `NotAllowedError` (403, audited) when the caller may not take `action`."""
-        require(_store(request), caller, action)
-
-    return allowed
-
-
-def _row_version(body: dict[str, object], of: str = "the task's row_version, as fcon runs gives it") -> int:
-    """The body's `row_version`, a whole number; raises `ApiError` (422) for anything else, saying what to send."""
-    row_version = body.get("row_version")
-    if not isinstance(row_version, int) or isinstance(row_version, bool):
-        raise bad_request("row_version is not a whole number", f"Send {of}.")
-    return row_version
-
-
-def _with_reason(caller: Caller, body: dict[str, object]) -> Caller:
-    """The caller with the body's `reason` in its context, for the change's audit record.
-
-    Raises `ApiError` (422) for a reason that is not text, holds a control character, or is longer
-    than `LONGEST_REASON`.
-    """
-    reason = body.get("reason")
-    if reason is not None and not is_plain_text(reason, LONGEST_REASON):
-        raise bad_request(
-            f"reason is not a text of at most {LONGEST_REASON} characters, with no control character",
-            "Say why in a sentence, on one line.",
-        )
-    return replace(caller, context=replace(caller.context, reason=reason))
 
 
 def _project(body: dict[str, object]) -> ProjectToCheck:
@@ -123,7 +80,7 @@ def _project(body: dict[str, object]) -> ProjectToCheck:
 
 def _approver(request: Request, caller: Calling) -> None:
     """A dependency refusing a caller who may not decide holds (403, audited), before the body is read."""
-    require_hold_approver(_store(request), caller)
+    require_hold_approver(store_of(request), caller)
 
 
 def _part(body: dict[str, object]) -> Part:
@@ -158,13 +115,13 @@ def _decide(  # noqa: PLR0913  # the request, who asks, of what environment, and
     request: Request, caller: Caller, environment: Environment, hold_id: UUID, body: dict[str, object], *, approve: bool
 ) -> deciding.Decided:
     """Decides the hold, or the part the body names, at the row version it names, with its reason where one is needed."""
-    row_version = _row_version(body, "the hold's row_version, as fcon holds --json gives it")
+    row_version = bodies.row_version(body, "the hold's row_version, as fcon holds --json gives it")
     part = _part(body)
-    with_reason = _with_reason(caller, body)
-    require_a_reason(_store(request), with_reason, environment, (HOLD, str(hold_id)))
+    with_reason = bodies.with_reason(caller, body)
+    require_a_reason(store_of(request), with_reason, environment, (HOLD, str(hold_id)))
     reason = with_reason.context.reason
     return deciding.decide(
-        _store(request), with_reason, hold_id, part, approve=approve, reason=reason, row_version=row_version
+        store_of(request), with_reason, hold_id, part, approve=approve, reason=reason, row_version=row_version
     )
 
 
@@ -188,29 +145,29 @@ def _add_budget_routes(routes: APIRouter, environment: Environment) -> None:
     @routes.get("/budgets")
     def budgets(request: Request, caller: Calling) -> dict[str, list[ListedBudget]]:
         """Every budget the code names, an operator set or a take counted, with its limits and calls used now."""
-        return {"budgets": list_budgets(_store(request), caller)}
+        return {"budgets": list_budgets(store_of(request), caller)}
 
     @routes.post("/budgets/{name}")
     def set_budget(
         request: Request,
         caller: Calling,
         name: str,
-        _: Annotated[None, Depends(_allowed(Action.CHANGE_BUDGETS))],
+        _: Annotated[None, Depends(allowed(Action.CHANGE_BUDGETS))],
         body: Body,
     ) -> ListedBudget:
         """Sets the limits the body gives of the budget `name`, with its reason, keeping the others."""
-        return set_limits(_store(request), _with_reason(caller, body), environment, name, _limits(body))
+        return set_limits(store_of(request), bodies.with_reason(caller, body), environment, name, _limits(body))
 
     @routes.post("/budgets/{name}/clear")
     def clear_budget(
         request: Request,
         caller: Calling,
         name: str,
-        _: Annotated[None, Depends(_allowed(Action.CHANGE_BUDGETS))],
+        _: Annotated[None, Depends(allowed(Action.CHANGE_BUDGETS))],
         body: Body,
     ) -> ListedBudget:
         """Clears every limit of the budget `name`, with the body's reason."""
-        return clear_limits(_store(request), _with_reason(caller, body), environment, name)
+        return clear_limits(store_of(request), bodies.with_reason(caller, body), environment, name)
 
 
 async def _next_chunk(stream: AsyncIterator[bytes]) -> bytes | None:
@@ -251,7 +208,7 @@ async def _publish(request: Request, caller: Caller, environment: Environment, a
     """Publishes the request's body as the package version `address` names, in a worker thread."""
     length, checksum = _declared(request)
     state = request.app.state
-    registry = Registry(_store(request), environment.name, state.encryption_key, cast(Fetching, state.fetching))
+    registry = Registry(store_of(request), environment.name, state.encryption_key, cast(Fetching, state.fetching))
     body = _blocking_chunks(request.stream(), asyncio.get_running_loop())
     upload = Upload(address[0], address[1], checksum, length, body)
     try:
@@ -270,7 +227,7 @@ def _add_publishing(routes: APIRouter, environment: Environment) -> None:
         caller: Calling,
         package: str,
         version: str,
-        _: Annotated[None, Depends(_allowed(Action.PUBLISH))],
+        _: Annotated[None, Depends(allowed(Action.PUBLISH))],
     ) -> Published:
         """Publishes the package file the body streams, with its length and checksum in headers; no reason needed."""
         return await _publish(request, caller, environment, (package, version))
@@ -308,11 +265,11 @@ def _add_installing(routes: APIRouter, environment: Environment) -> None:
         request: Request,
         caller: Calling,
         package: str,
-        _: Annotated[None, Depends(_allowed(Action.INSTALL_VERSIONS))],
+        _: Annotated[None, Depends(allowed(Action.INSTALL_VERSIONS))],
         body: Body,
     ) -> InstallShown:
         """Installs the version the body names, or the newest; answers once it is done, or after a bounded wait."""
-        store = _store(request)
+        store = store_of(request)
         return wait_for_install(store, caller, install(store, caller, _install_asked(package, body)))
 
     @routes.post("/packages/{package}/{version}/withdraw")
@@ -321,14 +278,14 @@ def _add_installing(routes: APIRouter, environment: Environment) -> None:
         caller: Calling,
         package: str,
         version: str,
-        _: Annotated[None, Depends(_allowed(Action.WITHDRAW_VERSIONS))],
+        _: Annotated[None, Depends(allowed(Action.WITHDRAW_VERSIONS))],
         body: Body,
     ) -> Removed:
         """Withdraws the version, with the body's reason, which a protected environment needs."""
         _check_address(package, version)
-        with_reason = _with_reason(caller, body)
-        require_a_reason(_store(request), with_reason, environment, (PUBLISHED_VERSION, f"{package}/{version}"))
-        return withdraw(_store(request), with_reason, package, version)
+        with_reason = bodies.with_reason(caller, body)
+        require_a_reason(store_of(request), with_reason, environment, (PUBLISHED_VERSION, f"{package}/{version}"))
+        return withdraw(store_of(request), with_reason, package, version)
 
     @routes.post("/packages/{package}/{version}/uninstall")
     def uninstall_version(
@@ -336,14 +293,14 @@ def _add_installing(routes: APIRouter, environment: Environment) -> None:
         caller: Calling,
         package: str,
         version: str,
-        _: Annotated[None, Depends(_allowed(Action.UNINSTALL_VERSIONS))],
+        _: Annotated[None, Depends(allowed(Action.UNINSTALL_VERSIONS))],
         body: Body,
     ) -> Removed:
         """Uninstalls the version, with the body's reason, which a protected environment needs."""
         _check_address(package, version)
-        with_reason = _with_reason(caller, body)
-        require_a_reason(_store(request), with_reason, environment, (PUBLISHED_VERSION, f"{package}/{version}"))
-        return uninstall(_store(request), with_reason, package, version)
+        with_reason = bodies.with_reason(caller, body)
+        require_a_reason(store_of(request), with_reason, environment, (PUBLISHED_VERSION, f"{package}/{version}"))
+        return uninstall(store_of(request), with_reason, package, version)
 
 
 def _flag(body: dict[str, object], name: str) -> bool:
@@ -384,22 +341,22 @@ def _add_switching(routes: APIRouter, environment: Environment) -> None:
     @routes.get("/packages")
     def listed_packages(request: Request, caller: Calling) -> dict[str, list[PackageShown]]:
         """Every package, with its switched-on version and checksum and its switch in progress or failed."""
-        return {"packages": list_packages(_store(request), caller)}
+        return {"packages": list_packages(store_of(request), caller)}
 
     @routes.post("/packages/{package}/switch")
     def switch_package(
         request: Request,
         caller: Calling,
         package: str,
-        _: Annotated[None, Depends(_allowed(Action.SWITCH_VERSIONS))],
+        _: Annotated[None, Depends(allowed(Action.SWITCH_VERSIONS))],
         body: Body,
     ) -> PackageShown:
         """Switches the package to the body's version, or cancels or restarts its switch, with the body's reason."""
         _check_address(package)
         _switch_asked(body)
-        with_reason = _with_reason(caller, body)
-        require_a_reason(_store(request), with_reason, environment, (PACKAGE_STATE, package))
-        return _switched(_store(request), with_reason, package, body)
+        with_reason = bodies.with_reason(caller, body)
+        require_a_reason(store_of(request), with_reason, environment, (PACKAGE_STATE, package))
+        return _switched(store_of(request), with_reason, package, body)
 
 
 def _add_holds(routes: APIRouter, environment: Environment) -> None:
@@ -408,7 +365,7 @@ def _add_holds(routes: APIRouter, environment: Environment) -> None:
     @routes.get("/holds")
     def listed_holds(request: Request, caller: Calling) -> dict[str, list[holds.HoldShown]]:
         """The tenant's holds, waiting ones first; for an approver."""
-        return {"holds": holds.list_holds(_store(request), caller)}
+        return {"holds": holds.list_holds(store_of(request), caller)}
 
     @routes.get("/holds/{hold_id}")
     def shown_hold(
@@ -422,7 +379,7 @@ def _add_holds(routes: APIRouter, environment: Environment) -> None:
 
         `by` asks for its groups too, by reason or by the route's group field. The values only with the right to see personal data.
         """
-        return {"hold": holds.show_hold(_store(request), caller, hold_id, start, by)}
+        return {"hold": holds.show_hold(store_of(request), caller, hold_id, start, by)}
 
     @routes.post("/holds/{hold_id}/approve")
     def approve(
@@ -494,12 +451,12 @@ def _add_syncs(routes: APIRouter) -> None:
         response: Response,
         caller: Calling,
         name: str,
-        _: Annotated[None, Depends(_allowed(Action.SYNC_RECORDS))],
+        _: Annotated[None, Depends(allowed(Action.SYNC_RECORDS))],
         body: Body,
     ) -> dict[str, str]:
         """Starts the sync the body asks for: 201, or 200 for an id sent again, with the sync's id and answers page."""
         asked = _sync_asked(name, body)
-        started = sync_records(_store(request), _with_reason(caller, body), asked)
+        started = sync_records(store_of(request), bodies.with_reason(caller, body), asked)
         if not started.is_new:
             response.status_code = 200
         return {"id": str(started.id), "url": sync_answers_path(name, started.id)}
@@ -508,7 +465,7 @@ def _add_syncs(routes: APIRouter) -> None:
     def sync_answers_of(request: Request, caller: Calling, name: str, sync_id: UUID) -> dict[str, object]:
         """The sync's answers; 404 for a sync that is not the dataset's, 403 for a viewer."""
         try:
-            found = sync_answers(_store(request), caller, name, sync_id)
+            found = sync_answers(store_of(request), caller, name, sync_id)
         except LookupError:
             raise ApiError(
                 404, "not-found", f"{name} has no sync {sync_id}", "Check the dataset and the sync's id."
@@ -523,7 +480,7 @@ def router(environment: Environment) -> APIRouter:
     @routes.get("/status")
     def status(request: Request, caller: Calling) -> Status:
         """The environment's status."""
-        return environment_status(_store(request), caller, environment)
+        return environment_status(store_of(request), caller, environment)
 
     @routes.get("/runs")
     def latest_runs(
@@ -538,33 +495,35 @@ def router(environment: Environment) -> APIRouter:
                 f"flow is not a flow's full name: at most {LONGEST_FLOW_NAME} characters, no control character",
                 "Give the flow's full name, as fcon status shows it.",
             )
-        return {"runs": runs.latest_runs(_store(request), caller, flow=flow, limit=limit)}
+        return {"runs": runs.latest_runs(store_of(request), caller, flow=flow, limit=limit)}
 
     @routes.get("/tasks/{task_id}")
     def task(request: Request, caller: Calling, task_id: UUID) -> runs.ShownTask:
         """A task, its state and its row version."""
-        return runs.task(_store(request), caller, task_id)
+        return runs.task(store_of(request), caller, task_id)
 
     @routes.post("/tasks/{task_id}/retry")
     def retry(
         request: Request,
         caller: Calling,
         task_id: UUID,
-        _: Annotated[None, Depends(_allowed(Action.RETRY_TASKS))],
+        _: Annotated[None, Depends(allowed(Action.RETRY_TASKS))],
         body: Body,
     ) -> runs.ShownTask:
         """Requeues a failed task at the row version the body names, with its reason; on the switched-on version if asked."""
-        row_version = _row_version(body)
+        row_version = bodies.row_version(body)
         moved = _flag(body, "on_switched_on_version")
-        with_reason = _with_reason(caller, body)
-        return runs.retry(_store(request), with_reason, environment, task_id, row_version, on_switched_on_version=moved)
+        with_reason = bodies.with_reason(caller, body)
+        return runs.retry(
+            store_of(request), with_reason, environment, task_id, row_version, on_switched_on_version=moved
+        )
 
     @routes.post("/check")
     def check(
-        request: Request, caller: Calling, _: Annotated[None, Depends(_allowed(Action.CHECK_PROJECT))], body: Body
+        request: Request, caller: Calling, _: Annotated[None, Depends(allowed(Action.CHECK_PROJECT))], body: Body
     ) -> dict[str, list[CheckFinding]]:
         """What the environment finds wrong with the project the body sends."""
-        return {"findings": check_project(_store(request), caller, environment, _project(body))}
+        return {"findings": check_project(store_of(request), caller, environment, _project(body))}
 
     _add_holds(routes, environment)
     _add_budget_routes(routes, environment)
@@ -572,5 +531,6 @@ def router(environment: Environment) -> APIRouter:
     _add_installing(routes, environment)
     _add_switching(routes, environment)
     _add_syncs(routes)
+    add_delivery_routes(routes, environment)
 
     return routes
