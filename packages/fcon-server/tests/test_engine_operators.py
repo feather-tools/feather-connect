@@ -242,7 +242,7 @@ def test_a_failed_deliver_task_whose_delivery_has_an_open_task_already_is_refuse
         delivery_id = a_delivery(tx)
     task = NewTask(kind="deliver", flow_id=flow_id, package_version="1.0.0", delivery_id=delivery_id)
     task_id = failed_task(store, tenant, force_task, task)
-    with store.transaction(tenant) as tx:  # `fcon data retry <delivery>` gave the delivery a new task
+    with store.transaction(tenant) as tx:  # a retry (the dashboard or the API) gave the delivery a new task
         add_task(tx, task)
 
     with pytest.raises(StateMoveError, match="the delivery has an open task already"):

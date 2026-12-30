@@ -7,7 +7,7 @@
 at, then asks the server to act at it, with `--reason`, which skip, supersede and dismiss always
 need. It reaches the server `--env` names through its API with a token, as the other server
 commands do (`fcon_cli.server_commands`): the audit log keeps each move under the token's user.
-The `fcon data` commands that act on the database directly stay until #209's next build.
+Retry, skip, supersede and send again have no `fcon data` command (#209, build 3a).
 """
 
 import argparse

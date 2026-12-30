@@ -400,21 +400,16 @@ def test_a_change_a_search_first_destination_finds_is_not_written_again(fcon: Fc
     assert outcomes["1001#0"].dest_id == "W-found" and sent(project) == []
 
 
-def test_a_refused_change_is_set_aside_and_sent_again_when_asked(fcon: Fcon, project: Path):
+def test_a_refused_change_is_set_aside_saying_why(fcon: Fcon, project: Path):
     read(fcon, project, "orders", {"order_id": 1001})
     (project / "refuse-1001").touch()
     fcon("data", "deliver", WAREHOUSE)
+
     [record_aside] = a_listing(fcon, "set-aside")
+
     assert (record_aside["reason"], record_aside["state"]) == ("no such sku", "open")
-    (project / "refuse-1001").unlink()
-
-    code, out, err = fcon("data", "resend", record_aside["id"])
-    assert code == 0, err
-    fcon("data", "deliver", WAREHOUSE)
-
-    assert [each["state"] for each in a_listing(fcon, "set-aside")] == ["resolved"]
     code, out, _ = fcon("data", "set-aside", WAREHOUSE)
-    assert "resolved" in out
+    assert code == 0 and "no such sku" in out
 
 
 def test_a_set_aside_record_dismissed_says_why(fcon: Fcon, project: Path):
@@ -727,44 +722,6 @@ def test_an_unknown_route_is_not_found(fcon: Fcon, project: Path):
 # -- acting ---------------------------------------------------------------------------------
 
 
-def failed_once(fcon: Fcon, project: Path) -> str:
-    read(fcon, project, "orders", {"order_id": 1001})
-    (project / "fail").touch()
-    fcon("data", "deliver", WAREHOUSE)
-    (project / "fail").unlink()
-    delivery_id: str = deliveries(fcon)[0]["id"]
-    return delivery_id
-
-
-def test_a_failed_delivery_retried_goes(fcon: Fcon, project: Path):
-    delivery_id = failed_once(fcon, project)
-
-    code, out, _ = fcon("data", "retry", delivery_id)
-    fcon("data", "deliver", WAREHOUSE)
-
-    assert code == 0 and "waits again" in out
-    assert [each["state"] for each in deliveries(fcon)] == ["applied"]
-
-
-def test_a_failed_delivery_skipped_is_caught_up(fcon: Fcon, project: Path):
-    delivery_id = failed_once(fcon, project)
-
-    code, out, _ = fcon("data", "skip", delivery_id, "--reason", "not wanted")
-
-    assert code == 0 and "catch-up" in out
-    assert [each["kind"] for each in deliveries(fcon)] == ["live", "catch_up"]
-
-
-def test_a_failed_delivery_is_superseded_only_by_one_holding_everything(fcon: Fcon, project: Path):
-    delivery_id = failed_once(fcon, project)
-    read(fcon, project, "orders", {"order_id": 1001, "amount": 2})
-    later: str = deliveries(fcon)[1]["id"]
-
-    code, _, err = fcon("data", "supersede", delivery_id, "--by", later)
-
-    assert code == 2 and "version 2 holds only changes" in err
-
-
 def test_a_replay_refused_names_the_newer_version(fcon: Fcon, project: Path):
     read(fcon, project, "orders", {"order_id": 1001})
     fcon("data", "deliver", WAREHOUSE)
@@ -787,13 +744,13 @@ def test_the_latest_version_is_replayed(fcon: Fcon, project: Path):
 
 
 def test_an_id_that_is_not_one_is_refused(fcon: Fcon, project: Path):
-    code, _, err = fcon("data", "retry", "not-an-id")
+    code, _, err = fcon("data", "replay", "not-an-id", "--reason", "again")
 
     assert code == 2 and "not-an-id is not a delivery's id" in err
 
 
 def test_a_delivery_no_one_made_is_not_found(fcon: Fcon, project: Path):
-    code, _, err = fcon("data", "retry", "00000000-0000-0000-0000-000000000000")
+    code, _, err = fcon("data", "replay", "00000000-0000-0000-0000-000000000000", "--reason", "again")
 
     assert code == 2 and "no delivery" in err
 
@@ -802,23 +759,11 @@ def test_a_delivery_changed_meanwhile_is_said_so(fcon: Fcon, project: Path, monk
     def changed(*_: object) -> None:
         raise ChangedBySomeoneElseError
 
-    monkeypatch.setattr("fcon_cli.deliveries.operating.retry", changed)
+    monkeypatch.setattr("fcon_cli.deliveries.operating.replay", changed)
 
-    code, _, err = fcon("data", "retry", "00000000-0000-0000-0000-000000000000")
+    code, _, err = fcon("data", "replay", "00000000-0000-0000-0000-000000000000", "--reason", "again")
 
     assert code == 2 and "it changed meanwhile" in err
-
-
-def test_a_failed_delivery_superseded_says_so(fcon: Fcon, project: Path, monkeypatch: pytest.MonkeyPatch):
-    def superseded(*_: object) -> None:
-        return None
-
-    monkeypatch.setattr("fcon_cli.deliveries.operating.supersede", superseded)
-    first, later = "00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002"
-
-    code, out, _ = fcon("data", "supersede", first, "--by", later)
-
-    assert code == 0 and f"superseded by {later}" in out
 
 
 def test_a_destination_with_no_settings_gets_none(project: Path):
