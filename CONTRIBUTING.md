@@ -49,6 +49,10 @@ After pulling a change that adds a migration, run `uv run fcon db upgrade` again
 `uv run fcon db status` lists the upgrades applied, with when they ran, and those waiting, and
 changes nothing. A migration that ran is never edited: add a new one (CI's checks refuse an edit).
 
+To try a flow the way production runs it, start a hub of your own beside the database with
+`docker compose --profile hub up -d --build`, then `fcon dev <flow>` in the flow's project:
+[`docs/project-commands.md`](docs/project-commands.md#your-own-hub).
+
 When a command can't run, it says what is wrong and what to do. How the acceptance suite works,
 and how to watch it in a browser: [`acceptance-tests/README.md`](acceptance-tests/README.md).
 
