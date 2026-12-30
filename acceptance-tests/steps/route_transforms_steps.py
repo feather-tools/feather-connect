@@ -1,7 +1,7 @@
 """Steps of the route-transforms capability on the real engine: a transform that looks up the
 dataset "customers" sees one state of it per delivery and per read (design decision 4). The
-orders go to the route "crm" with `fcon data deliver`, and are tried again and replayed with
-the ledger's commands (pages/delivery_project.py, pages/delivery_commands.py); a read that runs
+orders go to the route "crm" by a worker, and are tried again and replayed with
+`fcon deliveries` (pages/delivery_project.py, pages/delivery_commands.py); a read that runs
 the orders' dataset transform is a run of their flow on a worker (pages/workers.py). The
 in-memory scenarios of the same capability are in flow_testing_steps.py.
 

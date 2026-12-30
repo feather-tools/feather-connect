@@ -1,14 +1,20 @@
-"""The developer's and the operator's terminal for deliveries: `fcon data
-deliver` and the ledger's commands beside it (`deliveries`, `follow`, `replay`,
-`reverse`, `xref`, `set-aside`, `dismiss`, `waiting`), the operator's
-`fcon deliveries retry|skip|supersede|send-again`, a route's settings with
+"""The developer's and the operator's terminal for deliveries: a worker that
+delivers, the ledger's read-only `fcon data` commands (`deliveries`, `follow`,
+`set-aside`, `waiting`), the operator's `fcon deliveries` (retry, skip,
+supersede, replay, reverse, send-again, dismiss, xref), a route's settings with
 `fcon settings set|clear`, and the approver's `fcon holds`. The deliveries
 scenarios, and the holds scenarios of the server commands.
 
+A delivery step is time passing: every deliver task waiting for its next try is
+due now, and `fcon worker --package <project folder>` (pages/workers.py) works
+what is due on the scenario's database, then stops. A passing error waits
+FCON_WORKER_RETRY_WAIT (5 s here) before the worker tries it again within the
+step; one a step leaves being tried again goes at the next delivery step, as
+one behind a failed or held delivery waits for a person.
+
 Every `fcon data` command runs against the database of the product the
 scenario talks to (its own, made when the project was recorded), with only
-that address as its setting; `fcon data deliver` is given the project's folder
-(pages/delivery_project.py). The steps read each listing's JSON (`--json`);
+that address as its setting. The steps read each listing's JSON (`--json`);
 each command's exit code and output are kept, so a refusal is read from them.
 
 `fcon holds` and `fcon deliveries` are server commands: they call an
@@ -27,18 +33,20 @@ import json
 import time
 from datetime import UTC, datetime, timedelta
 
+import psycopg
+
 from pages.database_commands import TRACEBACK, Result
-from pages.delivery_project import KILLED_EXIT, WAREHOUSE, WAREHOUSE_LINES
+from pages.delivery_project import PACKAGE, WAREHOUSE
+from pages.workers import Workers
 from support import stack
 
 DATA = "data"
-DELIVER, DELIVERIES, FOLLOW, XREF = "deliver", "deliveries", "follow", "xref"
-REPLAY, REVERSE = "replay", "reverse"
-SET_ASIDE, DISMISS, WAITING = "set-aside", "dismiss", "waiting"
-RETRY, SKIP, SUPERSEDE, SEND_AGAIN = "retry", "skip", "supersede", "send-again"  # `fcon deliveries <action>`
+DELIVERIES, FOLLOW, SET_ASIDE, WAITING = "deliveries", "follow", "set-aside", "waiting"  # `fcon data <command>`
+# `fcon deliveries <action>`
+RETRY, SKIP, SUPERSEDE, SEND_AGAIN, DISMISS = "retry", "skip", "supersede", "send-again", "dismiss"
+REPLAY, REVERSE, XREF = "replay", "reverse", "xref"
 SETTINGS, SET, CLEAR = "settings", "set", "clear"
 HOLDS, APPROVE, REJECT = "holds", "approve", "reject"
-PROJECT_FLAG = "--project"
 ROUTE_FLAG = "--route"
 REASON_FLAG = "--reason"
 BY_FLAG = "--by"
@@ -47,7 +55,30 @@ JSON_FLAG = "--json"
 ENV_FLAG = "--env"
 DATABASE_SETTING = "FCON_DATABASE_URL"
 PIPE_ENCODING = {"PYTHONIOENCODING": "utf-8"}
-DELIVERED, SOME_FAILED = 0, 1  # `fcon data deliver`: nothing failed, a delivery failed
+DELIVERED = 0  # a delivery step whose worker worked what was due and stopped
+
+# Delivering: a worker on the project's folder works the deliver tasks, then stops.
+RETRY_WAIT_SETTING = "FCON_WORKER_RETRY_WAIT"
+RETRY_WAIT_S = 5  # a passing error is tried again after 5 s, not a minute
+DELIVERED_WITHIN_S = 180  # the first worker of a run syncs its package's environment
+POLL_S = 0.5
+# A delivery step is time passing: what waited for its next try, or behind an earlier delivery, may go now.
+_TRY_NOW = """
+    UPDATE fcon.task SET not_before = statement_timestamp()
+    WHERE kind = 'deliver' AND state = 'queued' AND not_before > statement_timestamp()
+"""
+# Deliver tasks still to work in this step: claimed; queued and due; or queued shortly, its delivery waiting (behind
+# an earlier one being sent). One tried again after a passing error waits for the next step, as one behind a failed
+# or held delivery waits for a person, and one of a paused route for the pause's end.
+_DELIVER_TASKS_TO_WORK = """
+    SELECT count(*) FROM fcon.task AS task
+    JOIN fcon.delivery AS delivery ON delivery.tenant_id = task.tenant_id AND delivery.id = task.delivery_id
+    WHERE task.kind = 'deliver' AND (
+        task.state = 'claimed'
+        OR (task.state = 'queued' AND task.not_before <= statement_timestamp())
+        OR (task.state = 'queued' AND delivery.state = 'waiting'
+            AND task.not_before <= statement_timestamp() + make_interval(secs => %(soon_s)s)))
+"""
 
 # A route's settings, as `fcon settings` names them.
 ON = "on"
@@ -104,6 +135,7 @@ class DeliveryCommands:
         self.result = None
         self.results = []
         self.scenario_token = None  # the token the scenario's holds commands send
+        self._workers = None  # pages/workers.py: the worker that delivers, made when first needed
         self.parent_wait_s = None  # the order lines' route's wait limit, in seconds
 
     # -- running a command ------------------------------------------------------
@@ -177,31 +209,71 @@ class DeliveryCommands:
 
     # -- delivering ---------------------------------------------------------------------
 
+    def _worker(self):
+        """The page's workers, set to run the project's version recorded last, from its folder: (workers, version)."""
+        if self._workers is None:
+            self._workers = Workers(self.world, self.project.catalog, self.project.folder.parent)
+            self._workers.settings[RETRY_WAIT_SETTING] = str(RETRY_WAIT_S)
+        version = self.project.version_text()
+        self._workers.folders[(PACKAGE, version)] = self.project.folder
+        return self._workers, version
+
+    def _query(self, query):
+        """The first column of the first row of a query on the product's database (none for an update)."""
+        with psycopg.connect(self.world.product_database_url(), autocommit=True) as connection:
+            cursor = connection.execute(query, {"soon_s": 3 * RETRY_WAIT_S})
+            return cursor.fetchone()[0] if cursor.description else None
+
     def deliver(self, route=WAREHOUSE):
-        """`fcon data deliver <route> --project <folder>`: the route's waiting deliveries worked."""
-        return self._data(DELIVER, self._route(route), PROJECT_FLAG, str(self.project.folder))
+        """Time passes and a worker on the project's folder delivers, then stops: what waited for its next try or behind
+        an earlier delivery goes, on the route and the project's other routes. One a passing error stops is tried again
+        at the next delivery step. What happened, as a command's result: what the worker said when it ended by itself
+        or did not finish within DELIVERED_WITHIN_S."""
+        workers, version = self._worker()
+        self._query(_TRY_NOW)
+        started = time.monotonic()
+        workers.start_versions((PACKAGE, version))
+        deadline = started + DELIVERED_WITHIN_S
+        while self._query(_DELIVER_TASKS_TO_WORK) and workers.is_running() and time.monotonic() < deadline:
+            time.sleep(POLL_S)
+        worked = time.monotonic()
+        ended_by_itself = not workers.is_running()
+        timed_out = not ended_by_itself and worked >= deadline
+        if not ended_by_itself:
+            workers.stop()
+        took = "worked %.1f s, stopped in %.1f s" % (worked - started, time.monotonic() - worked)
+        command = "worker --package " + str(self.project.folder)
+        if ended_by_itself or timed_out:
+            result = Result(command, workers.exit_code, "", workers.output(), timed_out)
+            self.world.screen.note("the worker did not deliver to %s:\n%s" % (route, result.errors))
+        else:
+            result = Result(command, DELIVERED, "", "", False)
+            self.world.screen.note("a worker delivered what was due, to %s among the routes (%s)" % (route, took))
+        self.result = result
+        return result
 
     def deliver_to_warehouse(self):
-        """Every route to the warehouse delivered: the orders', then the order lines' when the project has them."""
-        result = self.deliver(WAREHOUSE)
-        if self.project.with_lines:
-            result = self.deliver(WAREHOUSE_LINES)
-        return result
+        """Every route to the warehouse delivered: the worker delivers the orders and their lines alike."""
+        return self.deliver(WAREHOUSE)
 
     def delivered_as_setup(self, route=WAREHOUSE):
         """As setup: delivered, a failed delivery allowed (the warehouse may be down), nothing else."""
         result = self.deliver_to_warehouse() if route == WAREHOUSE else self.deliver(route)
-        if result.timed_out or result.exit_code not in (DELIVERED, SOME_FAILED) or TRACEBACK in result.errors:
-            raise AssertionError("delivering did not end as it should; %r" % result)
+        self.ended_well(result)
         return result
 
-    def killed_part_way(self, route=WAREHOUSE):
-        """As setup: delivering ended by the warehouse ending its own process, as a crash would."""
-        result = self.deliver(route)
-        if result.exit_code != KILLED_EXIT:
-            raise AssertionError("delivering was not killed by the warehouse; %r" % result)
-        self.world.screen.note("the delivering process was killed part-way")
-        return result
+    def killed_part_way(self):
+        """As setup: the worker delivering is killed once the warehouse has ended its process part-way, before the
+        worker tries the delivery again."""
+        workers, version = self._worker()
+        workers.start_versions((PACKAGE, version))
+        deadline = time.monotonic() + DELIVERED_WITHIN_S
+        while not self.project.killed_itself() and workers.is_running() and time.monotonic() < deadline:
+            time.sleep(POLL_S / 5)
+        if not workers.is_running() or not self.project.killed_itself():
+            raise AssertionError("the warehouse did not end its process part-way:\n%s" % workers.output())
+        workers.kill()
+        self.world.screen.note("the worker delivering was killed part-way, before it tried again")
 
     # -- the ledger ----------------------------------------------------------------------
 
@@ -259,7 +331,8 @@ class DeliveryCommands:
                           SUPERSEDE_REASON)  # fmt: skip
 
     def replay(self, version, reason, route=WAREHOUSE):
-        return self._data(REPLAY, self.delivery_id(version, route=route), REASON_FLAG, reason)
+        """`fcon deliveries replay <delivery> --reason <reason>`: that version sent again, as a new delivery."""
+        return self._move(REPLAY, self.delivery_id(version, route=route), REASON_FLAG, reason)
 
     def replays(self, version, route):
         """The replays of that version on the route, as the ledger lists them."""
@@ -272,7 +345,8 @@ class DeliveryCommands:
         return [pin.get(LOOKUP_VERSION) for pin in pins if pin.get(LOOKUP_DATASET) == dataset], shown
 
     def reverse(self, version, reason):
-        return self._data(REVERSE, self.delivery_id(version), REASON_FLAG, reason)
+        """`fcon deliveries reverse <delivery> --reason <reason>`: the applied delivery undone by the next delivery."""
+        return self._move(REVERSE, self.delivery_id(version), REASON_FLAG, reason)
 
     @staticmethod
     def ended_well(result):
@@ -287,11 +361,15 @@ class DeliveryCommands:
         return self._json(self._data(FOLLOW, str(key), ROUTE_FLAG, self._route(route), JSON_FLAG))
 
     def xref(self, key, route=WAREHOUSE):
-        """The destination's id of the record, as `fcon data xref --json` shows it."""
-        return self._json(self._data(XREF, self._route(route), str(key), JSON_FLAG)).get("dest_id")
+        """The destination's id of the record, as `fcon deliveries xref <route> <key> --json` shows it."""
+        result = self._move(XREF, self._route(route), str(key), JSON_FLAG)
+        if not result.ended_well():
+            raise AssertionError("`fcon %s` did not end well; %r" % (result.command, result))
+        return json.loads(result.output).get("dest_id")
 
     def correct_xref(self, key, dest_id, reason, route=WAREHOUSE):
-        return self._data(XREF, self._route(route), str(key), SET_FLAG, dest_id, REASON_FLAG, reason)
+        """`fcon deliveries xref <route> <key> --set <id> --reason <reason>`."""
+        return self._move(XREF, self._route(route), str(key), SET_FLAG, dest_id, REASON_FLAG, reason)
 
     # -- set-aside and waiting records ------------------------------------------------------
 
@@ -311,7 +389,8 @@ class DeliveryCommands:
         return self._move(SEND_AGAIN, self._route(route), self.set_aside_of(key, route)[0]["id"])
 
     def dismiss(self, key, reason, route=WAREHOUSE):
-        return self._data(DISMISS, self.set_aside_of(key, route)[0]["id"], REASON_FLAG, reason)
+        """`fcon deliveries dismiss <route> <set-aside record> --reason <reason>`."""
+        return self._move(DISMISS, self._route(route), self.set_aside_of(key, route)[0]["id"], REASON_FLAG, reason)
 
     def waiting(self, route):
         return self._json(self._data(WAITING, self._route(route), JSON_FLAG))

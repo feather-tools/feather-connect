@@ -12,7 +12,7 @@ order. A scenario changes an item at the tills by hand by writing that file.
 
 The source is this page object: it holds the prices each store has now, and `deliver` reads every
 store changed since the last time in full (`fcon data read --complete`), so an item no longer there is
-a delete, then runs `fcon data deliver`.
+a delete, then has a worker deliver them.
 
 The file names, the module's code and the names of the dataset, its fields and its route live here.
 """

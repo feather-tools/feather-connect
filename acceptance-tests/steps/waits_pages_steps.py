@@ -1,6 +1,6 @@
 """Steps of what waits on a route: its choices ticked and unticked, its rules made, tried and saved; and of what a
 delivery sent (pages/waits_pages.py), on the
-environment `fcon data deliver` calls, whose prices go to the tills (pages/price_project.py).
+environment the worker delivers on, whose prices go to the tills (pages/price_project.py).
 
 What the tills hold, and "item ... has changed to ... and the prices were delivered", are the steps of
 approvals_steps.py and hold_pages_steps.py, the first of which registers QText and TillPrice (a quoted value, and a

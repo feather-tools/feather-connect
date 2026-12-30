@@ -357,10 +357,10 @@ def other_dataset(dataset):
 class Workers:
     """The scenario's packages, reads and workers, and what `fcon workers` lists."""
 
-    def __init__(self, world, catalog):
+    def __init__(self, world, catalog, folder=None):
         self.world = world
         self.catalog = catalog
-        self._parent = None
+        self._parent = folder  # the scenario's folder: one of this page's own when None, made when first needed
         self.folders = {}  # ("orders", "1.0") -> the folder written for that package version
         self.latest = {}  # "orders" -> the version written last
         self.record_counts = {}  # ("orders", "1.0") -> {"orders": 3, "returns": 3}

@@ -1,6 +1,6 @@
 """Steps of the deliveries capability: a project's orders delivered to a test
-warehouse with `fcon data deliver`, and the ledger seen and acted on with the
-commands beside it (pages/delivery_project.py, pages/delivery_commands.py).
+warehouse by a worker, and the ledger seen with `fcon data` and acted on with
+`fcon deliveries` (pages/delivery_project.py, pages/delivery_commands.py).
 The reads reuse the stored-data page object and its types (Day, OrderIds).
 
 Every quoted value is a Name: text with no quote in it."""
@@ -130,11 +130,6 @@ def step_route_added(context, route):
     context.delivery_project.add_route(_local(route))
 
 
-@given("a new version of the package has been installed")
-def step_new_version_installed(context):
-    context.delivery_project.install_new_version()
-
-
 # -- the warehouse ------------------------------------------------------------------
 
 
@@ -255,16 +250,8 @@ def step_wait_limit_passed(context):
     context.deliveries.deliver(dp.WAREHOUSE_LINES)
 
 
-@given("delivering was killed after the warehouse took the first two orders, before the hub recorded it")
-def step_killed_before_recorded(context):
-    context.delivery_project.kill_after_writing()
-    context.deliveries.killed_part_way()
-    held = context.delivery_project.keys_held()
-    assert len(held) == 2, "the warehouse holds %r, not the first two orders" % held
-
-
-@given("delivering was killed after the hub recorded the first two orders")
-def step_killed_after_recorded(context):
+@given("the worker delivering was killed after the warehouse took the first two orders")
+def step_worker_killed_part_way(context):
     context.delivery_project.kill_before_second_block()
     context.deliveries.killed_part_way()
     held = context.delivery_project.keys_held()
