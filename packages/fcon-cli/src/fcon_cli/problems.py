@@ -166,6 +166,15 @@ def read_time_limit_not_a_number(text: str) -> Problem:
     )
 
 
+def retry_wait_not_a_number(text: str) -> Problem:
+    """The problem when FCON_WORKER_RETRY_WAIT is not a whole number of seconds from 1 up."""
+    return Problem(
+        Level.ERROR,
+        f"FCON_WORKER_RETRY_WAIT is not a number of seconds: {text}.",
+        ("Use a whole number from 1 up, or leave it unset for 60 (a minute).",),
+    )
+
+
 def pool_size_not_a_number(text: str) -> Problem:
     """The problem when FCON_DATABASE_POOL_SIZE is not a whole number from 1 up."""
     return Problem(

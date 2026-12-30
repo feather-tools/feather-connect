@@ -97,6 +97,7 @@ services:
       FCON_ENCRYPTION_KEY: ${FCON_ENCRYPTION_KEY:-}
       FCON_ENCRYPTION_KEY_PREVIOUS: ${FCON_ENCRYPTION_KEY_PREVIOUS:-}
       FCON_WORKER_TASKS: ${FCON_WORKER_TASKS:-}
+      FCON_WORKER_RETRY_WAIT: ${FCON_WORKER_RETRY_WAIT:-}
       FCON_WORKER_CACHE: /var/cache/fcon/environments
       FCON_HOSTS_UNISOLATED: ${FCON_HOSTS_UNISOLATED:-}
       # true only in development, for connections that sign in to a simulated system at a plain
