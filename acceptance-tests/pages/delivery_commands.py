@@ -1,9 +1,9 @@
 """The developer's and the operator's terminal for deliveries: `fcon data
-deliver` and the ledger's commands beside it (`deliveries`, `follow`, `retry`,
-`skip`, `supersede`, `replay`, `reverse`, `xref`, `set-aside`, `resend`,
-`dismiss`, `waiting`), a route's settings with `fcon settings set|clear`, and
-the approver's `fcon holds`. The deliveries scenarios, and the holds scenarios
-of the server commands.
+deliver` and the ledger's commands beside it (`deliveries`, `follow`, `replay`,
+`reverse`, `xref`, `set-aside`, `dismiss`, `waiting`), the operator's
+`fcon deliveries retry|skip|supersede|send-again`, a route's settings with
+`fcon settings set|clear`, and the approver's `fcon holds`. The deliveries
+scenarios, and the holds scenarios of the server commands.
 
 Every `fcon data` command runs against the database of the product the
 scenario talks to (its own, made when the project was recorded), with only
@@ -11,11 +11,13 @@ that address as its setting; `fcon data deliver` is given the project's folder
 (pages/delivery_project.py). The steps read each listing's JSON (`--json`);
 each command's exit code and output are kept, so a refusal is read from them.
 
-`fcon holds` is a server command: it calls an environment, a server of the
-scenario's own on the same database (pages/server_commands.py), with an API
-token. Which hold a step means is looked up with a token of this page's own,
-one that may decide holds (`hold-checker`), so a token refused the listing
-still acts on the right hold.
+`fcon holds` and `fcon deliveries` are server commands: they call an
+environment, a server of the scenario's own on the same database
+(pages/server_commands.py), with an API token. Which hold a step means is
+looked up with a token of this page's own, one that may decide holds
+(`hold-checker`), so a token refused the listing still acts on the right hold.
+A delivery or a set-aside record is moved with an operator's token of this
+page's own (`delivery-operator`), so the audit log names that token's user.
 
 The commands, their flags, the JSON keys, the states and every text the steps
 rely on live here; the steps only ask questions.
@@ -31,8 +33,9 @@ from support import stack
 
 DATA = "data"
 DELIVER, DELIVERIES, FOLLOW, XREF = "deliver", "deliveries", "follow", "xref"
-RETRY, SKIP, SUPERSEDE, REPLAY, REVERSE = "retry", "skip", "supersede", "replay", "reverse"
-SET_ASIDE, RESEND, DISMISS, WAITING = "set-aside", "resend", "dismiss", "waiting"
+REPLAY, REVERSE = "replay", "reverse"
+SET_ASIDE, DISMISS, WAITING = "set-aside", "dismiss", "waiting"
+RETRY, SKIP, SUPERSEDE, SEND_AGAIN = "retry", "skip", "supersede", "send-again"  # `fcon deliveries <action>`
 SETTINGS, SET, CLEAR = "settings", "set", "clear"
 HOLDS, APPROVE, REJECT = "holds", "approve", "reject"
 PROJECT_FLAG = "--project"
@@ -86,6 +89,8 @@ OPERATOR = "operator"
 APPROVALS_ENVIRONMENT = "staging"
 APPROVER = "approver"  # the approver of the deliveries scenarios
 REPLAY_REASON = "the CRM was restored from a backup"  # a replay the words give no reason for
+MOVER = "delivery-operator"  # the operator's token that retries, skips, supersedes and sends again
+SUPERSEDE_REASON = "a complete read holds the slice"  # a supersede the words give no reason for
 
 
 class DeliveryCommands:
@@ -227,7 +232,8 @@ class DeliveryCommands:
     # -- the operator's moves ------------------------------------------------------------
 
     def retry(self, version, route=WAREHOUSE):
-        return self._data(RETRY, self.delivery_id(version, route=route))
+        """`fcon deliveries retry <delivery>`: the failed delivery of that version tried again."""
+        return self._move(RETRY, self.delivery_id(version, route=route))
 
     def until_failed(self, version, within_s, route=WAREHOUSE):
         """Waits, within_s, until a worker has failed the delivery of that version."""
@@ -244,10 +250,13 @@ class DeliveryCommands:
         self.ended_well(self.retry(version, route))
 
     def skip(self, version, reason):
-        return self._data(SKIP, self.delivery_id(version), REASON_FLAG, reason)
+        """`fcon deliveries skip <delivery> --reason <reason>`."""
+        return self._move(SKIP, self.delivery_id(version), REASON_FLAG, reason)
 
     def supersede(self, version, by):
-        return self._data(SUPERSEDE, self.delivery_id(version), BY_FLAG, self.delivery_id(by))
+        """`fcon deliveries supersede <delivery> --by <later delivery>`, with this page's reason."""
+        return self._move(SUPERSEDE, self.delivery_id(version), BY_FLAG, self.delivery_id(by), REASON_FLAG,
+                          SUPERSEDE_REASON)  # fmt: skip
 
     def replay(self, version, reason, route=WAREHOUSE):
         return self._data(REPLAY, self.delivery_id(version, route=route), REASON_FLAG, reason)
@@ -298,7 +307,8 @@ class DeliveryCommands:
         return found[0], repr(listed)
 
     def resend(self, key, route=WAREHOUSE):
-        return self._data(RESEND, self.set_aside_of(key, route)[0]["id"])
+        """`fcon deliveries send-again <route> <set-aside record>`: the key's set-aside record sent again."""
+        return self._move(SEND_AGAIN, self._route(route), self.set_aside_of(key, route)[0]["id"])
 
     def dismiss(self, key, reason, route=WAREHOUSE):
         return self._data(DISMISS, self.set_aside_of(key, route)[0]["id"], REASON_FLAG, reason)
@@ -334,7 +344,7 @@ class DeliveryCommands:
         self.scenario_token = token
 
     def holds_command(self, arguments, token):
-        """`fcon holds ...` against the environment, sending the token named."""
+        """`fcon holds ...` (or another server command) against the environment, sending the token named."""
         environment = self.environment()
         settings = dict(self.server.settings)
         variable = "FCON_ENV_%s_TOKEN" % environment.upper().replace("-", "_")
@@ -343,6 +353,22 @@ class DeliveryCommands:
         answer = self.server.project.fcon(*arguments, settings=settings)
         self.server.answer = answer
         return answer
+
+    def _mover(self):
+        """This page's own operator's token, which moves deliveries and set-aside records, made once."""
+        if MOVER not in self.server.tokens:
+            self.environment()
+            self.server.add_token(MOVER, OPERATOR, MOVER)
+        return MOVER
+
+    def _move(self, *arguments):
+        """`fcon deliveries <arguments> --env <environment>` with this page's operator's token; kept as the latest
+        result, so a refusal is read from it."""
+        answer = self.holds_command([DELIVERIES, *arguments, ENV_FLAG, self.environment()], self._mover())
+        result = Result(answer.command, answer.exit_code, answer.out, answer.err, answer.timed_out)
+        self.results.append(result)
+        self.result = result
+        return result
 
     def holds(self, token=None):
         """`fcon holds --env <environment> --json`, with the token named (this page's own, when none)."""

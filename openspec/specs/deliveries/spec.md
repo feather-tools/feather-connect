@@ -179,7 +179,7 @@ And the warehouse's slice "Shop 12 · 19 Oct 2026" holds order 1002
 ```
 
 ### Requirement: Skip a delivery
-The system SHALL let an operator skip a waiting or failed delivery with a reason, so the slice's later versions go on; a skipped failed delivery's slice is sent to the route as it stood at that version.
+The system SHALL let an operator skip a waiting or failed delivery with a reason, so the slice's later versions go on; a skipped failed delivery's slice is sent to the route as it stood at that version. The audit log keeps who skipped it and why.
 
 #### Scenario: A failed delivery skipped
 
@@ -194,7 +194,7 @@ And the warehouse holds orders 1001, 1002 and 1003
 ```
 
 ### Requirement: Supersede a failed delivery
-The system SHALL let an operator, or the route itself when its setting says so, supersede a failed delivery by a later version that holds the whole slice, and refuse a later version that holds only changes.
+The system SHALL let an operator, or the route itself when its setting says so, supersede a failed delivery by a later version that holds the whole slice, and refuse a later version that holds only changes. An operator always says why, and the audit log keeps who did it.
 
 #### Scenario: A failed delivery superseded by a complete read
 

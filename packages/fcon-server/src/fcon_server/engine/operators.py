@@ -114,7 +114,7 @@ def retry_task(tx: Transaction, task_id: UUID, row_version: int) -> None:
             f"this is a {task.state} {task.kind} task"
         )
     if task.delivery_id is not None and tx.fetch_one(_Found, _OPEN_OF_DELIVERY, {"delivery_id": task.delivery_id}):
-        raise StateMoveError("the delivery has an open task already")  # `fcon data retry <delivery>` added one
+        raise StateMoveError("the delivery has an open task already")  # a retry (the dashboard or the API) added one
     next_seal = {
         "partition_id": task.partition_id,
         "is_hosted": task.is_hosted,

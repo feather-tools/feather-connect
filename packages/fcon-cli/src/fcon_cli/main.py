@@ -424,15 +424,7 @@ def _add_ledger_commands(data_commands: Any) -> None:
     xref.add_argument("--set", dest="dest_id", help="the destination's id to keep instead")
     xref.add_argument("--reason", help="why the id is corrected (needed with --set)")
     xref.add_argument("--json", action="store_true", help="print JSON")
-    retry = data_commands.add_parser("retry", help="send a failed delivery again")
-    retry.add_argument("delivery", help="the delivery's id")
-    resend = data_commands.add_parser("resend", help="send a set-aside record again")
-    resend.add_argument("record", help="the set-aside record's id")
-    supersede = data_commands.add_parser("supersede", help="supersede a failed delivery by a later one")
-    supersede.add_argument("delivery", help="the failed delivery's id")
-    supersede.add_argument("--by", required=True, help="the later delivery's id")
     for command, text in (
-        ("skip", "skip a delivery"),
         ("replay", "send a delivery's version again"),
         ("reverse", "undo an applied delivery at the destination"),
         ("dismiss", "close a set-aside record"),
@@ -451,10 +443,6 @@ def _ledger_command(args: argparse.Namespace, settings: DatabaseSettings) -> boo
         "waiting": lambda: ledger_commands.show_waiting(settings, args.route, out, as_json=as_json),
         "follow": lambda: ledger_commands.follow(settings, args.route, args.key, out, as_json=as_json),
         "xref": lambda: _xref(args, settings),
-        "retry": lambda: ledger_commands.retry(settings, args.delivery, out),
-        "resend": lambda: ledger_commands.resend(settings, args.record, out),
-        "supersede": lambda: ledger_commands.supersede(settings, args.delivery, args.by, out),
-        "skip": lambda: ledger_commands.skip(settings, args.id, args.reason, out),
         "replay": lambda: ledger_commands.replay(settings, args.id, args.reason, out),
         "reverse": lambda: ledger_commands.reverse(settings, args.id, args.reason, out),
         "dismiss": lambda: ledger_commands.dismiss(settings, args.id, args.reason, out),

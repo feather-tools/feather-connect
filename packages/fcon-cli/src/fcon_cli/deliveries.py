@@ -1,7 +1,9 @@
 """The `fcon data` commands of the delivery ledger: seeing a route's deliveries and acting on them (#36).
 
 Seeing: `deliveries`, `follow`, `xref`, `set-aside` and `waiting`, as text or `--json`. Acting:
-`retry`, `skip`, `supersede`, `replay`, `reverse`, `resend`, `dismiss`, and `xref --set`. Like
+`replay`, `reverse`, `dismiss`, and `xref --set`. Retrying, skipping, superseding and sending a
+set-aside record again are the server's, audited under the person or token who asked: the
+dashboard, and `fcon deliveries` (fcon_cli.server_deliveries). Like
 `fcon data read`, they act on the database directly, as `system:fcon-data` in the request's
 tenant; a reason given goes on the audit records. Every refusal is a problem through the error
 helper. `fcon data deliver` is fcon_cli.delivering.
@@ -136,27 +138,6 @@ def show_waiting(settings: DatabaseSettings, name: str, out: TextIO, *, as_json:
 # -- acting -------------------------------------------------------------------------------
 
 
-def retry(settings: DatabaseSettings, delivery: str, out: TextIO) -> None:
-    """`fcon data retry <delivery>`: a failed delivery waits again."""
-    delivery_id = an_id(delivery, "delivery")
-    _run(settings, lambda tx: operating.retry(tx, delivery_id))
-    print(f"delivery {delivery_id} waits again", file=out)
-
-
-def skip(settings: DatabaseSettings, delivery: str, reason: str, out: TextIO) -> None:
-    """`fcon data skip <delivery> --reason <text>`: skipped, and its catch-up made when it needs one."""
-    delivery_id = an_id(delivery, "delivery")
-    made = _run(settings, lambda tx: operating.skip(tx, delivery_id, reason), reason)
-    print(f"delivery {delivery_id} skipped" + (f"; catch-up {made} made" if made else ""), file=out)
-
-
-def supersede(settings: DatabaseSettings, delivery: str, by: str, out: TextIO) -> None:
-    """`fcon data supersede <delivery> --by <delivery>`: a failed delivery superseded by a later one."""
-    failed_id, by_id = an_id(delivery, "delivery"), an_id(by, "delivery")
-    _run(settings, lambda tx: operating.supersede(tx, failed_id, by_id), f"superseded by {by_id}")
-    print(f"delivery {failed_id} superseded by {by_id}", file=out)
-
-
 def replay(settings: DatabaseSettings, delivery: str, reason: str, out: TextIO) -> None:
     """`fcon data replay <delivery> --reason <text>`: the delivery's version sent again."""
     delivery_id = an_id(delivery, "delivery")
@@ -169,13 +150,6 @@ def reverse(settings: DatabaseSettings, delivery: str, reason: str, out: TextIO)
     delivery_id = an_id(delivery, "delivery")
     _run(settings, lambda tx: operating.reverse(tx, delivery_id, reason), reason)
     print(f"delivery {delivery_id} is to be reversed", file=out)
-
-
-def resend(settings: DatabaseSettings, set_aside: str, out: TextIO) -> None:
-    """`fcon data resend <set-aside record>`: the record sent again by the next deliver."""
-    record_id = an_id(set_aside, "set-aside record")
-    made = _run(settings, lambda tx: resending.resend(tx, record_id), "sent again")
-    print(f"set-aside record {record_id} goes again in delivery {made}", file=out)
 
 
 def dismiss(settings: DatabaseSettings, set_aside: str, reason: str, out: TextIO) -> None:
