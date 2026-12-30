@@ -16,5 +16,5 @@
 
 - [x] 3.1 The checks for the files touched: ruff, ruff format, pyright strict, vulture, deptry
 - [x] 3.2 Docs: `docs/runbook.md`, the CLI reference, the acceptance README, `docs/requirements.md` § 7
-- [ ] 3.3 The code review (Codex, up to three rounds; every finding triaged)
-- [ ] 3.4 The specs synced and the change archived
+- [x] 3.3 The code review (Codex, up to three rounds; every finding triaged)
+- [x] 3.4 The specs synced and the change archived
