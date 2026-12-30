@@ -14,10 +14,12 @@ from typing import Any, Literal, LiteralString, cast
 from uuid import UUID
 
 from fcon_sdk.core.order import DONE_FOR_ORDERING
+from fcon_server.catalog.known_settings import Kind, setting_named
 from fcon_server.data.blocks import read_columns
 from fcon_server.data.masking import destination_id, slice_names
 from fcon_server.delivery.listing import OPEN_NOW, Counts
-from fcon_server.delivery.routes import dataset_of
+from fcon_server.delivery.retrying import RETRYING, RETRYING_COLUMNS, Retrying, RetryingFacts, retrying
+from fcon_server.delivery.routes import RouteNotInCodeError, dataset_of, route
 from fcon_server.delivery.seen import SeenChange
 from fcon_server.delivery.sent_changes import KeptAnswer, LeftOut, Wanted, sent_by
 from fcon_server.store.errors import NotFoundError
@@ -49,6 +51,15 @@ class Other:
 
 
 @dataclass(frozen=True)
+class Later:
+    """A later delivery of the slice that holds all of it, so it may supersede a failed one: its id, version and state."""
+
+    id: UUID
+    version: int | None
+    state: str
+
+
+@dataclass(frozen=True)
 class LastTask:
     """The newest task of a delivery that failed: failed too, which a retry requeues, or one that will try it again."""
 
@@ -74,7 +85,9 @@ class ShownDelivery:
 
     `waits_behind` is the one it waits behind; `last_task` the task of a failed one, None for any other.
     `decision` is what an approver decided of all it sends, None for one nobody was asked about; `holds`
-    is None for a caller who may not decide holds, as when none waits.
+    is None for a caller who may not decide holds, as when none waits. `row_version` is what a move
+    names; `retrying` says how far a delivery being tried again has got; `later` are the deliveries
+    that may supersede a failed one; `caught_up_by` is the catch-up a skip of it made.
     """
 
     id: UUID
@@ -96,10 +109,14 @@ class ShownDelivery:
     last_task: LastTask | None
     decision: Decision | None
     holds: WaitingHolds | None
+    row_version: int
+    retrying: Retrying | None
+    later: tuple[Later, ...]
+    caught_up_by: Other | None
 
 
 @dataclass(frozen=True)
-class _Row:
+class _Row(RetryingFacts):
     """A delivery as the query reads it."""
 
     id: UUID
@@ -128,13 +145,15 @@ class _Row:
     waiting_for_parent: int
     waiting_for_earlier: int
     replaced: int
+    row_version: int
 
 
 _DELIVERY_READ: LiteralString = """
     SELECT d.id, d.created_at AS made_at, d.route_id, r.name AS route, r.is_in_code AS is_route_in_code, d.dataset_id,
         ds.name AS dataset, d.partition_id, p."values", p.labels, v.number AS version, d.commit_number, d.kind, d.state,
         CASE WHEN d.state = 'held' THEN coalesce(d.verdict ->> 'why', d.reason) ELSE d.reason END AS reason,
-        d.superseded_by_id, d.replay_of_id, d.applied, d.already_current, d.refused, d.replaced,
+        d.superseded_by_id, d.replay_of_id, d.applied, d.already_current, d.refused, d.replaced, d.row_version,"""
+_DELIVERY_DECISION: LiteralString = """,
         CASE
             WHEN EXISTS (SELECT FROM fcon.waiting_record w WHERE w.tenant_id = %(tenant_id)s
                 AND w.released_delivery_id = d.id AND w.waits_for = 'approval') THEN 'approved'
@@ -147,10 +166,13 @@ _DELIVERY_FROM: LiteralString = """
     JOIN fcon.catalog_entry r ON r.tenant_id = %(tenant_id)s AND r.id = d.route_id
     JOIN fcon.catalog_entry ds ON ds.tenant_id = %(tenant_id)s AND ds.id = d.dataset_id
     JOIN fcon.partition p ON p.tenant_id = %(tenant_id)s AND p.id = d.partition_id
-    LEFT JOIN fcon.version v ON v.tenant_id = %(tenant_id)s AND v.id = d.version_id
+    LEFT JOIN fcon.version v ON v.tenant_id = %(tenant_id)s AND v.id = d.version_id"""
+_DELIVERY_WHERE: LiteralString = """
     WHERE d.tenant_id = %(tenant_id)s AND d.id = %(id)s
 """
-_DELIVERY = _DELIVERY_READ + OPEN_NOW + _DELIVERY_FROM
+_DELIVERY = (
+    _DELIVERY_READ + RETRYING_COLUMNS + _DELIVERY_DECISION + OPEN_NOW + _DELIVERY_FROM + RETRYING + _DELIVERY_WHERE
+)
 _ATTEMPTS = """
     SELECT number, state, started_at, ended_at, error_kind, error_message AS error FROM fcon.delivery_attempt
     WHERE tenant_id = %(tenant_id)s AND delivery_id = %(id)s ORDER BY number
@@ -172,6 +194,24 @@ _BLOCKER = """
 _LAST_TASK = """
     SELECT id, state, row_version FROM fcon.task
     WHERE tenant_id = %(tenant_id)s AND delivery_id = %(id)s ORDER BY created_at DESC, id DESC LIMIT 1
+"""
+# The later deliveries of the slice that `operating.supersede` lets take a failed one's place: they hold the whole slice.
+_LATER = """
+    SELECT d.id, v.number AS version, d.state FROM fcon.delivery d
+    LEFT JOIN fcon.version v ON v.tenant_id = %(tenant_id)s AND v.id = d.version_id
+    WHERE d.tenant_id = %(tenant_id)s AND d.route_id = %(route_id)s AND d.partition_id = %(partition_id)s
+        AND (d.commit_number, d.id) > (%(commit_number)s, %(id)s)
+        AND d.state IN ('waiting', 'applying', 'applied', 'failed')
+        AND (d.content = 'state' OR (d.content = 'changes' AND v.kind = 'complete'))
+    ORDER BY d.commit_number DESC, d.id DESC LIMIT %(limit)s
+"""
+LATER_SHOWN = 10  # later deliveries a failed one's page offers to supersede it
+# The catch-up a skip of the delivery made, as `operating.catch_up_after` names it.
+_CAUGHT_UP_BY = """
+    SELECT d.id, NULL::int AS version FROM fcon.delivery d
+    WHERE d.tenant_id = %(tenant_id)s AND d.route_id = %(route_id)s AND d.partition_id = %(partition_id)s
+        AND d.kind = 'catch_up' AND d.reason = %(reason)s
+    ORDER BY d.created_at DESC, d.id DESC LIMIT 1
 """
 _HOLDS = """
     SELECT count(*) AS count, (array_agg(id ORDER BY created_at, id))[1] AS first FROM fcon.hold
@@ -208,7 +248,35 @@ def show_delivery(store: Store, caller: Caller, delivery_id: UUID) -> ShownDeliv
             last_task=tx.fetch_one(LastTask, _LAST_TASK, {"id": row.id}) if row.state == "failed" else None,
             decision=row.decision,
             holds=_holds(tx, row.id) if caller.may_decide_holds else None,
+            row_version=row.row_version,
+            retrying=retrying(row, _most_tries(tx, row)) if row.is_retrying else None,
+            later=_later(tx, row),
+            caught_up_by=_caught_up_by(tx, row),
         )
+
+
+def _most_tries(tx: Transaction, row: _Row) -> int:
+    """The tries the delivery's route gives it now; the setting's default for a route the code no longer declares."""
+    try:
+        return int(route(tx, row.route_id).setting("tries"))
+    except RouteNotInCodeError:
+        return int(setting_named(Kind.ROUTE, "tries").default)
+
+
+def _later(tx: Transaction, row: _Row) -> tuple[Later, ...]:
+    """The later deliveries that may supersede the failed delivery; none for one not failed."""
+    if row.state != "failed":
+        return ()
+    place = {"route_id": row.route_id, "partition_id": row.partition_id, "commit_number": row.commit_number}
+    return tuple(tx.fetch_all(Later, _LATER, {**place, "id": row.id, "limit": LATER_SHOWN}))
+
+
+def _caught_up_by(tx: Transaction, row: _Row) -> Other | None:
+    """The catch-up made when the delivery was skipped; None for one not skipped, or that needed none."""
+    if row.state != "skipped":
+        return None
+    place = {"route_id": row.route_id, "partition_id": row.partition_id}
+    return tx.fetch_one(Other, _CAUGHT_UP_BY, {**place, "reason": f"after skipping {row.id}"})
 
 
 def _holds(tx: Transaction, delivery_id: UUID) -> WaitingHolds | None:

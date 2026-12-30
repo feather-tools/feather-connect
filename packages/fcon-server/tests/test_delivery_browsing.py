@@ -7,7 +7,7 @@ from uuid import UUID
 
 import pytest
 from data_kit import define_also
-from delivery_kit import answer, fail
+from delivery_kit import answer, fail, try_again
 from server_kit import Ledger, a_catalog, an_order
 
 from fcon_server.catalog.known_settings import Kind
@@ -203,6 +203,25 @@ def test_failed_deliveries_are_grouped_by_their_last_attempts_error(shop: Shop):
     assert [(group.message, group.deliveries) for group in groups] == [("no answer", 2), ("wrong key", 1)]
     assert [each.id for each in of_first.deliveries] == [failed[1], failed[0]]
     assert groups[0].newest == of_first.deliveries[0].made_at
+
+
+def test_deliveries_being_tried_again_are_counted_apart_under_their_error(shop: Shop):
+    erp = shop.ledger()
+    failed, retrying = (erp.seal(an_order(number, day=f"2026-10-1{number}")) for number in (1, 2))
+    shop.set("tries", "1")
+    try_again(erp, failed, "no answer")  # its last try: it fails
+    shop.set("tries", "3")
+    try_again(erp, retrying, "no answer")
+
+    [group] = browsing.route_errors(shop.store, shop.operator, shop.name())
+    of_it = browsing.route_deliveries(shop.store, shop.operator, shop.name(), Narrowed(error=group.id))
+
+    assert (group.message, group.deliveries, group.retrying) == ("no answer", 1, 1)
+    assert [each.id for each in of_it.deliveries] == [retrying, failed]
+    assert [each.retrying for each in of_it.deliveries][1] is None
+    shown = of_it.deliveries[0].retrying
+    assert shown is not None
+    assert (shown.tries, shown.of, shown.error, shown.next_try_at is not None) == (1, 3, "no answer", True)
 
 
 def test_a_held_delivery_says_why_it_waits(shop: Shop):

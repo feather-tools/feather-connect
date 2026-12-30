@@ -1,7 +1,7 @@
 """What the tests of a route's pages do to its deliveries, imported by name (pytest's `pythonpath`).
 
 `answer` sends a delivery whole, the destination refusing the records named; `fail` tries it once,
-which fails for good; `remove_held` has the destination delete a record, in a delivery that an
+which fails for good; `try_again` tries it once, which fails to be tried again; `remove_held` has the destination delete a record, in a delivery that an
 approver released.
 """
 
@@ -40,6 +40,12 @@ def fail(ledger: Ledger, delivery_id: UUID, message: str = "no answer") -> None:
     """Tries the delivery once, which fails for good, saying `message`."""
     attempt = ledger.started(delivery_id)
     ledger.run(lambda tx: recording.fail(tx, attempt, "lasting", message))
+
+
+def try_again(ledger: Ledger, delivery_id: UUID, message: str = "timed out") -> None:
+    """Tries the delivery once, which fails with an error worth trying again, saying `message`."""
+    attempt = ledger.started(delivery_id)
+    ledger.run(lambda tx: recording.fail(tx, attempt, "passing", message))
 
 
 def remove_held(ledger: Ledger, key: str) -> UUID:

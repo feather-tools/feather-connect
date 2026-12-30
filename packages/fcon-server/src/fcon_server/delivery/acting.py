@@ -20,10 +20,10 @@ from fcon_server.users.rights import Action, Caller, require
 
 
 class NeedsWhyError(Exception):
-    """A set-aside record was to be dismissed without saying why."""
+    """A move that always needs a reason was asked without one: `what` names it, such as dismissing a set-aside record."""
 
-    def __init__(self) -> None:
-        super().__init__("dismissing a set-aside record needs a reason")
+    def __init__(self, what: str = "dismissing a set-aside record") -> None:
+        super().__init__(f"{what} needs a reason")
 
 
 @dataclass(frozen=True)

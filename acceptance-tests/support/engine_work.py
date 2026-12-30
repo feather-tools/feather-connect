@@ -264,6 +264,8 @@ def _a_delivery(tx):
                                   "package_version_id": version, "is_in_code": True})["id"]
         for kind in ("dataset", "route")
     )  # fmt: skip
+    tx.insert(CATALOG_DEFINITION, {"package_version_id": version, "entry_id": dataset, "name": "%s.dataset" % package,
+                                   "definition": Jsonb({"key": "id"})})  # fmt: skip
     partition = tx.insert(PARTITION, {"dataset_id": dataset, "values": Jsonb({}), "values_key": "{}"})["id"]
     return tx.insert(DELIVERY, {"route_id": route, "dataset_id": dataset, "partition_id": partition,
                                 "commit_number": 1, "kind": "starting", "content": "state",

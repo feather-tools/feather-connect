@@ -112,6 +112,7 @@ def step_customer_changed_hidden(context, order_id):
 
 
 @when("the viewer follows order {order_id:d} on the Data pages")
+@when("the operator follows order {order_id:d} on the Data pages")
 def step_follow(context, order_id):
     context.data_pages.follow(_orders(context), order_id)
 
@@ -131,6 +132,18 @@ def step_record_history(context, order_id, newer, older):
 @then("it shows it applied at the warehouse")
 def step_applied_at_warehouse(context):
     _ok(context.data_pages.applied_problem(context.delivery_project.full_name("warehouse")))
+
+
+@then('it shows order {order_id:d} failed at the warehouse, saying "{reason}"')
+def step_failed_at_warehouse_saying(context, order_id, reason):
+    _ok(context.data_pages.record_shows_problem(order_id, "order_id", str(order_id)))
+    _ok(context.data_pages.failed_problem(context.delivery_project.full_name("warehouse"), reason))
+
+
+@then("it shows order {order_id:d} failed at the warehouse, without saying why")
+def step_failed_at_warehouse(context, order_id):
+    _ok(context.data_pages.record_shows_problem(order_id, "order_id", str(order_id)))
+    _ok(context.data_pages.failed_problem(context.delivery_project.full_name("warehouse")))
 
 
 @then("the viewer is told the orders have no record {order_id:d}")

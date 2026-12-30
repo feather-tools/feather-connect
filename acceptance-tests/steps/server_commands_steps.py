@@ -159,6 +159,11 @@ def step_retry_with_reason(context, reason):
     _server(context).retry_failed_delivery(reason)
 
 
+@when('the user skips that delivery from the command line, saying "{reason:Name}"')
+def step_skip_delivery(context, reason):
+    _server(context).skip_failed_delivery(reason)
+
+
 @when('the developer checks the project against "{environment:Name}"')
 def step_check_against(context, environment):
     _server(context).check(environment)
@@ -216,6 +221,16 @@ def step_failed_run_first(context):
 @then("the answer says the delivery is queued to run again")
 def step_queued_again(context):
     _ok(_server(context).queued_again())
+
+
+@then("the answer says the delivery is skipped")
+def step_skipped(context):
+    _ok(_server(context).skipped_it())
+
+
+@then('the audit log records the skip under the token\'s user, saying "{reason:Name}"')
+def step_skip_audited(context, reason):
+    _ok(_server(context).skip_audited_problem(reason))
 
 
 @then("the command fails, saying the token may only publish")

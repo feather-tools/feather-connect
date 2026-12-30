@@ -40,11 +40,13 @@ type DeliveryState = Literal[
     "waiting", "applying", "applied", "failed", "held", "skipped", "superseded", "reversing", "reversed", "lost"
 ]
 
-# Round 3's table, round 4's two moves out of reversing (again, or given up), and the approval gate's
-# into held from applying; any state but lost may also move to lost (its version is lost).
+# Round 3's table, round 4's two moves out of reversing (again, or given up), the approval gate's
+# into held from applying, and an operator's skip of one tried again, between its tries (#209, the
+# owner's answer of 30-Dec-2026; `operating.skip` refuses it while a try sends); any state but lost
+# may also move to lost (its version is lost).
 _MOVES: dict[str, frozenset[str]] = {
     "waiting": frozenset({"applying", "held", "skipped"}),
-    "applying": frozenset({"applied", "failed", "held"}),
+    "applying": frozenset({"applied", "failed", "held", "skipped"}),
     "failed": frozenset({"waiting", "held", "superseded", "skipped"}),
     "held": frozenset({"waiting", "skipped"}),
     "applied": frozenset({"reversing"}),

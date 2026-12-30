@@ -29,6 +29,7 @@ from fcon_server.delivery.browsing import (
     ShownRoute,
 )
 from fcon_server.delivery.ledger import DeliveryState
+from fcon_server.delivery.retrying import Retrying
 from fcon_server.flow_views import SWITCH, TO_FIELD, flow_path
 from fcon_server.run_views import (
     AFTER_FIELD,
@@ -297,12 +298,13 @@ class PauseForm:
 
 @dataclass(frozen=True)
 class ErrorLine:
-    """The failed deliveries of one error: the error, how many, the newest, and the list narrowed to them."""
+    """The failed deliveries of one error, and those being tried again: the error, how many of each, the newest, the list of them."""
 
     message: str
     kind: str | None
     deliveries: int
     newest: str
+    retrying: int
     show: Link
 
 
@@ -362,6 +364,7 @@ class RouteView:
 
 
 NO_ERROR_KEPT = "No error was kept."
+TRIED_AGAIN = "retrying"  # the state a delivery being tried again is shown in; the ledger keeps it waiting or applying
 RESTARTS = "Switched on, it starts again from the current state of every slice."
 
 
@@ -406,6 +409,7 @@ def _error_line(name: str, group: ErrorGroup) -> ErrorLine:
         kind=group.kind,
         deliveries=group.deliveries,
         newest=when(group.newest),
+        retrying=group.retrying,
         show=Link("Show these", address(route_path(name), ((ERROR_FIELD, group.id),))),
     )
 
@@ -418,6 +422,17 @@ def _only_error(read: RouteDeliveries) -> str | None:
     return "One error" if chosen is None else chosen.message or NO_ERROR_KEPT
 
 
+def retrying_line(retrying: Retrying) -> str:
+    """What a delivery being tried again says: the try it was, of how many, its last error, and its next try when known."""
+    said = f"Retrying: try {retrying.tries} of {retrying.of}, last error: {retrying.error or NO_ERROR_KEPT.lower()}"
+    return said if retrying.next_try_at is None else f"{said.rstrip('.')}, next try at {when(retrying.next_try_at)}"
+
+
+def _why(row: DeliveryRow) -> str | None:
+    """Why a delivery stands as it does: a failed one's last error, else its reason."""
+    return (row.error if row.state == "failed" else row.reason) or row.reason
+
+
 def _delivery_line(dataset: str, row: DeliveryRow) -> DeliveryLine:
     """A delivery's row."""
     counts = row.counts
@@ -427,8 +442,8 @@ def _delivery_line(dataset: str, row: DeliveryRow) -> DeliveryLine:
         slice=slice_link(dataset, row.partition_id, row.slice),
         version="" if row.version is None else str(row.version),
         kind=state_words(row.kind),
-        state=row.state,
-        detail=(row.error if row.state == "failed" else row.reason) or row.reason,
+        state=TRIED_AGAIN if row.retrying else row.state,
+        detail=retrying_line(row.retrying) if row.retrying else _why(row),
         applied=counts.applied + counts.already_current,
         refused=counts.refused,
         set_aside=counts.set_aside,

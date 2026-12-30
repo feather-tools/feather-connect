@@ -191,6 +191,8 @@ ignore_names = [
     "shows_isolation",
     "style",
     "no_answer",  # the Routes pages' view fields (#174), likewise
+    "no_later",  # the delivery page's note that nothing can supersede it (#209), likewise
+    "skip_warning",  # the delivery page's warning beside Skip of one tried again (#209), likewise
     "not_tried",
     "not_shown",
     "pause",

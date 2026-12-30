@@ -75,6 +75,7 @@ def test_every_action_names_the_least_role_it_needs():
         (Action.SEE_STORED_DATA, Role.VIEWER),
         (Action.SEE_DELIVERIES, Role.OPERATOR),
         (Action.ACT_ON_SET_ASIDE, Role.OPERATOR),
+        (Action.ACT_ON_DELIVERIES, Role.OPERATOR),
         (Action.SEE_AUDIT_LOG, Role.ADMINISTRATOR),
     ],
 )

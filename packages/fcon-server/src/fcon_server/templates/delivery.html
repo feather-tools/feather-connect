@@ -1,5 +1,6 @@
 {#- A delivery's page: where it went, its counts, its attempts and what the destination answered for each
-    record, and what was sent of the same records, with nothing to decide (dashboard-pages, #174, #188). -#}
+    record, and what was sent of the same records, with nothing to decide (dashboard-pages, #174, #188);
+    Retry, Skip and Supersede where the ledger allows them (#209). -#}
 {% extends "app.html" %}
 {% block content %}
 {% include "_alert.html" %}
@@ -13,7 +14,25 @@
 {% for what, other in view.others %}<div><dt>{{ what }}</dt><dd><a href="{{ other.href }}">{{ other.text }}</a></dd></div>
 {% endfor %}
 </dl>
-{% if view.retry %}<div class="actions">{% set form = view.retry %}{% include "_action_form.html" %}</div>{% endif %}
+{% if view.retry or view.skip or view.supersede or view.no_later %}<div class="actions">
+{% if view.retry %}{% set form = view.retry %}{% include "_action_form.html" %}{% endif %}
+{% if view.skip %}{% set form = view.skip %}{% include "_action_form.html" %}{% endif %}
+{% if view.skip_warning %}<p class="detail skip-warning">{{ view.skip_warning }}</p>{% endif %}
+{% if view.supersede %}
+<form class="action supersede" method="post" action="{{ view.supersede.action }}">
+{{ csrf_field() }}
+<input type="hidden" name="version" value="{{ view.supersede.version }}">
+<label for="supersede-by">By</label>
+<select id="supersede-by" name="by">
+{% for choice in view.supersede.choices %}<option value="{{ choice.value }}">{{ choice.text }}</option>{% endfor %}
+</select>
+<label for="supersede-reason">Reason</label>
+<input id="supersede-reason" name="reason" type="text" maxlength="500">
+<button type="submit" class="outline">Supersede</button>
+</form>
+{% endif %}
+{% if view.no_later %}<p class="detail">{{ view.no_later }}</p>{% endif %}
+</div>{% endif %}
 <section aria-labelledby="counts">
 <h2 id="counts">Records</h2>
 <dl class="facts counts">

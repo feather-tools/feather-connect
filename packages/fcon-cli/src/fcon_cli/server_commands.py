@@ -9,7 +9,8 @@ environment, an answer not of the API's shape). The rules are the server's; this
 `withdraw` and `uninstall`, and `fcon publish --install` (package-install, design decision 5), in
 `fcon_cli.installing`; `fcon switch` and `fcon packages` (package-switch, design decision 7) in
 `fcon_cli.switching`; `fcon budgets` (call-budgets, design decision 2) in `fcon_cli.budgets`; `fcon datasets
-refresh` (sync-by-id, design decision 6) in `fcon_cli.datasets`. Server-commands,
+refresh` (sync-by-id, design decision 6) in `fcon_cli.datasets`; `fcon deliveries` (#209) in
+`fcon_cli.server_deliveries`. Server-commands,
 design decisions 4 to 6; ADR 0032.
 """
 
@@ -26,6 +27,7 @@ from uuid import UUID
 
 from fcon_cli import budgets as budget_command
 from fcon_cli import datasets as dataset_command
+from fcon_cli import server_deliveries
 from fcon_cli.api_client import call, unexpected_answer
 from fcon_cli.environments import Environment, environment
 from fcon_cli.installing import install, install_after_publish, uninstall, withdraw
@@ -47,6 +49,7 @@ COMMANDS = (
     "switch",
     "packages",
     "datasets",
+    "deliveries",
 )
 JSON_HELP = "answer with one JSON object (docs/server-commands.md)"
 ENV_HELP = "the environment's name: its address and token are FCON_ENV_<NAME>_URL and _TOKEN, or in fcon.local.toml"
@@ -123,6 +126,7 @@ def add_parsers(commands: Any) -> None:
     holds.add_argument("--from", dest="start", metavar="PLACE", help="show the page of the hold that starts here")
     budget_command.add_parser(commands)
     dataset_command.add_parser(commands)
+    server_deliveries.add_parser(commands)
     publishing = commands.add_parser(
         "publish", help="publish a package file to an environment's registry (an operator's or a publishing token)"
     )
@@ -392,6 +396,8 @@ def _run(args: argparse.Namespace, env: Environment, report: Report, cwd: Path) 
             budget_command.budgets(env, report, args)
         case "datasets":
             dataset_command.refresh(env, report, args)
+        case "deliveries":
+            server_deliveries.deliveries(env, report, args)
         case "publish":
             package, version = publish(env, report, cwd / args.file, str(args.file))
             if args.install:
@@ -414,6 +420,8 @@ def run_command(args: argparse.Namespace, *, cwd: Path, environ: Mapping[str, st
             budget_command.check(args)
         if args.command == "datasets":
             dataset_command.check(args)
+        if args.command == "deliveries":
+            server_deliveries.check(args)
         env = environment(args.env, cwd, environ)
         try:
             _run(args, env, report, cwd)

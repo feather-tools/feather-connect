@@ -59,6 +59,7 @@ ROUTE_COLUMNS = {"route": "Route", "outcome": "Last outcome"}
 HISTORY_CAPTION = "History"
 HISTORY_COLUMNS = {"version": "Version", "change": "Change"}
 APPLIED = "applied"
+FAILED_ON_ROUTE = "failed its delivery waits for an operator"  # the outcome of a record whose delivery failed
 
 SETTINGS_TAB = "Settings"
 SETTINGS_CAPTION = "Settings"
@@ -207,6 +208,11 @@ class DataPages(DashboardScreen):
     def applied_problem(self, route):
         """Why the record is not shown applied on the route, if it is not."""
         return self._shows_problem(ROUTES_CAPTION, ROUTE_COLUMNS, {"route": route, "outcome": APPLIED})
+
+    def failed_problem(self, route, saying=None):
+        """Why the record is not shown failed on the route, followed by why (only `saying`, or nothing), if it is not."""
+        outcome = FAILED_ON_ROUTE + ("" if saying is None else " %s" % saying)
+        return self._shows_problem(ROUTES_CAPTION, ROUTE_COLUMNS, {"route": route, "outcome": outcome})
 
     def no_record_problem(self, dataset, key):
         """Why the answer is not a 404 whose alert says the dataset has no record of the key, if it is not."""
