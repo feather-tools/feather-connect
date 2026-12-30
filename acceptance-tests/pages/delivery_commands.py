@@ -390,8 +390,10 @@ class DeliveryCommands:
         return self._move(SEND_AGAIN, self._route(route), self.set_aside_of(key, route)[0]["id"])
 
     def set_aside_within_a_sweep(self, key, route=WAREHOUSE):
-        """(the set-aside record of that key on the route, all shown), once the server's sweeper has set it aside: it
-        sets aside children past their wait limit every 30 s."""
+        """(the set-aside record of that key on the route, all shown), once the sweeper of the server on the scenario's
+        database (started now if the scenario has none) has set it aside: it sets aside children past their wait limit
+        when it starts, then every 30 s."""
+        self.environment()
         deadline = time.monotonic() + SWEEP_WITHIN_S
         while not any(str(each.get("key")) == str(key) for each in self.set_aside(route)):
             if time.monotonic() > deadline:
