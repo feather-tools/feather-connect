@@ -347,6 +347,7 @@ def test_each_sweeper_job_runs_whatever_the_tick_and_the_other_jobs_did(
             "catch_missed_wakes",
             "close_ended_day_runs",
             "add_missing_seal_tasks",
+            "set_aside_orphaned_children",
             "remove_incomplete_uploads",
             "finish_answered_installs",
         )

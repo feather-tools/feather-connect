@@ -29,6 +29,7 @@ type AcrossTenants = Literal[
     "connection_test_claim",
     "readiness_flows",
     "missing_seal_tasks",
+    "children_waiting_for_parents",
     "due_budget_waits",
     "incomplete_versions",
     "incomplete_files",
@@ -343,6 +344,17 @@ _READINESS_FLOWS = """
     ORDER BY flow.tenant_id, flow.id
 """
 
+# The sweeper's scan for the child routes with records waiting for their parent (deliveries, decision 8):
+# each route still in the code once (one that left keeps its records until it comes back, which
+# replaces them). `fcon_server.delivery.parents.expire_waiting_children` sets aside, in the route's
+# tenant, those past its wait limit. Params: none.
+_CHILDREN_WAITING_FOR_PARENTS = """
+    SELECT DISTINCT waiting.tenant_id, waiting.route_id
+    FROM fcon.waiting_record AS waiting
+    JOIN fcon.catalog_entry AS route ON route.tenant_id = waiting.tenant_id AND route.id = waiting.route_id
+    WHERE waiting.waits_for = 'parent' AND waiting.state = 'waiting' AND route.is_in_code
+"""
+
 # The sweeper's scan for pushed slices with events ready to seal and no event seal open
 # (events-and-readiness, task 3.5): a flow switched on again, or a seal task lost. A comparison's seal
 # never takes events (newest-version-wins, decision 5). Each slice once, with its dataset's full
@@ -461,6 +473,7 @@ STATEMENTS: Mapping[AcrossTenants, LiteralString] = {
     "connection_test_claim": _CONNECTION_TEST_CLAIM,
     "readiness_flows": _READINESS_FLOWS,
     "missing_seal_tasks": _MISSING_SEAL_TASKS,
+    "children_waiting_for_parents": _CHILDREN_WAITING_FOR_PARENTS,
     "due_budget_waits": _DUE_BUDGET_WAITS,
     "incomplete_versions": _INCOMPLETE_VERSIONS,
     "incomplete_files": _INCOMPLETE_FILES,

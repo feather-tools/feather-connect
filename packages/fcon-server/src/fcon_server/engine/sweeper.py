@@ -1,6 +1,7 @@
 """The sweeper's jobs (engine-core tasks 8.1 to 8.3; #42 round 3): backstops for a worker that died or a wake missed, closing days.
 
-And adding the seal tasks missing for pushed slices whose events wait (events-and-readiness, task 3.5),
+And setting aside child records whose parent never came within their route's wait limit (#209),
+adding the seal tasks missing for pushed slices whose events wait (events-and-readiness, task 3.5),
 and removing registry uploads left incomplete for a day (package-registry, design decision 8),
 audited and logged under `fcon.registry` (`fcon_server.registry.sweeping`), and finishing the
 installs a worker answered that no one waited for (package-install, design decision 3).
@@ -22,6 +23,7 @@ from typing import LiteralString
 from uuid import UUID
 from zoneinfo import ZoneInfoNotFoundError
 
+from fcon_server.delivery.parents import expire_waiting_children
 from fcon_server.engine import ENGINE
 from fcon_server.engine.runs import close_day_run, finish_run, lock_run, run_held_open
 from fcon_server.events.claims import set_aside_no_longer_pushed
@@ -269,6 +271,29 @@ class _WaitingSlice:
     tenant_id: str
     dataset_name: str
     partition_id: UUID
+
+
+@dataclass(frozen=True)
+class _ChildRoute:
+    """A child route with records waiting for their parent, as the scan found it."""
+
+    tenant_id: str
+    route_id: UUID
+
+
+def set_aside_orphaned_children(store: Store, sweeper: Context) -> None:
+    """Sets aside, as "parent missing", every child record waiting for its parent longer than its route's wait limit.
+
+    Without it a child whose parent never comes would wait for ever (convention 19). Each route in a
+    transaction of its tenant (`parents.expire_waiting_children`, which checks the limit and
+    what is on its way). `sweeper` is the sweep's context, as for the reclaim.
+    """
+    for found in _scan(store, sweeper, _ChildRoute, "children_waiting_for_parents"):
+        row = f"tenant {found.tenant_id}: route {found.route_id}"
+        with _logged_and_skipped(row), _in_tenant(store, sweeper, found.tenant_id) as tx:
+            expired = expire_waiting_children(tx, found.route_id)
+            if expired:
+                logger.info("%s: %d records set aside, their parent missing past the route's wait limit", row, expired)
 
 
 def add_missing_seal_tasks(store: Store, sweeper: Context) -> None:
