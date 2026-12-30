@@ -47,13 +47,19 @@ machine, with an operator's token; one without runs in the server's container, a
   ([server-commands.md](server-commands.md)):
 
   ```sh
-  fcon deliveries list <route> --state failed --env <name> --json \
-    | python3 -c 'import json, sys; [print(d["id"]) for d in json.load(sys.stdin)["deliveries"]]' \
-    | while read -r id; do fcon deliveries retry "$id" --env <name>; done
+  before=""
+  while :; do
+    page=$(fcon deliveries list <route> --state failed --env <name> --json ${before:+--before "$before"})
+    echo "$page" | python3 -c 'import json, sys; [print(d["id"]) for d in json.load(sys.stdin)["deliveries"]]' \
+      | while read -r id; do fcon deliveries retry "$id" --env <name> --reason "<why>"; done
+    before=$(echo "$page" | python3 -c 'import json, sys; print(json.load(sys.stdin).get("older") or "")')
+    [ -n "$before" ] || break
+  done
   ```
 
-  Each retry prints `delivery <id> is to be tried again.`, and the audit log names the token's
-  user. A list longer than a page ends with the command that lists the older ones.
+  It goes through every page of the list, each `older` mark asking for the next. `--reason` is
+  needed in a protected environment. Each retry prints `delivery <id> is to be tried again.`, and
+  the audit log names the token's user and the reason.
 - **What to do, for a destination down for hours:** pause the route on its page ("Pause for": 1
   hour, 4 hours, 1 day or 7 days). While it is paused its deliveries wait and spend no tries, and
   reads go on, so nothing is lost. When the destination is back, press Resume (or let the pause
@@ -947,7 +953,8 @@ try, or a third crash of its package. The delivery's attempts say why.
   `fcon retry <task id>` (the worker's log line
   `deliver task <id> of delivery <id>, route <name>, failed` names the task; it is queued again,
   and its worker moves the delivery back to waiting with fresh tries) or `fcon deliveries retry
-  <delivery id>` (its failed task queued again, else the delivery waits again with fresh tries). One of them is enough;
+  <delivery id> --env <name>` (its failed task queued again, else the delivery waits again with
+  fresh tries). One of them is enough;
   the next section covers what stays stuck behind it meanwhile.
 
 ### A route is stuck behind a failed delivery
@@ -963,9 +970,10 @@ only there (other routes and slices go on).
   reason; one set aside as it was read has no route, so it can only be dismissed.
 - **What to do,** on the delivery's page or with `fcon deliveries` and an operator's token: if the
   cause is fixed (a password, a missing field at the destination), Retry, or `fcon deliveries retry
-  <delivery id>`. If a newer version holds the slice's whole state, Supersede, or `fcon deliveries
-  supersede <delivery id> --by <newer id> --reason "..."`, lets the newer one carry it. If the
-  version should never go, Skip, or `fcon deliveries skip <delivery id> --reason "..."`. The audit
+  <delivery id> --env <name>`. If a newer version holds the slice's whole state, Supersede, or
+  `fcon deliveries supersede <delivery id> --by <newer id> --reason "..." --env <name>`, lets the
+  newer one carry it. If the version should never go, Skip, or `fcon deliveries skip <delivery id>
+  --reason "..." --env <name>`. The audit
   log keeps who did it and the reason.
   A delivery held for approval waits for an approver (the Holds page, or `fcon holds`).
 - **To stop sending meanwhile:** pause the route on its page, for 1 hour to 7 days. The pause ends by
@@ -1001,7 +1009,7 @@ fewer than 10.
   connection":** a slice's replacement
   needs approval but a record of it holds one of the connection's secrets, which is never stored.
   Fix the transform that puts the secret in the record, then retry the delivery (its page, or
-  `fcon deliveries retry`). On a route that
+  `fcon deliveries retry <delivery id> --env <name>`). On a route that
   doesn't replace slices such a record is set aside instead, saying the same.
 - **An approver sees keys and rules but no values:** they lack the personal-data right. An
   administrator gives it on the Users page, or with `fcon users set-grants <name> --personal-data
@@ -1033,8 +1041,8 @@ have been compacted away since. Its lookup then fails the delivery, never readin
   pinned commit.
 - **What to do:** the state cannot come back, so retrying fails again. If a newer version of
   the slice carries what it should send, supersede it by that version (its page, or `fcon deliveries
-  supersede <delivery id> --by <newer id> --reason "..."`); otherwise skip it (its page, or
-  `fcon deliveries skip <delivery id> --reason "..."`).
+  supersede <delivery id> --by <newer id> --reason "..." --env <name>`); otherwise skip it (its
+  page, or `fcon deliveries skip <delivery id> --reason "..." --env <name>`).
 - **When to escalate:** the same failure on a delivery that is not a replay: its pin should
   have kept the state, so it goes to the developers with the attempt's output.
 
@@ -1438,7 +1446,7 @@ each route before the workers start, with the destination's owner when in doubt:
   than the hub. The next read of each source brings the hub up to date, and its deliveries carry
   the source's current data.
 - **The tools:** `fcon data deliveries <route>` lists a route's deliveries; `fcon deliveries skip
-  <delivery> --reason "..."` (or Skip on its page) stops one that must not go again; `fcon data replay <delivery>
+  <delivery> --reason "..." --env <name>` (or Skip on its page) stops one that must not go again; `fcon data replay <delivery>
   --reason "..."` sends a kept version again to a destination that lost it (refused while a newer
   version of the slice is waiting, applying or applied there); `fcon data reverse <delivery>
   --reason "..."` undoes an applied delivery, on a route whose destination can undo it. No command
