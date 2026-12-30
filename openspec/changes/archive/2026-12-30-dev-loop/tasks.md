@@ -21,5 +21,5 @@
 - [x] 5.1 Docs: project commands, server commands and the API, contributing, architecture, the acceptance README, `docs/requirements.md` § 7
 - [x] 5.2 The checks for the files touched: ruff, ruff format, pyright strict, vulture, deptry, 100% coverage
 - [x] 5.3 Acceptance time per shard against 30 minutes
-- [ ] 5.4 The code review, up to three rounds; every finding triaged
-- [ ] 5.5 The specs synced and the change archived
+- [x] 5.4 The code review, up to three rounds; every finding triaged
+- [x] 5.5 The specs synced and the change archived
