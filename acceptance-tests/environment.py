@@ -217,8 +217,10 @@ def before_scenario(context, scenario):
     context.crashes = Crashes(context.world, context.catalog, context.data_commands, context.workers,
                               context.server_commands, context.connections)  # fmt: skip
     context.connector_project = ConnectorProject(context.world, context.catalog, context.workers, context.connections)
-    context.postgres_project = PostgresProject(context.world, context.catalog, context.workers, context.connections)
-    context.duckdb_project = DuckDBProject(context.world, context.catalog, context.workers, context.connections)
+    context.postgres_project = PostgresProject(context.world, context.catalog, context.workers, context.connections,
+                                               context.server_commands)  # fmt: skip
+    context.duckdb_project = DuckDBProject(context.world, context.catalog, context.workers, context.connections,
+                                           context.server_commands)  # fmt: skip
     context.http_project = HttpProject(context.world, context.catalog, context.workers, context.connections)
     context.dashboard = Dashboard(context.world, context.user_commands)
     context.connections_list = ConnectionsListPage(context.world)

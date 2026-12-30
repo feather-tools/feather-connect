@@ -265,7 +265,9 @@ class DeliveryCommands:
 
     def killed_part_way(self):
         """As setup: the worker delivering is killed once the warehouse has ended its process part-way, before the
-        worker tries the delivery again."""
+        worker tries the delivery again. The server on the scenario's database runs first: should the kill come
+        before the worker recorded the crash, its sweeper takes the task back once its lease ends."""
+        self.environment()
         workers, version = self._worker()
         workers.start_versions((PACKAGE, version))
         deadline = time.monotonic() + DELIVERED_WITHIN_S

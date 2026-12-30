@@ -42,14 +42,14 @@ _CONNECTING = {"open_store", "OneConnectionEach", "upgrade", "migration_status",
 
 def _connecting_names(tree: ast.Module) -> set[str]:
     """The names a module calls those by: their own, and any alias it imports them under."""
-    aliases = {
-        alias.asname
+    imported = {
+        alias.asname or alias.name
         for node in ast.walk(tree)
         if isinstance(node, ast.ImportFrom)
         for alias in node.names
-        if alias.name in _CONNECTING and alias.asname
+        if alias.name in _CONNECTING and (alias.asname or node.module == "psycopg")
     }
-    return (_CONNECTING - {"connect"}) | aliases
+    return (_CONNECTING - {"connect"}) | imported
 
 
 def _opens_the_store_in(source: str) -> bool:
@@ -92,8 +92,9 @@ def test_every_listed_module_still_opens_the_store():
         "from fcon_cli import services\nservices.open_store(settings)",
         "from fcon_cli.services import open_store as store_of\nstore_of(settings)",
         "import psycopg\npsycopg.connect(url)",
+        "from psycopg import connect\nconnect(url)",
     ],
-    ids=["by name", "qualified", "aliased", "psycopg"],
+    ids=["by name", "qualified", "aliased", "psycopg", "psycopg's connect by name"],
 )
 def test_a_call_that_opens_the_store_is_found_however_it_is_imported(source: str):
     assert _opens_the_store_in(source)

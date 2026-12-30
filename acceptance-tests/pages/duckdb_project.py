@@ -63,8 +63,8 @@ class DuckDBProject(PostgresProject):
                       REPORTED_ORDERS: ("reported-orders-in", "reported_orders", "reported-copies"),
                       STORE_TOTALS: ("store-totals-in", "store_totals", "totals-copies")}  # fmt: skip
 
-    def __init__(self, world, catalog, workers, connections):
-        super().__init__(world, catalog, workers, connections)
+    def __init__(self, world, catalog, workers, connections, server):  # noqa: PLR0913 - the page objects it uses
+        super().__init__(world, catalog, workers, connections, server)
         self.motherduck = None  # the MotherDuck database both sides of "shop-file" name instead of the file
 
     def _shop(self, world):
