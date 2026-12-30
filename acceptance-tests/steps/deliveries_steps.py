@@ -499,7 +499,7 @@ def step_line_waits(context, line_id, order_id):
 
 @then('order line {line_id:d} is set aside on the route "{route:Name}" as "{kind:Name}", naming order {order_id:d}')
 def step_line_set_aside(context, line_id, route, kind, order_id):
-    record, shown = context.deliveries.set_aside_of(line_id, _local(route))
+    record, shown = context.deliveries.set_aside_within_a_sweep(line_id, _local(route))
     reason_kind = (record.get("reason_kind") or "").replace("_", " ")
     assert reason_kind == kind and str(order_id) in (record.get("reason") or ""), shown
 

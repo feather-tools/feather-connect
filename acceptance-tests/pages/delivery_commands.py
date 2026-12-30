@@ -62,6 +62,7 @@ RETRY_WAIT_SETTING = "FCON_WORKER_RETRY_WAIT"
 RETRY_WAIT_S = 5  # a passing error is tried again after 5 s, not a minute
 DELIVERED_WITHIN_S = 180  # the first worker of a run syncs its package's environment
 POLL_S = 0.5
+SWEEP_WITHIN_S = 45  # the server's sweeper runs every 30 s
 # A delivery step is time passing: what waited for its next try, or behind an earlier delivery, may go now.
 _TRY_NOW = """
     UPDATE fcon.task SET not_before = statement_timestamp()
@@ -387,6 +388,16 @@ class DeliveryCommands:
     def resend(self, key, route=WAREHOUSE):
         """`fcon deliveries send-again <route> <set-aside record>`: the key's set-aside record sent again."""
         return self._move(SEND_AGAIN, self._route(route), self.set_aside_of(key, route)[0]["id"])
+
+    def set_aside_within_a_sweep(self, key, route=WAREHOUSE):
+        """(the set-aside record of that key on the route, all shown), once the server's sweeper has set it aside: it
+        sets aside children past their wait limit every 30 s."""
+        deadline = time.monotonic() + SWEEP_WITHIN_S
+        while not any(str(each.get("key")) == str(key) for each in self.set_aside(route)):
+            if time.monotonic() > deadline:
+                break
+            time.sleep(2)
+        return self.set_aside_of(key, route)
 
     def dismiss(self, key, reason, route=WAREHOUSE):
         """`fcon deliveries dismiss <route> <set-aside record> --reason <reason>`."""
