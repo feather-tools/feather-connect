@@ -4,6 +4,7 @@ FCON_* variables, .env in the current directory for what they leave unset, and -
 `fcon server`.
 """
 
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -373,6 +374,24 @@ def test_a_read_time_limit_that_is_not_a_whole_number_of_seconds_from_1_is_a_set
         load_worker_settings({"FCON_WORKER_READ_TIME_LIMIT": text}, tmp_path)
 
     assert raised.value.problem == problems.read_time_limit_not_a_number(text)
+
+
+def test_a_workers_first_retry_wait_is_a_minute_when_unset(tmp_path: Path):
+    assert load_worker_settings({}, tmp_path).engine.first_wait == timedelta(minutes=1)
+
+
+def test_a_workers_first_retry_wait_is_read_from_fcon_worker_retry_wait_in_seconds(tmp_path: Path):
+    engine = load_worker_settings({"FCON_WORKER_RETRY_WAIT": "5"}, tmp_path).engine
+
+    assert (engine.first_wait, engine.tries) == (timedelta(seconds=5), 6)
+
+
+@pytest.mark.parametrize("text", ["0", "a minute"], ids=["zero", "words"])
+def test_a_retry_wait_that_is_not_a_whole_number_of_seconds_from_1_is_a_settings_mistake(tmp_path: Path, text: str):
+    with pytest.raises(SettingsError) as raised:
+        load_worker_settings({"FCON_WORKER_RETRY_WAIT": text}, tmp_path)
+
+    assert raised.value.problem == problems.retry_wait_not_a_number(text)
 
 
 ENCRYPTION_KEY = "Y2xpLXRlc3Qta2V5LWZvci10aGUtY29ubmVjdGlvbnM="  # a Fernet key

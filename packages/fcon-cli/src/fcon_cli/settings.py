@@ -6,7 +6,8 @@ for it.
 """
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from datetime import timedelta
 from pathlib import Path
 from typing import NoReturn
 
@@ -17,6 +18,8 @@ from fcon_cli import problems
 from fcon_cli.problems import ProblemError
 from fcon_sdk.boundary.lockdown import HostLimits
 from fcon_server.connections.sealing import EncryptionKey, NotAFernetKeyError
+from fcon_server.engine.settings import Settings as EngineSettings
+from fcon_server.engine.settings import default_settings
 from fcon_server.proxies import NotAProxyError, TrustedProxies, trusted_proxies
 from fcon_server.users.rules import normal_name, user_name_problem
 from fcon_server.worker.environment_cache import default_cache
@@ -292,6 +295,21 @@ def _read_time_limit(variables: Mapping[str, str]) -> float:
     return float(text)
 
 
+def _engine(variables: Mapping[str, str]) -> EngineSettings:
+    """The engine's numbers, the first wait before a passing error is tried again from FCON_WORKER_RETRY_WAIT.
+
+    Whole seconds from 1 up; unset, the default's minute. The later waits double from it, up to the
+    longest wait. Raises SettingsError for anything else.
+    """
+    engine = default_settings()
+    text = variables.get("FCON_WORKER_RETRY_WAIT", "")
+    if not text:
+        return engine
+    if not text.isdigit() or int(text) < 1:
+        raise SettingsError(problems.retry_wait_not_a_number(text))
+    return replace(engine, first_wait=timedelta(seconds=int(text)))
+
+
 def _host_users(variables: Mapping[str, str]) -> int | None:
     """FCON_HOST_USERS, the image's pool of host users: a whole number from 1 up, or None when unset (a developer's machine)."""
     text = variables.get("FCON_HOST_USERS", "")
@@ -360,7 +378,7 @@ def load_worker_settings(environ: Mapping[str, str], directory: Path) -> WorkerS
     Its cache of environments is FCON_WORKER_CACHE, read from `directory` when relative (the load
     check runs in a host's own folder), else the user's own (package-install, decision 8), or, with
     a pool of host users, one every host can read (host-isolation).
-    Raises SettingsError for FCON_WORKER_TASKS, FCON_WORKER_READ_TIME_LIMIT, FCON_HOST_USERS or a
+    Raises SettingsError for FCON_WORKER_TASKS, FCON_WORKER_READ_TIME_LIMIT, FCON_WORKER_RETRY_WAIT, FCON_HOST_USERS or a
     host's limit that is not a whole number from 1 up, FCON_HOSTS_UNISOLATED neither on nor off, for
     an FCON_ENCRYPTION_KEY or FCON_ENCRYPTION_KEY_PREVIOUS that is not a Fernet key, and for an
     FCON_SIGN_IN_ALLOW_HTTP other than true or false.
@@ -371,6 +389,7 @@ def load_worker_settings(environ: Mapping[str, str], directory: Path) -> WorkerS
     return WorkerSettings(
         tasks_at_once=_worker_tasks(variables),
         read_time_limit_s=_read_time_limit(variables),
+        engine=_engine(variables),
         encryption_key=_encryption_key(variables),
         cache=_from(directory, Path(cache)) if cache else default_cache(pooled=host_users is not None),
         host_users=host_users,

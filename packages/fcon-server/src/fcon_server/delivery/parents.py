@@ -9,9 +9,9 @@ is not a tombstone.
 - `children_to_release` and `release_children` (the parent side of `recording.block_done`):
   the children waiting for the keys the parent route just took go, as one `released` delivery
   per child route and slice.
-- `release_ready_children` (each deliver run, and as a route comes back to the code): the route's
+- `release_ready_children` (as a route comes back to the code): the route's
   waiting children whose parent is there.
-- `expire_waiting_children` (each deliver run): children waiting longer than the route's
+- `expire_waiting_children` (the sweeper, every 30 s): children waiting longer than the route's
   `parent-wait-limit`, by the database's clock, are set aside as "parent missing", naming the key.
 
 Both sides take a transaction lock per parent route and parent key, sorted, with the tenant in

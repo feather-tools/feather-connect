@@ -92,7 +92,7 @@ RETRY_NEEDS = "only an operator or above may retry tasks"
 ONLY_PUBLISH = "the token may only publish"
 NEEDS_A_REASON = "%s needs a reason for every change"
 QUEUED_AGAIN = "the deliver task %s is queued to run again."
-DELIVERIES, SKIP = "deliveries", "skip"  # `fcon deliveries skip <delivery> --reason <why>` (#209)
+DELIVERIES, SKIP, REVERSE = "deliveries", "skip", "reverse"  # `fcon deliveries <action> <delivery> ...` (#209)
 SKIPPED = "delivery %s is skipped"
 NO_VALUE_ON = "%s has no value on %s"
 QUEUED = "queued"
@@ -438,6 +438,12 @@ class ServerCommands:
         if reason is not None:
             arguments += [REASON_FLAG, reason]
         return self._run(*arguments)
+
+    def reverse_delivery(self, environment, delivery_id, reason):
+        """`fcon deliveries reverse <delivery> --reason <why> --env <environment>`, with an operator's token: the
+        environment started on the scenario's database first, when it is not."""
+        self._ready_to_call(environment)
+        return self._run(DELIVERIES, REVERSE, delivery_id, REASON_FLAG, reason, ENV_FLAG, environment)
 
     def skip_failed_delivery(self, reason):
         """`fcon deliveries skip <delivery> --reason <why> --env <environment>`, of the failed task's delivery."""

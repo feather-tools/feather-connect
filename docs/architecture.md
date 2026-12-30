@@ -423,7 +423,7 @@ delete of each stored piece (a piece the record no longer makes, or a record ski
 delete and stays at the destination: a filter never deletes), calls `find` and `write`, and answers with
 the outcomes and the pieces it sent, masked, which the ledger keeps; a reverse sends those
 recorded pieces again and never reruns a transform. These rules are `fcon_sdk.core`'s, which the
-in-memory engine and `fcon data deliver` call too.
+in-memory engine calls too.
 
 **Lookups are answered by the supervisor at the pinned commit.** A transform's `ctx.lookup`
 sends a `lookup` frame; the supervisor resolves the dataset's name inside the task's tenant
@@ -955,16 +955,17 @@ Around the ledger:
   ADR 0049); an approval sends that copy, in the original order, after reading the destination once
   more: a value changed there since waits again. Later changes of a waiting record or group wait
   behind it (`waiting_record`, `earlier`), and a delivery waiting whole holds back its slice's later
-  ones. The in-memory engine and `fcon data deliver` apply the same gate.
+  ones. The in-memory engine applies the same gate.
 - **Parent before child**: a route that names a parent route keeps a child record waiting until
   its parent's key has reached the destination, then releases it in a `released` delivery; after
-  the route's `parent-wait-limit` it is set aside.
+  the route's `parent-wait-limit` the sweeper sets it aside, within 30 s (#209).
 - **Route starts**: a route added to a live flow, or restarted, first receives each slice's
   state as of the last commit (a `starting` delivery reading a pinned snapshot, ADR 0034), then
   follows live.
 
 The lock order, which every path keeps: the sealing locks, the slice counters, a route and
 slice's lock, the delivery rows, the per-parent-key locks, then cross-references and waiting
-rows. Workers run deliveries as deliver tasks (#82); `fcon data deliver <route>` stays a
-developer's tool that runs them from a project folder, without a worker, the way `fcon run` runs
-a flow: package code never gets the database address.
+rows. Only workers run deliveries, as deliver tasks (#82): no command sends one (#209). An
+operator's moves of a delivery (retry, skip, supersede, replay, reverse) and correcting a record's
+id at the destination go through the server's API with a token (`fcon deliveries`), audited under
+the token's user.

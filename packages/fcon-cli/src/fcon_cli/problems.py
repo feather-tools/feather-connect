@@ -166,6 +166,15 @@ def read_time_limit_not_a_number(text: str) -> Problem:
     )
 
 
+def retry_wait_not_a_number(text: str) -> Problem:
+    """The problem when FCON_WORKER_RETRY_WAIT is not a whole number of seconds from 1 up."""
+    return Problem(
+        Level.ERROR,
+        f"FCON_WORKER_RETRY_WAIT is not a number of seconds: {text}.",
+        ("Use a whole number from 1 up, or leave it unset for 60 (a minute).",),
+    )
+
+
 def pool_size_not_a_number(text: str) -> Problem:
     """The problem when FCON_DATABASE_POOL_SIZE is not a whole number from 1 up."""
     return Problem(
@@ -956,45 +965,6 @@ def no_such_index(url: str) -> Problem:
 # -- the delivery ledger -----------------------------------------------------
 
 
-def no_such_route(name: str) -> Problem:
-    """The problem when the catalog has no route of the name."""
-    return Problem(Level.ERROR, f"no route is named {name}.", ("fcon catalog list shows the names.",))
-
-
-def route_not_in_project(name: str, folder: str) -> Problem:
-    """The problem when the project in `folder` declares no route of the name."""
-    return Problem(
-        Level.ERROR,
-        f"the project in {folder} declares no route {name}.",
-        ("Give the route's full name, <package>.<route>, and the project's folder with --project.",),
-    )
-
-
-def project_not_loaded(folder: str, reason: str) -> Problem:
-    """The problem when the project in `folder` cannot be loaded; `reason` says why."""
-    return Problem(Level.ERROR, f"the project in {folder} cannot be loaded: {reason}.", ("fcon check says more.",))
-
-
-_SET_SIGN_IN_LOCALLY = (
-    "Set the sign-in's settings in fcon.local.toml's [settings.<route>] and its secrets in its [secrets] "
-    "(or as FCON_SECRET_<NAME>), then deliver again."
-)
-
-
-def destination_not_signed_in(route: str, reason: str) -> Problem:
-    """The problem when a route's destination cannot sign in for a local delivery; `reason` says why."""
-    return Problem(
-        Level.ERROR,
-        f"the destination of {route} cannot sign in: {reason}.",
-        (_SET_SIGN_IN_LOCALLY,),
-    )
-
-
 def not_found(what: str) -> Problem:
-    """The problem when a delivery, set-aside record or cross-reference is not there; `what` names it."""
-    return Problem(Level.ERROR, f"{what}.", ("fcon data deliveries <route> lists the deliveries and their ids.",))
-
-
-def move_refused(reason: str) -> Problem:
-    """The problem when the ledger refuses an operator's move; `reason` says why."""
-    return Problem(Level.ERROR, f"{reason}.", ("fcon data deliveries <route> shows where each delivery stands.",))
+    """The problem when the delivery ledger has no route of a name; `what` says so."""
+    return Problem(Level.ERROR, f"{what}.", ("fcon catalog list shows the routes' names.",))

@@ -1,19 +1,24 @@
-"""An operator's retry, skip and supersede of one delivery, at the version read, with a reason (#209, point 12b)."""
+"""An operator's moves of one delivery, at the version read, with a reason (#209, point 12b and build 3b).
 
+Retry, skip, supersede, replay and reverse; and a record's id at the destination, seen and corrected.
+"""
+
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from uuid import UUID, uuid4
 
 import pytest
-from delivery_kit import fail, try_again
-from server_kit import Ledger, an_order
+from delivery_kit import answer, fail, try_again
+from server_kit import Ledger, a_catalog, an_order
 
 from fcon_server.api.environment import Environment, NeedsAReasonError
-from fcon_server.delivery import ledger, moves
+from fcon_server.delivery import ledger, listing, moves
 from fcon_server.delivery.acting import NeedsWhyError
-from fcon_server.delivery.moves import DeliveryRead
+from fcon_server.delivery.moves import CrossReferenceRead, DeliveryRead
 from fcon_server.delivery.operating import MAY_HAVE_SENT_PART, SENDING_NOW, OperationRefusedError
+from fcon_server.store.context import Context
 from fcon_server.store.errors import ChangedBySomeoneElseError, NotFoundError
-from fcon_server.store.transaction import Transaction
+from fcon_server.store.transaction import Store, Transaction
 from fcon_server.users.rights import Caller, NotAllowedError, Role
 
 pytestmark = pytest.mark.database
@@ -240,3 +245,224 @@ def test_a_delivery_superseded_by_one_the_tenant_has_not_is_not_found(warehouse:
 
     with pytest.raises(NotFoundError):
         moves.supersede(warehouse.store, operator(warehouse, "why"), read_of(warehouse, first), uuid4())
+
+
+# -- replay ------------------------------------------------------------------------------------
+
+
+def applied(warehouse: Ledger) -> UUID:
+    delivery_id = warehouse.seal(an_order(1001))
+    warehouse.apply(delivery_id)
+    return delivery_id
+
+
+def test_a_replay_is_a_new_delivery_saying_why_under_the_callers_name(warehouse: Ledger):
+    delivery_id = applied(warehouse)
+
+    made = moves.replay(warehouse.store, operator(warehouse, "the warehouse lost it"), read_of(warehouse, delivery_id))
+
+    after = warehouse.read(made)
+    assert (after.kind, after.state, after.reason) == ("replay", "waiting", "the warehouse lost it")
+    assert Audited("insert", "the warehouse lost it", "user:7") in audited(warehouse, "fcon.delivery")
+
+
+@pytest.mark.parametrize("reason", [None, "  "])
+def test_a_replay_needs_a_reason_in_every_environment(warehouse: Ledger, reason: str | None):
+    delivery_id = applied(warehouse)
+
+    with pytest.raises(NeedsWhyError, match="replaying a delivery needs a reason"):
+        moves.replay(warehouse.store, operator(warehouse, reason), read_of(warehouse, delivery_id))
+
+    assert len(warehouse.deliveries()) == 1
+    assert audited(warehouse, "fcon.delivery")[-1].action == "refused"
+
+
+def test_a_delivery_changed_since_it_was_read_is_not_replayed(warehouse: Ledger):
+    delivery_id = warehouse.seal(an_order(1001))
+    read = read_of(warehouse, delivery_id)
+    warehouse.apply(delivery_id)
+
+    with pytest.raises(ChangedBySomeoneElseError):
+        moves.replay(warehouse.store, operator(warehouse, "again"), read)
+
+    assert len(warehouse.deliveries()) == 1
+
+
+# -- reverse -----------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def reversible(store: Store, tenant: Context) -> Ledger:
+    """A route whose destination can reverse."""
+    dataset_id, routes = a_catalog(store, tenant, {"warehouse": {"destination": {"can_reverse": True}}})
+    return Ledger(store, tenant, dataset_id, routes["warehouse"])
+
+
+def test_an_applied_delivery_is_to_be_reversed_saying_why_under_the_callers_name(reversible: Ledger):
+    delivery_id = applied(reversible)
+
+    moves.reverse(reversible.store, operator(reversible, "posted twice"), read_of(reversible, delivery_id))
+
+    after = reversible.read(delivery_id)
+    assert (after.state, after.reason) == ("reversing", "posted twice")
+    assert audited(reversible, "fcon.delivery")[-1] == Audited("update", "posted twice", "user:7")
+
+
+def test_a_reverse_needs_a_reason(reversible: Ledger):
+    delivery_id = applied(reversible)
+
+    with pytest.raises(NeedsWhyError, match="reversing a delivery needs a reason"):
+        moves.reverse(reversible.store, operator(reversible), read_of(reversible, delivery_id))
+
+    assert reversible.read(delivery_id).state == "applied"
+    assert audited(reversible, "fcon.delivery")[-1].action == "refused"
+
+
+def test_a_delivery_changed_since_it_was_read_is_not_reversed(reversible: Ledger):
+    delivery_id = reversible.seal(an_order(1001))
+    read = read_of(reversible, delivery_id)
+    reversible.apply(delivery_id)
+
+    with pytest.raises(ChangedBySomeoneElseError):
+        moves.reverse(reversible.store, operator(reversible, "posted twice"), read)
+
+    assert reversible.read(delivery_id).state == "applied"
+
+
+@pytest.mark.parametrize("move", ["replay", "reverse"])
+def test_a_viewer_neither_replays_nor_reverses(reversible: Ledger, move: str):
+    delivery_id = applied(reversible)
+    viewer = as_role(reversible, Role.VIEWER, "why")
+
+    with pytest.raises(NotAllowedError):
+        getattr(moves, move)(reversible.store, viewer, read_of(reversible, delivery_id))
+
+    assert reversible.read(delivery_id).state == "applied"
+
+
+@pytest.mark.parametrize("move", ["replay", "reverse"])
+def test_a_delivery_whose_route_left_the_code_is_refused_saying_so(reversible: Ledger, move: str):
+    delivery_id = applied(reversible)
+    gone = "UPDATE fcon.catalog_entry SET is_in_code = false WHERE tenant_id = %(tenant_id)s AND id = %(id)s"
+    reversible.run(lambda tx: tx.execute(gone, {"id": reversible.route_id}))
+
+    with pytest.raises(OperationRefusedError, match="route is no longer in the code"):
+        getattr(moves, move)(reversible.store, operator(reversible, "why"), read_of(reversible, delivery_id))
+
+    assert reversible.read(delivery_id).state == "applied"
+
+
+# -- a record's id at the destination ----------------------------------------------------------
+
+
+def sent(warehouse: Ledger) -> UUID:
+    """Sends order 1001, which the destination keeps as W-1001; gives the delivery."""
+    delivery_id = warehouse.seal(an_order(1001))
+    answer(warehouse, delivery_id)
+    return delivery_id
+
+
+def name_of(warehouse: Ledger) -> str:
+    return warehouse.run(lambda tx: listing.route_name(tx, warehouse.route_id))
+
+
+def xref_read(warehouse: Ledger, key: str = "1001") -> CrossReferenceRead:
+    shown = moves.cross_reference(warehouse.store, operator(warehouse), name_of(warehouse), key)
+    return CrossReferenceRead(name_of(warehouse), key, shown.id, shown.row_version)
+
+
+def test_a_keys_id_at_the_destination_is_shown_with_the_delivery_that_set_it(warehouse: Ledger):
+    delivery_id = sent(warehouse)
+
+    shown = moves.cross_reference(warehouse.store, operator(warehouse), name_of(warehouse), "1001")
+
+    assert (shown.key, shown.dest_id, shown.delivery_id) == ("1001", "W-1001", delivery_id)
+
+
+def test_a_key_the_route_holds_no_id_of_is_not_found(warehouse: Ledger):
+    sent(warehouse)
+
+    with pytest.raises(NotFoundError):
+        moves.cross_reference(warehouse.store, operator(warehouse), name_of(warehouse), "404")
+
+
+def test_another_tenants_id_at_the_destination_is_not_found(warehouse: Ledger, new_tenant: Callable[[], Context]):
+    sent(warehouse)
+    stranger = Caller(replace(new_tenant(), actor="user:7"), Role.OPERATOR)
+
+    with pytest.raises(NotFoundError):
+        moves.cross_reference(warehouse.store, stranger, name_of(warehouse), "1001")
+
+
+def test_a_viewer_may_not_see_an_id_at_the_destination(warehouse: Ledger):
+    sent(warehouse)
+
+    with pytest.raises(NotAllowedError):
+        moves.cross_reference(warehouse.store, as_role(warehouse, Role.VIEWER), name_of(warehouse), "1001")
+
+
+def test_an_id_corrected_is_kept_saying_why_under_the_callers_name(warehouse: Ledger):
+    sent(warehouse)
+    read = xref_read(warehouse)
+
+    corrected = moves.correct_cross_reference(warehouse.store, operator(warehouse, "renumbered"), read, "W-9")
+
+    assert (corrected.dest_id, corrected.row_version) == ("W-9", read.row_version + 1)
+    assert audited(warehouse, "fcon.cross_reference")[-1] == Audited("update", "renumbered", "user:7")
+
+
+@pytest.mark.parametrize("reason", [None, "  "])
+def test_correcting_an_id_needs_a_reason(warehouse: Ledger, reason: str | None):
+    sent(warehouse)
+    read = xref_read(warehouse)
+
+    with pytest.raises(NeedsWhyError, match="correcting an id at the destination needs a reason"):
+        moves.correct_cross_reference(warehouse.store, operator(warehouse, reason), read, "W-9")
+
+    assert xref_read(warehouse).row_version == read.row_version
+    assert audited(warehouse, "fcon.cross_reference")[-1].action == "refused"
+
+
+def test_an_id_changed_since_it_was_read_is_not_corrected(warehouse: Ledger):
+    sent(warehouse)
+    read = xref_read(warehouse)
+    moves.correct_cross_reference(warehouse.store, operator(warehouse, "first"), read, "W-8")
+
+    with pytest.raises(ChangedBySomeoneElseError):
+        moves.correct_cross_reference(warehouse.store, operator(warehouse, "second"), read, "W-9")
+
+    assert moves.cross_reference(warehouse.store, operator(warehouse), name_of(warehouse), "1001").dest_id == "W-8"
+
+
+def test_an_id_the_route_holds_none_of_is_not_corrected(warehouse: Ledger):
+    sent(warehouse)
+    read = xref_read(warehouse)
+
+    with pytest.raises(ChangedBySomeoneElseError):
+        moves.correct_cross_reference(warehouse.store, operator(warehouse, "why"), replace(read, key="404"), "W-9")
+
+
+def test_a_reference_removed_and_made_again_is_not_corrected_by_a_stale_read(warehouse: Ledger):
+    sent(warehouse)
+    read = xref_read(warehouse)
+
+    def removed(tx: Transaction) -> None:  # as a reverse removes the references its delivery made
+        tx.execute("DELETE FROM fcon.cross_reference WHERE tenant_id = %(tenant_id)s AND id = %(id)s", {"id": read.id})
+
+    warehouse.run(removed)
+    answer(warehouse, warehouse.seal(an_order(1001, amount="12.00")))
+    again = xref_read(warehouse)
+    assert (again.id != read.id, again.row_version) == (True, read.row_version)
+
+    with pytest.raises(ChangedBySomeoneElseError):
+        moves.correct_cross_reference(warehouse.store, operator(warehouse, "stale"), read, "W-9")
+
+    assert moves.cross_reference(warehouse.store, operator(warehouse), name_of(warehouse), "1001").dest_id == "W-1001"
+
+
+def test_a_viewer_may_not_correct_an_id(warehouse: Ledger):
+    sent(warehouse)
+    read = xref_read(warehouse)
+
+    with pytest.raises(NotAllowedError):
+        moves.correct_cross_reference(warehouse.store, as_role(warehouse, Role.VIEWER, "why"), read, "W-9")

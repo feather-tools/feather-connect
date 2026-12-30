@@ -1,8 +1,8 @@
 """How the approval gate reaches a route's package, whoever sends the delivery (approval-gate, design decision 1).
 
-`gate` asks a `GateHost` to shape a block, to say what the destination has and to write what goes. A
-worker asks its package host (`fcon_server.worker.judging`), `fcon data deliver` calls the package
-in its own process. What a host gives is not masked but for what the ledger keeps: `mask` is what
+`gate` asks a `GateHost` to shape a block, to say what the destination has and to write what goes:
+a worker asks its package host (`fcon_server.worker.judging`); the tests give a host of their own.
+Only workers deliver (#209). What a host gives is not masked but for what the ledger keeps: `mask` is what
 the gate masks with before it keeps or logs anything.
 """
 

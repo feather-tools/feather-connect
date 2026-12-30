@@ -1,6 +1,6 @@
 """Signing a local run's connectors in, in the command line's own process (oauth2-tokens design decision 10; issue 88, C7; ADR 0057).
 
-`fcon run` and `fcon data deliver` run a project's connectors on the developer's machine. A
+`fcon run` runs a project's connectors on the developer's machine. A
 connector bound from a connector package that signs in is signed in here before it is called,
 once per run: the sign-in's values are the connector's local settings (over its code's defaults)
 and the run's secrets. One whose package offers a choice signs in by the kind those settings
@@ -8,8 +8,8 @@ choose. An OAuth2 sign-in goes through the worker's own client (`fcon_server.con
 with no token table and nothing shared. A part not set, an address that isn't https (unless
 FCON_SIGN_IN_ALLOW_HTTP is true), a refusal or a token address that can't answer now stops the
 run before anything is read or sent, as `FlowCodeError` (`sign-in-failed`). The connector is then
-handed only what its calls sign in with; the in-memory engine and the delivering context keep
-the sign-in's other fields from it. Never logs or prints a token or a secret.
+handed only what its calls sign in with; the in-memory engine keeps the sign-in's other fields
+from it. Never logs or prints a token or a secret.
 """
 
 from collections.abc import Mapping

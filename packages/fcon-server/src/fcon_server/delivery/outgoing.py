@@ -1,6 +1,6 @@
-"""A block as a destination gets it, and its answers as the ledger records them: what every sender shares.
+"""A block as a destination gets it, and its answers as the ledger records them, for the deliver task.
 
-The deliver task on a worker and `fcon data deliver` both send a delivery's blocks. `change_block`
+The deliver task on a worker sends a delivery's blocks; only workers deliver (#209). `change_block`
 makes the SDK's `ChangeBlock` of a block's changes: its key, its slice, its kind, and each change
 with its idempotency key and the destination's ids of the key's pieces the route holds.
 `answers` turns the destination's outcome for each piece the route's transforms made into the

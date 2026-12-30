@@ -19,7 +19,8 @@ sent again, so a resend never duplicates. Marker files in `markers/`, put
 there by this page object, make it misbehave: down (every block fails, the
 warehouse could not be reached), refuse a key with a reason, fail every block
 of a slice, already hold a key (answered as already current), and kill its own
-process after writing a first block, or before writing a second. It can
+process (the worker's package host) after writing a first block, before
+answering, or before writing a second. It can
 reverse: a reversed posting is removed. One more marker makes the next block
 it is given ask to be tried again (a `Retry`), once.
 
@@ -423,7 +424,7 @@ class DeliveryProject:
 
     @property
     def folder(self):
-        """The project's folder: `fcon data deliver` runs on it."""
+        """The project's folder: the worker that delivers runs its code."""
         return self._scenario_folder() / PACKAGE
 
     @property
@@ -643,6 +644,10 @@ class DeliveryProject:
 
     def kill_before_second_block(self):
         self._put(KILL_BEFORE_SECOND_BLOCK)
+
+    def killed_itself(self):
+        """Whether the warehouse has ended its process, as it was told to (its marker is gone)."""
+        return not any(self._marker(name).exists() for name in (KILL_AFTER_WRITING, KILL_BEFORE_SECOND_BLOCK))
 
     # -- what the warehouse holds ---------------------------------------------------------
 

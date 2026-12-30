@@ -6,7 +6,6 @@ order's id, so each order is its own parent.
 
 import threading
 import time
-from collections.abc import Callable
 from dataclasses import dataclass
 from uuid import UUID
 
@@ -22,6 +21,7 @@ from fcon_server.delivery.holding import ToHold
 from fcon_server.delivery.order import Started
 from fcon_server.delivery.sending import Change
 from fcon_server.delivery.starting import start_route
+from fcon_server.engine.sweeper import set_aside_orphaned_children
 from fcon_server.store.context import Context
 from fcon_server.store.errors import StoreError
 from fcon_server.store.tables import CROSS_REFERENCE
@@ -444,6 +444,23 @@ def skip_waiting(route: Ledger) -> None:
             route.run(lambda tx, each=delivery_id: operating.skip(tx, each, "not now"))
 
 
+def test_the_sweeper_sets_aside_a_child_waiting_past_its_routes_limit(family: Family, store: Store, tenant: Context):
+    child_waiting(family)
+    long_ago(family)
+
+    set_aside_orphaned_children(store, tenant)
+
+    assert [row.state for row in waiting_rows(family.child)] == ["set_aside"]
+
+
+def test_the_sweeper_leaves_a_child_within_its_routes_limit(family: Family, store: Store, tenant: Context):
+    child_waiting(family)
+
+    set_aside_orphaned_children(store, tenant)
+
+    assert [row.state for row in waiting_rows(family.child)] == ["waiting"]
+
+
 def test_a_child_within_the_routes_limit_keeps_waiting(family: Family):
     child_waiting(family)
 
@@ -472,14 +489,6 @@ def test_a_parent_applied_while_its_child_splits_is_seen_by_the_child(family: Fa
 
     assert [[change.key for change in each] for each in going] == [["1001"]]
     assert waiting_rows(family.child) == []
-
-
-def test_another_tenants_cross_references_are_not_read(warehouse: Ledger, new_tenant: Callable[[], Context]):
-    warehouse.apply(warehouse.seal(an_order(1001)))
-    name = warehouse.run(lambda tx: listing.route_name(tx, warehouse.route_id))
-
-    with pytest.raises(LookupError), warehouse.store.transaction(new_tenant()) as tx:
-        listing.cross_references(tx, name, "1001")
 
 
 def released_from_state(family: Family) -> UUID:

@@ -16,7 +16,7 @@ from server_kit import Ledger, a_catalog, an_order
 
 from fcon_server.data import lookups, snapshot
 from fcon_server.data.listing import slices_with_versions
-from fcon_server.data.lookups import DatasetLookup, LookedUp, LookupFailedError, PinnedLookups
+from fcon_server.data.lookups import LookedUp, LookupFailedError, PinnedLookups
 from fcon_server.data.reading import start_read
 from fcon_server.data.versions import Dataset
 from fcon_server.delivery import listing, operating
@@ -410,26 +410,6 @@ def test_a_lookup_by_a_sealed_read_fails_taking_no_snapshot_pin(warehouse: Ledge
         read_lookups(warehouse, read.read_id).records("orders", ["1001"])
 
     assert snapshot_pins_of(warehouse) == 0
-
-
-# -- a lookup in the hub's own process (`fcon data deliver`) ----------------------------------------
-
-
-def test_a_dataset_lookup_gives_each_record_and_none_for_a_key_the_dataset_has_none_of(warehouse: Ledger):
-    delivery_id = warehouse.seal(an_order(1001, amount="10.00"))
-    orders = DatasetLookup(delivery_lookups(warehouse, delivery_id), "orders")
-
-    found = orders.get_many(["1001", "9999"])
-
-    assert (found["1001"] or {}).get("amount") == "10.00"
-    assert found["9999"] is None
-
-
-def test_a_dataset_lookup_of_a_dataset_the_package_has_none_of_is_a_programming_error(warehouse: Ledger):
-    delivery_id = warehouse.seal(an_order(1001))
-
-    with pytest.raises(KeyError, match="no dataset customers to look up"):
-        DatasetLookup(delivery_lookups(warehouse, delivery_id), "customers").get("7")
 
 
 # -- what is shown ----------------------------------------------------------------------------------

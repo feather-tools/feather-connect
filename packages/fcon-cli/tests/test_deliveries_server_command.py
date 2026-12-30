@@ -1,4 +1,4 @@
-"""Tests of `fcon deliveries` against a real server (#209, point 12b).
+"""Tests of `fcon deliveries` against a real server (#209, point 12b and build 3b).
 
 Each test starts the whole server on this machine (`serve`), on the session's database, where the
 API works in the tenant `default`; tokens and routes are each test's own. A move reads the row
@@ -137,6 +137,51 @@ def test_a_retry_and_a_supersede(fcon: Fcon, staging: Callable[[Role], None], er
     assert superseded == (0, f"delivery {first} is superseded by {later}.\n")
 
 
+def test_a_replay_names_the_delivery_made(fcon: Fcon, staging: Callable[[Role], None], erp: Ledger):
+    staging(Role.OPERATOR)
+    delivery_id = erp.seal(an_order(1001))
+    erp.apply(delivery_id)
+
+    code, output = fcon("deliveries", "replay", str(delivery_id), "--reason", "the ERP lost it", *ENV)
+
+    assert code == 0, output
+    made = output.removeprefix("replay ").split(" ")[0]
+    assert output == f"replay {made} of delivery {delivery_id} made.\n"
+    assert erp.read(UUID(made)).reason == "the ERP lost it"
+
+
+def test_an_applied_delivery_is_to_be_reversed(fcon: Fcon, staging: Callable[[Role], None], store: Store):
+    staging(Role.OPERATOR)
+    dataset_id, routes = a_catalog(store, DEFAULT, {"erp": {"destination": {"can_reverse": True}}})
+    erp = Ledger(store, DEFAULT, dataset_id, routes["erp"])
+    delivery_id = erp.seal(an_order(1001))
+    erp.apply(delivery_id)
+
+    reversed_ = fcon("deliveries", "reverse", str(delivery_id), "--reason", "posted twice", *ENV)
+
+    assert reversed_ == (0, f"delivery {delivery_id} is to be reversed.\n")
+    assert erp.read(delivery_id).state == "reversing"
+
+
+def test_a_records_id_at_the_destination_is_shown(fcon: Fcon, staging: Callable[[Role], None], erp: Ledger):
+    staging(Role.OPERATOR)
+    delivery_id = erp.seal(an_order(1001))
+    answer(erp, delivery_id)
+
+    assert fcon("deliveries", "xref", name_of(erp), "1001", *ENV) == (0, f"1001  W-1001  {delivery_id}\n")
+
+
+def test_a_records_id_at_the_destination_is_corrected_as_json(fcon: Fcon, staging: Callable[[Role], None], erp: Ledger):
+    staging(Role.OPERATOR)
+    answer(erp, erp.seal({**an_order(1001), "order_id": "orders/1001"}))
+
+    said = fcon("deliveries", "xref", name_of(erp), "orders/1001", "--set", "W-9", "--reason", "renumbered", *ENV)
+    code, output = fcon("deliveries", "xref", name_of(erp), "orders/1001", *ENV, "--json")
+
+    assert said == (0, f"orders/1001 on {name_of(erp)} now has the id W-9.\n")
+    assert (code, as_json(output)["dest_id"]) == (0, "W-9")
+
+
 def test_a_set_aside_record_is_listed_sent_again_and_another_dismissed(
     fcon: Fcon, staging: Callable[[Role], None], erp: Ledger
 ):
@@ -162,6 +207,11 @@ def test_a_set_aside_record_is_listed_sent_again_and_another_dismissed(
         (("show",), "show takes delivery"),
         (("supersede", str(uuid4()), "--reason", "why"), "--by is given to supersede"),
         (("retry", str(uuid4()), "--by", str(uuid4())), "--by is given to supersede"),
+        (("replay", str(uuid4())), "replay needs a reason"),
+        (("reverse", str(uuid4())), "reverse needs a reason"),
+        (("xref", "a-route"), "xref takes route and key"),
+        (("xref", "a-route", "1001", "--set", "W-9"), "xref --set needs a reason"),
+        (("skip", str(uuid4()), "--set", "W-9", "--reason", "why"), "--set is given to xref"),
     ],
 )
 def test_a_command_used_wrongly_says_how_to_run_it(fcon: Fcon, arguments: tuple[str, ...], says: str):

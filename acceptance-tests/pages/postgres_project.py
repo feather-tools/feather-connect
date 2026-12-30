@@ -36,7 +36,7 @@ import psycopg
 
 from pages import shop_database as db
 from pages.connector_project import FIRST_VERSION, MODULE, PACKAGE
-from pages.flow_runs import DATA, POLL_S, FlowRuns
+from pages.flow_runs import POLL_S, FlowRuns
 from support import stack
 
 POSTGRES_PACKAGE = "fcon-connector-postgres"
@@ -59,7 +59,7 @@ DELETES = {"remove the row": "apply", "leave the row": "skip", "mark it in": "so
 
 # The hub's words and state for a reverse (the deliveries' ledger).
 REVERSED = "reversed"
-REVERSE, REASON_FLAG = "reverse", "--reason"
+ENVIRONMENT = "staging"  # the server `fcon deliveries reverse` calls, on the scenario's database
 REVERSE_ENDS_WITHIN_S = 90  # the worker's next look for work, its host's start and the reverse
 
 # What the package says (fcon_connector_postgres), as the steps check it.
@@ -151,8 +151,9 @@ class PostgresProject(FlowRuns):
     into_memory_of = _INTO_MEMORY_OF
     missing = MISSING  # what the package says of a record of changes that isn't there
 
-    def __init__(self, world, catalog, workers, connections):
+    def __init__(self, world, catalog, workers, connections, server):  # noqa: PLR0913 - the page objects it uses
         super().__init__(world, catalog, workers, connections)
+        self.server = server  # pages/server_commands.py: the environment `fcon deliveries reverse` calls
         self.shop = self._shop(world)
         self.connector_installed = False
         self.tls_mode = NO_TLS  # what both sides are set to; None leaves it unset
@@ -304,12 +305,12 @@ class PostgresProject(FlowRuns):
             return connection.execute(_APPLIED_ATTEMPT, {"id": self.latest_delivery().id}).fetchone()
 
     def reverse_latest(self, reason):
-        """The operator reverses the route's latest delivery (`fcon data reverse`), and the worker makes the reverse:
-        waited for until the delivery is reversed or its reverse failed."""
+        """The operator reverses the route's latest delivery (`fcon deliveries reverse`, with a token), and the worker
+        makes the reverse: waited for until the delivery is reversed or its reverse failed."""
         self.reversed = self.latest_delivery()
-        result = self._fcon([DATA, REVERSE, self.reversed.id, REASON_FLAG, reason])
-        if not result.ended_well():
-            raise AssertionError("the reverse was not asked for: %r" % result)
+        answer = self.server.reverse_delivery(ENVIRONMENT, self.reversed.id, reason)
+        if answer.exit_code != 0:
+            raise AssertionError("the reverse was not asked for: %r" % answer)
         deadline = time.monotonic() + REVERSE_ENDS_WITHIN_S
         while time.monotonic() < deadline:
             now = self._delivery(self.reversed.id)

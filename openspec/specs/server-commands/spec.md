@@ -292,7 +292,7 @@ And the 2 deletes still wait
 ```
 
 ### Requirement: An operator acts on deliveries with a token
-The system SHALL let an operator list a route's deliveries and set-aside records, and retry, skip or supersede a delivery, or send a set-aside record again or dismiss it, from the command line; the audit log keeps each under the token's user, with the reason given.
+The system SHALL let an operator list a route's deliveries and set-aside records, retry, skip, supersede, replay or reverse a delivery, send a set-aside record again or dismiss it, and see or correct a record's id at the destination, from the command line; the audit log keeps each under the token's user, with the reason given.
 
 #### Scenario: A delivery skipped from the command line
 

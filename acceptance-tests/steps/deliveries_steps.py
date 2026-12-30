@@ -1,6 +1,6 @@
 """Steps of the deliveries capability: a project's orders delivered to a test
-warehouse with `fcon data deliver`, and the ledger seen and acted on with the
-commands beside it (pages/delivery_project.py, pages/delivery_commands.py).
+warehouse by a worker, and the ledger seen with `fcon data` and acted on with
+`fcon deliveries` (pages/delivery_project.py, pages/delivery_commands.py).
 The reads reuse the stored-data page object and its types (Day, OrderIds).
 
 Every quoted value is a Name: text with no quote in it."""
@@ -130,11 +130,6 @@ def step_route_added(context, route):
     context.delivery_project.add_route(_local(route))
 
 
-@given("a new version of the package has been installed")
-def step_new_version_installed(context):
-    context.delivery_project.install_new_version()
-
-
 # -- the warehouse ------------------------------------------------------------------
 
 
@@ -255,16 +250,16 @@ def step_wait_limit_passed(context):
     context.deliveries.deliver(dp.WAREHOUSE_LINES)
 
 
-@given("delivering was killed after the warehouse took the first two orders, before the hub recorded it")
-def step_killed_before_recorded(context):
+@given("the worker delivering was killed after the warehouse took the first two orders, before the hub recorded them")
+def step_worker_killed_before_recorded(context):
     context.delivery_project.kill_after_writing()
     context.deliveries.killed_part_way()
     held = context.delivery_project.keys_held()
     assert len(held) == 2, "the warehouse holds %r, not the first two orders" % held
 
 
-@given("delivering was killed after the hub recorded the first two orders")
-def step_killed_after_recorded(context):
+@given("the worker delivering was killed after the hub recorded the first two orders")
+def step_worker_killed_after_recorded(context):
     context.delivery_project.kill_before_second_block()
     context.deliveries.killed_part_way()
     held = context.delivery_project.keys_held()
@@ -512,7 +507,7 @@ def step_line_waits(context, line_id, order_id):
 
 @then('order line {line_id:d} is set aside on the route "{route:Name}" as "{kind:Name}", naming order {order_id:d}')
 def step_line_set_aside(context, line_id, route, kind, order_id):
-    record, shown = context.deliveries.set_aside_of(line_id, _local(route))
+    record, shown = context.deliveries.set_aside_within_a_sweep(line_id, _local(route))
     reason_kind = (record.get("reason_kind") or "").replace("_", " ")
     assert reason_kind == kind and str(order_id) in (record.get("reason") or ""), shown
 
@@ -555,6 +550,13 @@ def step_id_is(context, order_id, dest_id):
 def step_one_posting_each(context, ids):
     held = context.delivery_project.keys_held()
     assert held == sorted(str(each) for each in ids), "the warehouse holds postings of %r" % held
+
+
+@then("the warehouse wrote orders {ids:OrderIds} only once, before the worker was killed")
+def step_written_once_before_the_kill(context, ids):
+    written = {each: context.delivery_project.writes_of(each) for each in ids}
+    again = {key: count for key, count in written.items() if count != 1}
+    assert not again, "the warehouse wrote these other than once, so the delivery started again: %r" % again
 
 
 @then("the warehouse holds no posting of orders {ids:OrderIds}")

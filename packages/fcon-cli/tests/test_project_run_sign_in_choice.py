@@ -1,4 +1,4 @@
-"""`fcon run` and `fcon data deliver` of a package whose operator chooses the sign-in (spec: sign-in-choice).
+"""`fcon run` of a package whose operator chooses the sign-in (spec: sign-in-choice).
 
 The project's local file chooses the kind, as an operator does on the server; the command line
 signs the connector in by it, and stops before any call when a value is missing. The package and
@@ -15,15 +15,11 @@ import pytest
 from choice_host_kit import FLOWS, WebApi, given, install, serving
 from token_address_kit import TokenAddress, TokenHandler, TokenServer
 
-from fcon_cli import delivering
-from fcon_cli.problems import ProblemError
-
 type Fcon = Callable[..., tuple[int, str]]  # the `fcon` fixture (conftest.py)
 
 SHOP_KEY = "k3y-0f-the-sh0p"
 SHOP_PASSWORD = "p4ssw0rd-0f-the-sh0p"
 BASIC = b64encode(f"feather:{SHOP_PASSWORD}".encode()).decode()
-ALLOW_HTTP = {"FCON_SIGN_IN_ALLOW_HTTP": "true"}
 FLOW_MODULE = "src/shop_flows/orders_sync.py"
 LOCAL_FLOW = """
 from fcon_sdk.testing import MemoryDestination
@@ -73,6 +69,14 @@ def test_a_local_run_sends_the_local_key(project: Path, notes: Path, api: WebApi
     assert (code, [call.get("x-shop-key") for call in api.calls]) == (0, [SHOP_KEY]), output
 
 
+def test_a_local_run_signs_in_as_the_local_user(project: Path, notes: Path, api: WebApi, fcon: Fcon):
+    chooses(project, {"sign_in": "password", "base_url": api.url, "user": "feather"}, password=SHOP_PASSWORD)
+
+    code, output = fcon("run", "orders-in")
+
+    assert (code, [call.get("authorization") for call in api.calls]) == (0, [f"Basic {BASIC}"]), output
+
+
 def test_a_local_run_never_gives_its_code_the_key(project: Path, notes: Path, api: WebApi, fcon: Fcon):
     chooses(project, {"sign_in": "api_key", "base_url": api.url}, api_key=SHOP_KEY)
 
@@ -118,36 +122,3 @@ def test_a_side_that_cannot_sign_in_stops_the_run_before_it_reads(
     code, output = fcon("run", "orders-in")
 
     assert (code, said in output, notes.exists()) == (1, True, False), output
-
-
-def test_a_delivery_signs_in_as_the_local_user(project: Path, notes: Path, api: WebApi):
-    chooses(project, {"sign_in": "password", "base_url": api.url, "user": "feather"}, password=SHOP_PASSWORD)
-
-    sender = delivering.load_sender(project, "shop-flows.prices", ALLOW_HTTP)
-    sender.ctx.http.signed_in("GET", f"{api.url}/prices")
-
-    assert [call.get("authorization") for call in api.calls] == [f"Basic {BASIC}"]
-
-
-def test_a_deliverys_sender_masks_the_password_as_it_is_sent(project: Path, notes: Path, api: WebApi):
-    chooses(project, {"sign_in": "password", "base_url": api.url, "user": "feather"}, password=SHOP_PASSWORD)
-
-    sender = delivering.load_sender(project, "shop-flows.prices", ALLOW_HTTP)
-
-    assert BASIC.rstrip("=") not in sender.mask.text(f"the shop refused Basic {BASIC}")
-
-
-def test_a_deliverys_sender_masks_a_key_without_the_word_typed_before_it(project: Path, notes: Path, api: WebApi):
-    side = {"sign_in": "api_key", "base_url": api.url, "header": "Authorization"}
-    chooses(project, side, api_key=f"Bearer {SHOP_KEY}")
-
-    sender = delivering.load_sender(project, "shop-flows.prices", ALLOW_HTTP)
-
-    assert SHOP_KEY not in sender.mask.text(f"the shop does not know the key {SHOP_KEY}")
-
-
-def test_a_delivery_whose_side_lacks_a_value_is_a_problem(project: Path, notes: Path, api: WebApi):
-    chooses(project, {"sign_in": "api_key", "base_url": api.url})
-
-    with pytest.raises(ProblemError, match="the API key isn't set"):
-        delivering.load_sender(project, "shop-flows.prices", ALLOW_HTTP)

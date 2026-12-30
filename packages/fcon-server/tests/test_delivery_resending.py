@@ -5,7 +5,7 @@ destination takes it, open again when it refuses it; one dismissed is closed, sa
 corrected keeps the old one in the audit log.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from uuid import UUID
 
 import pytest
@@ -14,6 +14,8 @@ from server_kit import Ledger, an_order
 from fcon_server.delivery import operating, recording, resending, sending
 from fcon_server.delivery.operating import OperationRefusedError
 from fcon_server.delivery.order import Started
+from fcon_server.delivery.resending import ReferenceRead
+from fcon_server.store.errors import ChangedBySomeoneElseError
 from fcon_server.store.tables import SET_ASIDE_RECORD
 from fcon_server.store.transaction import Transaction
 
@@ -106,25 +108,38 @@ def test_a_record_set_aside_at_read_is_not_sent_again(warehouse: Ledger):
         warehouse.run(lambda tx: resending.resend(tx, record_id))
 
 
-@dataclass(frozen=True)
-class Reference:
-    destination_id: str | None
-
-
-def test_an_id_corrected_is_kept(warehouse: Ledger):
+def test_an_id_corrected_is_kept_at_its_next_row_version(warehouse: Ledger):
     warehouse.apply(warehouse.seal(an_order(1001)))
+    read = warehouse.run(lambda tx: resending.cross_reference(tx, warehouse.route_id, "1001"))
+    assert read is not None
 
-    warehouse.run(lambda tx: resending.correct_cross_reference(tx, warehouse.route_id, "1001", "W-9"))
-
-    found = warehouse.run(
-        lambda tx: tx.fetch_all(
-            Reference,
-            "SELECT destination_id FROM fcon.cross_reference WHERE tenant_id = %(tenant_id)s AND key = '1001'",
+    corrected = warehouse.run(
+        lambda tx: resending.correct_cross_reference(
+            tx, warehouse.route_id, "1001", "W-9", read=ReferenceRead(read.id, read.row_version)
         )
     )
-    assert found == [Reference("W-9")]
-    with pytest.raises(LookupError):
-        warehouse.run(lambda tx: resending.correct_cross_reference(tx, warehouse.route_id, "404", "W-9"))
+
+    assert corrected == replace(read, dest_id="W-9", row_version=read.row_version + 1)
+    assert warehouse.run(lambda tx: resending.cross_reference(tx, warehouse.route_id, "1001")) == corrected
+
+
+def test_a_key_without_a_cross_reference_reads_as_none(warehouse: Ledger):
+    warehouse.apply(warehouse.seal(an_order(1001)))
+
+    assert warehouse.run(lambda tx: resending.cross_reference(tx, warehouse.route_id, "404")) is None
+
+
+def test_a_reference_read_is_not_corrected_as_another_keys(warehouse: Ledger):
+    warehouse.apply(warehouse.seal(an_order(1001)))
+    read = warehouse.run(lambda tx: resending.cross_reference(tx, warehouse.route_id, "1001"))
+    assert read is not None
+
+    with pytest.raises(ChangedBySomeoneElseError):
+        warehouse.run(
+            lambda tx: resending.correct_cross_reference(
+                tx, warehouse.route_id, "404", "W-9", read=ReferenceRead(read.id, read.row_version)
+            )
+        )
 
 
 def test_a_released_delivery_answering_nothing_settles_nothing(warehouse: Ledger):

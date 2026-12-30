@@ -22,8 +22,8 @@ from fcon_cli import connections as connection_commands
 from fcon_cli import connectors as connector_commands
 from fcon_cli import data as data_commands
 from fcon_cli import deliveries as ledger_commands
-from fcon_cli import delivering, problems, pushing, server_commands, stored_secrets
 from fcon_cli import operator_settings as settings_commands
+from fcon_cli import problems, pushing, server_commands, stored_secrets
 from fcon_cli import readiness as readiness_commands
 from fcon_cli import registry as registry_commands
 from fcon_cli import tokens as token_commands
@@ -395,17 +395,10 @@ def _add_data_commands(commands: Any) -> None:
 
 
 def _add_ledger_commands(data_commands: Any) -> None:
-    """The delivery ledger's `fcon data` commands (delivery-ledger, #36)."""
-    deliver = data_commands.add_parser(
-        "deliver",
-        help="work a route's deliveries with the project's destination",
-        description=(
-            "Sends a route's deliveries in this process, with the project's destination, without a worker: "
-            "a developer's tool. On workers, the deliver task does this."
-        ),
-    )
-    deliver.add_argument("route", help="the route's full name in the catalog")
-    deliver.add_argument("--project", type=Path, default=None, help="the project's folder (default: here)")
+    """The delivery ledger's read-only `fcon data` commands (delivery-ledger, #36).
+
+    Only workers deliver, and every move of a delivery is the server's: `fcon deliveries` (#209).
+    """
     for command, text in (
         ("deliveries", "list a route's starts and deliveries"),
         ("set-aside", "list the records set aside on a route"),
@@ -418,34 +411,16 @@ def _add_ledger_commands(data_commands: Any) -> None:
     follow.add_argument("key", help="the record's key")
     follow.add_argument("--route", required=True, help="the route's full name in the catalog")
     follow.add_argument("--json", action="store_true", help="print JSON")
-    xref = data_commands.add_parser("xref", help="show, or correct, the destination's id of a record")
-    xref.add_argument("route", help="the route's full name in the catalog")
-    xref.add_argument("key", help="the record's key")
-    xref.add_argument("--set", dest="dest_id", help="the destination's id to keep instead")
-    xref.add_argument("--reason", help="why the id is corrected (needed with --set)")
-    xref.add_argument("--json", action="store_true", help="print JSON")
-    for command, text in (
-        ("replay", "send a delivery's version again"),
-        ("reverse", "undo an applied delivery at the destination"),
-        ("dismiss", "close a set-aside record"),
-    ):
-        moved = data_commands.add_parser(command, help=text)
-        moved.add_argument("id", help="the delivery's id (the set-aside record's, for dismiss)")
-        moved.add_argument("--reason", required=True, help="why")
 
 
 def _ledger_command(args: argparse.Namespace, settings: DatabaseSettings) -> bool:
-    """Runs a delivery ledger's `fcon data` command other than `deliver`; False for another command."""
+    """Runs a delivery ledger's read-only `fcon data` command; False for another command."""
     out, as_json = sys.stdout, getattr(args, "json", False)
     commands: dict[str, Callable[[], None]] = {
         "deliveries": lambda: ledger_commands.show_deliveries(settings, args.route, out, as_json=as_json),
         "set-aside": lambda: ledger_commands.show_set_aside(settings, args.route, out, as_json=as_json),
         "waiting": lambda: ledger_commands.show_waiting(settings, args.route, out, as_json=as_json),
         "follow": lambda: ledger_commands.follow(settings, args.route, args.key, out, as_json=as_json),
-        "xref": lambda: _xref(args, settings),
-        "replay": lambda: ledger_commands.replay(settings, args.id, args.reason, out),
-        "reverse": lambda: ledger_commands.reverse(settings, args.id, args.reason, out),
-        "dismiss": lambda: ledger_commands.dismiss(settings, args.id, args.reason, out),
     }
     command = commands.get(args.data_command)
     if command is None:
@@ -454,22 +429,10 @@ def _ledger_command(args: argparse.Namespace, settings: DatabaseSettings) -> boo
     return True
 
 
-def _xref(args: argparse.Namespace, settings: DatabaseSettings) -> None:
-    """`fcon data xref`: shows the key's id at the destination, or corrects it with --set, saying why."""
-    if args.dest_id is None:
-        ledger_commands.show_xref(settings, args.route, args.key, sys.stdout, as_json=args.json)
-        return
-    if not args.reason:
-        raise ProblemError(problems.needs_a_reason("correcting an id needs a reason"))
-    ledger_commands.set_xref(settings, (args.route, args.key), args.dest_id, args.reason, sys.stdout)
-
-
 def _data_command(args: argparse.Namespace) -> int:
     """Run the `fcon data` command in `args` against the database the settings name; gives its exit code."""
     settings = load_database_settings(os.environ, Path.cwd())
     data_commands.printable(sys.stdout)
-    if args.data_command == "deliver":
-        return delivering.deliver(settings, args.route, args.project or Path.cwd(), sys.stdout)
     if _ledger_command(args, settings):
         return 0
     if args.data_command == "versions":

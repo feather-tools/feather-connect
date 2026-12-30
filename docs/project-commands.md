@@ -75,7 +75,7 @@ first, and what the biggest change is counted by. Both name fields of what the r
 may be left out: a record is then shown by its key, with every field that changes. Something that is
 not a `Review` is refused (`bad-review`).
 
-`fcon run`, a flow's test and `fcon data deliver` apply the same gate: what waits is in the result's
+`fcon run` and a flow's test apply the same gate: what waits is in the result's
 `holds(route)` (and `held` in the counts). A test decides it with the engine's
 `approve(flow, route, *keys)` and `reject(flow, route, *keys, reason=...)`; the next run sends what
 was approved, as it was shown. In a test an approval needs no reason, and the deletes the dataset's

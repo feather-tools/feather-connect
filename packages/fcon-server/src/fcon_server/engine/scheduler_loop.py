@@ -5,7 +5,8 @@ leader ticks (`fcon_server.engine.scheduler`), checks readiness (`fcon_server.ev
 wakes the tasks whose budget wait has ended (`fcon_server.budgets.waits`, call-budgets decision 8)
 and, every 30 seconds, runs the sweeper's jobs (#43): reclaiming expired leases, catching missed
 wakes, closing ended day runs, adding the seal tasks missing for pushed slices whose events
-wait (events-and-readiness, task 3.5), removing registry uploads left incomplete for a day
+wait (events-and-readiness, task 3.5), setting aside child records whose parent missed their route's
+wait limit (#209), removing registry uploads left incomplete for a day
 (package-registry, design decision 8), and finishing installs a worker answered (package-install,
 design decision 3). A leader whose term has passed steps down and follows again. The tick, the readiness check, the budget wake and each job fail alone: an error is logged and the loop goes on; the tick already logs and skips an entry
 that fails. A stopping loop's tick stops between entries.
@@ -26,6 +27,7 @@ from fcon_server.engine.sweeper import (
     finish_answered_installs,
     reclaim_expired_leases,
     remove_incomplete_uploads,
+    set_aside_orphaned_children,
 )
 from fcon_server.events.readiness import check_readiness
 from fcon_server.store.context import Context
@@ -41,6 +43,7 @@ _SWEEPER_JOBS = (
     catch_missed_wakes,
     close_ended_day_runs,
     add_missing_seal_tasks,
+    set_aside_orphaned_children,
     remove_incomplete_uploads,
     finish_answered_installs,
 )

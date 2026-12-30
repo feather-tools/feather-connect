@@ -5,7 +5,7 @@ whatever ended it: a crash, a lost lease, a `Retry` or an exception (round 6). B
 the hub asks a "search_first" destination's `find()` about each maybe-sent change, in the
 block's order; what it finds is that change's outcome, and `write` gets only the changes still to
 send. A change the destination gives no outcome for makes the block a `Retry`. `outcomes_of` puts
-them together, as the deliver task and `fcon data deliver` send a block; a slice left with no
+them together, as the package host sends a block for the deliver task; a slice left with no
 records is written as one empty complete block, so a destination that replaces slices clears it.
 """
 

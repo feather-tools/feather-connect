@@ -1,6 +1,6 @@
-"""What the ledger shows of a route: its deliveries, a record followed, its cross-references, set-aside and waiting records.
+"""What the ledger shows of a route: its deliveries, a record followed, its set-aside and waiting records.
 
-What `fcon data deliveries`, `follow`, `xref`, `set-aside` and `waiting` print (the command
+What `fcon data deliveries`, `follow`, `set-aside` and `waiting` print (the command
 contract of issue 36); what a delivery waits behind is computed when shown, never stored.
 """
 
@@ -151,17 +151,6 @@ def test_a_record_never_sent_is_followed_to_nothing(warehouse: Ledger):
     followed = warehouse.run(lambda tx: listing.follow(tx, name_of(warehouse), "1001", may_see_personal_data=True))
 
     assert followed == Followed("1001", None, None, None, None)
-
-
-def test_a_keys_cross_references_are_shown(warehouse: Ledger):
-    delivery_id = warehouse.seal(an_order(1001))
-    send_all(warehouse, warehouse.started(delivery_id))
-
-    shown = warehouse.run(lambda tx: listing.cross_references(tx, name_of(warehouse), "1001"))
-
-    assert [(xref.key, xref.change_id, xref.dest_id, xref.delivery_id) for xref in shown] == [
-        ("1001", "1001#0", "W-1", delivery_id)
-    ]
 
 
 def test_a_routes_set_aside_records_include_those_set_aside_at_read(warehouse: Ledger):

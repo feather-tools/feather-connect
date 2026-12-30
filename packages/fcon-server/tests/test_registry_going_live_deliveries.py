@@ -302,7 +302,7 @@ class TestTheRouteLeftTheCodeToo:
 
     def test_one_a_command_is_sending_right_now_is_left_to_it(self, shop: Shop):
         delivery_id = shop.ledger.seal(an_order(1))
-        shop.ledger.started(delivery_id)  # `fcon data deliver`: its attempt's lease is live
+        shop.ledger.started(delivery_id)  # another sender: its attempt's lease is live
 
         shop.switch(NEW_FLOW, has_route=False)
 

@@ -3,7 +3,7 @@
 A delivery is retrying when it waits or is applying and its last attempt ended `retried`: a passing
 error with tries left (`recording.fail`). Its tries are the chargeable attempts since its last move
 to waiting, as the ledger counts them; the most it gets is its route's `tries` setting; it next tries
-when its open deliver task may run, unknown when it has none (one `fcon data deliver` tries).
+when its open deliver task may run, unknown when it has none.
 
 `RETRYING` joins these facts onto a query of deliveries `d`, as `rt`, for the pages' queries.
 """

@@ -1,10 +1,11 @@
-"""The API's routes of deliveries and set-aside records, for `fcon deliveries` (#209, point 12b, design decisions 1, 2, 3 and 5).
+"""The API's routes of deliveries and set-aside records, for `fcon deliveries` (#209, point 12b and build 3b).
 
-Seeing: a route's deliveries and set-aside records, a page at a time, newest first, and one
-delivery with its attempts and what may supersede it; for an operator. Acting: retry, skip and
-supersede a delivery (`delivery.moves`), send a set-aside record again or dismiss it
+Seeing: a route's deliveries and set-aside records, a page at a time, newest first, one delivery
+with its attempts and what may supersede it, and a record's id at the destination; for an
+operator. Acting: retry, skip, supersede, replay and reverse a delivery, and correct a record's id
+at the destination (`delivery.moves`); send a set-aside record again or dismiss it
 (`delivery.acting`). Each move names the row version it read and carries the body's reason, which
-the audit records keep under the token's user; skip, supersede and dismiss always need one. A
+the audit records keep under the token's user; all but retry and send again always need one. A
 caller without the right is refused before the body is read. What is shown is what the pages show:
 a slice's personal part hidden from one who may not see personal data, a record's own key shown.
 """
@@ -23,14 +24,18 @@ from fcon_server.dashboard.paging import Key, parse_key
 from fcon_server.delivery import acting, browsing, moves
 from fcon_server.delivery.acting import SetAsideRead
 from fcon_server.delivery.browsing import Narrowed
-from fcon_server.delivery.moves import DeliveryRead
+from fcon_server.delivery.moves import CrossReferenceRead, DeliveryRead
 from fcon_server.delivery.one_delivery import ShownDelivery, show_delivery
+from fcon_server.delivery.resending import CrossReference
 from fcon_server.route_views import DELIVERY_STATES, SET_ASIDE_STATES
 from fcon_server.users.rights import Action
 
 LONGEST_ROUTE_NAME = 300  # characters: a route's full name asked for is never longer
+LONGEST_DEST_ID = 300  # characters: far longer than any destination's id seen
+LONGEST_KEY = 1000  # characters: far longer than any record's key seen
 DELIVERY_VERSION = "the delivery's row_version, as fcon deliveries show gives it"
 RECORD_VERSION = "the record's row_version, as fcon deliveries set-aside gives it"
+XREF_VERSION = "the cross-reference's row_version, as fcon deliveries xref gives it"
 
 
 def _route(name: str) -> str:
@@ -73,6 +78,36 @@ def _by(body: dict[str, object]) -> UUID:
         ) from None
 
 
+def _dest_id(body: dict[str, object]) -> str:
+    """The body's `dest_id`: the record's id at the destination to keep; 422 for anything else."""
+    found = body.get("dest_id")
+    if not is_plain_text(found, LONGEST_DEST_ID) or not str(found).strip():
+        raise bad_request(
+            f"dest_id is not a destination's id: a text of 1 to {LONGEST_DEST_ID} characters, no control character",
+            "Send the id the destination knows the record by.",
+        )
+    return str(found)
+
+
+def _key(body: dict[str, object]) -> str:
+    """The body's `key`: the record's key, as fcon deliveries xref gives it; 422 for anything else."""
+    found = body.get("key")
+    if not is_plain_text(found, LONGEST_KEY) or not str(found):
+        raise bad_request(
+            f"key is not a record's key: a text of 1 to {LONGEST_KEY} characters, no control character",
+            "Send the record's key, as fcon deliveries xref gives it.",
+        )
+    return str(found)
+
+
+def _reference_id(body: dict[str, object]) -> UUID:
+    """The body's `id`: the cross-reference's own id, as it was read; 422 for anything else."""
+    try:
+        return UUID(str(body.get("id")))
+    except ValueError:
+        raise bad_request("id is not a cross-reference's id", "Send the id fcon deliveries xref gives.") from None
+
+
 def _add_seeing(routes: APIRouter) -> None:
     """Adds the routes that list a route's deliveries and set-aside records and show one delivery."""
 
@@ -101,9 +136,17 @@ def _add_seeing(routes: APIRouter) -> None:
         )
         return {"records": page.records, "older": _older(page.older)}
 
+    @routes.get("/routes/{route}/cross-references")
+    def cross_reference(request: Request, caller: Calling, route: str, key: str) -> CrossReference:
+        """The record's id at the destination on the route, the delivery that set it, its row's id and version.
+
+        The key is asked in the query, not the path, as a key may hold a "/".
+        """
+        return moves.cross_reference(store_of(request), caller, _route(route), key)
+
 
 def _add_delivery_moves(routes: APIRouter, environment: Environment) -> None:
-    """Adds the routes that retry, skip and supersede a delivery."""
+    """Adds the routes that retry, skip, supersede, replay and reverse a delivery."""
 
     @routes.post("/deliveries/{delivery_id}/retry")
     def retry(
@@ -144,6 +187,49 @@ def _add_delivery_moves(routes: APIRouter, environment: Environment) -> None:
         read = DeliveryRead(delivery_id, bodies.row_version(body, DELIVERY_VERSION))
         moves.supersede(store_of(request), bodies.with_reason(caller, body), read, _by(body))
         return show_delivery(store_of(request), caller, delivery_id)
+
+    @routes.post("/deliveries/{delivery_id}/replay")
+    def replay(
+        request: Request,
+        caller: Calling,
+        delivery_id: UUID,
+        _: Annotated[None, Depends(allowed(Action.ACT_ON_DELIVERIES))],
+        body: Body,
+    ) -> dict[str, object]:
+        """Makes a new delivery of the delivery's version, at the row version the body names, saying its reason.
+
+        Gives the delivery replayed, and the new delivery's id.
+        """
+        read = DeliveryRead(delivery_id, bodies.row_version(body, DELIVERY_VERSION))
+        made = moves.replay(store_of(request), bodies.with_reason(caller, body), read)
+        return {"delivery": show_delivery(store_of(request), caller, delivery_id), "replay": made}
+
+    @routes.post("/deliveries/{delivery_id}/reverse")
+    def reverse(
+        request: Request,
+        caller: Calling,
+        delivery_id: UUID,
+        _: Annotated[None, Depends(allowed(Action.ACT_ON_DELIVERIES))],
+        body: Body,
+    ) -> ShownDelivery:
+        """Has the applied delivery undone at its destination, at the row version the body names, saying its reason."""
+        read = DeliveryRead(delivery_id, bodies.row_version(body, DELIVERY_VERSION))
+        moves.reverse(store_of(request), bodies.with_reason(caller, body), read)
+        return show_delivery(store_of(request), caller, delivery_id)
+
+    @routes.post("/routes/{route}/cross-references")
+    def correct_cross_reference(
+        request: Request,
+        caller: Calling,
+        route: str,
+        _: Annotated[None, Depends(allowed(Action.ACT_ON_DELIVERIES))],
+        body: Body,
+    ) -> CrossReference:
+        """Corrects the body's `key`'s id at the destination to its `dest_id`, in the row read, saying its reason."""
+        read = CrossReferenceRead(
+            _route(route), _key(body), _reference_id(body), bodies.row_version(body, XREF_VERSION)
+        )
+        return moves.correct_cross_reference(store_of(request), bodies.with_reason(caller, body), read, _dest_id(body))
 
 
 def _add_set_aside_moves(routes: APIRouter, environment: Environment) -> None:
