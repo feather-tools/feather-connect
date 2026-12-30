@@ -379,6 +379,20 @@ def test_what_another_of_the_flows_runs_did_is_said_once(hub: Hub):
     assert "set aside 1" in report.lines[-1]
 
 
+def test_a_record_set_aside_at_read_is_counted_once_among_the_flows_runs(hub: Hub):
+    counts = a_run()["counts"] | {"set_aside": 1}
+    hub.answers["POST /api/v1/flows/shop-flows.orders-sync/runs"] = {"runs": [RUN, "other"]}
+    for run_id in (RUN, "other"):
+        hub.answers[f"GET /api/v1/runs/{run_id}"] = a_run(
+            counts=counts, set_aside_at_read=[a_record("9", reason="no key")]
+        )
+
+    report = tried()
+
+    assert [each.message for each in report.findings] == ["record 9 is set aside: no key"]
+    assert "set aside 1," in report.lines[0]
+
+
 def test_more_deliveries_than_are_listed_are_counted(hub: Hub):
     hub.answers[f"GET /api/v1/runs/{RUN}"] = a_run(a_route(delivery_count=51))
 

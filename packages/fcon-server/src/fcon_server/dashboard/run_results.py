@@ -219,7 +219,7 @@ _OF_RUN: LiteralString = """
         UNION ALL
         SELECT d.*, sent.route, 0 AS changes FROM (
             SELECT DISTINCT w.released_delivery_id AS id, waited.route FROM fcon.waiting_record w
-            JOIN read_delivery waited ON waited.id = w.delivery_id
+            JOIN read_delivery waited ON waited.id = coalesce(w.origin_delivery_id, w.delivery_id)
             WHERE w.tenant_id = %(tenant_id)s
         ) sent JOIN fcon.delivery d ON d.tenant_id = %(tenant_id)s AND d.id = sent.id
     )

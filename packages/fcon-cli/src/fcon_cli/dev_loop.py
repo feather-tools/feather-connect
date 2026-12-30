@@ -363,7 +363,7 @@ def _route_line(name: str, parts: list[Json]) -> str:
 
 
 def _once(parts: list[Json], name: str) -> list[Json]:
-    """What the runs' lists `name` hold on one route, each once: a run's own before the same one seen by another run."""
+    """What the runs' lists `name` hold, each once: a run's own before the same one seen by another run."""
     found = [cast(Json, each) for part in parts for each in part[name]]
     return list({each["id"]: each for each in sorted(found, key=lambda each: each.get("is_of_run", False))}.values())
 
@@ -397,6 +397,8 @@ def _say_route(report: Report, name: str, parts: list[Json], env: str) -> Json:
 def _say_runs(report: Report, flow: str, runs: list[Json], env: str) -> None:
     """Puts what the flow's runs did into `report`: their counts, each route's line, and what a person has to do."""
     counts = _added_up(runs)
+    at_read = _once(runs, "set_aside_at_read")  # each run over a slice names those of the whole dataset
+    counts["set_aside"] -= sum(len(run["set_aside_at_read"]) for run in runs) - len(at_read)
     of_runs = "" if len(runs) == 1 else f" in {plural(len(runs), 'run')}"
     report.lines.append(
         f"ran the flow {flow}{of_runs}: read {counts['read']}, added {counts['added']}, changed {counts['changed']}, "
@@ -406,8 +408,8 @@ def _say_runs(report: Report, flow: str, runs: list[Json], env: str) -> None:
     for run in runs:
         for finding in _failed_work(run):
             report.add(finding)
-        for finding in _record_findings(f"flow {flow}", cast(list[Json], run["set_aside_at_read"]), []):
-            report.add(finding)
+    for finding in _record_findings(f"flow {flow}", at_read, []):
+        report.add(finding)
     parts: dict[str, list[Json]] = {}
     for route in (cast(Json, each) for run in runs for each in run["routes"]):
         parts.setdefault(str(route["name"]).split(".", 1)[1], []).append(route)
