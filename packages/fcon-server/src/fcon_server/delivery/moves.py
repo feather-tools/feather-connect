@@ -26,8 +26,10 @@ from fcon_server.api.environment import Environment, require_a_reason
 from fcon_server.delivery import ledger, operating, resending
 from fcon_server.delivery.acting import NeedsWhyError
 from fcon_server.delivery.browsing import route_in_code
+from fcon_server.delivery.operating import OperationRefusedError
 from fcon_server.delivery.order import lock_slices
 from fcon_server.delivery.resending import CrossReference, ReferenceRead
+from fcon_server.delivery.routes import RouteNotInCodeError
 from fcon_server.store.errors import ChangedBySomeoneElseError, NotFoundError
 from fcon_server.store.tables import CROSS_REFERENCE, DELIVERY, Table
 from fcon_server.store.transaction import Store, Transaction
@@ -149,26 +151,39 @@ def replay(store: Store, caller: Caller, read: DeliveryRead) -> UUID:
     """Makes a new delivery of the delivery's version, saying why, for an operator or above; gives its id.
 
     Raises `NeedsWhyError` without a reason (audited), `NotFoundError`, `ChangedBySomeoneElseError`,
-    and what `operating.replay` refuses.
+    and what `operating.replay` refuses, a route no longer in the code among them.
     """
     require(store, caller, Action.ACT_ON_DELIVERIES)
     why = _why(store, caller, (DELIVERY, str(read.id)), "replaying a delivery")
     with store.transaction(caller.context) as tx:
         _held_as_read(tx, read)
-        return operating.replay(tx, read.id, why)
+        try:
+            return operating.replay(tx, read.id, why)
+        except RouteNotInCodeError:
+            raise _route_gone("replayed") from None
 
 
 def reverse(store: Store, caller: Caller, read: DeliveryRead) -> None:
     """Has the applied delivery undone at its destination, saying why, for an operator or above.
 
     Raises `NeedsWhyError` without a reason (audited), `NotFoundError`, `ChangedBySomeoneElseError`,
-    and what `operating.reverse` refuses.
+    and what `operating.reverse` refuses, a route no longer in the code among them.
     """
     require(store, caller, Action.ACT_ON_DELIVERIES)
     why = _why(store, caller, (DELIVERY, str(read.id)), "reversing a delivery")
     with store.transaction(caller.context) as tx:
         _held_as_read(tx, read)
-        operating.reverse(tx, read.id, why)
+        try:
+            operating.reverse(tx, read.id, why)
+        except RouteNotInCodeError:
+            raise _route_gone("reversed") from None
+
+
+def _route_gone(done: str) -> OperationRefusedError:
+    """The refusal of a move of a delivery whose route the code no longer declares, as the ledger's other refusals are."""
+    return OperationRefusedError(
+        f"the delivery's route is no longer in the code, so it can't be {done}; install a version that declares it"
+    )
 
 
 def cross_reference(store: Store, caller: Caller, route: str, key: str) -> CrossReference:

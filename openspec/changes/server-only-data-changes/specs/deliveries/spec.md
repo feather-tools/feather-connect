@@ -25,4 +25,5 @@ And the worker delivering was killed after the hub recorded the first two orders
 When the user delivers to the warehouse
 Then the delivery of version 1 is applied
 And the warehouse holds one posting each of orders 1001, 1002 and 1003
+And the warehouse wrote orders 1001 and 1002 only once, before the worker was killed
 ```

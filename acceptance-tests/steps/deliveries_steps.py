@@ -552,6 +552,13 @@ def step_one_posting_each(context, ids):
     assert held == sorted(str(each) for each in ids), "the warehouse holds postings of %r" % held
 
 
+@then("the warehouse wrote orders {ids:OrderIds} only once, before the worker was killed")
+def step_written_once_before_the_kill(context, ids):
+    written = {each: context.delivery_project.writes_of(each) for each in ids}
+    again = {key: count for key, count in written.items() if count != 1}
+    assert not again, "the warehouse wrote these other than once, so the delivery started again: %r" % again
+
+
 @then("the warehouse holds no posting of orders {ids:OrderIds}")
 def step_no_posting(context, ids):
     held = [key for key in context.delivery_project.keys_held() if int(key) in ids]

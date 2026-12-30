@@ -340,6 +340,18 @@ def test_a_viewer_neither_replays_nor_reverses(reversible: Ledger, move: str):
     assert reversible.read(delivery_id).state == "applied"
 
 
+@pytest.mark.parametrize("move", ["replay", "reverse"])
+def test_a_delivery_whose_route_left_the_code_is_refused_saying_so(reversible: Ledger, move: str):
+    delivery_id = applied(reversible)
+    gone = "UPDATE fcon.catalog_entry SET is_in_code = false WHERE tenant_id = %(tenant_id)s AND id = %(id)s"
+    reversible.run(lambda tx: tx.execute(gone, {"id": reversible.route_id}))
+
+    with pytest.raises(OperationRefusedError, match="route is no longer in the code"):
+        getattr(moves, move)(reversible.store, operator(reversible, "why"), read_of(reversible, delivery_id))
+
+    assert reversible.read(delivery_id).state == "applied"
+
+
 # -- a record's id at the destination ----------------------------------------------------------
 
 
