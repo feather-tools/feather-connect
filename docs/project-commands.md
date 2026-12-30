@@ -53,8 +53,9 @@ orders-sync-destination: received 3, set aside 0, held 0; deliveries: applied.
 ```
 
 Change the flow and run it again: the hub remembers what it read, so the second try sends only what
-changed. So a delivery that failed stays failed until you send it again, and each try says so, with the
-command that does it (`fcon deliveries retry`). The hub's dashboard, at its address, shows every run, record and delivery.
+changed. So a delivery that failed stays failed, and a record set aside stays set aside, until you send it
+again. Each try says what is left from before it; for a failed delivery, with the command that sends
+it (`fcon deliveries retry`). The hub's dashboard, at its address, shows every run, record and delivery.
 
 - Each try is a version of its own: the project's version with `.post` and the time (UTC) after it,
   stamped on a copy. Your files and `dist/` stay as they are.

@@ -16,6 +16,7 @@ import shutil
 import tomllib
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import cast
 
 from fcon_cli.project.findings import UsedWronglyError
 from fcon_cli.project.from_template import is_left_out
@@ -92,7 +93,8 @@ def _refuse_workspace(text: str) -> None:
     """Raises `UsedWronglyError` when a library is the project's uv workspace's: a copy out of the workspace can't find it."""
     tool = as_table(as_table(tomllib.loads(text).get("tool")).get("uv"))
     for name, source in as_table(tool.get("sources")).items():
-        if as_table(source).get("workspace"):
+        choices = cast(list[object], source) if isinstance(source, list) else [source]
+        if any(as_table(each).get("workspace") for each in choices):
             raise _refused(
                 f"{name} comes from the project's uv workspace, which one try's copy is not in",
                 f'Name it by its path instead, such as {name} = {{ path = "../{name}" }} under [tool.uv.sources].',

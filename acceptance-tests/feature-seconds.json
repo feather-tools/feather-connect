@@ -9,6 +9,7 @@
   "database-upgrades": 19,
   "deliveries": 416,
   "deployment": 129,
+  "dev-loop": 80,
   "duckdb-connector": 415,
   "erp-simulator": 29,
   "events-and-readiness": 1003,

@@ -14,6 +14,7 @@ import psycopg
 import pytest
 from delivery_kit import fail
 from fastapi.testclient import TestClient
+from gate_kit import approve
 from server_kit import Ledger, a_catalog, an_order, kept_of
 
 from fcon_server.app import create_app
@@ -204,7 +205,11 @@ def test_the_whole_state_a_new_route_got_is_among_the_others(hub: Hub):
 
     [erp] = hub.result().routes
 
-    assert [(each.state, each.is_moving) for each in erp.others] == [("waiting", True)]
+    [first] = erp.others
+    assert (first.state, first.is_moving, erp.first_received) == ("waiting", True, 0)
+    hub.erp.apply(first.id)
+    [erp] = hub.result().routes
+    assert ([each.state for each in erp.others], erp.first_received) == (["applied"], 1)
 
 
 def test_a_read_tried_again_says_its_last_error(hub: Hub):
@@ -269,8 +274,42 @@ def test_a_change_behind_one_that_waits_is_shown_but_not_counted_as_held(hub: Hu
 
     shown = hub.result()
 
-    assert [(each.key, each.waits_for) for each in shown.routes[0].holds] == [(change.key, "earlier")]
-    assert (shown.routes[0].received, shown.routes[0].hold_count, shown.counts.held) == (0, 1, 0)
+    assert [(each.key, each.waits_for) for each in shown.routes[0].holds if each.is_of_run] == [(change.key, "earlier")]
+    assert (shown.routes[0].received, shown.routes[0].hold_count, shown.counts.held) == (0, 2, 0)
+
+
+def test_a_record_an_earlier_run_left_set_aside_or_waiting_is_shown_as_its_own(hub: Hub):
+    earlier = hub.erp.started(hub.erp.seal(an_order(1001), an_order(1002)))
+    change = hub.erp.run(lambda tx: sending.block_changes(tx, earlier, 0).changes[0])
+    hub.erp.take_out(earlier, ToHold(kept_of(change)))
+    hub.erp.finish_without(earlier, change.key)
+    row = {"dataset_id": hub.erp.dataset_id, "block_number": 0, "row_index": 0, "state": "open"}
+    on_route = {"route_id": hub.erp.route_id, "delivery_id": earlier.delivery_id, "key": "1002"}
+    with hub.store.transaction(hub.context) as tx:
+        tx.insert(SET_ASIDE_RECORD, row | on_route | {"reason_kind": "refused", "reason": "too long"})
+    hub.ended()
+
+    shown = hub.result()
+
+    [erp] = shown.routes
+    assert [(each.key, each.is_of_run) for each in erp.set_aside] == [("1002", False)]
+    assert [(each.key, each.is_of_run) for each in erp.holds] == [(change.key, False)]
+    assert (erp.set_aside_count, shown.counts.set_aside, shown.counts.held) == (1, 0, 0)
+
+
+def test_a_waiting_record_sent_later_is_the_runs_still(hub: Hub):
+    attempt = hub.erp.started(hub.seal(an_order(1001), an_order(1002)))
+    change = hub.erp.run(lambda tx: sending.block_changes(tx, attempt, 0).changes[0])
+    hub.erp.take_out(attempt, ToHold(kept_of(change)))
+    hub.erp.finish_without(attempt, change.key)
+    approve(hub.erp)
+    hub.ended()
+
+    shown = hub.result()
+
+    [erp] = shown.routes
+    assert [each.state for each in erp.deliveries] == ["applied", "waiting"]
+    assert (erp.others, erp.holds, shown.is_over) == ((), (), False)
 
 
 def test_a_delivery_held_whole_counts_all_its_changes(hub: Hub):

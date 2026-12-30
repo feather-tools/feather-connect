@@ -3,11 +3,11 @@
 The run, what its reads found, and for each route of its flow the deliveries of the versions it read,
 with the records set aside and the changes waiting for approval on them, at most `MOST_LISTED` of
 each with how many there are, the deliveries a person must see to first. A delivery is the run's when a read task of the run read its version;
-so is one of a slice a record of that version moved out of. A record's values are never shown.
+so is one of a slice a record of that version moved out of, and one that sends a record of it that waited. A record's values are never shown.
 
-A route's `others` are its deliveries beside the run's that tell whether its destination is up to date:
-those not finished, whichever run made them, and those that gave a route its whole state when the run's
-code version was switched on.
+A route also shows what else its destination lacks, whichever run it is from: its `others`, the
+deliveries not finished beside the run's and those that gave it its whole state when the run's code
+version was switched on; and every record set aside or waiting on it, each marked when it is the run's.
 
 `is_over` says nothing of the run moves by itself any more: the run has ended, and each of its
 deliveries is done, failed or held, or waits behind one of its slice that failed or is held.
@@ -72,23 +72,27 @@ class DeliveryResult:
 
 @dataclass(frozen=True)
 class SetAsideResult:
-    """A record of the run set aside: its key and why."""
+    """A record set aside: its key, why, and whether a delivery or read of the run set it aside."""
 
+    id: UUID
     key: str
     reason: str
+    is_of_run: bool
 
 
 @dataclass(frozen=True)
 class HoldResult:
-    """A change of the run that waits: its record's key, what would be done, what it waits for, and the rule that holds it.
+    """A change that waits, the run's or an earlier one's: its record's key, what would be done, what it waits for, and the rule that holds it.
 
     `waits_for` is "approval", "earlier" (an earlier change of the record waits) or "parent" (its parent's record).
     """
 
+    id: UUID
     key: str
     op: str | None
     rule: str | None
     waits_for: str
+    is_of_run: bool
 
 
 @dataclass(frozen=True)
@@ -108,6 +112,7 @@ class RouteResult:
     hold_count: int = 0
     others: tuple[DeliveryResult, ...] = ()
     other_count: int = 0
+    first_received: int = 0  # by a route new in the run's code version, of its whole state
 
 
 @dataclass(frozen=True)
@@ -156,16 +161,20 @@ class _Delivery:
     applied: int
     changes: int
     total: int
+    first_received: int
 
 
 @dataclass(frozen=True)
 class _SetAside:
-    """A record set aside on a route, or as it was read (no route), and how many the route has."""
+    """A record set aside on a route, or as it was read (no route), and how many the route has, in all and of the run."""
 
     route: str | None
+    id: UUID
     key: str
     reason: str
+    is_of_run: bool
     total: int
+    total_of_run: int
 
 
 @dataclass(frozen=True)
@@ -173,12 +182,14 @@ class _Hold:
     """A change that waits on a route, and how many the route has and how many of them wait for approval."""
 
     route: str
+    id: UUID
     key: str
     op: str | None
     rule: str | None
     waits_for: str
+    is_of_run: bool
     total: int
-    for_approval: int
+    for_approval: int  # of the run's own
 
 
 # The flow's routes as its code declares them now.
@@ -190,18 +201,27 @@ _ROUTES = """
     ORDER BY e.name COLLATE "und-x-icu"
 """
 # The versions the run's read tasks made, and their deliveries on the flow's routes: each version's own,
-# and those of the slices its records moved out of, made at its commit.
+# those of the slices its records moved out of, made at its commit, and those that send, later, a record
+# that waited in one of them.
 _OF_RUN: LiteralString = """
     WITH read_version AS (
         SELECT v.id, v.dataset_id, v.commit_number, v.added, v.changed, v.deleted FROM fcon.task t
         JOIN fcon.version v ON v.tenant_id = %(tenant_id)s AND v.read_id = t.id AND v.commit_number IS NOT NULL
         WHERE t.tenant_id = %(tenant_id)s AND t.run_id = %(run_id)s AND t.kind = 'read'
-    ), run_delivery AS (
+    ), read_delivery AS (
         SELECT d.*, route.name AS route, v.added + v.changed + v.deleted AS changes FROM fcon.delivery d
         JOIN read_version v ON v.dataset_id = d.dataset_id AND v.commit_number = d.commit_number
             AND (d.version_id = v.id OR (d.version_id IS NULL AND d.kind = 'moved_out'))
         JOIN fcon.catalog_entry route ON route.tenant_id = %(tenant_id)s AND route.id = d.route_id
         WHERE d.tenant_id = %(tenant_id)s AND route.name = ANY(%(routes)s)
+    ), run_delivery AS (
+        SELECT * FROM read_delivery
+        UNION ALL
+        SELECT d.*, sent.route, 0 AS changes FROM (
+            SELECT DISTINCT w.released_delivery_id AS id, waited.route FROM fcon.waiting_record w
+            JOIN read_delivery waited ON waited.id = w.delivery_id
+            WHERE w.tenant_id = %(tenant_id)s
+        ) sent JOIN fcon.delivery d ON d.tenant_id = %(tenant_id)s AND d.id = sent.id
     )
 """
 _READ_VERSIONS: LiteralString = """
@@ -222,34 +242,46 @@ _SHOWN: LiteralString = """
                 AND (ahead.commit_number, ahead.id) < (d.commit_number, d.id) AND ahead.state IN ('failed', 'held')
         ) AS is_stuck
 """
-_PICK_DELIVERIES: LiteralString = "SELECT DISTINCT ON (d.created_at, d.id) 0 AS total,"
+_PICK_DELIVERIES: LiteralString = "SELECT DISTINCT ON (d.created_at, d.id) 0 AS total, 0 AS first_received,"
 _DELIVERIES = _OF_RUN + _PICK_DELIVERIES + _SHOWN + " FROM run_delivery d ORDER BY d.created_at, d.id"
 # The routes' other deliveries, those a person must see to first (module docstring).
 _OTHER_DELIVERY: LiteralString = """
-    , placed AS (
+    , flow_route AS (
+        SELECT id, name FROM fcon.catalog_entry WHERE tenant_id = %(tenant_id)s AND name = ANY(%(routes)s)
+    ), other AS (
+        SELECT d.* FROM fcon.delivery d
+        WHERE d.tenant_id = %(tenant_id)s AND d.route_id IN (SELECT id FROM flow_route)
+            AND d.state IN ('waiting', 'applying', 'reversing', 'failed', 'held')
+        UNION ALL
+        SELECT d.* FROM fcon.delivery d
+        WHERE d.tenant_id = %(tenant_id)s AND d.route_id IN (SELECT id FROM flow_route)
+            AND d.kind = 'starting' AND d.state = 'applied' AND d.package_version_id IN (
+                SELECT id FROM fcon.package_version WHERE tenant_id = %(tenant_id)s AND version = %(code_version)s
+            )
+    ), placed AS (
         SELECT d.*, route.name AS route, 0 AS changes, count(*) OVER (PARTITION BY d.route_id) AS total,
+            coalesce(sum(d.applied) FILTER (WHERE d.state = 'applied') OVER (PARTITION BY d.route_id), 0)::bigint
+                AS first_received,
             row_number() OVER (PARTITION BY d.route_id
                 ORDER BY d.state NOT IN ('failed', 'held'), d.state = 'applied', d.created_at, d.id) AS place
-        FROM fcon.delivery d
-        JOIN fcon.catalog_entry route ON route.tenant_id = %(tenant_id)s AND route.id = d.route_id
-        LEFT JOIN fcon.package_version pv ON pv.tenant_id = %(tenant_id)s AND pv.id = d.package_version_id
-        WHERE d.tenant_id = %(tenant_id)s AND route.name = ANY(%(routes)s)
-            AND (d.state IN ('waiting', 'applying', 'reversing', 'failed', 'held')
-                OR (d.kind = 'starting' AND d.state = 'applied' AND pv.version = %(code_version)s))
-            AND NOT EXISTS (SELECT FROM run_delivery mine WHERE mine.id = d.id)
+        FROM other d JOIN flow_route route ON route.id = d.route_id
+        WHERE NOT EXISTS (SELECT FROM run_delivery mine WHERE mine.id = d.id)
     )
-    SELECT d.total,"""
+    SELECT d.total, d.first_received,"""
 _OTHERS = _OF_RUN + _OTHER_DELIVERY + _SHOWN + " FROM placed d WHERE d.place <= %(most)s ORDER BY d.route, d.place"
 _READ_SET_ASIDE: LiteralString = """
-    SELECT route, key, reason, total FROM (
+    SELECT route, id, key, reason, is_of_run, total, total_of_run FROM (
         SELECT found.*, count(*) OVER (PARTITION BY route) AS total,
-            row_number() OVER (PARTITION BY route ORDER BY key, id) AS place
+            count(*) FILTER (WHERE is_of_run) OVER (PARTITION BY route) AS total_of_run,
+            row_number() OVER (PARTITION BY route ORDER BY is_of_run DESC, key, id) AS place
         FROM (
-            SELECT s.id, d.route, s.key, s.reason FROM fcon.set_aside_record s
-            JOIN (SELECT DISTINCT id, route FROM run_delivery) d ON d.id = s.delivery_id
-            WHERE s.tenant_id = %(tenant_id)s AND s.state = 'open'
+            SELECT s.id, route.name AS route, s.key, s.reason,
+                EXISTS (SELECT FROM run_delivery d WHERE d.id = s.delivery_id) AS is_of_run
+            FROM fcon.set_aside_record s
+            JOIN fcon.catalog_entry route ON route.tenant_id = %(tenant_id)s AND route.id = s.route_id
+            WHERE s.tenant_id = %(tenant_id)s AND s.state = 'open' AND route.name = ANY(%(routes)s)
             UNION ALL
-            SELECT s.id, NULL, s.key, s.reason FROM fcon.set_aside_record s
+            SELECT s.id, NULL, s.key, s.reason, true FROM fcon.set_aside_record s
             WHERE s.tenant_id = %(tenant_id)s AND s.route_id IS NULL AND s.state = 'open'
                 AND s.created_at >= %(started_at)s AND s.dataset_id IN (
                     SELECT p.dataset_id FROM fcon.task t
@@ -261,13 +293,17 @@ _READ_SET_ASIDE: LiteralString = """
 """
 _SET_ASIDE = _OF_RUN + _READ_SET_ASIDE
 _READ_HOLDS: LiteralString = """
-    SELECT route, key, op, rule, waits_for, total, for_approval FROM (
-        SELECT d.route, w.key, w.change_kind AS op, w.rule, w.waits_for, count(*) OVER (PARTITION BY d.route) AS total,
-            count(*) FILTER (WHERE w.waits_for = 'approval') OVER (PARTITION BY d.route) AS for_approval,
-            row_number() OVER (PARTITION BY d.route ORDER BY w.key, w.id) AS place
-        FROM fcon.waiting_record w
-        JOIN (SELECT DISTINCT id, route FROM run_delivery) d ON d.id = w.delivery_id
-        WHERE w.tenant_id = %(tenant_id)s AND w.state = 'waiting'
+    SELECT route, id, key, op, rule, waits_for, is_of_run, total, for_approval FROM (
+        SELECT found.*, count(*) OVER (PARTITION BY route) AS total,
+            count(*) FILTER (WHERE is_of_run AND waits_for = 'approval') OVER (PARTITION BY route) AS for_approval,
+            row_number() OVER (PARTITION BY route ORDER BY is_of_run DESC, key, id) AS place
+        FROM (
+            SELECT w.id, route.name AS route, w.key, w.change_kind AS op, w.rule, w.waits_for,
+                EXISTS (SELECT FROM run_delivery d WHERE d.id = w.delivery_id) AS is_of_run
+            FROM fcon.waiting_record w
+            JOIN fcon.catalog_entry route ON route.tenant_id = %(tenant_id)s AND route.id = w.route_id
+            WHERE w.tenant_id = %(tenant_id)s AND w.state = 'waiting' AND route.name = ANY(%(routes)s)
+        ) AS found
     ) AS placed WHERE place <= %(most)s ORDER BY route, place
 """
 _HOLDS = _OF_RUN + _READ_HOLDS
@@ -292,6 +328,11 @@ def _delivery(row: _Delivery) -> DeliveryResult:
     return DeliveryResult(row.id, row.state, row.reason, row.error, row.is_stuck, is_moving, row.applied)
 
 
+def _aside(row: _SetAside) -> SetAsideResult:
+    """The record set aside as it is shown."""
+    return SetAsideResult(row.id, row.key, row.reason, row.is_of_run)
+
+
 def _route(
     name: str, made: list[_Delivery], aside: list[_SetAside], held: list[_Hold], others: list[_Delivery]
 ) -> RouteResult:
@@ -302,12 +343,13 @@ def _route(
         received=sum(row.applied for row in made),
         deliveries=tuple(deliveries[:MOST_LISTED]),
         delivery_count=len(made),
-        set_aside=tuple(SetAsideResult(row.key, row.reason) for row in aside),
+        set_aside=tuple(map(_aside, aside)),
         set_aside_count=_total(aside),
-        holds=tuple(HoldResult(row.key, row.op, row.rule, row.waits_for) for row in held),
+        holds=tuple(HoldResult(row.id, row.key, row.op, row.rule, row.waits_for, row.is_of_run) for row in held),
         hold_count=_total(held),
         others=tuple(map(_delivery, others)),
         other_count=_total(others),
+        first_received=others[0].first_received if others else 0,
     )
 
 
@@ -364,7 +406,7 @@ def run_result(store: Store, caller: Caller, run_id: UUID) -> RunResult:
         changed=versions.changed,
         unchanged=read.unchanged,
         deleted=versions.deleted,
-        set_aside=_total(at_read) + sum(route.set_aside_count for route in routes),
+        set_aside=sum(rows[0].total_of_run for rows in aside.values() if rows),
         held=whole + sum(rows[0].for_approval for rows in held.values() if rows),
     )
     moving = any(_delivery(row).is_moving for row in deliveries)
@@ -378,6 +420,6 @@ def run_result(store: Store, caller: Caller, run_id: UUID) -> RunResult:
         counts=counts,
         failed=tuple(FailedWork(t.id, t.kind, t.error) for t in tasks if t.state == "failed"),
         tried_again=tuple(FailedWork(t.id, t.kind, t.error) for t in tasks if t.error and t.state in _UNFINISHED),
-        set_aside_at_read=tuple(SetAsideResult(row.key, row.reason) for row in at_read),
+        set_aside_at_read=tuple(map(_aside, at_read)),
         routes=routes,
     )

@@ -64,7 +64,8 @@ delivery routes are. A delivery belongs to a run when a read task of the run rea
 Beside its own, a route shows its `others`: deliveries of other runs that are not finished, and those
 that gave a route new in the run's version its whole state. A try reads only what changed, so without
 them a second try after a failed delivery would find nothing to send and call the flow fine while the
-destination still lacks the records. The command waits for the others too, and reports each failed one
+destination still lacks the records. For the same reason it shows every record set aside or waiting on
+the route, each marked when it is the run's. The command waits for the others too, and reports each failed one
 as an error. It also shows work being tried again with its last error, so a wait that runs out says why.
 
 It says `is_over` when the run has ended and none of its deliveries can still move by itself: each is

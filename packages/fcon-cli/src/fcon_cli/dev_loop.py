@@ -321,14 +321,21 @@ def _waits(hold: Json) -> tuple[str, str]:
     return f"waits for approval{rule}", "Approve or reject it on the hub's Holds page."
 
 
+def _since(record: Json) -> str:
+    """How a finding about the record starts, when it was there before the run."""
+    return "" if record["is_of_run"] else "from before this run: "
+
+
 def _record_findings(where: str, aside: list[Json], holds: list[Json]) -> list[Finding]:
     """Each record set aside, and each change that waits, as a warning."""
     fix = "Correct the record at the source; or correct what refuses it, then send it again on the hub's page of the route."
     found = [
-        Finding(Level.WARNING, "set-aside", where, f"record {each['key']} is set aside: {each['reason']}", fix)
+        Finding(
+            Level.WARNING, "set-aside", where, f"{_since(each)}record {each['key']} is set aside: {each['reason']}", fix
+        )
         for each in aside
     ]
-    waiting = [(f"the {each['op']} of record {each['key']}", *_waits(each)) for each in holds]
+    waiting = [(f"{_since(each)}the {each['op']} of record {each['key']}", *_waits(each)) for each in holds]
     return found + [Finding(Level.WARNING, "held", where, f"{what} {says}", do) for what, says, do in waiting]
 
 
@@ -347,26 +354,31 @@ def _other_findings(where: str, others: list[Json], env: str) -> list[Finding]:
 
 def _route_line(name: str, parts: list[Json]) -> str:
     """What the route did in the runs, in a line."""
-    received, aside, held = (
-        sum(int(each[key]) for each in parts) for key in ("received", "set_aside_count", "hold_count")
-    )
+    received = sum(int(each["received"]) for each in parts)
+    aside, held = (max(int(each[key]) for each in parts) for key in ("set_aside_count", "hold_count"))
     states = [str(each["state"]) for part in parts for each in part["deliveries"]]
     more = sum(int(part["delivery_count"]) for part in parts) - len(states)
     said = ", ".join(states) + (f" and {more} more" if more > 0 else "")
     return f"{name}: received {received}, set aside {aside}, held {held}; deliveries: {said or 'nothing to deliver'}."
 
 
+def _once(parts: list[Json], name: str) -> list[Json]:
+    """What the runs' lists `name` hold on one route, each once: a run's own before the same one seen by another run."""
+    found = [cast(Json, each) for part in parts for each in part[name]]
+    return list({each["id"]: each for each in sorted(found, key=lambda each: each.get("is_of_run", False))}.values())
+
+
 def _say_route(report: Report, name: str, parts: list[Json], env: str) -> Json:
     """Puts the route's line and findings into `report`; gives it as the JSON answer has it."""
     where = f"route {name}"
     report.lines.append(_route_line(name, parts))
-    others = list({each["id"]: cast(Json, each) for part in parts for each in part["others"]}.values())
-    whole_state = sum(int(each["received"]) for each in others if each["state"] == "applied")
+    whole_state = max(int(part["first_received"]) for part in parts)
     if whole_state:
         report.lines.append(f"{name}: new in this version, so it was first sent every record: received {whole_state}.")
     deliveries = [cast(Json, each) for part in parts for each in part["deliveries"]]
-    aside = [cast(Json, each) for part in parts for each in part["set_aside"]]
-    holds = [cast(Json, each) for part in parts for each in part["holds"]]
+    mine = {each["id"] for each in deliveries}  # another of the runs' is not from before
+    others = [each for each in _once(parts, "others") if each["id"] not in mine]
+    aside, holds = _once(parts, "set_aside"), _once(parts, "holds")
     for finding in [found for each in deliveries for found in _delivery_findings(where, each, env)]:
         report.add(finding)
     for finding in _other_findings(where, others, env):
@@ -376,7 +388,7 @@ def _say_route(report: Report, name: str, parts: list[Json], env: str) -> Json:
     return {
         "name": name,
         "received": sum(int(part["received"]) for part in parts) + whole_state,
-        "set_aside": aside,
+        "set_aside": [{"key": each["key"], "reason": each["reason"]} for each in aside],
         "holds": [{"key": each["key"], "op": each["op"], "reason": each["rule"] or _waits(each)[0]} for each in holds],
         "deliveries": [{"state": each["state"], "reason": each["error"] or each["reason"]} for each in deliveries],
     }

@@ -45,6 +45,7 @@ def a_route(**changes: object) -> Json:
     route: Json = {
         "name": "shop-flows.crm", "received": 3, "deliveries": [], "delivery_count": 1, "set_aside": [],
         "set_aside_count": 0, "holds": [], "hold_count": 0, "others": [], "other_count": 0,
+        "first_received": 0,
     }  # fmt: skip
     return route | {"deliveries": [a_delivery()]} | changes
 
@@ -59,6 +60,10 @@ def a_delivery(state: str = "applied", **changes: object) -> Json:
         "is_moving": False,
         "received": 3,
     } | changes
+
+
+def a_record(key: str, **shown: object) -> Json:
+    return {"id": f"r{key}", "key": key, "is_of_run": True} | shown
 
 
 def a_run(*routes: Json, **changes: object) -> Json:
@@ -329,7 +334,7 @@ def test_an_earlier_tries_failed_delivery_is_an_error_though_nothing_changed(hub
 
 def test_a_route_new_in_this_version_says_what_it_was_first_sent(hub: Hub):
     sending = a_run(a_route(others=[a_delivery("applying", is_moving=True)]))
-    hub.answers[f"GET /api/v1/runs/{RUN}"] = [sending, a_run(a_route(others=[a_delivery()]))]
+    hub.answers[f"GET /api/v1/runs/{RUN}"] = [sending, a_run(a_route(others=[a_delivery()], first_received=3))]
 
     report = tried()
 
@@ -350,6 +355,30 @@ def test_a_run_out_of_time_says_what_it_is_stopped_by(hub: Hub):
     assert said.endswith("shop-flows.crm is applying")
 
 
+def test_a_record_an_earlier_try_left_set_aside_is_said_again(hub: Hub):
+    left = a_record("2", reason="the name is too long", is_of_run=False)
+    hub.answers[f"GET /api/v1/runs/{RUN}"] = a_run(a_route(set_aside=[left], set_aside_count=1))
+
+    [found] = tried().findings
+
+    assert found.message == "from before this run: record 2 is set aside: the name is too long"
+
+
+def test_what_another_of_the_flows_runs_did_is_said_once(hub: Hub):
+    failed, aside = a_delivery("failed", id="b", error="no answer"), a_record("2", reason="too long")
+    hub.answers["POST /api/v1/flows/shop-flows.orders-sync/runs"] = {"runs": [RUN, "other"]}
+    hub.answers[f"GET /api/v1/runs/{RUN}"] = a_run(
+        a_route(others=[failed], set_aside=[aside | {"is_of_run": False}], set_aside_count=1)
+    )
+    hub.answers["GET /api/v1/runs/other"] = a_run(a_route(deliveries=[failed], set_aside=[aside], set_aside_count=1))
+
+    report = tried()
+
+    said = [each.message for each in report.findings]
+    assert said == ["the delivery failed: no answer", "record 2 is set aside: too long"]
+    assert "set aside 1" in report.lines[-1]
+
+
 def test_more_deliveries_than_are_listed_are_counted(hub: Hub):
     hub.answers[f"GET /api/v1/runs/{RUN}"] = a_run(a_route(delivery_count=51))
 
@@ -358,16 +387,16 @@ def test_more_deliveries_than_are_listed_are_counted(hub: Hub):
 
 def test_records_set_aside_and_held_are_warnings(hub: Hub):
     route = a_route(
-        set_aside=[{"key": "2", "reason": "the name is too long"}], set_aside_count=1,
+        set_aside=[a_record("2", reason="the name is too long")], set_aside_count=1,
         holds=[
-            {"key": "3", "op": "delete", "rule": "mass-delete", "waits_for": "approval"},
-            {"key": "4", "op": "new", "rule": None, "waits_for": "approval"},
-            {"key": "5", "op": "update", "rule": None, "waits_for": "earlier"},
-            {"key": "6", "op": "new", "rule": None, "waits_for": "parent"},
+            a_record("3", op="delete", rule="mass-delete", waits_for="approval"),
+            a_record("4", op="new", rule=None, waits_for="approval"),
+            a_record("5", op="update", rule=None, waits_for="earlier"),
+            a_record("6", op="new", rule=None, waits_for="parent"),
         ],
         hold_count=4,
     )  # fmt: skip
-    hub.answers[f"GET /api/v1/runs/{RUN}"] = a_run(route, set_aside_at_read=[{"key": "9", "reason": "no key"}])
+    hub.answers[f"GET /api/v1/runs/{RUN}"] = a_run(route, set_aside_at_read=[a_record("9", reason="no key")])
 
     report = tried()
 

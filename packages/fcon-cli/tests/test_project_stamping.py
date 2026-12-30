@@ -84,10 +84,11 @@ def test_an_editors_lock_file_does_not_stop_a_try(project: Path, tmp_path: Path)
     copied(project, tmp_path)
 
 
-def test_a_library_of_the_projects_workspace_is_refused(project: Path, tmp_path: Path):
+@pytest.mark.parametrize("source", ["{ workspace = true }", "[{ workspace = true, marker = \"os_name == 'nt'\" }]"])
+def test_a_library_of_the_projects_workspace_is_refused(project: Path, tmp_path: Path, source: str):
     path = project / "pyproject.toml"
     text = path.read_text(encoding="utf-8")
-    path.write_text(text.replace("[tool.uv.sources]\n", "[tool.uv.sources]\nlib = { workspace = true }\n"), "utf-8")
+    path.write_text(text.replace("[tool.uv.sources]\n", f"[tool.uv.sources]\nlib = {source}\n"), "utf-8")
 
     with pytest.raises(UsedWronglyError, match="lib comes from the project's uv workspace"):
         copied(project, tmp_path)
