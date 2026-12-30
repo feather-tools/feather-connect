@@ -356,7 +356,7 @@ def name_of(warehouse: Ledger) -> str:
 
 def xref_read(warehouse: Ledger, key: str = "1001") -> CrossReferenceRead:
     shown = moves.cross_reference(warehouse.store, operator(warehouse), name_of(warehouse), key)
-    return CrossReferenceRead(name_of(warehouse), key, shown.row_version)
+    return CrossReferenceRead(name_of(warehouse), key, shown.id, shown.row_version)
 
 
 def test_a_keys_id_at_the_destination_is_shown_with_the_delivery_that_set_it(warehouse: Ledger):
@@ -424,11 +424,28 @@ def test_an_id_changed_since_it_was_read_is_not_corrected(warehouse: Ledger):
 
 def test_an_id_the_route_holds_none_of_is_not_corrected(warehouse: Ledger):
     sent(warehouse)
+    read = xref_read(warehouse)
 
-    with pytest.raises(NotFoundError):
-        moves.correct_cross_reference(
-            warehouse.store, operator(warehouse, "why"), CrossReferenceRead(name_of(warehouse), "404", 1), "W-9"
-        )
+    with pytest.raises(ChangedBySomeoneElseError):
+        moves.correct_cross_reference(warehouse.store, operator(warehouse, "why"), replace(read, key="404"), "W-9")
+
+
+def test_a_reference_removed_and_made_again_is_not_corrected_by_a_stale_read(warehouse: Ledger):
+    sent(warehouse)
+    read = xref_read(warehouse)
+
+    def removed(tx: Transaction) -> None:  # as a reverse removes the references its delivery made
+        tx.execute("DELETE FROM fcon.cross_reference WHERE tenant_id = %(tenant_id)s AND id = %(id)s", {"id": read.id})
+
+    warehouse.run(removed)
+    answer(warehouse, warehouse.seal(an_order(1001, amount="12.00")))
+    again = xref_read(warehouse)
+    assert (again.id != read.id, again.row_version) == (True, read.row_version)
+
+    with pytest.raises(ChangedBySomeoneElseError):
+        moves.correct_cross_reference(warehouse.store, operator(warehouse, "stale"), read, "W-9")
+
+    assert moves.cross_reference(warehouse.store, operator(warehouse), name_of(warehouse), "1001").dest_id == "W-1001"
 
 
 def test_a_viewer_may_not_correct_an_id(warehouse: Ledger):

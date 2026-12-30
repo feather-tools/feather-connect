@@ -14,6 +14,8 @@ from server_kit import Ledger, an_order
 from fcon_server.delivery import operating, recording, resending, sending
 from fcon_server.delivery.operating import OperationRefusedError
 from fcon_server.delivery.order import Started
+from fcon_server.delivery.resending import ReferenceRead
+from fcon_server.store.errors import ChangedBySomeoneElseError
 from fcon_server.store.tables import SET_ASIDE_RECORD
 from fcon_server.store.transaction import Transaction
 
@@ -113,7 +115,7 @@ def test_an_id_corrected_is_kept_at_its_next_row_version(warehouse: Ledger):
 
     corrected = warehouse.run(
         lambda tx: resending.correct_cross_reference(
-            tx, warehouse.route_id, "1001", "W-9", row_version=read.row_version
+            tx, warehouse.route_id, "1001", "W-9", read=ReferenceRead(read.id, read.row_version)
         )
     )
 
@@ -127,11 +129,17 @@ def test_a_key_without_a_cross_reference_reads_as_none(warehouse: Ledger):
     assert warehouse.run(lambda tx: resending.cross_reference(tx, warehouse.route_id, "404")) is None
 
 
-def test_a_key_without_a_cross_reference_is_not_corrected(warehouse: Ledger):
+def test_a_reference_read_is_not_corrected_as_another_keys(warehouse: Ledger):
     warehouse.apply(warehouse.seal(an_order(1001)))
+    read = warehouse.run(lambda tx: resending.cross_reference(tx, warehouse.route_id, "1001"))
+    assert read is not None
 
-    with pytest.raises(LookupError):
-        warehouse.run(lambda tx: resending.correct_cross_reference(tx, warehouse.route_id, "404", "W-9", row_version=1))
+    with pytest.raises(ChangedBySomeoneElseError):
+        warehouse.run(
+            lambda tx: resending.correct_cross_reference(
+                tx, warehouse.route_id, "404", "W-9", read=ReferenceRead(read.id, read.row_version)
+            )
+        )
 
 
 def test_a_released_delivery_answering_nothing_settles_nothing(warehouse: Ledger):

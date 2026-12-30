@@ -468,8 +468,8 @@ asked for is at most 300 characters; neither it nor a reason holds a control cha
 | `POST /api/v1/deliveries/<id>/supersede` | `{"row_version": N, "by": "<later delivery>", "reason": "..."}`, the reason required | the delivery |
 | `POST /api/v1/deliveries/<id>/replay` | `{"row_version": N, "reason": "..."}`, the reason required | `{"delivery": {...}, "replay": "<id>"}` |
 | `POST /api/v1/deliveries/<id>/reverse` | `{"row_version": N, "reason": "..."}`, the reason required | the delivery |
-| `GET /api/v1/routes/<route>/cross-references/<key>` | | `{"key", "dest_id", "delivery_id", "row_version"}`; 404 when the route holds no id of the key |
-| `POST /api/v1/routes/<route>/cross-references/<key>` | `{"dest_id": "...", "row_version": N, "reason": "..."}`, the reason required | the same, as it is now |
+| `GET /api/v1/routes/<route>/cross-references?key=<key>` | | `{"id", "key", "dest_id", "delivery_id", "row_version"}`; 404 when the route holds no id of the key. The key goes in the query, as it may hold a `/` |
+| `POST /api/v1/routes/<route>/cross-references` | `{"key": "...", "id": "<as read>", "dest_id": "...", "row_version": N, "reason": "..."}`, the reason required | the same, as it is now; 409 when the row read is no longer the route's reference of the key, or is at another version |
 | `GET /api/v1/routes/<route>/set-aside?state=<state>&before=<older>` | | `{"records": [...], "older": "..." or null}`, a page, newest first |
 | `POST /api/v1/routes/<route>/set-aside/<id>/send-again` | `{"row_version": N, "reason": "..."}` | `{"record": "<id>", "state": "retrying"}` |
 | `POST /api/v1/routes/<route>/set-aside/<id>/dismiss` | `{"row_version": N, "reason": "..."}`, the reason required | `{"record": "<id>", "state": "dismissed"}` |

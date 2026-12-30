@@ -245,13 +245,16 @@ def _record_move(env: Environment, report: Report, args: argparse.Namespace) -> 
 
 
 def _xref(env: Environment, report: Report, args: argparse.Namespace) -> None:
-    """`fcon deliveries xref <route> <key>`: the record's id at the destination; with `--set`, corrected to it."""
+    """`fcon deliveries xref <route> <key>`: the record's id at the destination; with `--set`, corrected to it.
+
+    The correction names the cross-reference read (its id and row version), so a row made since is never changed.
+    """
     route, key = args.ids
-    path = f"{_route_path(route)}/cross-references/{quote(key, safe='')}"
-    found = call(env, "GET", path)
+    path = f"{_route_path(route)}/cross-references"
+    found = call(env, "GET", f"{path}?{urlencode({'key': key})}")
     if args.dest_id is not None:
-        body: Json = {"dest_id": args.dest_id, "row_version": found["row_version"], "reason": args.reason}
-        found = call(env, "POST", path, body)
+        read = {name: found[name] for name in ("key", "id", "row_version")}
+        found = call(env, "POST", path, read | {"dest_id": args.dest_id, "reason": args.reason})
         report.closing = f"{key} on {route} now has the id {found['dest_id']}."
     else:
         report.lines.append(f"{found['key']}  {found['dest_id']}  {found['delivery_id']}")

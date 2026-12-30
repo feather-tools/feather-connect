@@ -173,12 +173,12 @@ def test_a_records_id_at_the_destination_is_shown(fcon: Fcon, staging: Callable[
 
 def test_a_records_id_at_the_destination_is_corrected_as_json(fcon: Fcon, staging: Callable[[Role], None], erp: Ledger):
     staging(Role.OPERATOR)
-    answer(erp, erp.seal(an_order(1001)))
+    answer(erp, erp.seal({**an_order(1001), "order_id": "orders/1001"}))
 
-    said = fcon("deliveries", "xref", name_of(erp), "1001", "--set", "W-9", "--reason", "renumbered", *ENV)
-    code, output = fcon("deliveries", "xref", name_of(erp), "1001", *ENV, "--json")
+    said = fcon("deliveries", "xref", name_of(erp), "orders/1001", "--set", "W-9", "--reason", "renumbered", *ENV)
+    code, output = fcon("deliveries", "xref", name_of(erp), "orders/1001", *ENV, "--json")
 
-    assert said == (0, f"1001 on {name_of(erp)} now has the id W-9.\n")
+    assert said == (0, f"orders/1001 on {name_of(erp)} now has the id W-9.\n")
     assert (code, as_json(output)["dest_id"]) == (0, "W-9")
 
 

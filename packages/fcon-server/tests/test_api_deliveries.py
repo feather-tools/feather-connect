@@ -323,51 +323,64 @@ def test_a_viewer_is_refused_a_set_aside_move(api: TestClient, make_token: MakeT
 # -- a record's id at the destination ---------------------------------------------------------------
 
 
+@pytest.mark.parametrize("key", ["1001", "orders/1001"])
 def test_a_keys_id_at_the_destination_is_shown_then_corrected(
-    api: TestClient, make_token: MakeToken, erp: Ledger, database_url: str
+    api: TestClient, make_token: MakeToken, erp: Ledger, key: str
 ):
-    delivery_id = erp.seal(an_order(1001))
+    delivery_id = erp.seal({**an_order(1001), "order_id": key})
     answer(erp, delivery_id)
-    path, token = f"/api/v1/routes/{name_of(erp)}/cross-references/1001", as_(make_token(Role.OPERATOR))
-    shown = api.get(path, headers=token).json()
+    path, token = f"/api/v1/routes/{name_of(erp)}/cross-references", as_(make_token(Role.OPERATOR))
+    shown = api.get(path, params={"key": key}, headers=token).json()
+    body = {
+        "key": key,
+        "id": shown["id"],
+        "dest_id": "W-9",
+        "row_version": shown["row_version"],
+        "reason": "renumbered",
+    }
 
-    corrected = api.post(
-        path, json={"dest_id": "W-9", "row_version": shown["row_version"], "reason": "renumbered"}, headers=token
-    )
+    corrected = api.post(path, json=body, headers=token)
 
     assert {name: shown[name] for name in ("key", "dest_id", "delivery_id")} == {
-        "key": "1001",
-        "dest_id": "W-1001",
+        "key": key,
+        "dest_id": f"W-{key}",
         "delivery_id": str(delivery_id),
     }
     assert corrected.json() == shown | {"dest_id": "W-9", "row_version": shown["row_version"] + 1}
-    assert api.get(path, headers=token).json() == corrected.json()
+    assert api.get(path, params={"key": key}, headers=token).json() == corrected.json()
 
 
 def test_a_key_the_route_holds_no_id_of_is_not_found(api: TestClient, make_token: MakeToken, erp: Ledger):
-    answered = api.get(f"/api/v1/routes/{name_of(erp)}/cross-references/404", headers=as_(make_token(Role.OPERATOR)))
+    answered = api.get(
+        f"/api/v1/routes/{name_of(erp)}/cross-references", params={"key": "404"}, headers=as_(make_token(Role.OPERATOR))
+    )
 
     assert answered.status_code == 404
 
 
 @pytest.mark.parametrize(
-    ("body", "status"),
+    ("change", "status"),
     [
-        ({"dest_id": "W-9", "row_version": 1}, 422),  # no reason
-        ({"row_version": 1, "reason": "why"}, 422),  # no id
-        ({"dest_id": "W-9", "row_version": 0, "reason": "why"}, 409),  # an old version
+        ({"reason": None}, 422),
+        ({"dest_id": None}, 422),
+        ({"key": None}, 422),
+        ({"id": "not-an-id"}, 422),
+        ({"row_version": 0}, 409),  # an old version
+        ({"id": "00000000-0000-0000-0000-000000000000"}, 409),  # not the row read
     ],
 )
 def test_an_id_corrected_wrongly_is_refused(
-    api: TestClient, make_token: MakeToken, erp: Ledger, body: dict[str, object], status: int
+    api: TestClient, make_token: MakeToken, erp: Ledger, change: dict[str, object], status: int
 ):
     answer(erp, erp.seal(an_order(1001)))
-    path = f"/api/v1/routes/{name_of(erp)}/cross-references/1001"
+    path, token = f"/api/v1/routes/{name_of(erp)}/cross-references", as_(make_token(Role.OPERATOR))
+    shown = api.get(path, params={"key": "1001"}, headers=token).json()
+    body = {"key": "1001", "id": shown["id"], "dest_id": "W-9", "row_version": shown["row_version"], "reason": "why"}
 
-    assert api.post(path, json=body, headers=as_(make_token(Role.OPERATOR))).status_code == status
+    assert api.post(path, json=body | change, headers=token).status_code == status
 
 
 def test_a_viewer_is_refused_correcting_an_id_before_its_body(api: TestClient, make_token: MakeToken, erp: Ledger):
-    path = f"/api/v1/routes/{name_of(erp)}/cross-references/1001"
+    path = f"/api/v1/routes/{name_of(erp)}/cross-references"
 
     assert api.post(path, content=b"{", headers=as_(make_token(Role.VIEWER))).status_code == 403

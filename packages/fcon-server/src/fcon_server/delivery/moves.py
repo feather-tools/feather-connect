@@ -14,7 +14,8 @@ reason, which the audit records keep.
   is a new delivery of the version; a reverse has the next try undo the delivery at its
   destination.
 - `cross_reference` shows a record's id at the destination on a route, and
-  `correct_cross_reference` corrects it at the row version read, always with a reason (build 3b).
+  `correct_cross_reference` corrects it in the row read, at its row version, always with a reason
+  (build 3b).
 """
 
 from dataclasses import dataclass
@@ -26,7 +27,7 @@ from fcon_server.delivery import ledger, operating, resending
 from fcon_server.delivery.acting import NeedsWhyError
 from fcon_server.delivery.browsing import route_in_code
 from fcon_server.delivery.order import lock_slices
-from fcon_server.delivery.resending import CrossReference
+from fcon_server.delivery.resending import CrossReference, ReferenceRead
 from fcon_server.store.errors import ChangedBySomeoneElseError, NotFoundError
 from fcon_server.store.tables import CROSS_REFERENCE, DELIVERY, Table
 from fcon_server.store.transaction import Store, Transaction
@@ -43,10 +44,11 @@ class DeliveryRead:
 
 @dataclass(frozen=True)
 class CrossReferenceRead:
-    """A key's id at the destination as the API read it: the route's full name, the key, and its row version."""
+    """A key's id at the destination as the API read it: the route's full name, the key, its row's id and version."""
 
     route: str
     key: str
+    id: UUID
     row_version: int
 
 
@@ -186,14 +188,12 @@ def correct_cross_reference(store: Store, caller: Caller, read: CrossReferenceRe
     """Corrects the key's id at the destination to `dest_id`, saying why, for an operator or above; gives it now.
 
     Raises `NeedsWhyError` without a reason (audited), `NotFoundError` when the code declares no
-    such route or it holds no id of the key, and `ChangedBySomeoneElseError` when the id is no
-    longer at the row version read.
+    such route, and `ChangedBySomeoneElseError` when the row read is no longer the route's
+    reference of the key, or no longer at the row version read.
     """
     require(store, caller, Action.ACT_ON_DELIVERIES)
     _why(store, caller, (CROSS_REFERENCE, ""), "correcting an id at the destination")
     with store.transaction(caller.context) as tx:
         route_id = route_in_code(tx, read.route).id
-        try:
-            return resending.correct_cross_reference(tx, route_id, read.key, dest_id, row_version=read.row_version)
-        except LookupError:
-            raise NotFoundError from None
+        at = ReferenceRead(read.id, read.row_version)
+        return resending.correct_cross_reference(tx, route_id, read.key, dest_id, read=at)

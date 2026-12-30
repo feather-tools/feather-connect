@@ -32,9 +32,10 @@ from fcon_server.users.rights import Action
 
 LONGEST_ROUTE_NAME = 300  # characters: a route's full name asked for is never longer
 LONGEST_DEST_ID = 300  # characters: far longer than any destination's id seen
+LONGEST_KEY = 1000  # characters: far longer than any record's key seen
 DELIVERY_VERSION = "the delivery's row_version, as fcon deliveries show gives it"
 RECORD_VERSION = "the record's row_version, as fcon deliveries set-aside gives it"
-XREF_VERSION = "the id's row_version, as fcon deliveries xref gives it"
+XREF_VERSION = "the cross-reference's row_version, as fcon deliveries xref gives it"
 
 
 def _route(name: str) -> str:
@@ -88,6 +89,25 @@ def _dest_id(body: dict[str, object]) -> str:
     return str(found)
 
 
+def _key(body: dict[str, object]) -> str:
+    """The body's `key`: the record's key, as fcon deliveries xref gives it; 422 for anything else."""
+    found = body.get("key")
+    if not is_plain_text(found, LONGEST_KEY) or not str(found):
+        raise bad_request(
+            f"key is not a record's key: a text of 1 to {LONGEST_KEY} characters, no control character",
+            "Send the record's key, as fcon deliveries xref gives it.",
+        )
+    return str(found)
+
+
+def _reference_id(body: dict[str, object]) -> UUID:
+    """The body's `id`: the cross-reference's own id, as it was read; 422 for anything else."""
+    try:
+        return UUID(str(body.get("id")))
+    except ValueError:
+        raise bad_request("id is not a cross-reference's id", "Send the id fcon deliveries xref gives.") from None
+
+
 def _add_seeing(routes: APIRouter) -> None:
     """Adds the routes that list a route's deliveries and set-aside records and show one delivery."""
 
@@ -116,9 +136,12 @@ def _add_seeing(routes: APIRouter) -> None:
         )
         return {"records": page.records, "older": _older(page.older)}
 
-    @routes.get("/routes/{route}/cross-references/{key}")
+    @routes.get("/routes/{route}/cross-references")
     def cross_reference(request: Request, caller: Calling, route: str, key: str) -> CrossReference:
-        """The record's id at the destination on the route, the delivery that set it, and its row version."""
+        """The record's id at the destination on the route, the delivery that set it, its row's id and version.
+
+        The key is asked in the query, not the path, as a key may hold a "/".
+        """
         return moves.cross_reference(store_of(request), caller, _route(route), key)
 
 
@@ -194,17 +217,18 @@ def _add_delivery_moves(routes: APIRouter, environment: Environment) -> None:
         moves.reverse(store_of(request), bodies.with_reason(caller, body), read)
         return show_delivery(store_of(request), caller, delivery_id)
 
-    @routes.post("/routes/{route}/cross-references/{key}")
+    @routes.post("/routes/{route}/cross-references")
     def correct_cross_reference(
         request: Request,
         caller: Calling,
         route: str,
-        key: str,
         _: Annotated[None, Depends(allowed(Action.ACT_ON_DELIVERIES))],
         body: Body,
     ) -> CrossReference:
-        """Corrects the record's id at the destination to the body's `dest_id`, at its row version, saying its reason."""
-        read = CrossReferenceRead(_route(route), key, bodies.row_version(body, XREF_VERSION))
+        """Corrects the body's `key`'s id at the destination to its `dest_id`, in the row read, saying its reason."""
+        read = CrossReferenceRead(
+            _route(route), _key(body), _reference_id(body), bodies.row_version(body, XREF_VERSION)
+        )
         return moves.correct_cross_reference(store_of(request), bodies.with_reason(caller, body), read, _dest_id(body))
 
 
