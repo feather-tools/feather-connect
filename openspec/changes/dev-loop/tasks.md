@@ -14,7 +14,7 @@
 
 ## 4. The local hub
 
-- [ ] 4.1 The `hub` profile of `compose.yaml`, started and tried by hand
+- [x] 4.1 The `hub` profile of `compose.yaml`, started and tried by hand
 
 ## 5. Completion
 
