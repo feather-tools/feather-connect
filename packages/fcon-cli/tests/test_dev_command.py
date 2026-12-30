@@ -306,6 +306,12 @@ def test_a_delivery_that_needs_a_person_is_a_finding(hub: Hub, delivery: Json, c
     assert says in found.message
 
 
+def test_more_deliveries_than_are_listed_are_counted(hub: Hub):
+    hub.answers[f"GET /api/v1/runs/{RUN}"] = a_run(a_route(delivery_count=51))
+
+    assert tried().lines[-1].endswith("deliveries: applied and 50 more.")
+
+
 def test_records_set_aside_and_held_are_warnings(hub: Hub):
     route = a_route(
         set_aside=[{"key": "2", "reason": "the name is too long"}], set_aside_count=1,
@@ -377,6 +383,15 @@ def test_a_hub_with_no_address_is_a_command_used_wrongly(hub: Hub, fcon: Fcon, m
     code, output = fcon("dev", "orders-sync")
 
     assert (code, "FCON_ENV_DEV_URL" in output) == (2, True)
+
+
+@pytest.mark.usefixtures("dev")
+def test_a_wait_ends_after_the_seconds_asked(hub: Hub, fcon: Fcon):
+    hub.answers["GET /api/v1/packages"] = {"packages": [hub.package(None, "switching")]}
+
+    code, output = fcon("dev", "orders-sync", "--timeout", "1")
+
+    assert (code, "[took-too-long]" in output) == (2, True)
 
 
 @pytest.mark.parametrize("seconds", ["0", "3601", "soon"])

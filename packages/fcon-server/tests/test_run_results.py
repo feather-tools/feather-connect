@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 from server_kit import Ledger, a_catalog, an_order, kept_of
 
 from fcon_server.app import create_app
+from fcon_server.dashboard import run_results
 from fcon_server.dashboard.run_results import RunResult, run_result
 from fcon_server.delivery import listing, sending
 from fcon_server.delivery.holding import ToHold
@@ -150,6 +151,16 @@ def test_a_delivery_behind_a_failed_one_is_stuck_so_the_run_is_over(hub: Hub):
 
     assert shown.is_over
     assert [(each.id, each.state, each.is_stuck) for each in shown.routes[0].deliveries] == [(mine, "waiting", True)]
+
+
+def test_past_the_most_listed_a_failed_delivery_is_still_shown(hub: Hub, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(run_results, "MOST_LISTED", 1)
+    hub.erp.apply(hub.seal(an_order(1001)))
+    fail(hub.erp, hub.seal(an_order(1002)), "no answer")
+
+    [erp] = hub.result().routes
+
+    assert ([each.state for each in erp.deliveries], erp.delivery_count) == (["failed"], 2)
 
 
 def test_another_runs_delivery_is_not_shown(hub: Hub):

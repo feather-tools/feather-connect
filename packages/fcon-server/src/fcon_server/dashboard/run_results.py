@@ -2,7 +2,7 @@
 
 The run, what its reads found, and for each route of its flow the deliveries of the versions it read,
 with the records set aside and the changes waiting for approval on them, at most `MOST_LISTED` of
-each with how many there are. A delivery is the run's when a read task of the run read its version;
+each with how many there are, the deliveries a person must see to first. A delivery is the run's when a read task of the run read its version;
 so is one of a slice a record of that version moved out of. A record's values are never shown.
 
 `is_over` says nothing of the run moves by itself any more: the run has ended, and each of its
@@ -22,6 +22,7 @@ from fcon_server.users.rights import Action, Caller, require
 
 MOST_LISTED = 50  # deliveries, set-aside records and holds a route lists; the counts are of all
 _STILL_MOVING = frozenset({"waiting", "applying", "reversing"})
+_NEED_A_PERSON = frozenset({"failed", "held"})
 
 
 @dataclass(frozen=True)
@@ -60,6 +61,11 @@ class DeliveryResult:
     def is_moving(self) -> bool:
         """Whether it can still change without a person."""
         return self.state in _STILL_MOVING and not self.is_stuck
+
+    @property
+    def needs_a_person(self) -> bool:
+        """Whether it failed, is held, or waits behind one that did."""
+        return self.state in _NEED_A_PERSON or self.is_stuck
 
 
 @dataclass(frozen=True)
@@ -253,10 +259,11 @@ def _delivery(row: _Delivery) -> DeliveryResult:
 
 def _route(name: str, made: list[_Delivery], aside: list[_SetAside], held: list[_Hold]) -> RouteResult:
     """What the route did with the run."""
+    deliveries = sorted(map(_delivery, made), key=lambda each: not each.needs_a_person)
     return RouteResult(
         name,
         received=sum(row.applied for row in made),
-        deliveries=tuple(_delivery(row) for row in made[:MOST_LISTED]),
+        deliveries=tuple(deliveries[:MOST_LISTED]),
         delivery_count=len(made),
         set_aside=tuple(SetAsideResult(row.key, row.reason) for row in aside),
         set_aside_count=_total(aside),

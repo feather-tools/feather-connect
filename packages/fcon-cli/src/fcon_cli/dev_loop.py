@@ -312,8 +312,10 @@ def _route_line(name: str, parts: list[Json]) -> str:
     received, aside, held = (
         sum(int(each[key]) for each in parts) for key in ("received", "set_aside_count", "hold_count")
     )
-    states = ", ".join(str(each["state"]) for part in parts for each in part["deliveries"]) or "nothing to deliver"
-    return f"{name}: received {received}, set aside {aside}, held {held}; deliveries: {states}."
+    states = [str(each["state"]) for part in parts for each in part["deliveries"]]
+    more = sum(int(part["delivery_count"]) for part in parts) - len(states)
+    said = ", ".join(states) + (f" and {more} more" if more > 0 else "")
+    return f"{name}: received {received}, set aside {aside}, held {held}; deliveries: {said or 'nothing to deliver'}."
 
 
 def _say_route(report: Report, name: str, parts: list[Json]) -> Json:
