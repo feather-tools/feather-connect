@@ -217,6 +217,15 @@ release, its report on the release's pull request (`docs/runbook.md`, How durabl
     (the owner, 25-Dec-2026; built by #206). Where the source can't be asked by id, an event that
     itself says the record was deleted is trusted, as the source's own word. A route's own `Delete()` is the flow's choice and needs
     no check. Checked by review: a new way to delete without the check is level 1.
+22. A command that changes the product's data calls the server with a token; none reaches the
+    database itself (the owner, 30-Dec-2026, #209; ADR 0064). The only exceptions are what must run
+    where no server can answer yet or any more: `fcon server` and `fcon worker` themselves, the
+    upgrade step (`fcon db upgrade`), making the first administrator and getting an administrator
+    back in (`fcon users add`, `fcon users reset-password`), and sealing secrets again under a new
+    key (`fcon secrets reseal`), which needs both keys of the server's machine. A developer's `fcon new`,
+    `check`, `test` and `build` read only the project's files and are allowed. Commands still to
+    move are listed in ADR 0064. Checked by a test of fcon-cli that lists the command modules
+    allowed to open the store: a new one fails it.
 
 **Adversarial reviews** (owner, 6-Dec-2026). An adversarial review the owner agreed to runs up
 to **5 rounds**, not 3: after each round's fixes, another round runs while the last one found
