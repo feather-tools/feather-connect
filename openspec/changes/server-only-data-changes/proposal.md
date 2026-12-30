@@ -23,9 +23,8 @@ the ledger audited under the person or token who made it, with the reason.
   again (default a minute). The acceptance suite sets 5 seconds.
 - A new project convention (22): a command that changes the product's data calls the server with a
   token; the commands that must stay local are named as the only exceptions.
-- The acceptance scenarios that delivered with `fcon data deliver` deliver with a worker. The
-  killed-part-way scenarios kill a worker instead; the one a crash-recovery scenario already covers
-  is dropped.
+- The acceptance scenarios that delivered with `fcon data deliver` deliver with a worker. The two
+  killed-part-way scenarios kill a worker instead. None is dropped.
 
 Not in this change: `fcon run` and `fcon.local.toml` (#271); the read-only `fcon data` commands;
 the other local commands that change data, listed for the owner in the PR.

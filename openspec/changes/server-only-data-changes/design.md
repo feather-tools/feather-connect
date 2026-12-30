@@ -63,14 +63,15 @@ Rejected: a test hook that skips the waits. The owner wants no code path that on
 
 ### 4. A killed worker replaces a killed `fcon data deliver`
 
-"A delivery killed part-way posts each order once" (the warehouse ends its process after writing,
-before the hub records) is dropped: crash-recovery's "A worker is killed while it holds order 1001"
-(waiting for the warehouse to answer) checks the same with a worker. "New code installed
-mid-delivery" becomes "A delivery a killed worker left part-way posts each order once": the
-warehouse ends the worker's package host before its second block, the step kills the worker before
-it tries again, and the next delivery step's worker finishes it without posting anything twice. Its
-"new code installed" step goes: a task keeps the version it names, so new code takes over only
-through a switch, which package-switch covers.
+Both scenarios stay, each re-aimed. In each the warehouse ends the worker's package host part-way,
+the step kills the worker before it tries again, and the next delivery step's worker finishes the
+delivery without posting anything twice. "A delivery killed part-way" becomes "A worker killed before
+the hub recorded what the warehouse took": the host ends after the warehouse wrote the first block,
+before its answer reached the hub. Crash-recovery's killed worker holds the write before it takes
+effect, so it does not cover this window (Codex, round 1). "New code installed mid-delivery" becomes
+"A delivery a killed worker left part-way goes on from where it stopped": the host ends before the
+second block, after the hub recorded the first. Its "new code installed" step goes: a task keeps the
+version it names, so new code takes over only through a switch, which package-switch covers.
 
 ### 5. Replay, reverse and a record's id at the destination join `fcon deliveries`
 

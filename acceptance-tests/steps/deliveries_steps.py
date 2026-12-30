@@ -250,8 +250,16 @@ def step_wait_limit_passed(context):
     context.deliveries.deliver(dp.WAREHOUSE_LINES)
 
 
-@given("the worker delivering was killed after the warehouse took the first two orders")
-def step_worker_killed_part_way(context):
+@given("the worker delivering was killed after the warehouse took the first two orders, before the hub recorded them")
+def step_worker_killed_before_recorded(context):
+    context.delivery_project.kill_after_writing()
+    context.deliveries.killed_part_way()
+    held = context.delivery_project.keys_held()
+    assert len(held) == 2, "the warehouse holds %r, not the first two orders" % held
+
+
+@given("the worker delivering was killed after the hub recorded the first two orders")
+def step_worker_killed_after_recorded(context):
     context.delivery_project.kill_before_second_block()
     context.deliveries.killed_part_way()
     held = context.delivery_project.keys_held()

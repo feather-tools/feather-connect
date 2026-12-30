@@ -1,7 +1,7 @@
 ## 1. Acceptance
 
 - [ ] 1.1 A delivery step runs a worker on the project: time passes, the worker works what is due, then stops
-- [ ] 1.2 The killed-part-way scenario kills a worker; the one crash-recovery covers is dropped
+- [ ] 1.2 The two killed-part-way scenarios kill a worker
 - [ ] 1.3 Replay, reverse, dismiss and a record's id go through `fcon deliveries` in the page object
 - [ ] 1.4 Every scenario that delivered with `fcon data deliver` passes, run by name, spec by spec
 

@@ -19,7 +19,8 @@ sent again, so a resend never duplicates. Marker files in `markers/`, put
 there by this page object, make it misbehave: down (every block fails, the
 warehouse could not be reached), refuse a key with a reason, fail every block
 of a slice, already hold a key (answered as already current), and kill its own
-process (the worker's package host) before writing a second block. It can
+process (the worker's package host) after writing a first block, before
+answering, or before writing a second. It can
 reverse: a reversed posting is removed. One more marker makes the next block
 it is given ask to be tried again (a `Retry`), once.
 
@@ -71,6 +72,7 @@ DOWN = "down"
 REFUSE = "refuse-%s"  # holds the reason
 FAIL_SLICE = "fail-slice-%s"  # by the slice's shop and day: fail-slice-12-2026-10-18
 CURRENT = "current-%s"
+KILL_AFTER_WRITING = "kill-after-writing"
 KILL_BEFORE_SECOND_BLOCK = "kill-before-second-block"
 TRY_AGAIN_ONCE = "try-again-once"
 ASKS_TO_TRY_AGAIN = "the warehouse asks to be tried again"
@@ -286,6 +288,9 @@ class Warehouse(fc.Destination):
         if self.replaces_slices:
             self._replace_slice(block)
         outcomes = fc.Outcomes({change.change_id: self._answer(change, block) for change in block.changes})
+        if _marker("%(kill_after)s").exists():
+            _marker("%(kill_after)s").unlink()
+            os._exit(KILLED_EXIT)
         self._blocks_written += 1
         return outcomes
 
@@ -460,7 +465,7 @@ class DeliveryProject:
         return {
             "package": PACKAGE, "version": self.version_text(), "folder": str(self.warehouse),
             "killed_exit": KILLED_EXIT, "orders": ORDERS, "ids_given": IDS_GIVEN, "refuse": REFUSE,
-            "current": CURRENT, "kill_before": KILL_BEFORE_SECOND_BLOCK,
+            "current": CURRENT, "kill_before": KILL_BEFORE_SECOND_BLOCK, "kill_after": KILL_AFTER_WRITING,
             "down": DOWN, "could_not": COULD_NOT_BE_REACHED, "fail_slice": FAIL_SLICE, "slice_failed": SLICE_FAILED,
             "routes": ", ".join(_route_code(name, self.replaces_slices and name == WAREHOUSE) for name in self.routes),
             "try_again": TRY_AGAIN_ONCE, "asks_again": ASKS_TO_TRY_AGAIN, "source_file": SOURCE_FILE,
@@ -634,12 +639,15 @@ class DeliveryProject:
         """Whether the warehouse has asked to be tried again since it was told to."""
         return not self._marker(TRY_AGAIN_ONCE).exists()
 
+    def kill_after_writing(self):
+        self._put(KILL_AFTER_WRITING)
+
     def kill_before_second_block(self):
         self._put(KILL_BEFORE_SECOND_BLOCK)
 
     def killed_itself(self):
         """Whether the warehouse has ended its process, as it was told to (its marker is gone)."""
-        return not self._marker(KILL_BEFORE_SECOND_BLOCK).exists()
+        return not any(self._marker(name).exists() for name in (KILL_AFTER_WRITING, KILL_BEFORE_SECOND_BLOCK))
 
     # -- what the warehouse holds ---------------------------------------------------------
 

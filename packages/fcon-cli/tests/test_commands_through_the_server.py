@@ -9,6 +9,8 @@ that no longer opens it fails the second, so the list stays true.
 import ast
 from pathlib import Path
 
+import pytest
+
 import fcon_cli
 
 EXCEPTION = "an exception of convention 22"
@@ -35,26 +37,38 @@ ALLOWED = {
     "tokens.py": TO_MOVE,  # fcon tokens add, revoke
 }
 
-_CONNECTING = {"open_store", "OneConnectionEach", "upgrade", "migration_status"}  # calls that reach the database
+_CONNECTING = {"open_store", "OneConnectionEach", "upgrade", "migration_status", "connect"}  # calls that reach it
 
 
-def _is_psycopg_connect(func: ast.expr) -> bool:
-    """Whether a call's function is `psycopg.connect`."""
-    if not (isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)):
-        return False
-    return func.value.id == "psycopg" and func.attr == "connect"
+def _connecting_names(tree: ast.Module) -> set[str]:
+    """The names a module calls those by: their own, and any alias it imports them under."""
+    aliases = {
+        alias.asname
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom)
+        for alias in node.names
+        if alias.name in _CONNECTING and alias.asname
+    }
+    return (_CONNECTING - {"connect"}) | aliases
+
+
+def _opens_the_store_in(source: str) -> bool:
+    """Whether the code calls what reaches the database, by name, alias or qualified (`services.open_store(...)`)."""
+    tree = ast.parse(source)
+    names = _connecting_names(tree)
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        if isinstance(node.func, ast.Name) and node.func.id in names:
+            return True
+        if isinstance(node.func, ast.Attribute) and node.func.attr in _CONNECTING:
+            return True
+    return False
 
 
 def _opens_the_store(path: Path) -> bool:
-    """Whether the module calls what reaches the database: `open_store`, a connection, psycopg's own, a migration."""
-    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-        if not isinstance(node, ast.Call):
-            continue
-        if isinstance(node.func, ast.Name) and node.func.id in _CONNECTING:
-            return True
-        if _is_psycopg_connect(node.func):
-            return True
-    return False
+    """Whether the module at `path` calls what reaches the database."""
+    return _opens_the_store_in(path.read_text(encoding="utf-8"))
 
 
 def _modules_opening_the_store() -> set[str]:
@@ -69,3 +83,21 @@ def test_no_command_module_but_the_listed_ones_opens_the_store():
 
 def test_every_listed_module_still_opens_the_store():
     assert ALLOWED.keys() - _modules_opening_the_store() == set()
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from fcon_cli.services import open_store\nopen_store(settings)",
+        "from fcon_cli import services\nservices.open_store(settings)",
+        "from fcon_cli.services import open_store as store_of\nstore_of(settings)",
+        "import psycopg\npsycopg.connect(url)",
+    ],
+    ids=["by name", "qualified", "aliased", "psycopg"],
+)
+def test_a_call_that_opens_the_store_is_found_however_it_is_imported(source: str):
+    assert _opens_the_store_in(source)
+
+
+def test_code_that_only_reads_settings_opens_no_store():
+    assert not _opens_the_store_in("from psycopg import conninfo\nconninfo.conninfo_to_dict(url)")
