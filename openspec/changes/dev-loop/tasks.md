@@ -4,8 +4,8 @@
 
 ## 2. The server
 
-- [ ] 2.1 One run whole: its counts, and each route's deliveries, set-aside records and holds, and whether it is over
-- [ ] 2.2 The routes `POST /api/v1/flows/{flow}/runs` and `GET /api/v1/runs/{id}`
+- [x] 2.1 One run whole: its counts, and each route's deliveries, set-aside records and holds, and whether it is over
+- [x] 2.2 The routes `POST /api/v1/flows/{flow}/runs` and `GET /api/v1/runs/{id}`
 
 ## 3. The command
 

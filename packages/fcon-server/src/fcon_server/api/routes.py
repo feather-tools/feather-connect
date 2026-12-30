@@ -9,7 +9,8 @@ it. `ApiRoute` answers every refusal in the API's form. The gate opens
 worker thread, as every store call does, off the event loop. The install route waits a bounded
 time for its outcome, in a worker thread too (package-install, design decision 5). The switch route
 switches a package's version, or cancels or restarts its switch (package-switch, design decision 7).
-The syncs route starts a sync by id or a force push (sync-by-id; issue 208). The deliveries'
+A flow's run is started as the dashboard's Run now starts one, and a run is shown whole (dev-loop, design
+decision 3). The syncs route starts a sync by id or a force push (sync-by-id; issue 208). The deliveries'
 and set-aside records' routes are in `fcon_server.api.deliveries` (#209).
 """
 
@@ -35,6 +36,8 @@ from fcon_server.api.errors import ApiError, ApiRoute, bad_request
 from fcon_server.api.status import Status, environment_status
 from fcon_server.budgets.limits import ListedBudget, NewLimits, clear_limits, list_budgets, set_limits
 from fcon_server.catalog.definitions import CodeValueError, NotDefinitionsError, read_definitions
+from fcon_server.dashboard import actions
+from fcon_server.dashboard.run_results import RunResult, run_result
 from fcon_server.data_views import sync_answers_path
 from fcon_server.delivery import deciding, holds
 from fcon_server.delivery.hold_groups import By
@@ -473,6 +476,42 @@ def _add_syncs(routes: APIRouter) -> None:
         return sync_answers_body(found)
 
 
+def _add_run_flows(routes: APIRouter, environment: Environment) -> None:
+    """Adds the routes that start a flow's run by hand and show one run whole (dev-loop, design decision 3)."""
+
+    @routes.post("/flows/{flow}/runs", status_code=201)
+    def start_run(
+        request: Request,
+        caller: Calling,
+        flow: str,
+        _: Annotated[None, Depends(allowed(Action.RUN_FLOWS))],
+        body: Body,
+    ) -> dict[str, tuple[UUID, ...]]:
+        """Starts a run by hand of the flow, one per row of its table of slices, with the body's reason; gives their ids."""
+        if not is_plain_text(flow, LONGEST_FLOW_NAME):
+            raise _not_a_flow_name()
+        try:
+            started = actions.run_now(store_of(request), bodies.with_reason(caller, body), environment, flow)
+        except actions.NoSuchFlowError:
+            raise ApiError(
+                404, "no-such-flow", f"no flow {flow} is in the code", "Check the name: fcon status lists the flows."
+            ) from None
+        return {"runs": started}
+
+    @routes.get("/runs/{run_id}")
+    def one_run(request: Request, caller: Calling, run_id: UUID) -> RunResult:
+        """The run whole: its counts, each route's deliveries, set-aside records and holds, and whether it is over."""
+        return run_result(store_of(request), caller, run_id)
+
+
+def _not_a_flow_name() -> ApiError:
+    """The refusal of a flow no flow could be named."""
+    return bad_request(
+        f"flow is not a flow's full name: at most {LONGEST_FLOW_NAME} characters, no control character",
+        "Give the flow's full name, as fcon status shows it.",
+    )
+
+
 def router(environment: Environment) -> APIRouter:
     """The API's routes, for the server's `environment`."""
     routes = APIRouter(prefix="/api/v1", dependencies=[Depends(api_caller)], route_class=ApiRoute)
@@ -491,10 +530,7 @@ def router(environment: Environment) -> APIRouter:
     ) -> dict[str, list[runs.ListedRun]]:
         """The latest runs, newest first, of every flow or of `flow`; 422 for a `flow` no flow could be named."""
         if flow is not None and not is_plain_text(flow, LONGEST_FLOW_NAME):
-            raise bad_request(
-                f"flow is not a flow's full name: at most {LONGEST_FLOW_NAME} characters, no control character",
-                "Give the flow's full name, as fcon status shows it.",
-            )
+            raise _not_a_flow_name()
         return {"runs": runs.latest_runs(store_of(request), caller, flow=flow, limit=limit)}
 
     @routes.get("/tasks/{task_id}")
@@ -525,6 +561,7 @@ def router(environment: Environment) -> APIRouter:
         """What the environment finds wrong with the project the body sends."""
         return {"findings": check_project(store_of(request), caller, environment, _project(body))}
 
+    _add_run_flows(routes, environment)
     _add_holds(routes, environment)
     _add_budget_routes(routes, environment)
     _add_publishing(routes, environment)
