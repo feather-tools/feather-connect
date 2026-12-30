@@ -104,7 +104,7 @@ class Action(StrEnum):
     # The routes' deliveries, the set-aside records, the stored data and the audit log (dashboard-pages, design decision 1).
     SEE_DELIVERIES = "see deliveries"
     ACT_ON_SET_ASIDE = "send set-aside records again or dismiss them"
-    ACT_ON_DELIVERIES = "skip or supersede deliveries"
+    ACT_ON_DELIVERIES = "skip, supersede, replay or reverse deliveries, or correct a destination's id"
     SEE_STORED_DATA = "see stored data"
     SEE_AUDIT_LOG = "see the audit log"
     # Syncing records by id, and force pushing them (sync-by-id, design § Threats).

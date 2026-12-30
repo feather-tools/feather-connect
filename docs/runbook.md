@@ -1446,11 +1446,11 @@ each route before the workers start, with the destination's owner when in doubt:
   than the hub. The next read of each source brings the hub up to date, and its deliveries carry
   the source's current data.
 - **The tools:** `fcon data deliveries <route>` lists a route's deliveries; `fcon deliveries skip
-  <delivery> --reason "..." --env <name>` (or Skip on its page) stops one that must not go again; `fcon data replay <delivery>
-  --reason "..."` sends a kept version again to a destination that lost it (refused while a newer
-  version of the slice is waiting, applying or applied there); `fcon data reverse <delivery>
-  --reason "..."` undoes an applied delivery, on a route whose destination can undo it. No command
-  decides this for you.
+  <delivery> --reason "..." --env <name>` (or Skip on its page) stops one that must not go again;
+  `fcon deliveries replay <delivery> --reason "..." --env <name>` sends a kept version again to a
+  destination that lost it (refused while a newer version of the slice is waiting, applying or
+  applied there); `fcon deliveries reverse <delivery> --reason "..." --env <name>` undoes an
+  applied delivery, on a route whose destination can undo it. No command decides this for you.
 - **Lost versions** (R6.9): a version whose stored data a restore took away should be marked
   lost, with its deliveries, rather than skipped. The command that finds them comes with #222;
   until then the drill leaves them out, and it checks them once #222 lands.

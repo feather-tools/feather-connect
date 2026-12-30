@@ -358,7 +358,7 @@ class TestTheLedgerSaysFailed:
         self, warehouse: Warehouse, host: Host
     ):
         delivery_id = warehouse.seal(1)
-        warehouse.ledger.move(delivery_id, "applying", "failed")  # as `fcon data deliver` would
+        warehouse.ledger.move(delivery_id, "applying", "failed")  # as another sender would
         claimed = warehouse.claimed()
 
         deliver(warehouse, claimed, host)
@@ -454,7 +454,7 @@ class TestTheLedgerSaysItCannotStart:
 
     def test_a_delivery_applied_meanwhile_ends_its_task_done(self, warehouse: Warehouse, host: Host):
         delivery_id = warehouse.seal(1)
-        warehouse.ledger.apply(delivery_id)  # as `fcon data deliver` would
+        warehouse.ledger.apply(delivery_id)  # as another sender would
         claimed = warehouse.claimed()
 
         deliver(warehouse, claimed, host)
@@ -702,7 +702,7 @@ class TestARouteThatLeftTheCode:
 
     def test_one_another_sender_is_sending_is_asked_again_later(self, warehouse: Warehouse, host: Host):
         delivery_id = warehouse.seal(1)
-        warehouse.ledger.started(delivery_id)  # `fcon data deliver`: its attempt's lease is live
+        warehouse.ledger.started(delivery_id)  # another sender: its attempt's lease is live
         claimed = warehouse.claimed()
         self.leave(warehouse)
 

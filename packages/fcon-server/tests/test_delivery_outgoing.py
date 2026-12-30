@@ -1,4 +1,4 @@
-"""A block as a destination gets it, and its pieces' answers (engine-tasks, decision 7): what the deliver task and `fcon data deliver` share."""
+"""A block as a destination gets it, and its pieces' answers (engine-tasks, decision 7): what the deliver task sends."""
 
 from dataclasses import replace
 from uuid import uuid4

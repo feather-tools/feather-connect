@@ -17,7 +17,6 @@ from dataclasses import dataclass
 from typing import Literal, LiteralString, cast
 from uuid import UUID
 
-from fcon_sdk.changes import Record
 from fcon_server.data import snapshot
 from fcon_server.data.versions import Dataset
 from fcon_server.delivery import ledger
@@ -335,30 +334,3 @@ class PinnedLookups:
             made,
         )
         return made
-
-
-class DatasetLookup:
-    """One dataset's records by key as a transform reads them through `ctx.lookup(name)`, answered as pinned.
-
-    For a transform run in the hub's own process (`fcon data deliver`), not in a package host.
-    """
-
-    def __init__(self, lookups: PinnedLookups, name: str) -> None:
-        self._lookups = lookups
-        self._name = name
-
-    def get(self, key: str) -> Record | None:
-        """The record of `key`, or None when the dataset has none."""
-        return self.get_many([key])[key]
-
-    def get_many(self, keys: Sequence[str]) -> dict[str, Record | None]:
-        """The records of `keys`, None for each the dataset has none of.
-
-        Raises `KeyError`, a programming error of the transform, for a dataset the package has
-        none of, as the host's lookup does.
-        """
-        try:
-            found = self._lookups.records(self._name, keys)
-        except LookupFailedError as err:
-            raise KeyError(str(err)) from None
-        return {key: dict(found[key]) if key in found else None for key in keys}

@@ -4,8 +4,8 @@
   record is `retrying` until that delivery answers for it (`settle_retried`): resolved when the
   destination takes it, open again, with the new reason, when it refuses it.
 - `dismiss`: an open set-aside record is closed, saying why.
-- `correct_cross_reference`: the destination's id of a key is corrected, saying why; the audit
-  record keeps the old one.
+- `cross_reference` and `correct_cross_reference`: the destination's id of a key is read, and
+  corrected at the row version read, saying why; the audit record keeps the old one.
 
 Each takes the caller's transaction, whose context carries the operator and the reason.
 """
@@ -120,26 +120,46 @@ def settle_retried(
 
 
 @dataclass(frozen=True)
-class _Reference:
-    """A key's cross-reference on a route."""
+class CrossReference:
+    """A key's id at the destination on a route: the delivery that set it, and the row version it was read at."""
 
-    id: UUID
+    key: str
+    dest_id: str | None
+    delivery_id: UUID
     row_version: int
 
 
+# The key's first piece still there: the one an operator sees and corrects.
 _REFERENCE = """
-    SELECT id, row_version FROM fcon.cross_reference
+    SELECT id, key, destination_id AS dest_id, delivery_id, row_version FROM fcon.cross_reference
     WHERE tenant_id = %(tenant_id)s AND route_id = %(route_id)s AND key = %(key)s AND NOT is_deleted
-    ORDER BY change_id LIMIT 1 FOR UPDATE
+    ORDER BY change_id LIMIT 1
 """
 
 
-def correct_cross_reference(tx: Transaction, route_id: UUID, key: str, dest_id: str) -> None:
-    """Sets the destination's id of the key on the route; the context's reason goes on the audit record.
+@dataclass(frozen=True)
+class _Reference(CrossReference):
+    """A key's cross-reference on a route, with its row's id."""
 
-    Raises `LookupError` when the route holds no cross-reference of the key.
-    """
+    id: UUID
+
+
+def cross_reference(tx: Transaction, route_id: UUID, key: str) -> CrossReference | None:
+    """The destination's id of the key on the route, or None when the route holds no cross-reference of it."""
     found = tx.fetch_one(_Reference, _REFERENCE, {"route_id": route_id, "key": key})
+    return None if found is None else CrossReference(found.key, found.dest_id, found.delivery_id, found.row_version)
+
+
+def correct_cross_reference(
+    tx: Transaction, route_id: UUID, key: str, dest_id: str, *, row_version: int
+) -> CrossReference:
+    """Sets the destination's id of the key on the route, if it is still at `row_version`; gives it as it is now.
+
+    The context's reason goes on the audit record. Raises `LookupError` when the route holds no
+    cross-reference of the key, and `ChangedBySomeoneElseError` when it is at another version.
+    """
+    found = tx.fetch_one(_Reference, _REFERENCE + " FOR UPDATE", {"route_id": route_id, "key": key})
     if found is None:
         raise LookupError(f"no cross-reference of {key} on the route")
-    tx.update(CROSS_REFERENCE, {"id": found.id}, {"destination_id": dest_id}, found.row_version)
+    now = tx.update(CROSS_REFERENCE, {"id": found.id}, {"destination_id": dest_id}, row_version)
+    return CrossReference(found.key, dest_id, found.delivery_id, now)

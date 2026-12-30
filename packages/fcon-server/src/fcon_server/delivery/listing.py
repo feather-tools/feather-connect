@@ -1,4 +1,4 @@
-"""What the ledger shows of a route, for `fcon data deliveries`, `follow`, `xref`, `set-aside` and `waiting`.
+"""What the ledger shows of a route, for `fcon data deliveries`, `follow`, `set-aside` and `waiting`.
 
 Each reads inside the caller's transaction and gives plain rows the command words or prints as
 JSON (the command contract of issue 36). A route is named in full, as the catalog names it. A
@@ -51,11 +51,6 @@ def _route(tx: Transaction, name: str) -> _Route:
     if found is None:
         raise LookupError(f"no route named {name}")
     return found
-
-
-def route_id(tx: Transaction, name: str) -> UUID:
-    """The id of the route named `name` in full; raises `LookupError` when the catalog has none."""
-    return _route(tx, name).id
 
 
 @dataclass(frozen=True)
@@ -368,28 +363,6 @@ def follow(tx: Transaction, name: str, key: str, *, may_see_personal_data: bool)
             received = None
         return Followed(key, received, json.loads(str(answer["payload"])), shown, block.delivery_id)
     return Followed(key, None, None, None, None)
-
-
-@dataclass(frozen=True)
-class CrossReferenceShown:
-    """A piece of a key on the route: its `change_id`, the destination's id, and the delivery that set it."""
-
-    key: str
-    change_id: str
-    dest_id: str | None
-    delivery_id: UUID
-
-
-_CROSS_REFERENCES = """
-    SELECT key, change_id, destination_id AS dest_id, delivery_id FROM fcon.cross_reference
-    WHERE tenant_id = %(tenant_id)s AND route_id = %(route_id)s AND key = %(key)s ORDER BY change_id
-"""
-
-
-def cross_references(tx: Transaction, name: str, key: str) -> list[CrossReferenceShown]:
-    """The key's cross-references on the route, a row per piece; raises `LookupError` for an unknown route."""
-    route = _route(tx, name)
-    return tx.fetch_all(CrossReferenceShown, _CROSS_REFERENCES, {"route_id": route.id, "key": key})
 
 
 @dataclass(frozen=True)

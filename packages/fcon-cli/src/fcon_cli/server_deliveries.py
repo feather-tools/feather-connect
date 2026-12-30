@@ -1,13 +1,14 @@
-"""The server command `fcon deliveries`: see a route's deliveries and set-aside records, and act on them (#209, point 12b).
+"""The server command `fcon deliveries`: see a route's deliveries and set-aside records, and act on them (#209).
 
 `list <route>` and `set-aside <route>` list a route's deliveries or set-aside records, newest first
 (`--state` narrows them); `show <delivery>` shows one delivery, with what may supersede it.
-`retry`, `skip` and `supersede --by <later>` move a delivery; `send-again <route> <record>` and
-`dismiss <route> <record>` move a set-aside record. Each move first reads the row version it acts
-at, then asks the server to act at it, with `--reason`, which skip, supersede and dismiss always
-need. It reaches the server `--env` names through its API with a token, as the other server
-commands do (`fcon_cli.server_commands`): the audit log keeps each move under the token's user.
-Retry, skip, supersede and send again have no `fcon data` command (#209, build 3a).
+`retry`, `skip`, `supersede --by <later>`, `replay` and `reverse` move a delivery;
+`send-again <route> <record>` and `dismiss <route> <record>` move a set-aside record;
+`xref <route> <key>` shows a record's id at the destination, and `--set <id>` corrects it. Each
+move first reads the row version it acts at, then asks the server to act at it, with `--reason`,
+which all but retry and send again always need. It reaches the server `--env` names through its
+API with a token, as the other server commands do (`fcon_cli.server_commands`): the audit log keeps
+each move under the token's user. No `fcon data` command changes a delivery (#209, builds 3a, 3b).
 """
 
 import argparse
@@ -31,9 +32,12 @@ ACTIONS: dict[str, tuple[tuple[str, ...], bool]] = {
     "retry": (("delivery",), False),
     "skip": (("delivery",), True),
     "supersede": (("delivery",), True),
+    "replay": (("delivery",), True),
+    "reverse": (("delivery",), True),
     "set-aside": (("route",), False),
     "send-again": (("route", "record"), False),
     "dismiss": (("route", "record"), True),
+    "xref": (("route", "key"), False),  # a reason with --set (`check`)
 }
 
 
@@ -41,16 +45,16 @@ def add_parser(commands: Any) -> argparse.ArgumentParser:
     """Adds `deliveries` to the command line's subcommands, and gives its parser."""
     deliveries = commands.add_parser(
         "deliveries",
-        help="list a route's deliveries or set-aside records, or retry, skip, supersede, send again or dismiss one "
-        "(an operator's token)",
+        help="list a route's deliveries or set-aside records, or retry, skip, supersede, replay, reverse, send again "
+        "or dismiss one; show or correct a record's id at the destination (an operator's token)",
     )
     deliveries.add_argument("action", choices=tuple(ACTIONS), help="what to see or do")
     deliveries.add_argument(
         "ids",
         nargs="*",
         metavar="ID",
-        help="the route's full name (list, set-aside), the delivery's id (show, retry, skip, supersede), "
-        "or the route and the record's id (send-again, dismiss)",
+        help="the route's full name (list, set-aside), the delivery's id (show, retry, skip, supersede, replay, "
+        "reverse), the route and the record's id (send-again, dismiss), or the route and the record's key (xref)",
     )
     deliveries.add_argument("--state", help="list only those in this state")
     deliveries.add_argument(
@@ -58,8 +62,12 @@ def add_parser(commands: Any) -> argparse.ArgumentParser:
     )
     deliveries.add_argument("--by", metavar="DELIVERY", help="supersede: the later delivery that takes its place")
     deliveries.add_argument(
+        "--set", dest="dest_id", metavar="ID", help="xref: the record's id at the destination to keep instead"
+    )
+    deliveries.add_argument(
         "--reason",
-        help="why, for the audit log (always for skip, supersede and dismiss; else in a protected environment)",
+        help="why, for the audit log (always for skip, supersede, replay, reverse, dismiss and xref --set; "
+        "else in a protected environment)",
     )
     return cast(argparse.ArgumentParser, deliveries)
 
@@ -68,7 +76,7 @@ def _used_wrongly(args: argparse.Namespace, message: str) -> UsedWronglyError:
     """The finding for an action given the wrong ids or options, with how to run it."""
     names, needs_why = ACTIONS[args.action]
     usage = " ".join(f"<{name}>" for name in names)
-    by = " --by <delivery>" if args.action == "supersede" else ""
+    by = {"supersede": " --by <delivery>", "xref": " [--set <id> --reason <why>]"}.get(args.action, "")
     why = " --reason <why>" if needs_why else ""
     return UsedWronglyError(
         "deliveries-used-wrongly",
@@ -79,7 +87,7 @@ def _used_wrongly(args: argparse.Namespace, message: str) -> UsedWronglyError:
 
 
 def check(args: argparse.Namespace) -> None:
-    """Raises `UsedWronglyError` for an action given too many or too few ids, or missing `--by` or `--reason`.
+    """Raises `UsedWronglyError` for an action given the wrong ids, `--by` or `--set` where it has none, or no reason.
 
     Checked before the environment is looked up, so a command used wrongly says so first.
     """
@@ -88,8 +96,12 @@ def check(args: argparse.Namespace) -> None:
         raise _used_wrongly(args, f"{args.action} takes {' and '.join(names)}")
     if (args.action == "supersede") != (args.by is not None):
         raise _used_wrongly(args, "--by is given to supersede, and only to it")
+    if args.dest_id is not None and args.action != "xref":
+        raise _used_wrongly(args, "--set is given to xref, and only to it")
     if needs_why and not (args.reason or "").strip():
         raise _used_wrongly(args, f"{args.action} needs a reason")
+    if args.dest_id is not None and not (args.reason or "").strip():
+        raise _used_wrongly(args, "xref --set needs a reason")
 
 
 def _table(rows: list[tuple[str, ...]]) -> list[str]:
@@ -182,7 +194,7 @@ def _show(env: Environment, report: Report, delivery_id: str) -> None:
 
 
 def _move(env: Environment, report: Report, args: argparse.Namespace) -> None:
-    """Retries, skips or supersedes the delivery at the row version it has now, with the reason given."""
+    """Retries, skips, supersedes, replays or reverses the delivery at the row version it has now, with the reason."""
     path = f"/api/v1/deliveries/{quote(args.ids[0], safe='')}"
     body: Json = {"row_version": call(env, "GET", path)["row_version"], "reason": args.reason}
     if args.action == "supersede":
@@ -190,7 +202,15 @@ def _move(env: Environment, report: Report, args: argparse.Namespace) -> None:
     answer = call(env, "POST", f"{path}/{args.action}", body)
     report.data = answer
     delivery = cast(Json, answer.get("delivery", answer))
-    said = {"retry": "is to be tried again", "skip": "is skipped", "supersede": f"is superseded by {args.by}"}
+    if args.action == "replay":
+        report.closing = f"replay {answer['replay']} of delivery {delivery['id']} made."
+        return
+    said = {
+        "retry": "is to be tried again",
+        "skip": "is skipped",
+        "supersede": f"is superseded by {args.by}",
+        "reverse": "is to be reversed",
+    }
     made = f"; catch-up {answer['catch_up']} made" if answer.get("catch_up") else ""
     report.closing = f"delivery {delivery['id']} {said[args.action]}{made}."
 
@@ -224,6 +244,20 @@ def _record_move(env: Environment, report: Report, args: argparse.Namespace) -> 
     report.closing = f"set-aside record {record} is {'sent again' if args.action == 'send-again' else 'dismissed'}."
 
 
+def _xref(env: Environment, report: Report, args: argparse.Namespace) -> None:
+    """`fcon deliveries xref <route> <key>`: the record's id at the destination; with `--set`, corrected to it."""
+    route, key = args.ids
+    path = f"{_route_path(route)}/cross-references/{quote(key, safe='')}"
+    found = call(env, "GET", path)
+    if args.dest_id is not None:
+        body: Json = {"dest_id": args.dest_id, "row_version": found["row_version"], "reason": args.reason}
+        found = call(env, "POST", path, body)
+        report.closing = f"{key} on {route} now has the id {found['dest_id']}."
+    else:
+        report.lines.append(f"{found['key']}  {found['dest_id']}  {found['delivery_id']}")
+    report.data = found
+
+
 def deliveries(env: Environment, report: Report, args: argparse.Namespace) -> None:
     """`fcon deliveries <action>`: what the action shows, or the delivery or record it moved, in one line.
 
@@ -238,5 +272,7 @@ def deliveries(env: Environment, report: Report, args: argparse.Namespace) -> No
             _show(env, report, args.ids[0])
         case "send-again" | "dismiss":
             _record_move(env, report, args)
+        case "xref":
+            _xref(env, report, args)
         case _:
             _move(env, report, args)

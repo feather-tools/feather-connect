@@ -1,4 +1,4 @@
-"""`fcon run` and `fcon data deliver` of a connector package that signs in with OAuth2 (spec: oauth2-sign-in, "A local run signs in the same way").
+"""`fcon run` of a connector package that signs in with OAuth2 (spec: oauth2-sign-in, "A local run signs in the same way").
 
 oauth2-tokens design decision 10; issue 88, C7. The project reads the POS package's stream
 "invoices" and writes its operation "prices" through the connection `shop-pos`; the package,
@@ -18,15 +18,6 @@ from typing import cast
 
 import pytest
 from token_address_kit import TokenAddress, TokenHandler, TokenServer
-
-from fcon_cli import delivering
-from fcon_cli.problems import ProblemError
-from fcon_cli.project.findings import Report
-from fcon_cli.project.layout import importing, load
-from fcon_sdk import import_declarations
-from fcon_sdk.changes import Change, ChangeBlock
-from fcon_sdk.core.sending import outcomes_of
-from fcon_sdk.values import Partition
 
 type Fcon = Callable[..., tuple[int, str]]  # the `fcon` fixture (conftest.py)
 
@@ -239,13 +230,6 @@ def test_a_local_run_never_prints_the_access_token(shop: Path, token_address: To
     assert (code, "the POS answered Shop-oauthtoken" in output, ACCESS_TOKEN in output) == (1, True, False)
 
 
-def test_a_deliverys_sender_masks_the_access_token(shop: Path, token_address: TokenAddress, api: _Api):
-    local_settings(shop, token_address, api)
-    sender = delivering.load_sender(shop, "shop-flows.prices", {"FCON_SIGN_IN_ALLOW_HTTP": "true"})
-
-    assert ACCESS_TOKEN not in sender.mask.text(f"the POS refused Shop-oauthtoken {ACCESS_TOKEN}")
-
-
 def test_a_refused_sign_in_stops_the_run_before_it_reads(
     shop: Path, token_address: TokenAddress, api: _Api, fcon: Fcon
 ):
@@ -300,35 +284,3 @@ def test_a_development_setting_other_than_true_or_false_is_a_problem(
     code, output = fcon("run", "invoices-in")
 
     assert code != 0 and "FCON_SIGN_IN_ALLOW_HTTP" in output and token_address.received == []
-
-
-def _block() -> ChangeBlock:
-    change = Change("SKU-1#0", "upsert", "SKU-1", {"sku": "SKU-1"}, "k")
-    return ChangeBlock("d", 0, Partition({}), "changes", "d:0", (change,))
-
-
-def test_a_deliverys_destination_calls_with_the_access_token(shop: Path, token_address: TokenAddress, api: _Api):
-    local_settings(shop, token_address, api)
-    sender = delivering.load_sender(shop, "shop-flows.prices", {"FCON_SIGN_IN_ALLOW_HTTP": "true"})
-
-    outcomes_of(sender.destination, sender.ctx, _block(), reversing=False)
-
-    assert api.authorizations == [f"Shop-oauthtoken {ACCESS_TOKEN}"]
-
-
-def test_a_deliverys_failed_sign_in_is_a_problem(shop: Path, token_address: TokenAddress, api: _Api):
-    local_settings(shop, token_address, api, with_secrets=False)
-
-    with pytest.raises(ProblemError, match="sign-in failed: the client secret and refresh token aren't set"):
-        delivering.load_sender(shop, "shop-flows.prices", {"FCON_SIGN_IN_ALLOW_HTTP": "true"})
-
-
-def test_a_destination_that_signs_in_no_way_has_no_sign_in(shop: Path):
-    project = load(shop, Report("test"))
-    with importing(project):
-        route = import_declarations(project.module).flows[0].routes[0]
-
-    sender = delivering._sender(project, route.local_name, route.connector, {})  # pyright: ignore[reportPrivateUsage]
-
-    with pytest.raises(Exception, match="signs in no way"):
-        sender.ctx.http.signed_in("GET", "https://pos.example.test/api/items")

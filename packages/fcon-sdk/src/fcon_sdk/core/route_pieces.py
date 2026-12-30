@@ -16,8 +16,8 @@ transforms run between the record transforms and the numbering, on the whole blo
 deleted record never reaches the transforms and a transform's `Delete()` sends nothing (#146).
 `block_pieces` also names the source keys left with no
 piece, which a host answers beside the pieces, and logs a block's count of pieces deleted by
-`Delete()`; `shaped` logs a transform's error too. The in-memory engine and the package host and
-`fcon data deliver` all call these (design decisions 1 to 3), so the two cannot drift. Never sends
+`Delete()`; `shaped` logs a transform's error too. The in-memory engine and the package host both
+call these (design decisions 1 to 3), so the two cannot drift. Never sends
 anything itself.
 """
 

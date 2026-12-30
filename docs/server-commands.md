@@ -21,6 +21,9 @@ uninstalling: OpenSpec change `package-install` (issue #67); switching versions:
 | `fcon deliveries supersede <delivery> --by <later> --reason <text> --env <name>` | A failed delivery superseded by a later one of its slice that holds all of it | operator |
 | `fcon deliveries send-again <route> <record> --env <name> [--reason <text>]` | An open set-aside record sent again, in a delivery of its own | operator |
 | `fcon deliveries dismiss <route> <record> --reason <text> --env <name>` | An open set-aside record closed, saying why | operator |
+| `fcon deliveries replay <delivery> --reason <text> --env <name>` | A new delivery of a delivery's kept version, for a destination that lost it (refused while a newer version of the slice is waiting, applying or applied); the answer names it | operator |
+| `fcon deliveries reverse <delivery> --reason <text> --env <name>` | An applied delivery undone at its destination by its next try, on a route whose destination can undo it | operator |
+| `fcon deliveries xref <route> <key> --env <name> [--set <id> --reason <text>]` | A record's id at the destination, with the delivery that set it; `--set` corrects it | operator |
 | `fcon check --env <name>` | The offline check (`docs/project-commands.md`), then what only the environment knows | operator |
 | `fcon publish <file> --env <name> [--install]` | Sends a package file (`fcon build`'s `dist/<package>-<version>.fcon`) to the environment's registry, which keeps it with every library its lock pins ([Publishing](#publishing-a-package-version)); with `--install`, installs it next | operator, or a publishing token |
 | `fcon install <package> [<version>] [--trial] --env <name>` | Installs a published version, the newest not withdrawn when none is named ([Installing](#installing-withdrawing-and-uninstalling)) | operator |
@@ -30,6 +33,11 @@ uninstalling: OpenSpec change `package-install` (issue #67); switching versions:
 | `fcon packages --env <name>` | Each package's switched-on version, its checksum, and its switch in progress or failed | viewer |
 
 Every command takes `--json`.
+
+No `fcon data` command changes a delivery: `fcon data deliver`, `replay`, `reverse`, `dismiss` and
+`xref` are gone (#209). Only workers deliver; every move of a delivery or a set-aside record goes
+through the server with a token, above. `fcon data deliveries`, `follow`, `set-aside` and `waiting`
+still read a development database.
 
 ## Tokens
 
@@ -458,6 +466,10 @@ asked for is at most 300 characters; neither it nor a reason holds a control cha
 | `POST /api/v1/deliveries/<id>/retry` | `{"row_version": N, "reason": "..."}` | the delivery |
 | `POST /api/v1/deliveries/<id>/skip` | `{"row_version": N, "reason": "..."}`, the reason required | `{"delivery": {...}, "catch_up": "<id>" or null}` |
 | `POST /api/v1/deliveries/<id>/supersede` | `{"row_version": N, "by": "<later delivery>", "reason": "..."}`, the reason required | the delivery |
+| `POST /api/v1/deliveries/<id>/replay` | `{"row_version": N, "reason": "..."}`, the reason required | `{"delivery": {...}, "replay": "<id>"}` |
+| `POST /api/v1/deliveries/<id>/reverse` | `{"row_version": N, "reason": "..."}`, the reason required | the delivery |
+| `GET /api/v1/routes/<route>/cross-references/<key>` | | `{"key", "dest_id", "delivery_id", "row_version"}`; 404 when the route holds no id of the key |
+| `POST /api/v1/routes/<route>/cross-references/<key>` | `{"dest_id": "...", "row_version": N, "reason": "..."}`, the reason required | the same, as it is now |
 | `GET /api/v1/routes/<route>/set-aside?state=<state>&before=<older>` | | `{"records": [...], "older": "..." or null}`, a page, newest first |
 | `POST /api/v1/routes/<route>/set-aside/<id>/send-again` | `{"row_version": N, "reason": "..."}` | `{"record": "<id>", "state": "retrying"}` |
 | `POST /api/v1/routes/<route>/set-aside/<id>/dismiss` | `{"row_version": N, "reason": "..."}`, the reason required | `{"record": "<id>", "state": "dismissed"}` |
