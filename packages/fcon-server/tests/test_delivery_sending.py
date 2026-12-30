@@ -443,6 +443,25 @@ def test_renewing_stops_once_the_lease_is_lost(warehouse: Ledger, database_url: 
 class TestKeptAlive:
     """The timer that renews an attempt's lease while its block is in flight."""
 
+    def test_a_renewal_that_keeps_the_lease_renews_again_on_the_next_tick(
+        self, store: Store, tenant: Context, monkeypatch: pytest.MonkeyPatch
+    ):
+        answers: list[str] = []
+
+        def kept_then_stopped(*_: object) -> bool:
+            answers.append("asked")
+            return len(answers) < 2
+
+        monkeypatch.setattr(sending, "keep_alive", kept_then_stopped)
+
+        with sending.KeptAlive(store, tenant, Started(new_id(), 1, 1), every=timedelta(milliseconds=20)):
+            deadline = time.monotonic() + 5
+            while len(answers) < 2 and time.monotonic() < deadline:
+                time.sleep(0.01)
+            time.sleep(0.1)
+
+        assert answers == ["asked", "asked"]
+
     def test_a_renewal_the_store_refuses_is_tried_again_on_the_next_tick(
         self, store: Store, tenant: Context, monkeypatch: pytest.MonkeyPatch
     ):
