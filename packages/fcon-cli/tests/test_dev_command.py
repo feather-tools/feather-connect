@@ -44,19 +44,28 @@ class Ticking:
 def a_route(**changes: object) -> Json:
     route: Json = {
         "name": "shop-flows.crm", "received": 3, "deliveries": [], "delivery_count": 1, "set_aside": [],
-        "set_aside_count": 0, "holds": [], "hold_count": 0,
+        "set_aside_count": 0, "holds": [], "hold_count": 0, "others": [], "other_count": 0,
     }  # fmt: skip
     return route | {"deliveries": [a_delivery()]} | changes
 
 
 def a_delivery(state: str = "applied", **changes: object) -> Json:
-    return {"id": "d", "state": state, "reason": None, "error": None, "is_stuck": False} | changes
+    return {
+        "id": "d",
+        "state": state,
+        "reason": None,
+        "error": None,
+        "is_stuck": False,
+        "is_moving": False,
+        "received": 3,
+    } | changes
 
 
 def a_run(*routes: Json, **changes: object) -> Json:
     counts = {"read": 3, "added": 3, "changed": 0, "unchanged": 0, "deleted": 0, "set_aside": 0, "held": 0}
     run: Json = {
-        "id": RUN, "state": "succeeded", "is_over": True, "counts": counts, "failed": [], "set_aside_at_read": [],
+        "id": RUN, "state": "succeeded", "is_over": True, "counts": counts, "failed": [], "tried_again": [],
+        "set_aside_at_read": [],
         "routes": list(routes or [a_route()]),
     }  # fmt: skip
     return run | changes
@@ -306,6 +315,41 @@ def test_a_delivery_that_needs_a_person_is_a_finding(hub: Hub, delivery: Json, c
     assert says in found.message
 
 
+def test_an_earlier_tries_failed_delivery_is_an_error_though_nothing_changed(hub: Hub):
+    others = [a_delivery("failed", id="old", error="no answer"), a_delivery("waiting", id="next", is_stuck=True)]
+    hub.answers[f"GET /api/v1/runs/{RUN}"] = a_run(a_route(deliveries=[], delivery_count=0, others=others))
+
+    report = tried()
+
+    [found] = report.findings
+    assert (found.code, report.exit_code) == ("delivery-failed", 1)
+    assert found.message == "from before this run: the delivery failed: no answer"
+    assert found.fix.endswith("fcon deliveries retry old --env dev")
+
+
+def test_a_route_new_in_this_version_says_what_it_was_first_sent(hub: Hub):
+    sending = a_run(a_route(others=[a_delivery("applying", is_moving=True)]))
+    hub.answers[f"GET /api/v1/runs/{RUN}"] = [sending, a_run(a_route(others=[a_delivery()]))]
+
+    report = tried()
+
+    assert report.lines[-1] == "crm: new in this version, so it was first sent every record: received 3."
+    [shown] = report.data["routes"]  # pyright: ignore[reportGeneralTypeIssues, reportUnknownVariableType]
+    assert shown["received"] == 6
+
+
+def test_a_run_out_of_time_says_what_it_is_stopped_by(hub: Hub):
+    moving = a_delivery("waiting", is_moving=True, error="connection refused")
+    again = [{"id": "t", "kind": "read", "error": "no such host"}]
+    run = a_run(a_route(deliveries=[moving]), a_route(others=[a_delivery("applying", is_moving=True)]))
+    hub.answers[f"GET /api/v1/runs/{RUN}"] = run | {"is_over": False, "tried_again": again}
+
+    said = refusal().message
+
+    assert "the read is tried again: no such host; shop-flows.crm is waiting: connection refused;" in said
+    assert said.endswith("shop-flows.crm is applying")
+
+
 def test_more_deliveries_than_are_listed_are_counted(hub: Hub):
     hub.answers[f"GET /api/v1/runs/{RUN}"] = a_run(a_route(delivery_count=51))
 
@@ -315,7 +359,13 @@ def test_more_deliveries_than_are_listed_are_counted(hub: Hub):
 def test_records_set_aside_and_held_are_warnings(hub: Hub):
     route = a_route(
         set_aside=[{"key": "2", "reason": "the name is too long"}], set_aside_count=1,
-        holds=[{"key": "3", "op": "delete", "rule": "mass-delete"}, {"key": "4", "op": "new", "rule": None}], hold_count=2,
+        holds=[
+            {"key": "3", "op": "delete", "rule": "mass-delete", "waits_for": "approval"},
+            {"key": "4", "op": "new", "rule": None, "waits_for": "approval"},
+            {"key": "5", "op": "update", "rule": None, "waits_for": "earlier"},
+            {"key": "6", "op": "new", "rule": None, "waits_for": "parent"},
+        ],
+        hold_count=4,
     )  # fmt: skip
     hub.answers[f"GET /api/v1/runs/{RUN}"] = a_run(route, set_aside_at_read=[{"key": "9", "reason": "no key"}])
 
@@ -326,6 +376,8 @@ def test_records_set_aside_and_held_are_warnings(hub: Hub):
         "record 2 is set aside: the name is too long",
         "the delete of record 3 waits for approval: mass-delete",
         "the new of record 4 waits for approval",
+        "the update of record 5 waits behind an earlier change of it",
+        "the new of record 6 waits for its parent's record",
     ]
     assert report.exit_code == 0
     [shown] = report.data["routes"]  # pyright: ignore[reportGeneralTypeIssues, reportUnknownVariableType]

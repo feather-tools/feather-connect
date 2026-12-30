@@ -19,10 +19,11 @@ from server_kit import Ledger, a_catalog, an_order, kept_of
 from fcon_server.app import create_app
 from fcon_server.dashboard import run_results
 from fcon_server.dashboard.run_results import RunResult, run_result
-from fcon_server.delivery import listing, sending
+from fcon_server.delivery import behind, listing, sending, starting
 from fcon_server.delivery.holding import ToHold
 from fcon_server.engine.runs import NewRun, add_run
 from fcon_server.engine.tasks import NewTask, add_task
+from fcon_server.events import claims
 from fcon_server.signing import SecretKeys
 from fcon_server.store.context import Context
 from fcon_server.store.errors import NotFoundError
@@ -67,6 +68,20 @@ class Hub:
                 [self.read_id, delivery_id],
             )
         return delivery_id
+
+    def of_slice(self, delivery_id: UUID) -> None:
+        """Gives the read task the delivery's slice, as a read has it."""
+        self.force_task(self.context, self.read_id, partition_id=self.erp.read(delivery_id).partition_id)
+
+    def tried_and_put_back(self, error: str) -> None:
+        """Gives the read task a try that failed in a way that passes, so it is tried again."""
+        with psycopg.connect(self.database_url) as connection:
+            connection.execute(
+                "INSERT INTO fcon.task_attempt (tenant_id, id, task_id, claim_token, attempt, outcome, error_class,"
+                " error_message, started_at, ended_at, created_at, created_by) VALUES"
+                " (%s, %s, %s, %s, 1, 'retried', 'passing', %s, now(), now(), now(), 'system:test')",
+                [self.context.tenant_id, uuid4(), self.read_id, uuid4(), error],
+            )
 
     def ended(self, run_state: str = "succeeded", **task: object) -> None:
         """Ends the read task, with `task`'s columns, and the run."""
@@ -172,6 +187,34 @@ def test_another_runs_delivery_is_not_shown(hub: Hub):
     assert (shown.routes[0].deliveries, shown.counts.added) == ((), 0)
 
 
+def test_an_earlier_runs_failed_delivery_is_among_the_others(hub: Hub):
+    fail(hub.erp, hub.erp.seal(an_order(1001)), "no answer")
+    hub.erp.apply(hub.erp.seal(an_order(1002, day="2026-10-19")))
+    hub.ended()
+
+    [erp] = hub.result().routes
+
+    assert ([(each.state, each.error) for each in erp.others], erp.other_count) == ([("failed", "no answer")], 1)
+
+
+def test_the_whole_state_a_new_route_got_is_among_the_others(hub: Hub):
+    hub.erp.apply(hub.seal(an_order(1001)))
+    hub.erp.run(lambda tx: starting.start_route(tx, hub.erp.route_id, "added"))
+    hub.ended()
+
+    [erp] = hub.result().routes
+
+    assert [(each.state, each.is_moving) for each in erp.others] == [("waiting", True)]
+
+
+def test_a_read_tried_again_says_its_last_error(hub: Hub):
+    hub.tried_and_put_back("no answer")
+
+    shown = hub.result()
+
+    assert ([each.error for each in shown.tried_again], shown.failed) == (["no answer"], ())
+
+
 def test_a_failed_read_says_its_error(hub: Hub):
     hub.ended("failed", state="failed")
 
@@ -182,17 +225,13 @@ def test_a_failed_read_says_its_error(hub: Hub):
 
 def test_the_records_set_aside_are_shown_with_why(hub: Hub):
     delivery_id = hub.seal(an_order(1001), an_order(1002))
-    version = {"dataset_id": hub.erp.dataset_id, "block_number": 0, "row_index": 0, "state": "open"}
+    row = {"dataset_id": hub.erp.dataset_id, "block_number": 0, "row_index": 0, "state": "open"}
+    on_route = {"route_id": hub.erp.route_id, "delivery_id": delivery_id, "key": "1001"}
+    why = {"reason_kind": "refused", "reason": "the name is too long"}
     with hub.store.transaction(hub.context) as tx:
-        found = tx.fetch_one(
-            Id, "SELECT version_id AS id FROM fcon.delivery WHERE tenant_id = %(tenant_id)s AND id = %(id)s",
-            {"id": delivery_id},
-        )  # fmt: skip
-        assert found is not None
-        on_route = {"route_id": hub.erp.route_id, "delivery_id": delivery_id, "key": "1001"}
-        tx.insert(SET_ASIDE_RECORD, version | on_route | {"reason_kind": "refused", "reason": "the name is too long"})
-        at_read = {"version_id": found.id, "key": "1002", "reason_kind": "refused", "reason": "no total"}
-        tx.insert(SET_ASIDE_RECORD, version | at_read)
+        tx.insert(SET_ASIDE_RECORD, row | on_route | why)
+        claims.set_aside(tx, hub.erp.dataset_id, "1002", ("fetch_failed", "no total"))  # as a read does
+    hub.of_slice(delivery_id)
 
     shown = hub.result()
 
@@ -211,9 +250,27 @@ def test_the_changes_waiting_for_approval_are_shown(hub: Hub):
 
     shown = hub.result()
 
-    assert [(each.key, each.op) for each in shown.routes[0].holds] == [(first.key, "update")]
+    assert [(each.key, each.op, each.waits_for) for each in shown.routes[0].holds] == [
+        (first.key, "update", "approval")
+    ]
     assert shown.routes[0].received == 1
     assert shown.counts.held == 1
+
+
+def test_a_change_behind_one_that_waits_is_shown_but_not_counted_as_held(hub: Hub):
+    first = hub.erp.started(hub.erp.seal(an_order(1001)))
+    change = hub.erp.run(lambda tx: sending.block_changes(tx, first, 0).changes[0])
+    hub.erp.take_out(first, ToHold(kept_of(change)))
+    hub.erp.finish_without(first, change.key)
+    mine = hub.erp.started(hub.seal(an_order(1001, amount="11.00")))
+    hub.erp.run(lambda tx: behind.split_followers(tx, mine, sending.block_changes(tx, mine, 0).changes))
+    hub.erp.finish_without(mine, change.key)
+    hub.ended()
+
+    shown = hub.result()
+
+    assert [(each.key, each.waits_for) for each in shown.routes[0].holds] == [(change.key, "earlier")]
+    assert (shown.routes[0].received, shown.routes[0].hold_count, shown.counts.held) == (0, 1, 0)
 
 
 def test_a_delivery_held_whole_counts_all_its_changes(hub: Hub):

@@ -22,10 +22,11 @@ Every command takes `--json`. `fcon check --env` and the server commands are in 
 
 `fcon dev` runs a flow the way production does: a server holds the package, a worker runs its code
 apart from everything else, and what was read and delivered is in the ledger. For that you run a hub
-of your own, in Docker, from a checkout of Feather Connect. Set it up once:
+of your own, in Docker, from a checkout of Feather Connect. It needs `FCON_SECRET_KEY` and
+`FCON_ENCRYPTION_KEY` in the checkout's `.env`: `.env.example` says how to make each, and a worktree's
+`.env` has both. Set it up once:
 
 ```sh
-uv run scripts/worktree_env.py <issue>            # writes .env with the hub's two keys, if you have none
 docker compose --profile hub up -d --build        # Postgres, a server on http://127.0.0.1:8088, a worker
 docker compose --profile hub exec hub-server fcon users add admin                              # asks for a password
 docker compose --profile hub exec hub-server fcon tokens add dev --user admin --role operator  # shown only once
@@ -52,7 +53,8 @@ orders-sync-destination: received 3, set aside 0, held 0; deliveries: applied.
 ```
 
 Change the flow and run it again: the hub remembers what it read, so the second try sends only what
-changed. The hub's dashboard, at its address, shows every run, record and delivery.
+changed. So a delivery that failed stays failed until you send it again, and each try says so, with the
+command that does it (`fcon deliveries retry`). The hub's dashboard, at its address, shows every run, record and delivery.
 
 - Each try is a version of its own: the project's version with `.post` and the time (UTC) after it,
   stamped on a copy. Your files and `dist/` stay as they are.
@@ -60,6 +62,8 @@ changed. The hub's dashboard, at its address, shows every run, record and delive
   machine is at `host.docker.internal` for the worker, not at `127.0.0.1`.
 - `--timeout` is how many seconds each wait (the install, the switch, the run) may take, from 1 to
   3600. A try that runs out of time says what it waited for; the hub goes on with it.
+- A library from the project's uv workspace (`workspace = true`) is refused: name it by its path. A
+  project inside a workspace is locked on its own for a try, without the workspace's `uv.lock`.
 - `--bundle` puts the libraries in the package file, for a hub that reaches no package index.
 - Refused, with nothing sent: an address that is not this machine's (`not-this-machine`). Refused,
   with nothing published: a protected server (`protected-server`), and one with no worker (`no-worker`).
@@ -157,7 +161,7 @@ one raises `schema`.
 | `package`, `files` | `new` | the project's package name; the files written, relative to the project |
 | `package`, `version`, `flows`, `datasets`, `routes` | `check` | what the package declares, by local name |
 | `flow`, `counts`, `routes` | `run` | `counts`: `read`, `added`, `changed`, `unchanged`, `deleted`, `set_aside`, `held`; each route: `name`, `received` (a number), `set_aside` (`key`, `reason`), `holds` (`key`, `op`, `reason`), `deliveries` (`state`, `reason`) |
-| `flow`, `counts`, `routes`, `runs`, `environment`, `package`, `version` | `dev` | `counts` and `routes` as `run` has them, a hold's `reason` being the rule it waits for; at most 50 of each list per route and run, with `received` always the whole number; the ids of the runs; the hub, and the package and stamped version it ran |
+| `flow`, `counts`, `routes`, `runs`, `environment`, `package`, `version` | `dev` | `counts` and `routes` as `run` has them, a hold's `reason` being the rule it waits for; at most 50 of each list per route and run, with `received` always the whole number; a route new in this version counts the whole state it was first sent in `received`; the ids of the runs; the hub, and the package and stamped version it ran |
 | `tests` | `test` | `passed`, `failed`, `errors`, `skipped` |
 | `files` | `build` | the wheel, the catalog file and the package file, relative to the project; empty when nothing was built |
 | `package_file`, `checksum` | `build` | the package file, relative to the project, and its SHA-256 as 64 lower-case hex digits; only when it was built |

@@ -1,6 +1,7 @@
 """The stamped copy of a project `fcon dev` builds (dev-loop, design decision 2): a version of its own, the project untouched."""
 
 import shutil
+import sys
 import tomllib
 from datetime import UTC, datetime
 from pathlib import Path
@@ -65,6 +66,31 @@ def test_what_is_the_developers_own_or_data_stays_out_of_the_copy(
     there = {each.name for each in copy.iterdir()}
     assert there.isdisjoint({".env", "fcon.local.toml", "warehouse.duckdb", "orders.csv", ".git", ".venv", "dist"})
     assert (copy / "src/kept.csv").is_file()
+
+
+def test_a_folder_of_code_named_build_is_copied(project: Path, tmp_path: Path):
+    (project / "src/shop_flows/build").mkdir()
+    (project / "src/shop_flows/build/orders.py").write_text("", encoding="utf-8")
+
+    copy, _ = copied(project, tmp_path)
+
+    assert (copy / "src/shop_flows/build/orders.py").is_file()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="making a symbolic link needs a right there")
+def test_an_editors_lock_file_does_not_stop_a_try(project: Path, tmp_path: Path):
+    (project / "src/.#orders.py").symlink_to("nobody@nowhere")
+
+    copied(project, tmp_path)
+
+
+def test_a_library_of_the_projects_workspace_is_refused(project: Path, tmp_path: Path):
+    path = project / "pyproject.toml"
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text.replace("[tool.uv.sources]\n", "[tool.uv.sources]\nlib = { workspace = true }\n"), "utf-8")
+
+    with pytest.raises(UsedWronglyError, match="lib comes from the project's uv workspace"):
+        copied(project, tmp_path)
 
 
 def test_a_path_out_of_the_project_is_still_found_from_the_copy(project: Path, tmp_path: Path):

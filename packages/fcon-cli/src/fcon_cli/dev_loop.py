@@ -15,7 +15,7 @@ import tempfile
 import time
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
@@ -77,15 +77,15 @@ class _Hub:
     say: Callable[[str], None]
     clock: Clock
 
-    def until[T](self, look: Callable[[], T | None], waited_for: str, fix: str) -> T:
-        """What `look` finds, asked again until it finds something; `UsedWronglyError` when time runs out."""
+    def until[T](self, look: Callable[[], T | None], waited_for: str, fix: str, why: Callable[[], str] = str) -> T:
+        """What `look` finds, asked again until it finds something; `UsedWronglyError` when time runs out, saying `why()`."""
         ends = self.clock.monotonic() + self.timeout_s
         while (found := look()) is None:
             if self.clock.monotonic() >= ends:
                 raise UsedWronglyError(
                     "took-too-long",
                     f"environment {self.env.name}",
-                    f"{waited_for} did not end within {self.timeout_s:g} seconds",
+                    f"{waited_for} did not end within {self.timeout_s:g} seconds{why()}",
                     fix,
                 )
             self.clock.sleep(POLL_S)
@@ -179,20 +179,41 @@ def _switched_on(hub: _Hub, package: str, version: str) -> None:
     hub.until(look, f"switching to {package} {version}", f"See its state: fcon packages --env {hub.env.name}")
 
 
+def _is_done(run: Json) -> bool:
+    """Whether the run is over and nothing else on its routes is still being sent, such as an earlier try's delivery."""
+    return run["is_over"] and not any(each["is_moving"] for route in run["routes"] for each in route["others"])
+
+
+def _still_going(runs: list[Json]) -> str:
+    """What keeps the runs from ending, for the message of a try that ran out of time: each last error, else each state."""
+    said = [f"the {work['kind']} is tried again: {work['error']}" for run in runs for work in run["tried_again"]]
+    said += [
+        f"{route['name']} is {each['state']}{': ' + each['error'] if each['error'] else ''}"
+        for run in runs
+        for route in run["routes"]
+        for each in [*route["deliveries"], *route["others"]]
+        if each["is_moving"]
+    ]
+    return "".join(f"; {each}" for each in dict.fromkeys(said))
+
+
 def _ran(hub: _Hub, flow: str) -> list[Json]:
     """The flow's run, or one per row of its table of slices, started and waited for until each is over."""
     started = call(hub.env, "POST", f"/api/v1/flows/{quote(flow, safe='')}/runs", {})["runs"]
     paths = [f"/api/v1/runs/{quote(str(each), safe='')}" for each in cast(list[str], started)]
 
+    seen: list[Json] = []
+
     def look() -> list[Json] | None:
-        """Every run, once all are over; None until then."""
-        runs = [cast(Json, call(hub.env, "GET", path)) for path in paths]
-        return runs if all(run["is_over"] for run in runs) else None
+        """Every run, once all are done; None until then."""
+        seen[:] = [cast(Json, call(hub.env, "GET", path)) for path in paths]
+        return seen if all(_is_done(run) for run in seen) else None
 
     return hub.until(
         look,
         f"the run of {flow}",
         f"It goes on there: see it on {hub.env.origin}/runs, or with fcon runs --env {hub.env.name}",
+        lambda: _still_going(seen),
     )
 
 
@@ -241,7 +262,7 @@ def try_flow(report: Report, start: Path, env: Environment, asked: Try, hears: H
             package, version = _put_on(hub, file)
     hub.say(f"running {asked.flow}")
     with _answers_as_the_api_does(env):
-        _say_runs(report, asked.flow, _ran(hub, f"{package}.{asked.flow}"))
+        _say_runs(report, asked.flow, _ran(hub, f"{package}.{asked.flow}"), env.name)
     report.data |= {"environment": env.name, "package": package, "version": version}
 
 
@@ -271,11 +292,14 @@ def _failed_work(run: Json) -> list[Finding]:
     ]
 
 
-def _delivery_findings(where: str, delivery: Json) -> list[Finding]:
-    """What a person has to do about a delivery: correct a failed one, approve a held one, or clear the one in front."""
+def _delivery_findings(where: str, delivery: Json, env: str) -> list[Finding]:
+    """What a person has to do about a delivery on `env`: retry a failed one, approve a held one, or clear the one in front."""
     said = str(delivery["error"] or delivery["reason"] or "no reason given")
     if delivery["state"] == "failed":
-        fix = "Correct the destination or its settings, then try again."
+        fix = (
+            "Correct the destination or its settings, then send it again, as a new try reads only what changed: "
+            f"fcon deliveries retry {delivery['id']} --env {env}"
+        )
         return [Finding(Level.ERROR, "delivery-failed", where, f"the delivery failed: {said}", fix)]
     if delivery["state"] == "held":
         fix = "Approve or reject it on the hub's Holds page."
@@ -287,23 +311,37 @@ def _delivery_findings(where: str, delivery: Json) -> list[Finding]:
     return []
 
 
+def _waits(hold: Json) -> tuple[str, str]:
+    """What a change that waits is said to wait for, and what to do."""
+    if hold["waits_for"] == "earlier":
+        return "waits behind an earlier change of it", "Decide the earlier change on the hub's Holds page."
+    if hold["waits_for"] == "parent":
+        return "waits for its parent's record", "It is sent once the parent route has sent that record."
+    rule = f": {hold['rule']}" if hold["rule"] else ""
+    return f"waits for approval{rule}", "Approve or reject it on the hub's Holds page."
+
+
 def _record_findings(where: str, aside: list[Json], holds: list[Json]) -> list[Finding]:
-    """Each record set aside, and each change waiting for approval, as a warning."""
-    fix = "Correct the record at the source, or what refuses it; the next run sends it."
+    """Each record set aside, and each change that waits, as a warning."""
+    fix = "Correct the record at the source; or correct what refuses it, then send it again on the hub's page of the route."
     found = [
         Finding(Level.WARNING, "set-aside", where, f"record {each['key']} is set aside: {each['reason']}", fix)
         for each in aside
     ]
-    approve = "Approve or reject it on the hub's Holds page."
-    return found + [
-        Finding(
-            Level.WARNING,
-            "held",
-            where,
-            f"the {each['op']} of record {each['key']} waits for approval{': ' + each['rule'] if each['rule'] else ''}",
-            approve,
-        )
-        for each in holds
+    waiting = [(f"the {each['op']} of record {each['key']}", *_waits(each)) for each in holds]
+    return found + [Finding(Level.WARNING, "held", where, f"{what} {says}", do) for what, says, do in waiting]
+
+
+def _other_findings(where: str, others: list[Json], env: str) -> list[Finding]:
+    """What a person has to do about the route's deliveries of earlier runs, so a destination not up to date is never called fine.
+
+    One that only waits behind another is not said: the one in front is.
+    """
+    return [
+        replace(found, message=f"from before this run: {found.message}")
+        for each in others
+        if not each["is_stuck"]
+        for found in _delivery_findings(where, each, env)
     ]
 
 
@@ -318,27 +356,33 @@ def _route_line(name: str, parts: list[Json]) -> str:
     return f"{name}: received {received}, set aside {aside}, held {held}; deliveries: {said or 'nothing to deliver'}."
 
 
-def _say_route(report: Report, name: str, parts: list[Json]) -> Json:
+def _say_route(report: Report, name: str, parts: list[Json], env: str) -> Json:
     """Puts the route's line and findings into `report`; gives it as the JSON answer has it."""
     where = f"route {name}"
     report.lines.append(_route_line(name, parts))
+    others = list({each["id"]: cast(Json, each) for part in parts for each in part["others"]}.values())
+    whole_state = sum(int(each["received"]) for each in others if each["state"] == "applied")
+    if whole_state:
+        report.lines.append(f"{name}: new in this version, so it was first sent every record: received {whole_state}.")
     deliveries = [cast(Json, each) for part in parts for each in part["deliveries"]]
     aside = [cast(Json, each) for part in parts for each in part["set_aside"]]
     holds = [cast(Json, each) for part in parts for each in part["holds"]]
-    for finding in [found for each in deliveries for found in _delivery_findings(where, each)]:
+    for finding in [found for each in deliveries for found in _delivery_findings(where, each, env)]:
+        report.add(finding)
+    for finding in _other_findings(where, others, env):
         report.add(finding)
     for finding in _record_findings(where, aside, holds):
         report.add(finding)
     return {
         "name": name,
-        "received": sum(int(part["received"]) for part in parts),
+        "received": sum(int(part["received"]) for part in parts) + whole_state,
         "set_aside": aside,
-        "holds": [{"key": each["key"], "op": each["op"], "reason": each["rule"]} for each in holds],
+        "holds": [{"key": each["key"], "op": each["op"], "reason": each["rule"] or _waits(each)[0]} for each in holds],
         "deliveries": [{"state": each["state"], "reason": each["error"] or each["reason"]} for each in deliveries],
     }
 
 
-def _say_runs(report: Report, flow: str, runs: list[Json]) -> None:
+def _say_runs(report: Report, flow: str, runs: list[Json], env: str) -> None:
     """Puts what the flow's runs did into `report`: their counts, each route's line, and what a person has to do."""
     counts = _added_up(runs)
     of_runs = "" if len(runs) == 1 else f" in {plural(len(runs), 'run')}"
@@ -355,5 +399,5 @@ def _say_runs(report: Report, flow: str, runs: list[Json]) -> None:
     parts: dict[str, list[Json]] = {}
     for route in (cast(Json, each) for run in runs for each in run["routes"]):
         parts.setdefault(str(route["name"]).split(".", 1)[1], []).append(route)
-    routes = [_say_route(report, name, found) for name, found in parts.items()]
+    routes = [_say_route(report, name, found, env) for name, found in parts.items()]
     report.data = {"flow": flow, "counts": counts, "routes": routes, "runs": [run["id"] for run in runs]}

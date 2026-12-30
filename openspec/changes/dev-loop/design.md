@@ -47,6 +47,8 @@ Left out of the copy: what a template's copy leaves out (`.venv`, `dist`, caches
 files), `.git`, DuckDB files, and top-level files over 10 MB. A source given by a relative path in
 `pyproject.toml` is made absolute, so it is still found.
 
+A library of the project's uv workspace is refused, as the copy is outside it.
+
 Rejected: changing the version in place and putting it back. A try stopped halfway would leave the
 project changed. Rejected: letting a development server replace a published version. It would weaken
 what every other server relies on.
@@ -58,6 +60,12 @@ operator's), the reason in a protected environment, a flow over a table of slice
 in one place. `GET /api/v1/runs/{id}` gives the run, its counts, and each route's deliveries,
 set-aside records and holds, at most 50 of each with how many there are; for an operator, as the
 delivery routes are. A delivery belongs to a run when a read task of the run read its version.
+
+Beside its own, a route shows its `others`: deliveries of other runs that are not finished, and those
+that gave a route new in the run's version its whole state. A try reads only what changed, so without
+them a second try after a failed delivery would find nothing to send and call the flow fine while the
+destination still lacks the records. The command waits for the others too, and reports each failed one
+as an error. It also shows work being tried again with its last error, so a wait that runs out says why.
 
 It says `is_over` when the run has ended and none of its deliveries can still move by itself: each is
 applied, skipped, superseded, reversed, lost, failed, held, or waiting behind one that failed or is held.
