@@ -457,13 +457,19 @@ def test_a_waiting_delivery_may_be_skipped_and_an_applied_one_not(ledger: Ledger
     assert page(client, f"/deliveries/{applied}").select("main .actions") == []
 
 
-def test_a_delivery_being_tried_again_says_so(ledger: Ledger, client: TestClient):
+def test_a_delivery_being_tried_again_says_so_and_may_be_skipped_with_a_warning(ledger: Ledger, client: TestClient):
     delivery_id = ledger.seal(an_order(1001))
     try_again(ledger, delivery_id, "timed out")
+    path = f"/deliveries/{delivery_id}"
+    shown = page(client, path)
 
-    state = fact(page(client, f"/deliveries/{delivery_id}"), "State")
+    done = press(client, shown, "Skip", reason="sent by hand")
 
-    assert state.startswith("retrying Retrying: try 1 of 6, last error: timed out, next try at ")
+    assert fact(shown, "State").startswith("retrying Retrying: try 1 of 6, last error: timed out, next try at ")
+    assert words(shown, "main .actions button") == ["Skip"]
+    assert "An earlier try may have sent part of it" in text_of(shown)
+    assert done.status_code == 303
+    assert fact(page(client, path), "State") == "skipped sent by hand (an earlier try may have sent part of it)"
 
 
 def test_a_viewer_is_refused_skip_and_supersede(ledger: Ledger, client: TestClient, site: Site):

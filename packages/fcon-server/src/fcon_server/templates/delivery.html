@@ -17,6 +17,7 @@
 {% if view.retry or view.skip or view.supersede or view.no_later %}<div class="actions">
 {% if view.retry %}{% set form = view.retry %}{% include "_action_form.html" %}{% endif %}
 {% if view.skip %}{% set form = view.skip %}{% include "_action_form.html" %}{% endif %}
+{% if view.skip_warning %}<p class="detail skip-warning">{{ view.skip_warning }}</p>{% endif %}
 {% if view.supersede %}
 <form class="action supersede" method="post" action="{{ view.supersede.action }}">
 {{ csrf_field() }}

@@ -12,7 +12,7 @@ from uuid import UUID, uuid4
 
 import psycopg
 import pytest
-from delivery_kit import answer, fail
+from delivery_kit import answer, fail, try_again
 from fastapi.testclient import TestClient
 from server_kit import Ledger, a_catalog, an_order
 
@@ -136,6 +136,33 @@ def test_a_skip_names_its_catch_up_and_keeps_why(api: TestClient, make_token: Ma
     shown = answered.json()
     assert (shown["delivery"]["state"], shown["delivery"]["reason"]) == ("skipped", "sent by hand")
     assert shown["catch_up"] is not None and shown["delivery"]["caught_up_by"]["id"] == shown["catch_up"]
+
+
+def test_a_delivery_is_skipped_between_its_tries_and_not_while_a_try_sends(
+    api: TestClient, make_token: MakeToken, erp: Ledger
+):
+    retrying = erp.seal(an_order(1001))
+    try_again(erp, retrying, "timed out")
+    sending = erp.seal(an_order(1002, day="2026-10-19"))
+    erp.started(sending)
+    token = as_(make_token(Role.OPERATOR))
+
+    skipped = api.post(
+        f"/api/v1/deliveries/{retrying}/skip",
+        json={"row_version": erp.read(retrying).row_version, "reason": "by hand"},
+        headers=token,
+    )
+    refused = api.post(
+        f"/api/v1/deliveries/{sending}/skip",
+        json={"row_version": erp.read(sending).row_version, "reason": "by hand"},
+        headers=token,
+    )
+
+    assert skipped.json()["delivery"]["state"] == "skipped"
+    assert (refused.status_code, refused.json()["error"]["message"]) == (
+        409,
+        "a try is sending now; skip after it ends",
+    )
 
 
 def test_a_skip_without_a_reason_is_refused(api: TestClient, make_token: MakeToken, erp: Ledger):

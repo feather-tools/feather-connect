@@ -10,7 +10,7 @@ acted and carries the reason, which the audit records keep.
   (one `fcon data deliver` tried, with no task) waits again with fresh tries. Any other delivery is
   refused. A reason where the environment needs one (design decision 3).
 - `skip` and `supersede` always need a reason: they stop the delivery for good. A missing one is
-  refused and audited.
+  refused and audited. One being tried again is skipped only between its tries (`operating.skip`).
 """
 
 from dataclasses import dataclass
@@ -99,9 +99,10 @@ def retry(store: Store, caller: Caller, environment: Environment, read: Delivery
 
 
 def skip(store: Store, caller: Caller, read: DeliveryRead) -> UUID | None:
-    """Skips the waiting, held or failed delivery, saying why; for an operator or above. Gives the catch-up made, if any.
+    """Skips the waiting, held or failed delivery, or one between its tries, saying why; for an operator or above.
 
-    Raises `NeedsWhyError` without a reason (audited), `NotFoundError`, `ChangedBySomeoneElseError`,
+    Gives the catch-up made, if any. Raises `NeedsWhyError` without a reason (audited),
+    `NotFoundError`, `ChangedBySomeoneElseError`, `OperationRefusedError` while a try is sending,
     and the ledger's `StateMoveError` for a delivery in another state.
     """
     require(store, caller, Action.ACT_ON_DELIVERIES)

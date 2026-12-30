@@ -28,6 +28,7 @@ ALLOWED = {
     ("applying", "applied"),
     ("applying", "failed"),
     ("applying", "held"),
+    ("applying", "skipped"),  # an operator's skip between two tries (#209)
     ("failed", "waiting"),
     ("failed", "held"),
     ("failed", "superseded"),

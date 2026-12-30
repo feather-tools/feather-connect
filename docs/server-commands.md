@@ -17,7 +17,7 @@ uninstalling: OpenSpec change `package-install` (issue #67); switching versions:
 | `fcon deliveries set-aside <route> --env <name> [--state <state>]` | The records set aside on a route, newest first, with why | operator |
 | `fcon deliveries show <delivery> --env <name>` | A delivery: its slice, version, route, state and why, and the later deliveries that may supersede it | operator |
 | `fcon deliveries retry <delivery> --env <name> [--reason <text>]` | Tries a failed delivery again: its failed task queued again, else the delivery waits again with fresh tries | operator |
-| `fcon deliveries skip <delivery> --reason <text> --env <name>` | Skips a waiting, held or failed delivery; one that was tried is followed by a catch-up, which the answer names | operator |
+| `fcon deliveries skip <delivery> --reason <text> --env <name>` | Skips a waiting, held or failed delivery, or one tried again between its tries (refused while a try is sending); one that was tried is followed by a catch-up, which the answer names | operator |
 | `fcon deliveries supersede <delivery> --by <later> --reason <text> --env <name>` | A failed delivery superseded by a later one of its slice that holds all of it | operator |
 | `fcon deliveries send-again <route> <record> --env <name> [--reason <text>]` | An open set-aside record sent again, in a delivery of its own | operator |
 | `fcon deliveries dismiss <route> <record> --reason <text> --env <name>` | An open set-aside record closed, saying why | operator |

@@ -5,7 +5,8 @@ audit records keep; the reason given is also kept on the delivery. Each takes th
 route-and-slice lock before it reads, then the delivery's row (the lock order of the design).
 
 - `retry`: failed → waiting, with the route's full tries.
-- `skip`: waiting, held or failed → skipped; one ever tried (but for an attempt that only held it
+- `skip`: waiting, held or failed → skipped, or applying between two tries (its last attempt ended
+  `retried`, none sending now), saying an earlier try may have sent part of it; one ever tried (but for an attempt that only held it
   for approval), or that superseded another, is followed by a `catch_up` sending the slice's state at the dataset's last commit, pinned at once; an open catch-up already standing
   there is the one, and none is made.
 - `supersede`: failed → superseded by a later delivery of its slice that holds everything (a
@@ -80,12 +81,44 @@ _OPEN_CATCH_UP = """
 """
 
 
+SENDING_NOW = "a try is sending now; skip after it ends"
+MAY_HAVE_SENT_PART = "an earlier try may have sent part of it"
+
+
+@dataclass(frozen=True)
+class _LastAttempt:
+    """A delivery's last attempt: its state."""
+
+    state: str
+
+
+_LAST_ATTEMPT = """
+    SELECT state FROM fcon.delivery_attempt WHERE tenant_id = %(tenant_id)s AND delivery_id = %(id)s
+    ORDER BY number DESC LIMIT 1
+"""
+
+
+def _between_tries(tx: Transaction, delivery: Delivery, reason: str) -> str:
+    """The reason an applying delivery is skipped with, saying an earlier try may have sent part of it.
+
+    Raises `OperationRefusedError` unless its last attempt ended to be tried again: one with an
+    attempt running is being sent now (or its sender has not ended it yet).
+    """
+    last = tx.fetch_one(_LastAttempt, _LAST_ATTEMPT, {"id": delivery.id})
+    if last is None or last.state != "retried":
+        raise OperationRefusedError(SENDING_NOW)
+    return f"{reason} ({MAY_HAVE_SENT_PART})"
+
+
 def skip(tx: Transaction, delivery_id: UUID, reason: str) -> UUID | None:
     """Skips the delivery, saying why; gives the catch-up that follows one that needs it, else None.
 
-    One that was ever tried, or that superseded another, needs one (round 9).
+    One that was ever tried, or that superseded another, needs one (round 9). An applying one is
+    skipped only between its tries (`_between_tries`).
     """
     delivery = _locked(tx, delivery_id)
+    if delivery.state == "applying":
+        reason = _between_tries(tx, delivery, reason)
     ledger.move(tx, delivery, "skipped", {"reason": reason})
     if _was_tried(tx, delivery.id) or superseded_another(tx, delivery.id):
         return catch_up_after(tx, delivery)

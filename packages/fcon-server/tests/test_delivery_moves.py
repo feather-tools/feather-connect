@@ -4,14 +4,14 @@ from dataclasses import dataclass, replace
 from uuid import UUID, uuid4
 
 import pytest
-from delivery_kit import fail
+from delivery_kit import fail, try_again
 from server_kit import Ledger, an_order
 
 from fcon_server.api.environment import Environment, NeedsAReasonError
 from fcon_server.delivery import ledger, moves
 from fcon_server.delivery.acting import NeedsWhyError
 from fcon_server.delivery.moves import DeliveryRead
-from fcon_server.delivery.operating import OperationRefusedError
+from fcon_server.delivery.operating import MAY_HAVE_SENT_PART, SENDING_NOW, OperationRefusedError
 from fcon_server.store.errors import ChangedBySomeoneElseError, NotFoundError
 from fcon_server.store.transaction import Transaction
 from fcon_server.users.rights import Caller, NotAllowedError, Role
@@ -142,6 +142,27 @@ def test_a_failed_delivery_skipped_gives_its_catch_up(warehouse: Ledger):
 
     assert made is not None
     assert warehouse.read(made).kind == "catch_up"
+
+
+def test_a_delivery_tried_again_is_skipped_between_its_tries_saying_it_may_have_sent_part(warehouse: Ledger):
+    delivery_id = warehouse.seal(an_order(1001))
+    try_again(warehouse, delivery_id, "timed out")
+
+    made = moves.skip(warehouse.store, operator(warehouse, "sent by hand"), read_of(warehouse, delivery_id))
+
+    after = warehouse.read(delivery_id)
+    assert (after.state, after.reason) == ("skipped", f"sent by hand ({MAY_HAVE_SENT_PART})")
+    assert made is not None and warehouse.read(made).kind == "catch_up"
+
+
+def test_a_delivery_whose_try_is_sending_now_is_not_skipped(warehouse: Ledger):
+    delivery_id = warehouse.seal(an_order(1001))
+    warehouse.started(delivery_id)  # its attempt runs: a sender holds it
+
+    with pytest.raises(OperationRefusedError, match=SENDING_NOW):
+        moves.skip(warehouse.store, operator(warehouse, "now"), read_of(warehouse, delivery_id))
+
+    assert warehouse.read(delivery_id).state == "applying"
 
 
 @pytest.mark.parametrize("reason", [None, "  "])

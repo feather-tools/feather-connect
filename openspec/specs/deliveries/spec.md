@@ -507,7 +507,7 @@ Then the page of the route shows order 1003 dismissed, saying "test order"
 ```
 
 ### Requirement: Skip a delivery on its page
-The system SHALL let an operator skip a waiting, held or failed delivery from its page, always saying why; the audit log keeps who skipped it and why.
+The system SHALL let an operator skip a waiting, held or failed delivery from its page, always saying why; the audit log keeps who skipped it and why. A delivery being tried again is skipped only between its tries, never while a try is sending; the operator is warned that the destination may already hold part of what an earlier try sent, and the skip says so.
 
 #### Scenario: The failed delivery of shop 12 skipped on its page
 
@@ -521,6 +521,18 @@ When the operator skips the delivery of version 1 on its page without a reason
 Then the operator is asked for a reason
 When the operator skips the delivery of version 1 on its page, saying "sent by hand"
 Then the page of the delivery shows it skipped, saying "sent by hand"
+```
+
+#### Scenario: The delivery of shop 12 skipped between its tries
+
+```gherkin
+Given a dataset of orders, split by shop and by day, delivered to the route "warehouse"
+And the warehouse asks to be tried again, once
+And the user has read orders 1001, 1002 and 1003 of shop 12, ordered on 18 Oct 2026
+And the user has delivered to the warehouse
+And an operator is signed in to the dashboard
+When the operator skips the delivery of version 1 on its page, saying "sent by hand"
+Then the page of the delivery shows it skipped, saying "sent by hand (an earlier try may have sent part of it)"
 ```
 
 ### Requirement: Supersede a failed delivery on its page

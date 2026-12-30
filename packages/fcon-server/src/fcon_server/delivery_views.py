@@ -4,7 +4,8 @@
 texts, addresses and forms, so the template only prints. What was sent is told as a hold tells
 what would be (`change_views`), with nothing to decide. A failed
 delivery whose task failed too has Retry: its task belongs to no run, so it has no page of its own.
-A waiting, held or failed one has Skip, and a failed one Supersede by a later delivery of its slice
+A waiting, held or failed one has Skip, as has one being tried again, between its tries, with a
+warning that an earlier try may have sent part of it; a failed one has Supersede by a later delivery of its slice
 that holds all of it; each always asks why (#209, point 12b). One being tried again is shown
 `retrying`, with the try it was, its last error and its next try.
 """
@@ -45,6 +46,10 @@ from fcon_server.run_views import (
 OUTCOME_FIELD, KEY_FIELD, TASK_FIELD, BY_FIELD = "outcome", "key", "task", "by"
 SKIPPED_FROM = frozenset({"waiting", "held", "failed"})  # the states the ledger skips a delivery from
 NO_LATER = "No later delivery of this slice holds everything, so none can supersede it."
+SKIP_WARNING = (
+    "An earlier try may have sent part of it: the destination may hold some of its records. Skipping it sends the"
+    " slice as it stands now instead, and its reason says so."
+)
 OUTCOMES: tuple[str, ...] = get_args(Outcome.__value__)
 _OPS = {"upsert": "written", "delete": "deleted"}  # what the destination was asked to do with the record
 
@@ -127,6 +132,7 @@ class DeliveryView:
     others: tuple[tuple[str, Link], ...]
     retry: ActionForm | None
     skip: ActionForm | None
+    skip_warning: str | None
     supersede: SupersedeForm | None
     no_later: str | None
     counts: tuple[CountShown, ...]
@@ -238,8 +244,8 @@ def _retry_form(who: Who, delivery: ShownDelivery) -> ActionForm | None:
 
 
 def _skip_form(delivery: ShownDelivery) -> ActionForm | None:
-    """Skip, for a delivery the ledger skips, always asking why."""
-    if delivery.state not in SKIPPED_FROM:
+    """Skip, for a delivery the ledger skips, one being tried again included, always asking why."""
+    if delivery.state not in SKIPPED_FROM and delivery.retrying is None:
         return None
     return ActionForm(
         f"{delivery_path(delivery.id)}/skip",
@@ -372,6 +378,7 @@ def delivery_view(
         others=_others(delivery),
         retry=_retry_form(who, delivery),
         skip=_skip_form(delivery),
+        skip_warning=SKIP_WARNING if delivery.retrying is not None else None,
         supersede=_supersede_form(delivery),
         no_later=NO_LATER if delivery.state == "failed" and not delivery.later else None,
         counts=_counts(delivery),
