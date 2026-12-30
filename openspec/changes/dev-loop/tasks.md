@@ -1,6 +1,6 @@
 ## 1. Acceptance
 
-- [ ] 1.1 The scenarios of `dev-loop`, with their page object and steps, failing for the right reason
+- [x] 1.1 The scenarios of `dev-loop`, with their page object and steps, failing for the right reason
 
 ## 2. The server
 
@@ -9,8 +9,8 @@
 
 ## 3. The command
 
-- [ ] 3.1 The stamped copy of a project
-- [ ] 3.2 `fcon dev`: refusals, build, publish, install, switch, run, wait, report
+- [x] 3.1 The stamped copy of a project
+- [x] 3.2 `fcon dev`: refusals, build, publish, install, switch, run, wait, report
 
 ## 4. The local hub
 
