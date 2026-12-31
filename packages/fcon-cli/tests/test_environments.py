@@ -1,7 +1,7 @@
 """Which server `--env <name>` names, and with which token (server-commands, design decision 4).
 
-The address is `FCON_ENV_<NAME>_URL`, else `[environments.<name>] url` in `fcon.local.toml`; the
-token likewise. Neither ever comes from `fcon.toml`, whose `[environments]` is refused. An address
+The address is `FCON_ENV_<NAME>_URL` and the token `FCON_ENV_<NAME>_TOKEN`, from the environment, else
+from the `.env` of the folder the command runs in. Neither ever comes from `fcon.toml`, whose `[environments]` is refused. An address
 is https, or http to this machine only. Every refusal is a finding, exit code 2.
 """
 
@@ -18,8 +18,9 @@ TOKEN = "fcon_" + "t" * 43
 type Fcon = Callable[..., tuple[int, str]]
 
 
-def local_file(folder: Path, text: str) -> None:
-    (folder / "fcon.local.toml").write_text(text, encoding="utf-8")
+def env_file(folder: Path, url: str = URL) -> None:
+    text = f"# my own\nFCON_ENV_STAGING_URL={url}\nFCON_ENV_STAGING_TOKEN={TOKEN}\n"
+    (folder / ".env").write_text(text, encoding="utf-8")
 
 
 def refusal(name: str, folder: Path, environ: dict[str, str]) -> tuple[str, str, str]:
@@ -41,25 +42,25 @@ def test_a_dash_in_the_name_is_an_underscore_in_the_variables(tmp_path: Path):
     assert environment("eu-staging", tmp_path, environ).url == URL
 
 
-def test_the_local_file_gives_what_the_environment_does_not(tmp_path: Path):
-    local_file(tmp_path, f'[environments.staging]\nurl = "{URL}"\ntoken = "{TOKEN}"\n')
+def test_the_env_file_gives_what_the_environment_does_not(tmp_path: Path):
+    env_file(tmp_path)
 
     assert environment("staging", tmp_path, {}) == Environment("staging", URL, TOKEN)
 
 
-def test_the_environment_wins_over_the_local_file(tmp_path: Path):
-    local_file(tmp_path, f'[environments.staging]\nurl = "https://old.example.com"\ntoken = "{TOKEN}"\n')
+def test_the_environment_wins_over_the_env_file(tmp_path: Path):
+    env_file(tmp_path, "https://old.example.com")
 
     assert environment("staging", tmp_path, {"FCON_ENV_STAGING_URL": URL}).url == URL
 
 
-def test_the_projects_local_file_is_found_from_a_folder_inside_it(tmp_path: Path):
+def test_only_the_folder_the_command_runs_in_gives_an_env_file(tmp_path: Path):
     (tmp_path / "fcon.toml").write_text("contract = 1\n", encoding="utf-8")
-    local_file(tmp_path, f'[environments.staging]\nurl = "{URL}"\ntoken = "{TOKEN}"\n')
+    env_file(tmp_path)
     inside = tmp_path / "src"
     inside.mkdir()
 
-    assert environment("staging", inside, {}).url == URL
+    assert refusal("staging", inside, {})[0] == "no-address"
 
 
 def test_environments_in_the_project_file_are_refused(tmp_path: Path):
@@ -68,7 +69,10 @@ def test_environments_in_the_project_file_are_refused(tmp_path: Path):
     assert refusal("staging", tmp_path, {"FCON_ENV_STAGING_URL": URL, "FCON_ENV_STAGING_TOKEN": TOKEN}) == (
         "environments-in-project",
         "fcon.toml names environments, and a cloned project could send your token to an address it chose",
-        "Move [environments] to fcon.local.toml, which git ignores.",
+        (
+            "Take [environments] out, and set each one's FCON_ENV_<NAME>_URL and FCON_ENV_<NAME>_TOKEN, or put them in .env, "
+            "which git ignores."
+        ),
     )
 
 
@@ -81,7 +85,7 @@ def test_an_environment_without_an_address_is_refused(tmp_path: Path):
     assert refusal("staging", tmp_path, {"FCON_ENV_STAGING_TOKEN": TOKEN}) == (
         "no-address",
         "there is no address for the environment staging",
-        "Set FCON_ENV_STAGING_URL, or url under [environments.staging] in fcon.local.toml.",
+        "Set FCON_ENV_STAGING_URL, or put it in .env in the folder you run this in.",
     )
 
 
@@ -89,10 +93,7 @@ def test_an_environment_without_a_token_is_refused(tmp_path: Path):
     assert refusal("staging", tmp_path, {"FCON_ENV_STAGING_URL": URL}) == (
         "no-token",
         "there is no token for the environment staging",
-        (
-            "Ask an administrator of staging for a token, then set FCON_ENV_STAGING_TOKEN, "
-            "or token under [environments.staging] in fcon.local.toml."
-        ),
+        ("Ask an administrator of staging for a token, then set FCON_ENV_STAGING_TOKEN, or put it in .env here."),
     )
 
 
@@ -113,15 +114,16 @@ def test_plain_http_to_this_machine_is_allowed(tmp_path: Path, url: str):
     assert environment("staging", tmp_path, environ).url == url
 
 
-def test_a_local_file_that_is_not_toml_is_refused(tmp_path: Path):
-    local_file(tmp_path, "[environments.staging\n")
+def test_a_project_file_that_is_not_toml_is_refused(tmp_path: Path):
+    (tmp_path / "fcon.toml").write_text("[environments.staging\n", encoding="utf-8")
 
     assert refusal("staging", tmp_path, {})[0] == "bad-toml"
 
 
-def test_a_local_file_saved_with_a_byte_order_mark_is_read(tmp_path: Path):
-    text = f'[environments.staging]\nurl = "{URL}"\ntoken = "{TOKEN}"\n'
-    (tmp_path / "fcon.local.toml").write_text(text, encoding="utf-8-sig")
+def test_an_env_file_saved_with_a_byte_order_mark_is_read(tmp_path: Path):
+    (tmp_path / ".env").write_text(
+        f"FCON_ENV_STAGING_URL={URL}\nFCON_ENV_STAGING_TOKEN={TOKEN}\n", encoding="utf-8-sig"
+    )
 
     assert environment("staging", tmp_path, {}) == Environment("staging", URL, TOKEN)
 

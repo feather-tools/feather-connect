@@ -54,7 +54,7 @@ def test_what_is_the_developers_own_or_data_stays_out_of_the_copy(
     project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     monkeypatch.setattr(stamping, "LARGEST_LOOSE", 5000)
-    for name in (".env", "fcon.local.toml", "warehouse.duckdb", "src/kept.csv"):
+    for name in (".env", "warehouse.duckdb", "src/kept.csv"):
         (project / name).write_text("x", encoding="utf-8")
     (project / "orders.csv").write_text("x" * 5001, encoding="utf-8")
     (project / "src/kept.csv").write_text("x" * 5001, encoding="utf-8")
@@ -64,7 +64,7 @@ def test_what_is_the_developers_own_or_data_stays_out_of_the_copy(
     copy, _ = copied(project, tmp_path)
 
     there = {each.name for each in copy.iterdir()}
-    assert there.isdisjoint({".env", "fcon.local.toml", "warehouse.duckdb", "orders.csv", ".git", ".venv", "dist"})
+    assert there.isdisjoint({".env", "warehouse.duckdb", "orders.csv", ".git", ".venv", "dist"})
     assert (copy / "src/kept.csv").is_file()
 
 

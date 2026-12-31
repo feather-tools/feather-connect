@@ -21,7 +21,8 @@ def test_a_new_flow_in_an_empty_folder_makes_the_project(project: Path) -> None:
     ):
         assert (project / path).is_file(), path
     assert 'name = "shop-flows"' in (project / "pyproject.toml").read_text(encoding="utf-8")
-    assert "fcon.local.toml" in (project / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert ".env" in (project / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert "FCON_ENV_DEV_TOKEN=" in (project / ".env.example").read_text(encoding="utf-8").splitlines()
     flow = (project / "src/shop_flows/orders_sync.py").read_text(encoding="utf-8")
     assert 'fc.Dataset("orders-sync-records"' in flow
     assert 'MemoryDestination("orders-sync-destination")' in flow

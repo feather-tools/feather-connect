@@ -2,15 +2,14 @@
 
 A project is the folder holding `fcon.toml`, found from the current folder upwards. Its
 package's name and version are `pyproject.toml`'s; its code is `src/<module>`. `fcon.toml` holds
-`contract` and `[settings.<dataset or route>]`; `fcon.local.toml` (git-ignored) the same tables
-and `[secrets]`. A file that cannot be read is a finding, never a traceback. The declarations
+`contract` and `[settings.<dataset or route>]`. A file that cannot be read is a finding, never a traceback. The declarations
 are imported in this process from `src`, fresh each time.
 """
 
 import importlib
 import sys
 import tomllib
-from collections.abc import Generator, Mapping
+from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -21,9 +20,7 @@ from fcon_cli.project.findings import Finding, Report, UsedWronglyError
 from fcon_sdk import Declarations, import_declarations
 
 PROJECT_FILE = "fcon.toml"
-LOCAL_FILE = "fcon.local.toml"
 PYPROJECT = "pyproject.toml"
-SECRET_VARIABLE = "FCON_SECRET_"  # noqa: S105  # a prefix, not a secret; a secret's value from the environment: FCON_SECRET_CRM_TOKEN
 
 type Table = dict[str, object]
 
@@ -35,13 +32,12 @@ def as_table(value: object) -> Table:
 
 @dataclass
 class Project:
-    """A project as its files say: its folder, its package's name and version, and its two settings files."""
+    """A project as its files say: its folder, its package's name and version, and its settings file."""
 
     root: Path
     package: str = ""
     version: str = ""
     project_file: Table = field(default_factory=dict[str, object])
-    local_file: Table = field(default_factory=dict[str, object])
 
     @property
     def module(self) -> str:
@@ -124,7 +120,6 @@ def load(root: Path, report: Report) -> Project:
         package,
         version,
         read_toml(root / PROJECT_FILE, report),
-        read_toml(root / LOCAL_FILE, report),
     )
 
 
@@ -140,32 +135,9 @@ def settings_tables(file: Table) -> dict[str, Table]:
     }
 
 
-def run_values(project: Project) -> dict[str, Table]:
-    """Each connector's settings for a local run: the project's, with the local file's laid over them."""
-    values = settings_tables(project.project_file)
-    for name, local in settings_tables(project.local_file).items():
-        values[name] = {**values.get(name, {}), **local}
-    return values
-
-
-def secret_values(names: set[str], project: Project, environ: Mapping[str, str]) -> dict[str, str]:
-    """The values of the named secrets: `FCON_SECRET_<NAME>` from the environment, else `fcon.local.toml`'s `[secrets]`."""
-    local = as_table(project.local_file.get("secrets"))
-    found: dict[str, str] = {}
-    for name in names:
-        variable = SECRET_VARIABLE + name.upper().replace("-", "_")
-        value = environ.get(variable, local.get(name))
-        if isinstance(value, str):
-            found[name] = value
-    return found
-
-
 @contextmanager
 def importing(project: Project) -> Generator[None]:
-    """While it lasts, the package imports from the project's `src`; then it leaves the path and `sys.modules`.
-
-    `fcon run` runs the flow inside it, so a connector's own imports at run time find the package.
-    """
+    """While it lasts, the package imports from the project's `src`; then it leaves the path and `sys.modules`."""
     folder, module = project.root / "src", project.module
     sys.path.insert(0, str(folder))
     importlib.invalidate_caches()  # files written since the last import are found

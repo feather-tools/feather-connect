@@ -77,12 +77,13 @@ class DatabaseSettings:
 def read_env_file(path: Path) -> dict[str, str]:
     """The NAME=value lines of the file at `path`, or none when there is no file.
 
-    Lines without `=`, blank lines among them, and # comments are skipped.
+    It is UTF-8, with or without the byte-order mark some Windows editors write. Lines without `=`,
+    blank lines among them, and # comments are skipped.
     """
     if not path.is_file():
         return {}
     values: dict[str, str] = {}
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in path.read_text(encoding="utf-8-sig").splitlines():
         name, equals, value = line.strip().partition("=")
         if equals and not name.startswith("#"):
             values[name.strip()] = value.strip()
@@ -350,7 +351,7 @@ def _host_limits(variables: Mapping[str, str]) -> HostLimits:
 def sign_in_allow_http(variables: Mapping[str, str]) -> bool:
     """Whether a connection's side may sign in over plain http: FCON_SIGN_IN_ALLOW_HTTP true, or false (the default).
 
-    Read by the server, the worker and a local run. Raises SettingsError for any other value.
+    Read by the server and the worker. Raises SettingsError for any other value.
     """
     text = variables.get("FCON_SIGN_IN_ALLOW_HTTP", "") or "false"
     if text not in SIGN_IN_ALLOW_HTTP:

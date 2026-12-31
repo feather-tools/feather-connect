@@ -4,7 +4,7 @@ A finding is `{level, code, where, message, fix}`: a `FlowCodeError` with its le
 holds a command's findings, the lines it says, and its own data for JSON. In text it is printed
 through the error helper (`fcon_cli.problems.Problem`, convention 2); with `--json` as one JSON
 object whose form `docs/project-commands.md` documents (fields are only ever added; removing or
-renaming one raises `SCHEMA`). The values in `hidden` (a local run's secrets) are printed as
+renaming one raises `SCHEMA`). The values in `hidden` (the token `fcon dev` calls with) are printed as
 `****` wherever they appear, in text and in JSON. The exit code is 0 when no finding is an error, 1 when one is,
 and 2 when the command was used wrongly. A finding never carries a secret's value.
 """

@@ -5,7 +5,7 @@ module holds a complete project in its folder `project/`. The copy writes every 
 the folder and makes it the developer's own: the template's module folder
 (`src/erp_materials_to_pos`) takes the new module's name, the template's module name is replaced
 in every text file, and its package name in `pyproject.toml`, checked by reading the file back.
-The template's names are read from its own `pyproject.toml`, never assumed.
+A template without a `.env.example` gets the one every new project has. The template's names are read from its own `pyproject.toml`, never assumed.
 """
 
 import re
@@ -18,14 +18,14 @@ from importlib.resources.abc import Traversable
 from pathlib import Path, PurePosixPath
 
 from fcon_cli.project.findings import Report, UsedWronglyError
-from fcon_cli.project.layout import LOCAL_FILE, PYPROJECT, find_root, load
-from fcon_cli.project.new import package_name
+from fcon_cli.project.layout import PYPROJECT, find_root, load
+from fcon_cli.project.new import ENV_EXAMPLE, env_example, package_name
 
 TEMPLATE_GROUP = "fcon.templates"  # the entry point group a template package names its module under
 TEMPLATE_PROJECT = "project"  # the folder of a template's module that holds its project
 # The workspace installs a template editable, so a copy reads its folder in the checkout, where a
 # developer may have run it in place: their secrets and what the tools generated stay out of a copy.
-LEFT_OUT = {LOCAL_FILE, ".venv", ".pytest_cache", ".ruff_cache", "__pycache__", "dist", "build"}
+LEFT_OUT = {".venv", ".pytest_cache", ".ruff_cache", "__pycache__", "dist", "build"}
 LEFT_OUT_ENDINGS = (".pyc", ".egg-info")
 PRIVATE_ENV = ".env"  # private environment files, `.env` and `.env.<name>`; one ending `.example` is copied
 
@@ -220,6 +220,9 @@ def _planned(start: Path, project: Traversable, old: Names, new: Names) -> dict[
             )
         _refuse_in_the_way(start, PurePosixPath(target))
         planned[target] = _copied(path, entry.read_bytes(), old, new)
+    if ENV_EXAMPLE not in planned:
+        _refuse_in_the_way(start, PurePosixPath(ENV_EXAMPLE))
+        planned[ENV_EXAMPLE] = env_example()
     return planned
 
 
@@ -243,7 +246,7 @@ def from_template(start: Path, template: str, package: str | None, templates: Ma
             (start / path).write_bytes(content)
     report.lines.append(
         f"made the project {new.package} from the template {template}; "
-        f"keep {LOCAL_FILE} for your own settings and secrets."
+        "copy .env.example to .env for your own hub's address and token."
     )
     report.data = {"package": new.package, "files": list(planned)}
     return report

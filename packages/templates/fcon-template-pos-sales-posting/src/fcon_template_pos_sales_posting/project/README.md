@@ -28,7 +28,7 @@ each bill to:
 - **A large sale waits.** The route `sales-to-erp` has the approval rule `large-sale`,
   `total > 10000`: such a sale is posted only once an approver approves it, under **Holds** on the
   server. The bill reaches both databases at once. An operator can change the rule on the route's
-  settings; a local run (`fcon run`) shows the hold as a warning and posts nothing.
+  settings; `fcon dev` shows the hold as a warning.
 - One route failing holds back only that route: the ERP down, the bills still reach both databases.
 - A bill deleted at the POS stays posted: a read of what changed sees no deletes.
 
@@ -55,7 +55,7 @@ know:
 ```
 pyproject.toml            the package; Feather Connect's packages from its package index
 fcon.toml                 the settings, in git: POS 1's, ERP 1's and a local Postgres's addresses, no secret
-fcon.local.example.toml   copy it to fcon.local.toml (git-ignored): the report's file, the secrets and your own values
+.env.example              copy it to .env (git-ignored): your own hub's address and token
 src/pos_sales_posting/    the flow, the approval rule and the routes' mappings (flows.py)
 tests/                    the tests, with simulated POS bills: fcon test
 sql/tables.sql            Postgres: the table bills and the view bill_lines
@@ -70,13 +70,17 @@ Connect. POS 1 and ERP 1 are the simulated POS and ERP that come with the checko
 database is a database in the checkout's development Postgres (`docker compose up -d` in the
 checkout, on `127.0.0.1:5442`); the sales report is a DuckDB file in the project's folder.
 
-### Part 1: run it on your machine
+### Part 1: run it on your own hub
 
-**1. Name the checkout, and the `fcon` command.** In every new PowerShell window:
+Your own hub is a server and a worker on this machine, `http://127.0.0.1:8088`. If you have none yet,
+start one and make its token: `docs/project-commands.md` in the checkout, "Your own hub".
+
+**1. Name the checkout, the `fcon` command, and your hub's own.** In every new PowerShell window:
 
 ```powershell
 $checkout = "D:\path\to\feather-connect"                  # your checkout
 function fcon { uv run --project $checkout fcon @args }    # Feather Connect's own fcon
+function hub { $input | docker compose -f "$checkout\compose.yaml" --profile hub exec -T hub-server fcon @args }    # fcon on your hub
 ```
 
 **2. Start the simulator** in a window of its own, and leave it running:
@@ -94,7 +98,7 @@ fcon new --template pos-sales-posting
 ```
 
 **4. Check it and run its tests.** The check passes with two warnings: the sales report's file
-has no path yet (step 6 gives it), and a read of what changed can't see a bill deleted at the POS.
+has no path yet (it is set on your hub in step 7), and a read of what changed can't see a bill deleted at the POS.
 
 ```powershell
 fcon check
@@ -115,20 +119,45 @@ docker compose -f $db exec -T db psql -U feather -d shop -c "GRANT SELECT, INSER
 uv run --project $checkout python -c "import duckdb, sys; db = duckdb.connect(sys.argv[1]); [db.execute(open(each).read()) for each in sys.argv[2:]]" "$PWD\sales-report.duckdb" sql\report.sql "$checkout\packages\connectors\fcon-connector-duckdb\src\fcon_connector_duckdb\change_table.sql"
 ```
 
-**6. Give your settings and secrets.** Copy the example; put the report file's full path and the
-database user's password in it:
+**6. Put it on your hub.** Put your token in `.env`; `fcon dev` builds the project, puts it on your
+hub and runs a flow. This first try stops before the run: it names the settings and secrets the
+connections still need.
 
 ```powershell
-Copy-Item fcon.local.example.toml fcon.local.toml
-notepad fcon.local.toml     # database = "D:/Trials/shop-sales/sales-report.duckdb", password = "shop-feed-password"
+Copy-Item .env.example .env
+notepad .env                # FCON_ENV_DEV_TOKEN=<your token>
+fcon dev sales-posting
 ```
 
-**7. Run the flow.** The simulator's token addresses are plain http, so allow a sign-in there, in
-this window only:
+**7. Give your hub its connections, and run the flow.** Set them on your
+hub's **Connections** page, or with these commands. The worker runs in Docker, so it finds the simulator at `host.docker.internal`, the checkout's Postgres at `db:5432` and this folder's files under `/data`:
 
 ```powershell
-$env:FCON_SIGN_IN_ALLOW_HTTP = "true"
-fcon run sales-posting
+hub connections set pos read.sign_in            refresh_token --reason trial
+hub connections set pos read.base_url           http://host.docker.internal:8131/systems/pos-1/ --reason trial
+hub connections set pos read.token_url          http://host.docker.internal:8131/systems/pos-1/oauth/token --reason trial
+hub connections set pos read.client_id          fcon-pos-1 --reason trial
+hub connections set erp write.sign_in           client_details --reason trial
+hub connections set erp write.base_url          http://host.docker.internal:8131/systems/erp-1/ --reason trial
+hub connections set erp write.token_url         http://host.docker.internal:8131/systems/erp-1/oauth/token --reason trial
+hub connections set erp write.client_id         fcon-erp-1 --reason trial
+hub connections set shop-db write.host          db --reason trial
+hub connections set shop-db write.port          5432 --reason trial
+hub connections set shop-db write.database      shop --reason trial
+hub connections set shop-db write.user          shop_feed --reason trial
+hub connections set shop-db write.tls_mode      disable --reason trial
+hub connections set sales-report write.database /data/shop-sales/sales-report.duckdb --reason trial
+"pos-1-client-secret" | hub connections set-secret pos read.client-secret --reason trial
+"pos-1-refresh-token-2" | hub connections set-secret pos read.refresh-token --reason trial
+"erp-1-client-secret" | hub connections set-secret erp write.client-secret --reason trial
+"shop-feed-password" | hub connections set-secret shop-db write.password --reason trial
+```
+
+`/data` is the folder `FCON_HUB_DATA` names in the checkout's `.env`: put `FCON_HUB_DATA=D:/Trials`
+there and start the hub again (`docker compose --profile hub up -d` in the checkout).
+
+```powershell
+fcon dev sales-posting
 ```
 
 It says what it read and delivered: POS 1's 5 bills, to each of the three routes.
@@ -142,9 +171,8 @@ uv run --project $checkout python -c "import duckdb, sys; print(duckdb.connect(s
 ```
 
 **9. Ring up a bill, and check its price.** On the control page, add the bill `B-0006` at POS 1
-with one line, 3 `TEA-001` at 135.00, and run `fcon run sales-posting` again: `B-0006` reaches
-the ERP and both databases. Every local run is a first run, so it sends the other bills again too;
-on a server, a later run sends only what changed. With the ERP's prices in the same database (run
+with one line, 3 `TEA-001` at 135.00, and run `fcon dev sales-posting` again: `B-0006` reaches
+the ERP and both databases. The hub remembers what it read, so the second try sends only that bill. With the ERP's prices in the same database (run
 the template `erp-materials-to-pos`'s `prices-feed` first), the price check lists its line, 135.00
 against the ERP's 120.00:
 

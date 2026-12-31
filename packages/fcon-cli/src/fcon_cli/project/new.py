@@ -2,8 +2,8 @@
 
 In a folder with no project it first makes one, named after the folder or `--package`: its
 `pyproject.toml`, `fcon.toml`, a `conftest.py` turning the test kit on (ADR 0026), a `.gitignore`
-naming `fcon.local.toml`, and the package's `__init__.py`. A flow gets a module and a test that
-pass and run at once; a connector a module with its settings, a source and a destination, and
+naming `.env`, a `.env.example` for the developer's own hub, and the package's `__init__.py`. A flow
+gets a module and a test that pass at once; a connector a module with its settings, a source and a destination, and
 the connector kit's checks. Names are catalog names, so no file lands outside the project. A
 file that exists stops the command before anything is written.
 """
@@ -15,10 +15,11 @@ from pathlib import Path
 from string import Template
 
 from fcon_cli.project.findings import Report, UsedWronglyError
-from fcon_cli.project.layout import LOCAL_FILE, PROJECT_FILE, PYPROJECT, Project, find_root, load
+from fcon_cli.project.layout import PROJECT_FILE, PYPROJECT, Project, find_root, load
 from fcon_sdk import FlowCodeError
 from fcon_sdk.declarations import check_name
 
+ENV_EXAMPLE = ".env.example"
 _PACKAGE = re.compile(r"[a-z][a-z0-9-]{0,63}")  # the catalog's rule for a package's name
 _FLOW_SUFFIXES = ("-records", "-destination")  # the new flow's dataset and route are named after it
 
@@ -58,6 +59,11 @@ def package_name(folder: Path, package: str | None) -> str:
     return name
 
 
+def env_example() -> str:
+    """A new project's `.env.example`: the address and token of the developer's own hub, to copy to `.env`."""
+    return _template("env.example", {})
+
+
 def _project_files(folder: Path, package: str | None) -> tuple[str, dict[str, str]]:
     """The new project's name and files, for a folder with none; `UsedWronglyError` when it has no usable name."""
     name = package_name(folder, package)
@@ -67,6 +73,7 @@ def _project_files(folder: Path, package: str | None) -> tuple[str, dict[str, st
         PYPROJECT: _template("pyproject.toml", names),
         PROJECT_FILE: _template("fcon.toml", names),
         ".gitignore": _template("gitignore", names),
+        ENV_EXAMPLE: env_example(),
         "conftest.py": _template("conftest.py", names),
         f"src/{module}/__init__.py": _template("package_init.py", names),
     }
@@ -126,7 +133,9 @@ def new(start: Path, kind: str, name: str, package: str | None = None) -> Report
     if root is None:
         root = start
         project_name, files = _project_files(start, package)
-        report.lines.append(f"made the project {project_name}; keep {LOCAL_FILE} for your own settings and secrets.")
+        report.lines.append(
+            f"made the project {project_name}: copy .env.example to .env for your own hub's address and token."
+        )
     else:
         project = load(root, report)
         if not project.package:

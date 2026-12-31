@@ -3,7 +3,7 @@
 It chains what the server already does: the project is checked, copied and stamped with a version of
 its own (`project.stamping`), built, published, installed and switched on, a run of the flow is
 started, and once nothing of the run moves by itself any more, the report says what each destination
-received, as `fcon run`'s does.
+received.
 
 Only on a server of this machine that is not protected (design decision 4): another address is refused
 before anything is sent, a protected server before anything is built. The server refuses too, as a

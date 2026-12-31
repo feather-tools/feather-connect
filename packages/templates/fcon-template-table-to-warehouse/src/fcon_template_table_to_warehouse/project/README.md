@@ -29,7 +29,7 @@ change: a later version of the template never changes it.
 ```
 pyproject.toml            the package; Feather Connect's packages from its package index
 fcon.toml                 the settings, in git: a local Postgres's address, no secret
-fcon.local.example.toml   copy it to fcon.local.toml (git-ignored): the warehouse's file, the secrets and your own values
+.env.example              copy it to .env (git-ignored): your own hub's address and token
 src/table_to_warehouse/   the flow (flows.py)
 tests/                    the tests, with simulated rows: fcon test
 sql/sample.sql            Postgres: the sample table orders, with three orders
@@ -42,13 +42,17 @@ The steps are for PowerShell on Windows, with Docker Desktop running and a check
 Connect. The shop's database is a database in the checkout's development Postgres (`docker compose
 up -d` in the checkout, on `127.0.0.1:5442`); the warehouse is a DuckDB file in the project's folder.
 
-### Part 1: run it on your machine
+### Part 1: run it on your own hub
 
-**1. Name the checkout, and the `fcon` command.** In every new PowerShell window:
+Your own hub is a server and a worker on this machine, `http://127.0.0.1:8088`. If you have none yet,
+start one and make its token: `docs/project-commands.md` in the checkout, "Your own hub".
+
+**1. Name the checkout, the `fcon` command, and your hub's own.** In every new PowerShell window:
 
 ```powershell
 $checkout = "D:\path\to\feather-connect"                  # your checkout
 function fcon { uv run --project $checkout fcon @args }    # Feather Connect's own fcon
+function hub { $input | docker compose -f "$checkout\compose.yaml" --profile hub exec -T hub-server fcon @args }    # fcon on your hub
 ```
 
 **2. Copy the template** into an empty folder. The project is named after the folder, so name it
@@ -60,7 +64,7 @@ fcon new --template table-to-warehouse
 ```
 
 **3. Check it and run its tests.** The check passes with two warnings: the warehouse's file is set
-in step 6, and a read of what changed can't see a row deleted from the table.
+on your hub in step 7, and a read of what changed can't see a row deleted from the table.
 
 ```powershell
 fcon check
@@ -83,18 +87,34 @@ docker compose -f $db exec -T db psql -U feather -d shop -c "GRANT SELECT ON ord
 uv run --project $checkout python -c "import duckdb, sys; db = duckdb.connect(sys.argv[1]); [db.execute(open(each).read()) for each in sys.argv[2:]]" "$PWD\warehouse.duckdb" sql\warehouse.sql "$checkout\packages\connectors\fcon-connector-duckdb\src\fcon_connector_duckdb\change_table.sql"
 ```
 
-**6. Give your settings and secrets.** Copy the example; put the warehouse file's full path and the
-database user's password in it:
+**6. Put it on your hub.** Put your token in `.env`; `fcon dev` builds the project, puts it on your
+hub and runs a flow. This first try stops before the run: it names the settings and secrets the
+connections still need.
 
 ```powershell
-Copy-Item fcon.local.example.toml fcon.local.toml
-notepad fcon.local.toml     # database = "D:/Trials/orders-warehouse/warehouse.duckdb", password = "warehouse-feed-password"
+Copy-Item .env.example .env
+notepad .env                # FCON_ENV_DEV_TOKEN=<your token>
+fcon dev orders-to-warehouse
 ```
 
-**7. Run the flow:**
+**7. Give your hub its connections, and run the flow.** Set them on your
+hub's **Connections** page, or with these commands. The worker runs in Docker, so it finds the checkout's Postgres at `db:5432` and this folder's files under `/data`:
 
 ```powershell
-fcon run orders-to-warehouse
+hub connections set shop-db read.host        db --reason trial
+hub connections set shop-db read.port        5432 --reason trial
+hub connections set shop-db read.database    shop --reason trial
+hub connections set shop-db read.user        warehouse_feed --reason trial
+hub connections set shop-db read.tls_mode    disable --reason trial
+hub connections set warehouse write.database /data/orders-warehouse/warehouse.duckdb --reason trial
+"warehouse-feed-password" | hub connections set-secret shop-db read.password --reason trial
+```
+
+`/data` is the folder `FCON_HUB_DATA` names in the checkout's `.env`: put `FCON_HUB_DATA=D:/Trials`
+there and start the hub again (`docker compose --profile hub up -d` in the checkout).
+
+```powershell
+fcon dev orders-to-warehouse
 ```
 
 It says what it read and delivered: 3 orders.
@@ -108,9 +128,9 @@ uv run --project $checkout python -c "import duckdb, sys; print(duckdb.connect(s
 The three sample orders, order 1001 of 369.00 among them.
 
 **9. Change an order.** In the shop's database, `UPDATE orders SET total = 405.00, updated_at =
-now() WHERE order_id = 1001`, then `fcon run orders-to-warehouse` again: the warehouse has order 1001
-at 405.00. Every local run is a first run, so it writes all 3 orders again; on a server, a later run
-writes only what changed.
+now() WHERE order_id = 1001`, then `fcon dev orders-to-warehouse` again: the warehouse has order 1001
+at 405.00. The hub remembers what it read, so the second try
+writes only that order.
 
 ### Part 2: run it on a server
 

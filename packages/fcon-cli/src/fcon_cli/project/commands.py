@@ -1,4 +1,4 @@
-"""The project commands' parser and dispatch: `fcon new`, `check`, `run`, `dev`, `test` and `build`, each with `--json`.
+"""The project commands' parser and dispatch: `fcon new`, `check`, `dev`, `test` and `build`, each with `--json`.
 
 `fcon_cli.main` adds these parsers and hands a parsed project command here; each command gives
 a report, printed as text or JSON, whose exit code the command ends with. A command used wrongly
@@ -18,10 +18,9 @@ from fcon_cli.project.check import check
 from fcon_cli.project.findings import Report, UsedWronglyError
 from fcon_cli.project.from_template import from_template, installed_templates
 from fcon_cli.project.new import new
-from fcon_cli.project.run import run
 from fcon_cli.project.tests_command import run_tests
 
-COMMANDS = ("new", "check", "run", "dev", "test", "build")
+COMMANDS = ("new", "check", "dev", "test", "build")
 LONGEST_WAIT_S = 3600  # what `fcon dev --timeout` takes at most
 JSON_HELP = "answer with one JSON object (docs/project-commands.md)"
 
@@ -57,7 +56,7 @@ def _add_dev_parser(commands: Any) -> None:
 
 
 def add_parsers(commands: Any) -> None:
-    """Adds `new`, `check`, `run`, `dev`, `test` and `build` to the command line's subcommands."""
+    """Adds `new`, `check`, `dev`, `test` and `build` to the command line's subcommands."""
     new_parser = commands.add_parser(
         "new", help="start a new flow or connector, and the project when there is none; or a project from a template"
     )
@@ -72,8 +71,6 @@ def add_parsers(commands: Any) -> None:
         "check", help="check the project without running it: every finding, with how to fix it"
     )
     check_parser.add_argument("--env", help="check it against this environment too (docs/server-commands.md)")
-    run_parser = commands.add_parser("run", help="run a flow once on this machine, in memory, with fcon.local.toml")
-    run_parser.add_argument("flow", help="the flow's name, such as orders-sync")
     _add_dev_parser(commands)
     commands.add_parser("test", help="run the project's tests with pytest; other arguments go to pytest")
     build_parser = commands.add_parser(
@@ -126,8 +123,6 @@ def _report(args: argparse.Namespace, pytest_args: Sequence[str], cwd: Path, env
             return _new(args, cwd)
         case "check":
             return check(cwd, environment(args.env, cwd, environ) if args.env else None)
-        case "run":
-            return run(cwd, args.flow, environ)
         case "dev":
             return _dev(args, cwd, environ)
         case "test":

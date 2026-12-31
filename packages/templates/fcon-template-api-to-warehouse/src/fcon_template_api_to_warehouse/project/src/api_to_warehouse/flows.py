@@ -7,8 +7,8 @@ read. It writes each material into the warehouse's table `materials` by its numb
 route `materials-to-duckdb`, which turns the API's change time, a text, into a time (`warehouse_row`).
 
 The connections are "erp" (read; OAuth2 with client details) and "warehouse" (write; a DuckDB file,
-or MotherDuck): their values are in fcon.toml and fcon.local.toml for a local run, and set by the
-operator on a server. A read by change time sees no deletes, so a material deleted in the API stays
+or MotherDuck): an operator sets their values on
+the hub. A read by change time sees no deletes, so a material deleted in the API stays
 in the warehouse. To read another API, change the path, the key, how pages follow and how what
 changed is asked for below, and the warehouse's table in sql/warehouse.sql.
 """

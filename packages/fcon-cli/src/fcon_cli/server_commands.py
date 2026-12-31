@@ -52,7 +52,9 @@ COMMANDS = (
     "deliveries",
 )
 JSON_HELP = "answer with one JSON object (docs/server-commands.md)"
-ENV_HELP = "the environment's name: its address and token are FCON_ENV_<NAME>_URL and _TOKEN, or in fcon.local.toml"
+ENV_HELP = (
+    "the environment's name: its address and token are FCON_ENV_<NAME>_URL and _TOKEN, in the environment or in .env"
+)
 MOST_RUNS = 100
 
 type Json = dict[str, Any]

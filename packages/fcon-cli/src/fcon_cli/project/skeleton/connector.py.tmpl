@@ -3,8 +3,8 @@
 `${klass}Source` reads records and `${klass}Destination` writes them; here both keep the records
 in memory, so the connector kit's checks in tests/test_${connector_module}.py pass at once.
 Replace their bodies with calls to the real system. A connector takes names (a connection's, a
-table's), never a password: a secret is a `fc.Secret` setting, its value in fcon.local.toml or
-set for the environment.
+table's), never a password: a secret is a `fc.Secret` setting, its value set on the hub, on
+the connection.
 """
 
 from collections.abc import Iterator
