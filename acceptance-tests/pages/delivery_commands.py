@@ -94,8 +94,13 @@ PAUSE_HOURS = 12  # "paused for the night"
 ROUTE_STARTS = "starts"
 DELIVERY_LIST = "deliveries"
 LIVE, STARTING = "live", "starting"  # a delivery's kind: of a version, or a route's starting point
-WAITING_STATE, APPLIED, FAILED, SKIPPED, SUPERSEDED, REVERSED = (
-    "waiting", "applied", "failed", "skipped", "superseded", "reversed")  # fmt: skip
+WAITING_STATE, APPLIED, FAILED, SKIPPED, SUPERSEDED, REVERSED, LOST = (
+    "waiting", "applied", "failed", "skipped", "superseded", "reversed", "lost")  # fmt: skip
+LOST_ADVICE = "Read the slice again in full"  # what a lost delivery's reason says to do (#267)
+# A version's stored records removed, as a restore that left them out does: nothing the product can be made to do.
+_REMOVE_BLOCKS = """
+    DELETE FROM fcon.record_block WHERE version_id = (SELECT version_id FROM fcon.delivery WHERE id = %(delivery_id)s)
+"""
 ADDED, RESTARTED = "added", "restarted"  # why a route started from the current state
 # A delivery's lookup pins (route-transforms decision 4): the state of each dataset its transforms
 # looked up, fixed at its first attempt; a list of {"dataset": <full name>, "version": n, "commit": n}.
@@ -303,6 +308,15 @@ class DeliveryCommands:
 
     def delivery_id(self, version, slice_name=None, route=WAREHOUSE):
         return self.delivery(version, slice_name, route)[0]["id"]
+
+    def remove_stored_records(self, version, route=WAREHOUSE):
+        """As setup: the stored records of that version of the slice removed from the product's database, as a
+        restore that left them out would leave it (#267)."""
+        delivery_id = self.delivery_id(version, route=route)
+        with psycopg.connect(self.world.product_database_url(), autocommit=True) as connection:
+            removed = connection.execute(_REMOVE_BLOCKS, {"delivery_id": delivery_id}).rowcount
+        assert removed > 0, "version %d had no stored records to remove" % version
+        self.world.screen.note("the stored records of version %d removed, as after a database restore" % version)
 
     # -- the operator's moves ------------------------------------------------------------
 
