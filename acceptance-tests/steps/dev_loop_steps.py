@@ -3,6 +3,7 @@
 from behave import given, then, when
 
 from pages import dev_loop as dl
+from pages import project_commands as pc
 
 
 def _loop(context):
@@ -28,6 +29,11 @@ def step_tried(context, flow, folder):
     _loop(context).tried(flow, folder)
 
 
+@given('the project\'s ".env" file gives the hub\'s address and token')
+def step_hub_in_file(context):
+    _loop(context).hub_in_project_file()
+
+
 @given('the environment "{environment}" is a server on another machine')
 def step_another_machine(context, environment):
     _loop(context).another_machine(environment)
@@ -43,6 +49,12 @@ def step_protected(context, environment):
 
 @when('the developer tries the flow "{flow}" on their hub')
 def step_try(context, flow):
+    _loop(context).try_flow(flow)
+
+
+@when('the developer tries the flow "{flow}", with nothing about the hub in the environment')
+def step_try_from_file(context, flow):
+    assert not {pc.HUB_ADDRESS, pc.HUB_TOKEN} & _loop(context).server.settings.keys()
     _loop(context).try_flow(flow)
 
 

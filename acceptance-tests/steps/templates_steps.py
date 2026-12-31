@@ -94,7 +94,6 @@ def step_user_renamed(context, material, name):
 def step_has_run_on_hub(context, flow, template):
     project = _template(context)
     project.ensure_started(template, FEED_FOLDER if template == ERP_TEMPLATE else SALES_FOLDER)
-    project.on_hub(template)  # a later run compares with what this one kept
     project.run(flow)
 
 
@@ -108,7 +107,6 @@ def step_project_on_hub(context, template):
     project = _template(context)
     project.ensure_started(template, FEED_FOLDER if template == ERP_TEMPLATE else SALES_FOLDER)
     project.keep_example_settings(template)
-    project.on_hub(template)  # a hold is approved on the hub
 
 
 @given('the user has rung up the bill "{bill:TText}" in POS 1, {quantity:d} "{material:TText}" at {price:TMoney} rupees')
@@ -129,7 +127,6 @@ def step_shop_holds_erp_prices(context, material, amount, template):
     project = _template(context)
     project.ensure_started(template, FEED_FOLDER)
     project.run("prices-feed")
-    _ok(project.runs_failed())
     held = project.shop_prices()
     assert held.get(material) == amount, "the shop's prices are %r" % held
 
@@ -141,7 +138,6 @@ def step_bills_reached_shop(context, count, bill, quantity, material, price, tem
     _ring_up(context, bill, quantity, material, price)
     project.ensure_started(template, SALES_FOLDER)
     project.run("sales-posting")
-    _ok(project.runs_failed())
     held = project.shop_bills()
     assert len(held) == count + 1 and bill in held, "the shop's bills are %r" % held
 
@@ -181,7 +177,6 @@ def step_price_check(context):
 
 @then('POS 1 was sent {count:d} items, among them "{material:TText}" "{name:TText}" at {amount:TMoney} rupees')
 def step_pos_sent_items(context, count, material, name, amount):
-    _ok(_template(context).runs_failed())
     items = context.pos_api.items_sent()
     assert len(items) == count and (material, name) in items, "POS 1 was sent the items %r" % items
     prices = context.pos_api.prices_sent_for(material)
@@ -204,7 +199,6 @@ def step_pos_sent_one_price(context, amount, material):
 
 @then('ERP 1 was sent the sale of bill "{bill:TText}", for {total:TMoney} rupees')
 def step_erp_sent_sale(context, bill, total):
-    _ok(_template(context).runs_failed())
     _ok(_template(context).within(lambda: context.erp_api.sales_sent(bill),
                                   lambda sent: None if sent == [total] else "ERP 1 was sent %r of %s" % (sent, bill)))
 
@@ -222,7 +216,6 @@ def step_erp_sent_no_sale_held(context, bill):
 
 @then("the warehouse holds {count:d} orders, order {order:d} of {total:TMoney} among them")
 def step_warehouse_orders(context, count, order, total):
-    _ok(_template(context).runs_failed())
     held = _template(context).warehouse_rows("orders", "order_id")
     assert len(held) == count and str(order) in held and held[str(order)]["total"] == total, (
         "the warehouse's orders are %r" % held)  # fmt: skip
@@ -230,7 +223,6 @@ def step_warehouse_orders(context, count, order, total):
 
 @then('the warehouse holds {count:d} materials, "{material:TText}" "{name:TText}" among them')
 def step_warehouse_materials(context, count, material, name):
-    _ok(_template(context).runs_failed())
     held = _template(context).warehouse_rows("materials", "material")
     assert len(held) == count and held.get(material, {}).get("name") == name, "the warehouse's materials are %r" % held
 

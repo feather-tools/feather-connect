@@ -95,7 +95,7 @@ build-backend = "uv_build"
 """
 
 _FCON_TOML = "# The contract of the flow library this package is written for.\ncontract = 1\n"
-_GITIGNORE = "fcon.local.toml\ndist/\n__pycache__/\n"
+_GITIGNORE = ".env\ndist/\n__pycache__/\n"
 _INIT = '"""The orders of a shop and the warehouse they go to: written by the acceptance suite."""\n'
 
 # The module's head: its imports, the orders' source file and the warehouse (pages/events_project.py reuses it).

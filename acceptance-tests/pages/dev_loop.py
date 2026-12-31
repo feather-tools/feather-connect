@@ -71,6 +71,10 @@ class DevLoop:
         self.project.index.lock_from_it(self.project.folder, self.project.uses)
         return self.project.fcon(DEV, flow, ENV_FLAG, environment, JSON_FLAG, settings=dict(self.server.settings))
 
+    def hub_in_project_file(self):
+        """The hub's address and token in the project's `.env`, where the command looks when the environment has none."""
+        self.project.env_file(self.server.settings.pop(pc.HUB_ADDRESS), self.server.settings.pop(pc.HUB_TOKEN))
+
     def tried(self, flow, folder):
         """The flow started in a new project and tried once, well."""
         self.project.started_flow(folder, flow)

@@ -723,27 +723,6 @@ def step_write_refresh_token_not_set(context):
     _ok(context.connections.shows_side_secret(o2.POS_CONNECTION, op.WRITE, o2.REFRESH_TOKEN_NAME, is_set=False))
 
 
-# -- 2.11 a local run --------------------------------------------------------------------------------------------
-
-
-@given('the project\'s local settings hold the client details and refresh token POS 1 accepts for the read side of '
-       '"{name:AText}"')  # fmt: skip
-def step_local_settings(context, name):
-    _is(name, o2.POS_CONNECTION, "connection")
-    _project(context).local_settings()
-
-
-@when('the developer runs the flow that reads the bills of "{name:AText}" locally')
-def step_runs_locally(context, name):
-    _is(name, o2.POS_CONNECTION, "connection")
-    _project(context).run_locally(context.project_commands)
-
-
-@then("the run reads the {count:d} bills")
-def step_local_run_reads(context, count):
-    _ok(_project(context).local_read_problem(count))
-
-
 # -- 2.12 both sides with one client id ----------------------------------------------------------------------------
 
 

@@ -3,7 +3,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Start a new flow
-The system SHALL add a new flow to a project, with its code, its settings and its tests, which pass at once; in a folder with no project it makes the project first, named after the folder.
+The system SHALL add a new flow to a project, with its code, its settings and its tests, which pass and run at once; in a folder with no project it makes the project first, named after the folder.
 
 #### Scenario: A new flow passes its tests at once
 
@@ -11,6 +11,15 @@ The system SHALL add a new flow to a project, with its code, its settings and it
 Given an empty folder named "shop-flows"
 When the developer starts the flow "orders-sync" in it
 Then the project's tests pass
+```
+
+#### Scenario: A new flow runs at once
+
+```gherkin
+Given a hub of the developer's own is running, with a worker
+And the developer has started the flow "orders-sync" in an empty folder named "shop-flows"
+When the developer tries the flow "orders-sync" on their hub
+Then the answer says the run read 3 records, all 3 new, and its destination received all 3
 ```
 
 ### Requirement: A secret's value in the project's settings fails the check
