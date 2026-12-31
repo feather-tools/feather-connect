@@ -94,7 +94,7 @@ def _checked_url(name: str, url: str) -> str:
 
 
 def _env_file(path: Path) -> dict[str, str]:
-    """The lines of the `.env` file at `path`; raises `UsedWronglyError` when it is not UTF-8."""
+    """The lines of the `.env` file at `path`; raises `UsedWronglyError` when it is not UTF-8 or can't be read."""
     try:
         return read_env_file(path)
     except UnicodeDecodeError:
@@ -104,13 +104,20 @@ def _env_file(path: Path) -> dict[str, str]:
             f"{ENV_FILE} is not UTF-8 text",
             "Save it again as UTF-8: Windows PowerShell's > writes another form.",
         ) from None
+    except OSError as err:
+        raise UsedWronglyError(
+            "unreadable-env-file",
+            ENV_FILE,
+            f"{ENV_FILE} could not be read: {err.strerror or err}",
+            f"Let your user read {path}, or close what holds it open.",
+        ) from None
 
 
 def environment(name: str, start: Path, environ: Mapping[str, str]) -> Environment:
     """The environment `name`, from `environ` over the `.env` file of the folder `start`.
 
     Raises `UsedWronglyError` for a name not of letters, digits, `-` and `_`, `[environments]` in
-    the project's `fcon.toml`, a `.env` that is not UTF-8, no address or no token, a token of the
+    the project's `fcon.toml`, a `.env` that is not UTF-8 or can't be read, no address or no token, a token of the
     environment for an address of the file, a token (spaces around it dropped) not of letters, digits, `-` and `_`, and an address that is not https, or http to
     this machine.
     """

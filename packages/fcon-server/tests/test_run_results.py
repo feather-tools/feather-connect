@@ -8,6 +8,7 @@ hand, as the worker's read keeps its task's id on it.
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 import psycopg
@@ -243,6 +244,35 @@ def test_the_records_set_aside_are_shown_with_why(hub: Hub):
     assert [(each.key, each.reason) for each in shown.routes[0].set_aside] == [("1001", "the name is too long")]
     assert [(each.key, each.reason) for each in shown.set_aside_at_read] == [("1002", "no total")]
     assert shown.counts.set_aside == 2
+
+
+def test_a_record_set_aside_at_read_after_the_run_ended_is_not_the_runs(hub: Hub):
+    delivery_id = hub.seal(an_order(1001))
+    hub.of_slice(delivery_id)
+    with hub.store.transaction(hub.context) as tx:
+        claims.set_aside(tx, hub.erp.dataset_id, "1001", ("fetch_failed", "no total"))
+    hub.ended()
+    hub.force_run(hub.context, hub.run_id, updated_at=datetime.now(UTC))
+    with hub.store.transaction(hub.context) as tx:  # as a later run's read does
+        claims.set_aside(tx, hub.erp.dataset_id, "1002", ("fetch_failed", "no total"))
+
+    shown = hub.result()
+
+    assert [each.key for each in shown.set_aside_at_read] == ["1001"]
+    assert shown.counts.set_aside == 1
+
+
+def test_a_route_the_code_no_longer_has_still_shows_the_runs_deliveries(hub: Hub):
+    delivery_id = hub.seal(an_order(1001))
+    hub.erp.apply(delivery_id)
+    hub.ended()
+    with psycopg.connect(hub.database_url) as connection:  # as a switch to a version without it does
+        connection.execute("UPDATE fcon.catalog_entry SET is_in_code = false WHERE id = %s", [hub.erp.route_id])
+
+    [erp] = hub.result().routes
+
+    assert [each.id for each in erp.deliveries] == [delivery_id]
+    assert erp.received == 1
 
 
 def test_the_changes_waiting_for_approval_are_shown(hub: Hub):

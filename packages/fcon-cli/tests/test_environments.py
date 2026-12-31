@@ -70,6 +70,19 @@ def test_an_env_file_that_is_not_utf_8_is_refused(tmp_path: Path):
     assert refusal("staging", tmp_path, {})[0] == "bad-env-file"
 
 
+def test_an_env_file_that_cannot_be_read_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    def unreadable(path: Path) -> dict[str, str]:
+        raise PermissionError(13, "Permission denied", str(path))
+
+    monkeypatch.setattr("fcon_cli.environments.read_env_file", unreadable)
+
+    code, message, fix = refusal("staging", tmp_path, {})
+
+    assert code == "unreadable-env-file"
+    assert "Permission denied" in message
+    assert "read" in fix
+
+
 def test_only_the_folder_the_command_runs_in_gives_an_env_file(tmp_path: Path):
     (tmp_path / "fcon.toml").write_text("contract = 1\n", encoding="utf-8")
     env_file(tmp_path)

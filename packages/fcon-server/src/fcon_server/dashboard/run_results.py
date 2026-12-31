@@ -1,9 +1,11 @@
 """One run whole, as `fcon dev` waits for it and shows it (dev-loop, design decision 3).
 
-The run, what its reads found, and for each route of its flow the deliveries of the versions it read,
+The run, what its reads found, and for each route its flow had in the run's code version the deliveries of the versions it read,
 with the records set aside and the changes waiting for approval on them, at most `MOST_LISTED` of
 each with how many there are, the deliveries a person must see to first. A delivery is the run's when a read task of the run read its version;
-so is one of a slice a record of that version moved out of, and one that sends a record of it that waited. A record's values are never shown.
+so is one of a slice a record of that version moved out of, and one that sends a record of it that waited. A record
+set aside as it was read is the run's when it was set aside on a dataset the run read, between the run's start and end.
+A record's values are never shown.
 
 A route also shows what else its destination lacks, whichever run it is from: its `others`, the
 deliveries not finished beside the run's and those that gave it its whole state when the run's code
@@ -192,12 +194,15 @@ class _Hold:
     for_approval: int  # of the run's own
 
 
-# The flow's routes as its code declares them now.
+# The flow's routes as the run's code version declares them, so a later switch hides none of its
+# deliveries; as the code declares them now for a run with no version yet.
 _ROUTES = """
     SELECT e.name FROM fcon.catalog_entry e
-    JOIN fcon.catalog_definition d
-        ON d.tenant_id = %(tenant_id)s AND d.package_version_id = e.package_version_id AND d.entry_id = e.id
-    WHERE e.tenant_id = %(tenant_id)s AND e.kind = 'route' AND e.is_in_code AND d.definition ->> 'flow' = %(flow)s
+    JOIN fcon.catalog_definition d ON d.tenant_id = %(tenant_id)s AND d.entry_id = e.id
+    JOIN fcon.package_version v ON v.tenant_id = %(tenant_id)s AND v.id = d.package_version_id
+    WHERE e.tenant_id = %(tenant_id)s AND e.kind = 'route' AND d.definition ->> 'flow' = %(flow)s
+        AND CASE WHEN %(code_version)s::text IS NULL THEN e.is_in_code AND d.package_version_id = e.package_version_id
+            ELSE v.package = e.package AND v.version = %(code_version)s END
     ORDER BY e.name COLLATE "und-x-icu"
 """
 # The versions the run's read tasks made, and their deliveries on the flow's routes: each version's own,
@@ -283,7 +288,8 @@ _READ_SET_ASIDE: LiteralString = """
             UNION ALL
             SELECT s.id, NULL, s.key, s.reason, true FROM fcon.set_aside_record s
             WHERE s.tenant_id = %(tenant_id)s AND s.route_id IS NULL AND s.state = 'open'
-                AND s.created_at >= %(started_at)s AND s.dataset_id IN (
+                AND s.created_at >= %(started_at)s AND (%(ended_at)s::timestamptz IS NULL OR s.created_at <= %(ended_at)s)
+                AND s.dataset_id IN (
                     SELECT p.dataset_id FROM fcon.task t
                     JOIN fcon.partition p ON p.tenant_id = %(tenant_id)s AND p.id = t.partition_id
                     WHERE t.tenant_id = %(tenant_id)s AND t.run_id = %(run_id)s AND t.kind = 'read'
@@ -381,10 +387,11 @@ def run_result(store: Store, caller: Caller, run_id: UUID) -> RunResult:
     detail = run_detail(store, caller, run_id)
     run = detail.run
     with store.transaction(caller.context) as tx:
-        names = [row.name for row in tx.fetch_all(_Name, _ROUTES, {"flow": run.flow})]
+        names = [row.name for row in tx.fetch_all(_Name, _ROUTES, {"flow": run.flow, "code_version": run.code_version})]
         params: dict[str, object] = {
             "run_id": run_id,
             "started_at": run.started_at,
+            "ended_at": run.updated_at if run.has_ended else None,
             "code_version": run.code_version,
             "routes": names,
             "most": MOST_LISTED,
