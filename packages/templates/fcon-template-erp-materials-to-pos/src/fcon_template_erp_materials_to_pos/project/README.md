@@ -38,7 +38,7 @@ changes it.
 ```
 pyproject.toml            the package; Feather Connect's packages from its package index
 fcon.toml                 the settings, in git: ERP 1's, POS 1's and a local Postgres's addresses, no secret
-fcon.local.example.toml   copy it to fcon.local.toml (git-ignored): the secrets and your own values
+.env.example              copy it to .env (git-ignored): your own hub's address and token
 src/erp_materials_to_pos/ the flows and the routes' transforms (flows.py)
 tests/                    the tests, with simulated ERP records: fcon test
 sql/tables.sql            the tables materials and prices, and the view material_prices
@@ -51,13 +51,17 @@ Connect. ERP 1 and POS 1 are the simulated ERP and POS that come with the checko
 database is a database in the checkout's development Postgres (`docker compose up -d` in the
 checkout, on `127.0.0.1:5442`).
 
-### Part 1: run it on your machine
+### Part 1: run it on your own hub
 
-**1. Name the checkout, and the `fcon` command.** In every new PowerShell window:
+Your own hub is a server and a worker on this machine, `http://127.0.0.1:8088`. If you have none yet,
+start one and make its token: `docs/project-commands.md` in the checkout, "Your own hub".
+
+**1. Name the checkout, the `fcon` command, and your hub's own.** In every new PowerShell window:
 
 ```powershell
 $checkout = "D:\path\to\feather-connect"                  # your checkout
 function fcon { uv run --project $checkout fcon @args }    # Feather Connect's own fcon
+function hub { $input | docker compose -f "$checkout\compose.yaml" --profile hub exec -T hub-server fcon @args }    # fcon on your hub
 ```
 
 **2. Start the simulator** in a window of its own, and leave it running:
@@ -93,20 +97,43 @@ Get-Content "$checkout\packages\connectors\fcon-connector-postgres\src\fcon_conn
 docker compose -f $db exec -T db psql -U feather -d shop -c "GRANT SELECT, INSERT, UPDATE, DELETE ON materials, prices, public.fcon_change TO shop_feed" -c "GRANT SELECT ON material_prices TO shop_feed"
 ```
 
-**6. Give your secrets.** Copy the example and put the database user's password in it:
+**6. Put it on your hub.** Put your token in `.env`; `fcon dev` builds the project, puts it on your
+hub and runs a flow. This first try stops before the run: it names the settings and secrets the
+connections still need.
 
 ```powershell
-Copy-Item fcon.local.example.toml fcon.local.toml
-notepad fcon.local.toml     # password = "shop-feed-password"
+Copy-Item .env.example .env
+notepad .env                # FCON_ENV_DEV_TOKEN=<your token>
+fcon dev materials-feed
 ```
 
-**7. Run the flows.** The simulator's token addresses are plain http, so allow a sign-in there,
-in this window only:
+**7. Give your hub its connections, and run the flows.** Set them on your hub's **Connections**
+page, or with these commands. The worker runs in Docker, so it finds the simulator at
+`host.docker.internal` and the checkout's Postgres at `db:5432`:
 
 ```powershell
-$env:FCON_SIGN_IN_ALLOW_HTTP = "true"
-fcon run materials-feed
-fcon run prices-feed
+hub connections set erp read.sign_in       client_details --reason trial
+hub connections set erp read.base_url      http://host.docker.internal:8131/systems/erp-1/ --reason trial
+hub connections set erp read.token_url     http://host.docker.internal:8131/systems/erp-1/oauth/token --reason trial
+hub connections set erp read.client_id     fcon-erp-1 --reason trial
+hub connections set pos write.sign_in      refresh_token --reason trial
+hub connections set pos write.base_url     http://host.docker.internal:8131/systems/pos-1/ --reason trial
+hub connections set pos write.token_url    http://host.docker.internal:8131/systems/pos-1/oauth/token --reason trial
+hub connections set pos write.client_id    fcon-pos-1 --reason trial
+hub connections set shop-db write.host     db --reason trial
+hub connections set shop-db write.port     5432 --reason trial
+hub connections set shop-db write.database shop --reason trial
+hub connections set shop-db write.user     shop_feed --reason trial
+hub connections set shop-db write.tls_mode disable --reason trial
+"erp-1-client-secret" | hub connections set-secret erp read.client-secret --reason trial
+"pos-1-client-secret" | hub connections set-secret pos write.client-secret --reason trial
+"pos-1-refresh-token" | hub connections set-secret pos write.refresh-token --reason trial
+"shop-feed-password" | hub connections set-secret shop-db write.password --reason trial
+```
+
+```powershell
+fcon dev materials-feed
+fcon dev prices-feed
 ```
 
 Each run says what it read and delivered: 5 materials, then 5 prices, to each of its two routes.
@@ -121,8 +148,8 @@ ERP 1's five materials, `TEA-001` "Masala tea" at 120.00 rupees among them. POS 
 `http://127.0.0.1:8131/`, lists the same items and prices.
 
 **9. Change a price.** On the control page, change ERP 1's price of `TEA-001` to 135.00, then run
-`fcon run prices-feed` again: the POS and the database have `TEA-001` at 135.00. Every local run is
-a first run, so it sends all 5 prices again; on a server, a later run sends only what changed.
+`fcon dev prices-feed` again: the POS and the database have `TEA-001` at 135.00. The hub
+remembers what it read, so the second try sends only that price.
 
 ### Part 2: run it on a server
 

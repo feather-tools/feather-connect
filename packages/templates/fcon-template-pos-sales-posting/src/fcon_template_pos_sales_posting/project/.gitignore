@@ -1,5 +1,5 @@
-# The developer's own settings and secrets: never in git.
-fcon.local.toml
+# The developer's own server addresses and tokens: never in git.
+.env
 dist/
 __pycache__/
 .pytest_cache/

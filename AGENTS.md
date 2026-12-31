@@ -223,7 +223,8 @@ release, its report on the release's pull request (`docs/runbook.md`, How durabl
     upgrade step (`fcon db upgrade`), making the first administrator and getting an administrator
     back in (`fcon users add`, `fcon users reset-password`), and sealing secrets again under a new
     key (`fcon secrets reseal`), which needs both keys of the server's machine. A developer's `fcon new`,
-    `check`, `test` and `build` read only the project's files and are allowed. Commands still to
+    `check`, `test` and `build` read only the project's files and are allowed. A flow runs only
+    through a hub, a developer's own included (`fcon dev`; ADR 0065). Commands still to
     move are listed in ADR 0064. Checked by a test of fcon-cli that lists the command modules
     allowed to open the store: a new one fails it.
 

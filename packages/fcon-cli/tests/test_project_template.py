@@ -30,6 +30,7 @@ DEMO_FILES = [
     "src/shop_feed/__init__.py",
     "src/shop_feed/flows.py",
     "tests/test_flows.py",
+    ".env.example",
 ]
 
 
@@ -255,8 +256,6 @@ def test_an_installed_template_becomes_the_folders_own_package(
 @pytest.mark.parametrize(
     "left_out",
     [
-        "fcon.local.toml",
-        "src/demo_feed/fcon.local.toml",
         ".venv/pyvenv.cfg",
         ".pytest_cache/README.md",
         ".ruff_cache/CACHEDIR.TAG",

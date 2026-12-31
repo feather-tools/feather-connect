@@ -157,7 +157,7 @@ def test_a_secrets_value_comes_from_the_secrets_and_prints_masked():
 def test_a_secret_with_no_value_is_refused_saying_where_to_set_it():
     error = refused("secret-without-value", Every.resolve)
 
-    assert error.fix == "Set the value of crm_token for the environment, or in fcon.local.toml."
+    assert error.fix == "Set the value of crm_token for the environment."
 
 
 @pytest.mark.parametrize("layer", ["project", "environment"])

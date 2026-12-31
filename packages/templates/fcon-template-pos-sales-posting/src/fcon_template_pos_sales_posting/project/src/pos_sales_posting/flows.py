@@ -13,8 +13,8 @@ each with its own mapping:
   `sales_by_material` (sql/report.sql) is the report.
 
 The connections are "pos" (read; OAuth2 with a refresh token), "erp" (write; OAuth2 with client
-details), "shop-db" (Postgres) and "sales-report" (a DuckDB file, or MotherDuck): their values are in
-fcon.toml and fcon.local.toml for a local run, and set by the operator on a server. A read by change
+details), "shop-db" (Postgres) and "sales-report" (a DuckDB file, or MotherDuck): an operator sets their values on
+the hub. A read by change
 time sees no deletes, so a bill deleted in the POS stays posted.
 """
 

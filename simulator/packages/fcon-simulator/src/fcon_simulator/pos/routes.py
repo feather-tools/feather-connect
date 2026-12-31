@@ -16,14 +16,15 @@ from fcon_simulator.kit import Entry, Refusal, SystemState, json_object
 from fcon_simulator.pos.bills import bill_times, one_bill, served_bills
 from fcon_simulator.tokens import TokenDesk, add_token_route, token_desk
 
-REFRESH_TOKEN = "pos-1-refresh-token"  # noqa: S105  # made up, not a secret: the one refresh token POS 1 takes
+# Made up, not secrets: the refresh tokens POS 1 takes, one for each side of a connection that reads and writes.
+REFRESH_TOKENS = frozenset({"pos-1-refresh-token", "pos-1-refresh-token-2"})
 RECEIVED = {"items": "item", "prices": "price"}  # each kind it is sent, and the name its answer gives one
 
 
 def routes(state: SystemState) -> APIRouter:
     """POS 1's routes, on its state: the token address, the bills, and the items and prices it is sent."""
     router = APIRouter()
-    desk = token_desk(state, REFRESH_TOKEN)
+    desk = token_desk(state, REFRESH_TOKENS)
     bill_times(state)  # hears the lines' changes from the start
     add_token_route(router, desk)
 

@@ -3,9 +3,9 @@
 ## Purpose
 A developer works on a project, a folder holding one package of flows and connectors, from the
 command line, on their own machine and without the server: they start a new flow or a new
-connector, check the project, run a flow once, run the project's tests, and build the package.
-The project's settings live in the project; the developer's own settings and secrets live in a
-local settings file that stays on their machine. Every problem a command finds is a finding: how
+connector, check the project, run its tests, and build the package. Running a flow takes a hub
+(`dev-loop`). The project's settings live in the project; the addresses and tokens of the developer's
+own servers live in a file git ignores, and a flow's secrets only on the hub. Every problem a command finds is a finding: how
 serious it is (an error, a warning, or a note), what kind it is, where it is, what is wrong and
 how to fix it. Only errors fail a command. Every answer can also be read by a program, such as CI
 or an AI agent. The catalog is the list of flows, datasets and routes a package version declares,
@@ -28,21 +28,10 @@ Then the project's tests pass
 #### Scenario: A new flow runs at once
 
 ```gherkin
-Given the developer has started the flow "orders-sync" in an empty folder named "shop-flows"
-When the developer runs the flow "orders-sync"
-Then the run reads 3 sample records, all 3 new
-And its destination receives all 3
-```
-
-### Requirement: The local settings stay out of git
-The system SHALL keep the developer's local settings file, which may hold secrets, out of the project's git repository.
-
-#### Scenario: Git ignores the local settings
-
-```gherkin
-Given the developer has started the flow "orders-sync" in an empty folder named "shop-flows", kept in git
-When the developer writes a secret's value into the local settings file
-Then git ignores the local settings file
+Given a hub of the developer's own is running, with a worker
+And the developer has started the flow "orders-sync" in an empty folder named "shop-flows"
+When the developer tries the flow "orders-sync" on their hub
+Then the answer says the run read 3 records, all 3 new, and its destination received all 3
 ```
 
 ### Requirement: Start a new connector
@@ -94,7 +83,7 @@ And it says to state the contract the package is written for
 ```
 
 ### Requirement: A secret's value in the project's settings fails the check
-The system SHALL fail the check when the project's settings, which are kept in git, hold a secret's value, and say to keep it in the local settings file, without showing the value.
+The system SHALL fail the check when the project's settings, which are kept in git, hold a secret's value, and say to set it on the hub, without showing the value.
 
 #### Scenario: A secret written in the project's settings is refused
 
@@ -102,7 +91,7 @@ The system SHALL fail the check when the project's settings, which are kept in g
 Given the developer has started the flow "orders-sync" in an empty folder named "shop-flows"
 And the project's settings hold the value of the secret "crm_token"
 When the developer checks the project
-Then the check fails, saying a secret's value never goes in the project's settings, but in the local settings file
+Then the check fails, saying a secret's value never goes in the project's settings, but is set on the hub
 And the answer does not show the secret's value
 ```
 
@@ -146,42 +135,9 @@ And the exit code says the command was fine
 
 ```gherkin
 Given the developer has started the flow "orders-sync" in an empty folder named "shop-flows"
-When a program runs the flow "returns-sync"
+When a program tries the flow "returns-sync" on the developer's hub
 Then the answer says the project has no flow "returns-sync", and lists "orders-sync"
 And the exit code says the command was used wrongly
-```
-
-### Requirement: A run shows what each destination received and what was set aside
-The system SHALL run a flow once on the developer's machine and show what each destination received, what was set aside with its reason, and what waits for approval.
-
-#### Scenario: A refused record is shown set aside
-
-```gherkin
-Given the developer has started the flow "orders-sync" in an empty folder named "shop-flows", its destination refusing record 2, because "the name is too long"
-When the developer runs the flow "orders-sync"
-Then its destination receives 2 of the 3
-And the run shows record 2 set aside, because "the name is too long"
-```
-
-### Requirement: A run uses the developer's local settings
-The system SHALL run a flow with the project's settings and the developer's local settings and secrets.
-
-#### Scenario: The local settings give the destination its secret
-
-```gherkin
-Given the developer has started the flow "orders-sync" in an empty folder named "shop-flows", its destination needing the secret "crm_token"
-And the developer's local settings give "crm_token" a value
-When the developer runs the flow "orders-sync"
-Then its destination receives all 3
-```
-
-#### Scenario: A secret with no value stops the run
-
-```gherkin
-Given the developer has started the flow "orders-sync" in an empty folder named "shop-flows", its destination needing the secret "crm_token"
-When the developer runs the flow "orders-sync"
-Then the run fails, saying the secret "crm_token" has no value
-And it says to set it in the local settings file
 ```
 
 ### Requirement: The project's tests are run in one command
@@ -344,4 +300,15 @@ Given version "0.1.0" of the product is released
 And the developer has started the flow "orders-sync" in an empty folder named "shop-flows"
 When the developer adds the Postgres connector to the project
 Then it comes from the product's package index, at version "0.1.0"
+```
+
+### Requirement: The developer's token stays out of git
+The system SHALL start a project so that git ignores the file holding the developer's own server addresses and tokens.
+
+#### Scenario: Git ignores the developer's token
+
+```gherkin
+Given the developer has started the flow "orders-sync" in an empty folder named "shop-flows", kept in git
+When the developer writes their hub's address and token into the project's ".env" file
+Then git ignores the ".env" file
 ```

@@ -32,9 +32,10 @@ services:
       FCON_SIMULATOR_HOST: 0.0.0.0
       FCON_SIMULATOR_PORT: "8131"
       FCON_SIMULATOR_SEED: "131"
-      # The name the environment's other services reach it at; it also answers at
+      # The names the environment's other services, and a developer's own hub (the root
+      # compose.yaml's profile "hub"), reach it at; it also answers at
       # 127.0.0.1 and localhost, and refuses any other (DNS rebinding).
-      FCON_SIMULATOR_ALLOWED_HOSTS: simulator
+      FCON_SIMULATOR_ALLOWED_HOSTS: simulator,host.docker.internal
       # Each system's state, kept across a restart in the volume below; remove
       # the volume (docker compose down -v) to start every system afresh.
       FCON_SIMULATOR_DATABASE: /data/fcon-simulator.sqlite3

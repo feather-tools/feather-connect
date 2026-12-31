@@ -7,8 +7,8 @@ writes each row into the warehouse's table `orders` by its `order_id`, through t
 `orders-to-duckdb`.
 
 The connections are "shop-db" (read; the shop's Postgres) and "warehouse" (write; a DuckDB file, or
-MotherDuck): their values are in fcon.toml and fcon.local.toml for a local run, and set by the
-operator on a server. A read by change time sees no deletes, so a row deleted from the table stays
+MotherDuck): an operator sets their values on
+the hub. A read by change time sees no deletes, so a row deleted from the table stays
 in the warehouse. To copy another table, change the table, its key and its column of change times
 below, and the warehouse's table in sql/warehouse.sql.
 """

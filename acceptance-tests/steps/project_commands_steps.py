@@ -1,5 +1,5 @@
 """Steps of the project-commands capability: a developer's project, started,
-checked, run, tested and built with the `fcon` project commands
+checked, tested and built with the `fcon` project commands
 (pages/project_commands.py), or started from a template (pages/template_project.py).
 
 Every quoted value is a Code: text with no quote in it, so a step's line never
@@ -56,13 +56,6 @@ def step_started_refusing(context, flow, folder, record, reason):
     _project(context).destination_refuses(record, reason)
 
 
-@given('the developer has started the flow "{flow:Code}" in an empty folder named "{folder:Code}", its destination '
-       'needing the secret "{secret:Code}"')  # fmt: skip
-def step_started_needing_secret(context, flow, folder, secret):
-    _project(context).started_flow(folder, flow)
-    _project(context).destination_needs_secret()
-
-
 @given('the developer has started a project from the template "{template:Code}" in an empty folder named "{folder:Code}"')
 def step_started_from_template(context, template, folder):
     _template(context).started(template, folder)
@@ -113,11 +106,6 @@ def step_changes_by(context, field):
     _project(context).changes_by(field)
 
 
-@given('the developer\'s local settings give "{secret:Code}" a value')
-def step_local_secret(context, secret):
-    _project(context).local_secret(secret)
-
-
 @given('the developer has written a test "{name:Code}" that fails')
 def step_failing_test(context, name):
     _project(context).failing_test(name)
@@ -141,9 +129,10 @@ def step_start_connector(context, connector):
     _project(context).fcon("new", "connector", connector)
 
 
-@when("the developer writes a secret's value into the local settings file")
-def step_write_local_secret(context):
-    _project(context).local_secret("crm_token")
+@when('the developer writes their hub\'s address and token into the project\'s "{file:Code}" file')
+def step_write_env_file(context, file):
+    assert file == pc.ENV_FILE, file
+    _project(context).env_file(pc.NOTHING_LISTENS, pc.A_TOKEN)
 
 
 @when("the developer checks the project")
@@ -158,15 +147,13 @@ def step_check_json(context):
 
 @when('the developer runs the flow "{flow:Code}"')
 def step_run(context, flow):
-    if _template(context).runs_flow(flow):  # a flow of a project started from a template
-        _template(context).run(flow)
-    else:
-        _project(context).fcon("run", flow)
+    _template(context).run(flow)
 
 
-@when('a program runs the flow "{flow:Code}"')
-def step_run_json(context, flow):
-    _project(context).fcon("run", "--json", flow)
+@when('a program tries the flow "{flow:Code}" on the developer\'s hub')
+def step_try_json(context, flow):
+    _project(context).env_file(pc.NOTHING_LISTENS, pc.A_TOKEN)
+    _project(context).fcon("dev", "--json", flow)
 
 
 @when("a program runs the project's tests")
@@ -206,29 +193,6 @@ def step_tests_pass_with_kit(context, connector):
                      "test_%s.py::test_the_source_resumes_from_any_position PASSED" % connector))  # fmt: skip
 
 
-@then("the run reads {read:d} sample records, all {added:d} new")
-def step_run_reads(context, read, added):
-    _ok(_project(context).exited(pc.FINE))
-    _ok(_project(context).says("read %d, added %d," % (read, added)))
-
-
-@then("its destination receives all {count:d}")
-def step_destination_receives_all(context, count):
-    _ok(_project(context).exited(pc.FINE))
-    _ok(_project(context).says("orders-sync-destination: received %d," % count))
-
-
-@then("its destination receives {count:d} of the {total:d}")
-def step_destination_receives_some(context, count, total):
-    _ok(_project(context).says("read %d," % total, "orders-sync-destination: received %d," % count))
-
-
-@then('the run shows record {record:d} set aside, because "{reason:Code}"')
-def step_run_set_aside(context, record, reason):
-    _ok(_project(context).exited(pc.FINE))
-    _ok(_project(context).says("record %d is set aside: %s" % (record, reason)))
-
-
 @then('the check passes, listing the flows "{first:Code}" and "{second:Code}" of the package "{package:Code}"')
 def step_check_lists_flows(context, first, second, package):
     _ok(_template(context).check_lists(package, [first, second]))
@@ -254,9 +218,9 @@ def step_files_unchanged(context):
     _ok(_template(context).files_unchanged())
 
 
-@then("git ignores the local settings file")
-def step_git_ignores(context):
-    _ok(_project(context).ignored_by_git(pc.LOCAL_FILE))
+@then('git ignores the "{file:Code}" file')
+def step_git_ignores(context, file):
+    _ok(_project(context).ignored_by_git(file))
 
 
 @then("the check passes with no finding")
@@ -297,10 +261,10 @@ def step_says_contract(context):
     _ok(_project(context).says(pc.STATE_THE_CONTRACT, "contract = 1"))
 
 
-@then("the check fails, saying a secret's value never goes in the project's settings, but in the local settings file")
+@then("the check fails, saying a secret's value never goes in the project's settings, but is set on the hub")
 def step_fails_secret(context):
     _ok(_project(context).exited(pc.FAILING))
-    _ok(_project(context).says(pc.NEVER_A_SECRET, pc.LOCAL_FILE))
+    _ok(_project(context).says(pc.NEVER_A_SECRET, pc.SET_ON_THE_HUB))
 
 
 @then("the answer does not show the secret's value")
@@ -374,17 +338,6 @@ def step_json_no_flow(context, flow, known):
     assert [each["code"] for each in findings] == ["no-such-flow"], findings
     assert pc.NO_SUCH_FLOW % flow in findings[0]["message"], findings
     assert known in findings[0]["fix"], findings
-
-
-@then('the run fails, saying the secret "{secret:Code}" has no value')
-def step_run_fails_secret(context, secret):
-    _ok(_project(context).exited(pc.FAILING))
-    _ok(_project(context).says(pc.NO_VALUE % secret))
-
-
-@then("it says to set it in the local settings file")
-def step_says_local_file(context):
-    _ok(_project(context).says(pc.LOCAL_FILE))
 
 
 @then('the answer says {count:d} test failed, naming "{name:Code}"')

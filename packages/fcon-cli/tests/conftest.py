@@ -56,7 +56,6 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fcon: Fcon) -> Path
     folder = tmp_path / "shop-flows"
     folder.mkdir()
     monkeypatch.chdir(folder)
-    monkeypatch.delenv("FCON_SECRET_CRM_TOKEN", raising=False)
     code, output = fcon("new", "flow", "orders-sync")
     assert code == 0, output
     return folder

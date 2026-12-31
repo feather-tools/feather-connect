@@ -25,6 +25,7 @@ from pages.data_commands import DataCommands
 from pages.data_pages import DataPages
 from pages.database_commands import DatabaseCommands
 from pages.delivery_commands import DeliveryCommands
+from pages.dev_loop import DevLoop
 from pages.event_commands import EventCommands
 from pages.events_project import EventsProject
 from pages.first_admin import FirstAdministrator
@@ -90,6 +91,7 @@ from support.simulator import Simulator
 # a terminal-like page of the test's own (support/screen.py).
 SCREEN_FEATURES = (
     "Project Commands",
+    "Dev Loop",
     "Catalog and Settings",
     "Database upgrades",
     "Flow Library",
@@ -191,6 +193,8 @@ def before_scenario(context, scenario):
                                                    context.audit_log, context.server_log)  # fmt: skip
     context.package_installing = PackageInstalling(context.world, context.package_publishing, context.workers,
                                                    context.audit_log)  # fmt: skip
+    context.dev_loop = DevLoop(context.world, context.project_commands, context.server_commands,
+                               context.package_installing)  # fmt: skip
     context.package_switching = PackageSwitching(context.world, context.package_installing, context.catalog)
     context.scheduling = Scheduling(context.world, context.catalog, context.workers, context.server_commands)
     context.store_table = StoreTable(context.world, context.catalog, context.workers, context.scheduling)

@@ -1,13 +1,11 @@
-# Feather Connect's settings of this project, kept in git: the project's layer of each
-# connector's settings, over the code's defaults. An operator's value for an environment wins
-# over both. Never a secret's value: those go in fcon.local.toml, which git ignores, or in the
-# environment variable FCON_SECRET_<NAME>.
+# Feather Connect's settings of this project, kept in git: `fcon check` checks each connector's
+# values here. A hub doesn't use them: it takes the code's defaults and the values its operator sets.
+# Never a secret's value: it is set on the hub, on its connection.
 #
-# These values point at ERP 1, the simulated ERP (`docker compose -f simulator/compose.yaml up` in
-# Feather Connect's checkout). The warehouse's DuckDB file is a full path on your machine, so it is
-# set in fcon.local.toml (README.md, step 6).
-# Point them at your own systems: for a local run here or in fcon.local.toml; on a server, as the
-# operator sets the connections "erp" and "warehouse".
+# These values are for the trial on your own hub (README.md, part 1), as its worker reaches the
+# systems. A hub takes a connection's values from its own page, never from here: the operator sets
+# the connections "erp" and "warehouse" there.
+# Here they let `fcon check` check them, and say what each needs.
 
 # The contract of the flow library this package is written for.
 contract = 1
@@ -16,6 +14,6 @@ contract = 1
 # client id. The client secret is the secret client-secret.
 [settings.materials]
 sign_in = "client_details"
-base_url = "http://127.0.0.1:8131/systems/erp-1/"
-token_url = "http://127.0.0.1:8131/systems/erp-1/oauth/token"
+base_url = "http://host.docker.internal:8131/systems/erp-1/"
+token_url = "http://host.docker.internal:8131/systems/erp-1/oauth/token"
 client_id = "fcon-erp-1"

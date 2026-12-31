@@ -93,22 +93,22 @@ fcon tokens revoke ci
 
 ## Naming an environment
 
-`--env <name>` takes letters, digits, `-` and `_`. The command line looks for, in order:
+`--env <name>` takes letters, digits, `-` and `_`. The command line looks for:
 
-| What | First | Else |
-|---|---|---|
-| The address | `FCON_ENV_<NAME>_URL` | `url` under `[environments.<name>]` in `fcon.local.toml` |
-| The token | `FCON_ENV_<NAME>_TOKEN` | `token` under `[environments.<name>]` in `fcon.local.toml` |
+| What | Variable |
+|---|---|
+| The address | `FCON_ENV_<NAME>_URL` |
+| The token | `FCON_ENV_<NAME>_TOKEN` |
 
-`<NAME>` is the name upper-cased, `-` as `_`: `--env eu-staging` reads `FCON_ENV_EU_STAGING_URL`.
-`fcon.local.toml` is the project's (found from the current folder upwards), else the current
-folder's; git ignores it.
+`<NAME>` is the name upper-cased, `-` as `_`: `--env eu-staging` reads `FCON_ENV_EU_STAGING_URL`. Each
+comes from the environment, else from the `.env` file of the folder the command runs in. A project from
+`fcon new` has a `.env.example` to copy, and git ignores its `.env`. A token of the environment
+is never sent to an address of the file.
 
-```toml
-# fcon.local.toml
-[environments.staging]
-url = "https://staging.example.com"
-token = "fcon_..."
+```sh
+# .env
+FCON_ENV_STAGING_URL=https://staging.example.com
+FCON_ENV_STAGING_TOKEN=fcon_...
 ```
 
 - Neither ever comes from `fcon.toml`: a checked-in address paired with your own token could send
@@ -459,6 +459,8 @@ asked for is at most 300 characters; neither it nor a reason holds a control cha
 |---|---|---|
 | `GET /api/v1/status` | | the status fields above |
 | `GET /api/v1/runs?flow=<name>&limit=<1-100>` | | `{"runs": [...]}` |
+| `POST /api/v1/flows/<flow>/runs` | `{"reason": "..."}`, the reason required in a protected environment | 201 and `{"runs": ["<id>", ...]}`: a run started now, as the dashboard's Run now does; one per row for a flow over a table of slices. An operator's; 404 (`no-such-flow`) for a flow the environment does not have |
+| `GET /api/v1/runs/<id>` | | an operator's: the run with its `state`, `counts`, records `set_aside_at_read`, `failed` work, work being `tried_again` with its last error, `is_over` (it ended and none of its deliveries can still move by itself) and `routes`, each with what it `received`, its `deliveries`, `set_aside` records, `holds` (changes that wait, with what each `waits_for`: `approval`, `earlier` or `parent`), all there are on the route, each with `is_of_run`; and `others`, its unfinished deliveries of other runs and those that gave a route new in the run's version its whole state (`first_received` records), with `is_others_moving` when one of them, listed or not, can still move by itself; at most 50 of each beside how many there are |
 | `GET /api/v1/tasks/<id>` | | the task |
 | `POST /api/v1/tasks/<id>/retry` | `{"row_version": N, "reason": "...", "on_switched_on_version": false}` | the task, queued |
 | `GET /api/v1/routes/<route>/deliveries?state=<state>&before=<older>` | | `{"deliveries": [...], "older": "..." or null}`, a page, newest first; each with `retrying` (`tries`, `of`, `error`, `next_try_at`) while it is tried again |

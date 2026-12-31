@@ -36,7 +36,7 @@ sale. It is yours to change: a later version of the template never changes it.
 ```
 pyproject.toml            the package; Feather Connect's packages from its package index
 fcon.toml                 the settings, in git: ERP 1's and POS 1's addresses, no secret
-fcon.local.example.toml   copy it to fcon.local.toml (git-ignored): the secrets and your own values
+.env.example              copy it to .env (git-ignored): your own hub's address and token
 src/webhook_to_api/       the flow and the route's transform (flows.py)
 tests/                    the tests, with simulated ERP records: fcon test
 ```
@@ -47,16 +47,17 @@ The steps are for PowerShell on Windows, with Docker Desktop running and a check
 Connect. ERP 1 and POS 1 are the simulated ERP and POS that come with the checkout. ERP 1 sends no
 webhooks itself: step 9 signs and sends one by hand, as the ERP would.
 
-### Part 1: run it on your machine
+### Part 1: run it on your own hub
 
-A local run takes no webhook: it reads the ERP's whole list once, as if every material had been
-named, so you can see the fetch and the write work before you put the project on a server.
+Your own hub is a server and a worker on this machine, `http://127.0.0.1:8088`. If you have none yet,
+start one and make its token: `docs/project-commands.md` in the checkout, "Your own hub".
 
-**1. Name the checkout, and the `fcon` command.** In every new PowerShell window:
+**1. Name the checkout, the `fcon` command, and your hub's own.** In every new PowerShell window:
 
 ```powershell
 $checkout = "D:\path\to\feather-connect"                  # your checkout
 function fcon { uv run --project $checkout fcon @args }    # Feather Connect's own fcon
+function hub { $input | docker compose -f "$checkout\compose.yaml" --profile hub exec -T hub-server fcon @args }    # fcon on your hub
 ```
 
 **2. Start the simulator** in a window of its own, and leave it running:
@@ -80,22 +81,64 @@ fcon check
 fcon test
 ```
 
-**5. Give your secrets.** Copy the example; ERP 1 and POS 1 take its made-up values as they are:
+**5. Put it on your hub.** Put your token in `.env`; `fcon dev` builds the project, puts it on your
+hub and runs a flow. This first try stops before the run: it names the settings and secrets the
+connections still need.
 
 ```powershell
-Copy-Item fcon.local.example.toml fcon.local.toml
+Copy-Item .env.example .env
+notepad .env                # FCON_ENV_DEV_TOKEN=<your token>
+fcon dev materials-to-pos
 ```
 
-**6. Run the flow.** The simulator's token addresses are plain http, so allow a sign-in there, in
-this window only:
+**6. Give your hub its connections, and run the flow.** Set them on your hub's **Connections** page,
+or with these commands. The worker runs in Docker, so it finds the simulator at
+`host.docker.internal`:
 
 ```powershell
-$env:FCON_SIGN_IN_ALLOW_HTTP = "true"
-fcon run materials-to-pos
+hub connections set erp read.sign_in    client_details --reason trial
+hub connections set erp read.base_url   http://host.docker.internal:8131/systems/erp-1/ --reason trial
+hub connections set erp read.token_url  http://host.docker.internal:8131/systems/erp-1/oauth/token --reason trial
+hub connections set erp read.client_id  fcon-erp-1 --reason trial
+hub connections set pos write.sign_in   refresh_token --reason trial
+hub connections set pos write.base_url  http://host.docker.internal:8131/systems/pos-1/ --reason trial
+hub connections set pos write.token_url http://host.docker.internal:8131/systems/pos-1/oauth/token --reason trial
+hub connections set pos write.client_id fcon-pos-1 --reason trial
+"erp-1-client-secret" | hub connections set-secret erp read.client-secret --reason trial
+"pos-1-client-secret" | hub connections set-secret pos write.client-secret --reason trial
+"pos-1-refresh-token" | hub connections set-secret pos write.refresh-token --reason trial
+"the-webhook-secret" | hub connections set-secret erp erp_webhook --reason trial
 ```
 
-It says what it read and delivered: 5 materials. POS 1's control page, `http://127.0.0.1:8131/`,
-lists the 5 items, `TEA-001` "Masala tea" among them.
+```powershell
+fcon dev materials-to-pos
+```
+
+It says it read nothing, as no webhook has named a material yet. The flow is on your hub, ready for one.
+
+**7. Change a material.** On the simulator's control page, `http://127.0.0.1:8131/`, rename ERP 1's
+`TEA-001` to "Masala chai".
+
+**8. Switch the flow on, and name the hub's address and the secret**, the value set on the connection
+`erp`:
+
+```powershell
+hub settings set materials-webhook.materials-to-pos on on --reason trial
+$hub = "http://127.0.0.1:8088"             # your own hub; later, your server's address
+$secret = "the-webhook-secret"             # the value of erp_webhook
+```
+
+**9. Send the webhook**, signed as the ERP would sign it:
+
+```powershell
+$body = '{"id": "evt-1", "key": "TEA-001"}'
+$hmac = New-Object System.Security.Cryptography.HMACSHA256 (,[Text.Encoding]::UTF8.GetBytes($secret))
+$signature = "sha256=" + (($hmac.ComputeHash([Text.Encoding]::UTF8.GetBytes($body)) | ForEach-Object { $_.ToString("x2") }) -join "")
+Invoke-RestMethod -Method Post -Uri "$hub/hooks/materials-webhook.materials" -ContentType "application/json" -Headers @{ "X-Fcon-Signature" = $signature } -Body $body
+```
+
+The hub answers that it took 1 event. Within a moment POS 1's control page shows `TEA-001` as
+"Masala chai". A call with a wrong signature is answered 401, and nothing changes.
 
 ### Part 2: run it on a server
 
@@ -128,25 +171,4 @@ services:
       FCON_SIGN_IN_ALLOW_HTTP: "true"
 ```
  Then switch the version on, test the connections, and switch the
-flow on under **Flows**.
-
-**7. Change a material.** On the simulator's control page, rename ERP 1's `TEA-001` to "Masala chai".
-
-**8. Name the hub's address and the secret**, the value set on the connection `erp`:
-
-```powershell
-$hub = "https://hub.example.com"           # your server's address
-$secret = "the-webhook-secret"             # the value of erp_webhook
-```
-
-**9. Send the webhook**, signed as the ERP would sign it:
-
-```powershell
-$body = '{"id": "evt-1", "key": "TEA-001"}'
-$hmac = New-Object System.Security.Cryptography.HMACSHA256 (,[Text.Encoding]::UTF8.GetBytes($secret))
-$signature = "sha256=" + (($hmac.ComputeHash([Text.Encoding]::UTF8.GetBytes($body)) | ForEach-Object { $_.ToString("x2") }) -join "")
-Invoke-RestMethod -Method Post -Uri "$hub/hooks/materials-webhook.materials" -ContentType "application/json" -Headers @{ "X-Fcon-Signature" = $signature } -Body $body
-```
-
-The hub answers that it took 1 event. Within a moment POS 1's control page shows `TEA-001` as
-"Masala chai". A call with a wrong signature is answered 401, and nothing changes.
+flow on under **Flows**. A webhook is sent as in step 9, to your server's address.

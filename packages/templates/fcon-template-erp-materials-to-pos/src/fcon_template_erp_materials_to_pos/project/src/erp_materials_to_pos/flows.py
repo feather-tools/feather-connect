@@ -11,8 +11,8 @@ Two flows, each on its own schedule, every 15 minutes unless an operator sets an
 
 Each is read once and kept by the hub; each route takes what it needs (`item`, `pos_price`,
 `price_row`). The connections are "erp" (read; OAuth2 with client details), "pos" (write; OAuth2
-with a refresh token) and "shop-db" (the shop's Postgres): their values are in fcon.toml and
-fcon.local.toml for a local run, and set by the operator on a server. A read by change time sees
+with a refresh token) and "shop-db" (the shop's Postgres): an operator sets their values on
+the hub. A read by change time sees
 no deletes, so a material deleted in the ERP stays at the POS and in the database.
 """
 

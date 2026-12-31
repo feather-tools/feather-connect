@@ -10,13 +10,14 @@ from pathlib import Path
 
 from fcon_cli.problems import Level
 from fcon_cli.project.findings import Finding
-from fcon_cli.project.layout import LOCAL_FILE, PROJECT_FILE, Project, Table
+from fcon_cli.project.layout import PROJECT_FILE, Project, Table
+from fcon_cli.settings import ENV_FILE
 from fcon_sdk import CONTRACT, FlowCodeError, check_contract
 
 _ADDRESS_WITH_PASSWORD = re.compile(r"://[^/\s:@]+:[^/\s@]+@")
 _MOVE_IT = (
-    f"Never write a secret's value in the project's settings: put it in {LOCAL_FILE}'s [secrets], "
-    "which git ignores, or in the environment variable FCON_SECRET_<NAME>."
+    "Never write a secret's value in the project's settings: set it on the hub, on the connection's page "
+    "or with fcon connections set-secret, where it is kept encrypted."
 )
 
 
@@ -81,24 +82,24 @@ def literal_secret_findings(project: Project) -> list[Finding]:
 
 
 def _ignored(root: Path) -> bool:
-    """Whether the project's `.gitignore` has a line for the local settings file."""
+    """Whether the project's `.gitignore` has a line for `.env`."""
     path = root / ".gitignore"
     if not path.is_file():
         return False
     lines = {line.strip() for line in path.read_text(encoding="utf-8", errors="replace").splitlines()}
-    return bool(lines & {LOCAL_FILE, f"/{LOCAL_FILE}"})
+    return bool(lines & {ENV_FILE, f"/{ENV_FILE}"})
 
 
 def ignore_findings(project: Project) -> list[Finding]:
-    """A warning when `fcon.local.toml` is there and the project's `.gitignore` does not name it."""
-    if not (project.root / LOCAL_FILE).is_file() or _ignored(project.root):
+    """A warning when `.env` is there and the project's `.gitignore` does not name it."""
+    if not (project.root / ENV_FILE).is_file() or _ignored(project.root):
         return []
     return [
         Finding(
             Level.WARNING,
-            "local-file-not-ignored",
-            LOCAL_FILE,
-            f"{LOCAL_FILE} may hold secrets, and .gitignore does not name it",
-            f"Add the line {LOCAL_FILE} to .gitignore.",
+            "env-file-not-ignored",
+            ENV_FILE,
+            f"{ENV_FILE} may hold your token for a server, and .gitignore does not name it",
+            f"Add the line {ENV_FILE} to .gitignore.",
         )
     ]

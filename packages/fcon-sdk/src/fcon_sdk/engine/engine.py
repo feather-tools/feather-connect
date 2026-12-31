@@ -5,7 +5,7 @@ delivers every waiting version to each route (`delivering.py`), then gives the r
 test replaces the flow's connectors by name for the run (design decision 2); a dataset read from a
 table reads each row through its own source (#94). There are no
 budgets, leases, workers or cancel flags (#49 round 3). The engine is called by a flow's tests
-(`fcon_sdk.testing`) and by `fcon run` (issue 52); it never touches a database or the network
+(`fcon_sdk.testing`); outside them a flow runs through a hub (ADR 0065). It never touches a database or the network
 beyond what the connectors do.
 """
 

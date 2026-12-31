@@ -8,9 +8,9 @@ type Fcon = Callable[..., tuple[int, str]]  # the `fcon` fixture (conftest.py)
 
 
 def test_a_bad_argument_with_json_is_a_json_answer_with_exit_code_2(project: Path, fcon: Fcon) -> None:
-    code, output = fcon("run", "--json")
+    code, output = fcon("dev", "--json")
     answer = json.loads(output)
-    assert (code, answer["command"], answer["exit_code"]) == (2, "run", 2)
+    assert (code, answer["command"], answer["exit_code"]) == (2, "dev", 2)
     assert [each["code"] for each in answer["findings"]] == ["usage"]
 
 

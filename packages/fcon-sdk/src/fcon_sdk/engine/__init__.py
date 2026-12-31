@@ -2,7 +2,7 @@
 
 `MemoryEngine(clock).run(flow)` gives a `RunResult`. The engine runs the shared core's rules
 (`fcon_sdk.core`); its state lives on the engine object, for one tenant, between its runs. Used by
-a flow's tests (`fcon_sdk.testing`) and by `fcon run` (issue 52).
+a flow's tests (`fcon_sdk.testing`).
 """
 
 from fcon_sdk.engine.clock import ControlledClock
