@@ -520,6 +520,19 @@ def test_a_lost_versions_deliveries_are_lost(warehouse: Ledger, database_url: st
     assert (lost.state, lost.reason) == ("lost", lost_reason(1))
 
 
+def test_a_lost_versions_applied_delivery_stays_applied(warehouse: Ledger, database_url: str):
+    delivery_id = warehouse.seal(an_order(1001))
+    warehouse.apply(delivery_id)
+    version_id = warehouse.read(delivery_id).version_id
+    assert version_id is not None
+    with psycopg.connect(database_url) as connection:
+        connection.execute(b"DELETE FROM fcon.record_block WHERE version_id = %s", [version_id])
+
+    check_version_blocks(warehouse.store, warehouse.tenant, version_id)
+
+    assert one(warehouse, delivery_id).state == "applied"  # so it still refuses an older version's replay
+
+
 def test_a_lost_versions_delivery_another_transaction_holds_is_marked_at_its_own_use(
     warehouse: Ledger, database_url: str
 ):

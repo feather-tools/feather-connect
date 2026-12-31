@@ -962,17 +962,20 @@ try, or a third crash of its package. The delivery's attempts say why.
 A sealed version whose stored records are gone from the hub is marked lost the first time the hub
 uses it: a delivery about to send it, or a page or a lookup reading its slice's state (#267). This
 follows a restore that left some stored records out, or a block removed by hand. Its deliveries
-are marked lost with it and are never sent, so no destination gets half a version.
+not applied yet are marked lost with it and are never sent, so no destination gets half a
+version; one applied already stays applied.
 
 - **First checks:** `fcon data deliveries <route>` shows the delivery lost, with the reason
   "version N is lost: its stored records are gone from the hub, as after a database restore. It is
-  not sent. Read the slice again in full…". The slice's versions on its Data page show the version
+  not sent, and the records it changed reach this route again only when they change at the
+  source…". The slice's versions on its Data page show the version
   lost. The server or worker logs `version <id> of tenant <tenant> marked lost: <n> of its <m>
   stored blocks are there`.
 - **What to do:**
-  1. Read the slice again in full, so its routes get what the source holds now: press Run now on
-     the flow's Runs page, or wait for its next full read; a pushed dataset's full comparison does
-     the same. Its new version is delivered as usual.
+  1. Ask the destination's owner whether it needs the records the lost version changed now. The
+     hub can't send them again: a record reaches the route again when it next changes at the
+     source. Reading the slice again sends nothing for a record that did not change, since the hub
+     still holds that it saw it. A way to send them again is #279.
   2. A delivery that reads the slice's state through the lost version fails, as a lasting error
      that names the version. That happens on a route that replaces whole slices, and to a replay.
      The slice's state can't be read as of a later commit either, so skip each such delivery:

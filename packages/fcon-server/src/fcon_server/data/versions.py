@@ -336,8 +336,8 @@ def lost_reason(number: int) -> str:
     """
     return (
         f"version {number} is lost: its stored records are gone from the hub, as after a database restore."
-        " It is not sent. Read the slice again in full to send what the source holds now"
-        " (runbook: A version lost)"
+        " It is not sent, and the records it changed reach this route again only when they change at the"
+        " source; check with the destination's owner what it needs (runbook: A version lost)"
     )
 
 

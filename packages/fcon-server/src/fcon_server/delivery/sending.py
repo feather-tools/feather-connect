@@ -569,6 +569,7 @@ def _change(key: str, record: BlockRecord, key_field: str, where: tuple[int, int
 def _all_changes(tx: Transaction, delivery: Delivery, attempt: Started) -> list[Change]:
     """Every change of the delivery's version, in the order the read wrote them; read once per attempt."""
     if "changes" not in attempt.cache:
+        whole_or_lost(tx, delivery.version_id)  # as its start checked, in this transaction (Codex review, round 2)
         key_field = dataset_of(tx, delivery.dataset_id).key_field
         attempt.cache["changes"] = [
             _change(record_key(record.fields, key_field), record, key_field, (number, row), delivery.commit_number)

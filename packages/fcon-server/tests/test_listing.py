@@ -85,7 +85,7 @@ def test_a_record_whose_last_version_is_lost_is_refused_naming_it(store: Store, 
     version_id = stored(read_once(store, tenant, dataset, [an_order(1001)]))
     remove_blocks(store, tenant, version_id)
 
-    with pytest.raises(VersionLostError, match="read the slice again in full"):
+    with pytest.raises(VersionLostError, match="is lost: its stored records are gone"):
         record_now(store, tenant, dataset, "1001")
 
 

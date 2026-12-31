@@ -427,7 +427,7 @@ def step_reversed(context, version, reason):
     assert delivery.get("reason") == reason, "the reason is %r; %s" % (delivery.get("reason"), shown)
 
 
-@then("the delivery of version {version:d} is lost, saying to read the slice again in full")
+@then("the delivery of version {version:d} is lost, saying its orders come again only when they change at the source")
 def step_lost(context, version):
     delivery, shown = _state(context, version, dc.LOST)
     assert dc.LOST_ADVICE in (delivery.get("reason") or ""), "the reason is %r; %s" % (delivery.get("reason"), shown)

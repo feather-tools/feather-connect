@@ -17,9 +17,9 @@ never trusts a delivery that sent half a version.
   checks that the version's stored blocks are all there. The owner chose this place
   (31-Dec-2026, on issue 267: "Go with check at use. #267 builds option C: no scan, no new
   command, no ADR").
-- A version found missing blocks is marked lost, with every delivery of it. Each lost delivery
-  gives its reason: the version's records are gone from the hub, as after a database restore,
-  and the slice should be read again in full from its source.
+- A version found missing blocks is marked lost, with every delivery of it not applied yet. Each
+  lost delivery gives its reason: the version's records are gone from the hub, as after a
+  database restore, and they reach the route again only when they change at the source.
 - The delivery fails as a lasting error, then ends lost; the read that found the gap fails
   naming the version and what to do.
 - `docs/runbook.md` gets the entry "A version lost", and its restore section says the lost

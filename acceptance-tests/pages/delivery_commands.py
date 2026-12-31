@@ -96,7 +96,7 @@ DELIVERY_LIST = "deliveries"
 LIVE, STARTING = "live", "starting"  # a delivery's kind: of a version, or a route's starting point
 WAITING_STATE, APPLIED, FAILED, SKIPPED, SUPERSEDED, REVERSED, LOST = (
     "waiting", "applied", "failed", "skipped", "superseded", "reversed", "lost")  # fmt: skip
-LOST_ADVICE = "Read the slice again in full"  # what a lost delivery's reason says to do (#267)
+LOST_ADVICE = "reach this route again only when they change at the source"  # what a lost delivery's reason says (#267)
 # A version's stored records removed, as a restore that left them out does: nothing the product can be made to do.
 _REMOVE_BLOCKS = """
     DELETE FROM fcon.record_block WHERE version_id = (SELECT version_id FROM fcon.delivery WHERE id = %(delivery_id)s)

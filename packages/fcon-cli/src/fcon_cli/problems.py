@@ -695,7 +695,7 @@ def record_lost(key: str, reason: str) -> Problem:
     return Problem(
         Level.ERROR,
         f"cannot show record {key}: {reason}.",
-        ("Read the slice again in full from its source; the runbook's A version lost says more.",),
+        ("The record shows again once it changes at the source; the runbook's A version lost says what to check.",),
     )
 
 

@@ -75,18 +75,25 @@ round 1). A released record read from a slice's state keeps the snapshot's `Vers
 the worker marks it again. *Rejected:* the snapshot alone, which leaves the records of forced,
 released and listed versions read as if whole.
 
-### 4. A delivery that found its version lost fails first, then ends lost
+### 4. A delivery that found its version lost fails first, then ends lost; an applied one stays applied
 
 The worker fails the delivery and its task as a lasting error, as for any refused read, then
 marks the version lost again, which moves the failed delivery to lost (any state may move to
-lost). *Rejected:* marking first, which leaves the worker trying to fail a delivery that is
-already final; its next start would only end the task.
+lost). Only deliveries not applied yet are marked (waiting, held, failed, applying): an applied
+one keeps its state, so it still refuses the replay of an older version over what it sent
+(convention 20; Codex review, round 2). *Rejected:* marking first, which leaves the worker trying
+to fail a delivery that is already final; its next start would only end the task; and marking
+applied deliveries lost too, which lets an older version be replayed over the newer one.
 
 ### 5. The reason names no record or slice
 
 A lost delivery's `reason` says: "version N is lost: its stored records are gone from the hub, as
-after a database restore. It is not sent. Read the slice again in full to send what the source
-holds now (runbook: A version lost)". It names no slice, so no value in a slice's name can reach
+after a database restore. It is not sent, and the records it changed reach this route again only
+when they change at the source; check with the destination's owner what it needs (runbook: A
+version lost)". It does not tell the operator to read the slice again: a read of an unchanged
+source finds every record unchanged and adds no version, so it sends nothing (Codex review,
+round 2). A way to send a lost version's records again is the follow-up issue 279 (the owner,
+1-Jan-2027: "go with B as a follow-up issue in M1.1"). It names no slice, so no value in a slice's name can reach
 a viewer who may not see it; the delivery already shows its slice to those who may. *Rejected:*
 the snapshot's message with the slice's name.
 

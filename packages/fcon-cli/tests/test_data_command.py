@@ -160,7 +160,7 @@ def test_a_record_whose_version_is_lost_is_refused_saying_what_to_do(
 
     code, _, err = fcon(capsys, "data", "record", DATASET, "1001")
 
-    assert (code, "cannot show record 1001: version 1" in err, "Read the slice again in full" in err) == (2, True, True)
+    assert (code, "cannot show record 1001: version 1" in err, "A version lost" in err) == (2, True, True)
 
 
 def test_versions_with_records_says_what_each_versions_read_looked_up_before_its_records(

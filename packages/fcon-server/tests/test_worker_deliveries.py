@@ -14,6 +14,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 from uuid import UUID
 
 import psycopg
@@ -22,7 +23,7 @@ from server_kit import Ledger
 
 from fcon_server.connections.tokens import WaitForSignIn
 from fcon_server.data.reading import start_read
-from fcon_server.data.snapshot import SnapshotError, VersionLostError
+from fcon_server.data.snapshot import SnapshotError
 from fcon_server.data.versions import Dataset
 from fcon_server.delivery import order
 from fcon_server.delivery.ledger import StateMoveError
@@ -811,27 +812,27 @@ class TestAVersionLost:
 
         lost = warehouse.ledger.read(delivery_id)
         assert (lost.state, warehouse.received(), warehouse.task(claimed.id).state) == ("lost", [], "failed")
-        assert lost.reason is not None and "Read the slice again in full" in lost.reason
+        assert lost.reason is not None and "only when they change at the source" in lost.reason
         [error] = warehouse.task_errors(claimed.id)
         assert error.error_message is not None and "is lost: its stored records are gone" in error.error_message
 
-    def test_found_while_sending_its_delivery_ends_lost(
+    def test_gone_once_it_started_its_delivery_ends_lost_and_nothing_is_sent(
         self, warehouse: Warehouse, host: Host, monkeypatch: pytest.MonkeyPatch
     ):
         delivery_id = warehouse.seal(1)
         claimed = warehouse.claimed()
-        version_id = warehouse.ledger.read(delivery_id).version_id
-        assert version_id is not None
+        start = order.start
 
-        def gone_meanwhile(*_: object) -> None:
-            self.blocks_removed(warehouse, delivery_id)
-            raise VersionLostError(version_id, "version 1 (commit 1) is lost: its stored records are gone")
+        def start_then_gone(*args: Any, **kwargs: Any) -> object:
+            started = start(*args, **kwargs)
+            self.blocks_removed(warehouse, delivery_id)  # between the start's transaction and the first block's
+            return started
 
-        monkeypatch.setattr("fcon_server.delivery.sending.block_changes", gone_meanwhile)
+        monkeypatch.setattr("fcon_server.delivery.order.start", start_then_gone)
 
         deliver(warehouse, claimed, host)
 
-        assert warehouse.state(delivery_id) == "lost"
+        assert (warehouse.state(delivery_id), warehouse.received()) == ("lost", [])
 
 
 def test_a_retried_task_whose_failed_deliverys_slice_cannot_be_read_fails_again(

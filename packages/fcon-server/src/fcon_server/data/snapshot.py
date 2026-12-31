@@ -57,7 +57,7 @@ class VersionLostError(SnapshotError):
         self.version_id = version_id
 
 
-_WHAT_TO_DO = "read the slice again in full, or skip the delivery that needs it (runbook: A version lost)"
+_WHAT_TO_DO = "skip the delivery that needs it, and see the runbook's A version lost"
 
 
 def mark_again(store: Store, context: Context, err: SnapshotError) -> None:
@@ -91,16 +91,16 @@ _KEPT = """
 """
 
 
-def whole_or_lost(tx: Transaction, version_id: UUID) -> None:
+def whole_or_lost(tx: Transaction, version_id: UUID | None) -> None:
     """Checks, before a use, that a sealed version's stored blocks are all there; marks it lost and raises when not.
 
     Counts without a lock; only a version found short is locked, counted again and marked
     (lost-versions-at-use design decision 1). A version lost already is refused too, and its
     deliveries not yet marked are marked. Raises `VersionLostError` naming the version and what to
-    do; a version neither sealed nor lost (open, cleaned up, expired) is left to the use.
+    do; a version neither sealed nor lost (open, cleaned up, expired), or none, is left to the use.
     """
     kept = tx.fetch_one(_Kept, _KEPT, {"id": version_id})
-    if kept is None or kept.state not in {"sealed", "lost"}:
+    if version_id is None or kept is None or kept.state not in {"sealed", "lost"}:
         return
     if kept.state == "sealed" and blocks_there(tx, version_id) == kept.block_count:
         return
