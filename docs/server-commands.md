@@ -93,22 +93,21 @@ fcon tokens revoke ci
 
 ## Naming an environment
 
-`--env <name>` takes letters, digits, `-` and `_`. The command line looks for, in order:
+`--env <name>` takes letters, digits, `-` and `_`. The command line looks for:
 
-| What | First | Else |
-|---|---|---|
-| The address | `FCON_ENV_<NAME>_URL` | `url` under `[environments.<name>]` in `fcon.local.toml` |
-| The token | `FCON_ENV_<NAME>_TOKEN` | `token` under `[environments.<name>]` in `fcon.local.toml` |
+| What | Variable |
+|---|---|
+| The address | `FCON_ENV_<NAME>_URL` |
+| The token | `FCON_ENV_<NAME>_TOKEN` |
 
-`<NAME>` is the name upper-cased, `-` as `_`: `--env eu-staging` reads `FCON_ENV_EU_STAGING_URL`.
-`fcon.local.toml` is the project's (found from the current folder upwards), else the current
-folder's; git ignores it.
+`<NAME>` is the name upper-cased, `-` as `_`: `--env eu-staging` reads `FCON_ENV_EU_STAGING_URL`. Each
+comes from the environment, else from the `.env` file of the folder the command runs in. A project from
+`fcon new` has a `.env.example` to copy, and git ignores its `.env`.
 
-```toml
-# fcon.local.toml
-[environments.staging]
-url = "https://staging.example.com"
-token = "fcon_..."
+```sh
+# .env
+FCON_ENV_STAGING_URL=https://staging.example.com
+FCON_ENV_STAGING_TOKEN=fcon_...
 ```
 
 - Neither ever comes from `fcon.toml`: a checked-in address paired with your own token could send
