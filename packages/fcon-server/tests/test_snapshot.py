@@ -240,14 +240,105 @@ def test_a_move_out_of_a_version_no_longer_kept_fails_the_old_slices_read(store:
         snapshot.slice_as_of(store, tenant, dataset, old_slice, 2)
 
 
-def test_a_version_missing_a_block_fails_the_read_naming_it(store: Store, tenant: Context):
+def version_state(store: Store, tenant: Context, version_id: UUID | None) -> str:
+    with store.transaction(tenant) as tx:
+        version = tx.fetch_one(
+            VersionRow,
+            "SELECT" + VERSION_COLUMNS + "FROM fcon.version WHERE tenant_id = %(tenant_id)s AND id = %(id)s",
+            {"id": version_id},
+        )
+    assert version is not None
+    return version.state
+
+
+def test_a_version_missing_a_block_is_marked_lost_and_the_read_fails_saying_what_to_do(store: Store, tenant: Context):
     dataset = orders()
     slice_id = first_read_of_three(store, tenant, dataset)
     [second] = read_once(store, tenant, dataset, [an_order(1002, amount="12.00")])
     remove_record_blocks(store, tenant, second.version_id)
 
-    with pytest.raises(snapshot.SnapshotError, match="version 2 of .* is missing blocks"):
+    with pytest.raises(
+        snapshot.VersionLostError, match="version 2 of .* is lost: its stored records are gone; the slice's state can't"
+    ):
         snapshot.slice_as_of(store, tenant, dataset, slice_id, 2)
+
+    assert version_state(store, tenant, second.version_id) == "lost"  # marked again once the read rolled back
+
+
+def test_a_read_that_shows_the_refusal_keeps_the_mark_it_made(store: Store, tenant: Context):
+    dataset = orders()
+    slice_id = first_read_of_three(store, tenant, dataset)
+    [second] = read_once(store, tenant, dataset, [an_order(1002, amount="12.00")])
+    remove_record_blocks(store, tenant, second.version_id)
+
+    # As a page does, which shows the slice as not kept: the refusal is caught inside the transaction, which commits.
+    with store.transaction(tenant) as tx, pytest.raises(snapshot.VersionLostError):
+        snapshot.content_as_of(tx, dataset, slice_id, 2)
+
+    assert version_state(store, tenant, second.version_id) == "lost"
+
+
+def test_a_record_as_of_a_version_missing_a_block_marks_it_lost(store: Store, tenant: Context):
+    dataset = orders()
+    first_read_of_three(store, tenant, dataset)
+    [second] = read_once(store, tenant, dataset, [an_order(1002, amount="12.00")])
+    remove_record_blocks(store, tenant, second.version_id)
+
+    with pytest.raises(snapshot.VersionLostError):
+        snapshot.record_as_of(store, tenant, dataset, "1002", 2)
+
+    assert version_state(store, tenant, second.version_id) == "lost"
+
+
+def test_a_lost_version_fails_the_read_saying_what_to_do(store: Store, tenant: Context):
+    dataset = orders()
+    slice_id = first_read_of_three(store, tenant, dataset)
+    [second] = read_once(store, tenant, dataset, [an_order(1002, amount="12.00")])
+    mark(store, tenant, second.version_id, "lost")
+
+    with pytest.raises(
+        snapshot.SnapshotError, match=r"is lost; cannot read as of commit 2; the slice's state can't be read past it"
+    ):
+        snapshot.slice_as_of(store, tenant, dataset, slice_id, 2)
+
+
+def test_a_version_already_lost_is_refused_by_the_check_before_a_use(store: Store, tenant: Context):
+    dataset = orders()
+    first_read_of_three(store, tenant, dataset)
+    [second] = read_once(store, tenant, dataset, [an_order(1002, amount="12.00")])
+    remove_record_blocks(store, tenant, second.version_id)
+    mark(store, tenant, second.version_id, "lost")
+    assert second.version_id is not None
+
+    with store.transaction(tenant) as tx, pytest.raises(snapshot.VersionLostError, match="version 2 .* is lost"):
+        snapshot.whole_or_lost(tx, second.version_id)
+
+
+def test_compaction_through_a_version_missing_blocks_marks_it_lost(store: Store, tenant: Context):
+    dataset = orders()
+    slice_id = first_read_of_three(store, tenant, dataset)
+    [second] = read_once(store, tenant, dataset, [an_order(1002, amount="12.00")])
+    remove_record_blocks(store, tenant, second.version_id)
+
+    with pytest.raises(snapshot.VersionLostError):
+        snapshot.build_base(store, tenant, dataset, slice_id)
+
+    assert version_state(store, tenant, second.version_id) == "lost"
+
+
+def test_a_version_not_sealed_or_not_there_is_left_by_the_check_before_a_use(store: Store, tenant: Context):
+    dataset = orders()
+    first_read_of_three(store, tenant, dataset)
+    [second] = read_once(store, tenant, dataset, [an_order(1002, amount="12.00")])
+    mark(store, tenant, second.version_id, "expired")
+    remove_record_blocks(store, tenant, second.version_id)
+    assert second.version_id is not None
+
+    with store.transaction(tenant) as tx:
+        snapshot.whole_or_lost(tx, second.version_id)
+        snapshot.whole_or_lost(tx, new_id())
+
+    assert version_state(store, tenant, second.version_id) == "expired"
 
 
 def test_a_slice_of_another_dataset_is_not_found(store: Store, tenant: Context):

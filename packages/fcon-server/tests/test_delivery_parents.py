@@ -15,7 +15,7 @@ from psycopg.errors import LockNotAvailable
 from psycopg.types.json import Jsonb
 from server_kit import Ledger, a_catalog, an_order, kept_of
 
-from fcon_server.data.snapshot import SnapshotError
+from fcon_server.data.snapshot import SnapshotError, VersionLostError
 from fcon_server.delivery import deciding, listing, operating, parents, recording, sending
 from fcon_server.delivery.holding import ToHold
 from fcon_server.delivery.order import Started
@@ -24,6 +24,7 @@ from fcon_server.delivery.starting import start_route
 from fcon_server.engine.sweeper import set_aside_orphaned_children
 from fcon_server.store.context import Context
 from fcon_server.store.errors import StoreError
+from fcon_server.store.ids import new_id
 from fcon_server.store.tables import CROSS_REFERENCE
 from fcon_server.store.transaction import Store, Transaction
 
@@ -533,6 +534,21 @@ def test_a_released_child_whose_state_cannot_be_read_cannot_be_sent(
     monkeypatch.setattr("fcon_server.delivery.sending.state_of", unreadable)
 
     with pytest.raises(sending.RecordsGoneError, match="cannot be read"):
+        changes_of(state_family.child, attempt)
+
+
+def test_a_released_child_whose_state_reads_a_lost_version_says_it_is_lost(
+    state_family: Family, monkeypatch: pytest.MonkeyPatch
+):
+    released = released_from_state(state_family)
+    attempt = state_family.child.started(released)
+
+    def lost(*_: object) -> None:
+        raise VersionLostError(new_id(), "version 1 is lost: its stored records are gone")
+
+    monkeypatch.setattr("fcon_server.delivery.sending.state_of", lost)
+
+    with pytest.raises(VersionLostError):  # kept as it is, so the worker marks the version again (#267)
         changes_of(state_family.child, attempt)
 
 

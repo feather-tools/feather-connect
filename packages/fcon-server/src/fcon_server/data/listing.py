@@ -15,6 +15,7 @@ from fcon_server.data import lookups
 from fcon_server.data.blocks import BlockRecord, decode_records
 from fcon_server.data.lookups import LookedUp
 from fcon_server.data.partitions import Partition
+from fcon_server.data.snapshot import marking_lost, whole_or_lost
 from fcon_server.data.versions import Counts, Dataset, VersionKind, VersionState
 from fcon_server.store.context import Context
 from fcon_server.store.transaction import Store, Transaction
@@ -136,7 +137,11 @@ _BLOCKS = """
 
 
 def _changes(tx: Transaction, version_id: UUID) -> list[tuple[BlockRecord, Change]]:
-    """The version's records that are changes, in the order it holds them, each with its change."""
+    """The version's records that are changes, in the order it holds them, each with its change.
+
+    Raises the snapshot's `VersionLostError` for a version whose stored blocks are gone, marked lost.
+    """
+    whole_or_lost(tx, version_id)
     changes: list[tuple[BlockRecord, Change]] = []
     for block in tx.fetch_all(_Block, _BLOCKS, {"version_id": version_id}):
         left_out, added = set(block.left_out_rows), set(block.added_rows)
@@ -149,8 +154,8 @@ def _changes(tx: Transaction, version_id: UUID) -> list[tuple[BlockRecord, Chang
 
 
 def version_records(store: Store, context: Context, dataset: Dataset, version_id: UUID) -> list[VersionRecord]:
-    """The keys the version added, changed or deleted, in the order it holds them."""
-    with store.transaction(context) as tx:
+    """The keys the version added, changed or deleted, in the order it holds them; raises as `_changes` does."""
+    with marking_lost(store, context), store.transaction(context) as tx:
         changes = _changes(tx, version_id)
     return [VersionRecord(record_key(record.fields, dataset.key_field), change) for record, change in changes]
 
@@ -182,8 +187,9 @@ def record_now(store: Store, context: Context, dataset: Dataset, key: str) -> Re
     """The record of this key as it is now: its slice, last change, whether it is at the source, its content.
 
     None when the dataset never had the key. A removed record's content is its delete record's: the key.
+    Raises as `_changes` does for the version that last changed it.
     """
-    with store.transaction(context) as tx:
+    with marking_lost(store, context), store.transaction(context) as tx:
         state = tx.fetch_one(_StateRow, _STATE, {"dataset_id": dataset.id, "key": key})
         if state is None:
             return None

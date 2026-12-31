@@ -119,6 +119,19 @@ def test_a_sealed_version_whose_block_is_gone_is_marked_lost(store: Store, tenan
     assert (is_whole, state_of(store, tenant, version_id)) == (False, "lost")
 
 
+def test_a_version_already_lost_is_left_as_it_is(store: Store, tenant: Context):
+    version_id = a_sealed_version(store, tenant)
+    with store.transaction(tenant) as tx:
+        tx.execute(
+            "DELETE FROM fcon.record_block WHERE tenant_id = %(tenant_id)s AND version_id = %(id)s", {"id": version_id}
+        )
+    check_version_blocks(store, tenant, version_id)
+
+    is_whole = check_version_blocks(store, tenant, version_id)  # as a use whose transaction rolled back marks again
+
+    assert (is_whole, state_of(store, tenant, version_id)) == (False, "lost")
+
+
 def test_an_open_version_missing_blocks_is_refused_the_move_to_lost(store: Store, tenant: Context):
     read = start_read(store, tenant, Dataset(id=new_id(), key_field="order_id"))
     read.add([{"order_id": 1001}])

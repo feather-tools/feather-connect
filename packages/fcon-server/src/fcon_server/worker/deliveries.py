@@ -50,7 +50,7 @@ from fcon_sdk.changes import Outcomes
 from fcon_server import budgets
 from fcon_server.connections.for_tasks import TaskValues
 from fcon_server.connections.tokens import PAUSED, HandedToken, SignInFailed, WaitForSignIn
-from fcon_server.data import lookups
+from fcon_server.data import lookups, snapshot
 from fcon_server.data.lookups import PinnedLookups
 from fcon_server.data.snapshot import SnapshotError
 from fcon_server.delivery import gate, ledger, operating, order, outgoing, parents, recording, sending
@@ -310,7 +310,7 @@ def _delivered(  # noqa: PLR0913  # the task, where it runs, its host, what the 
     """Starts the task's delivery and sends it, or ends the task as the ledger's answer says; gives its state after.
 
     A slice that can no longer be read fails the delivery and the task as lasting, as `fcon data
-    deliver` fails it.
+    deliver` fails it; a version found lost is then marked again, so the delivery ends lost (#267).
     """
     try:
         with store.transaction(context) as tx:
@@ -320,7 +320,9 @@ def _delivered(  # noqa: PLR0913  # the task, where it runs, its host, what the 
     except StateMoveError:
         return _not_startable(store, context, task, timing.jitter)
     except SnapshotError as err:  # the delivery fails too, so its route and slice do not wait behind it
-        return _failed_unstarted(store, context, task, timing.jitter, str(err))
+        ended = _failed_unstarted(store, context, task, timing.jitter, str(err))
+        snapshot.mark_again(store, context, err)  # the start's transaction rolled back the mark
+        return ended
     if isinstance(answer, Started):
         package_log = PackageLog(
             task.claimed, Redactor(handed.request.hidden_values()), TaskLogLines(store, context, task.claimed)
@@ -461,9 +463,12 @@ def _send(sending_: _Sending) -> str:
     except (sending.RecordsGoneError, SnapshotError, CannotKeepError, ShapedOtherwiseError) as err:
         try:
             with store.transaction(context) as tx:
-                return _failed(tx, sending_, "lasting", str(err), None)
+                ended = _failed(tx, sending_, "lasting", str(err), None)
         except sending.LeaseLostError, StateMoveError:  # the attempt is gone meanwhile: its next start ends it
             return _requeued(store, context, sending_.task, sending_.jitter, str(err))
+        if isinstance(err, SnapshotError):
+            snapshot.mark_again(store, context, err)  # the block's transaction rolled back the mark
+        return ended
     except LeaseLostError:
         raise
     except StoreError as err:

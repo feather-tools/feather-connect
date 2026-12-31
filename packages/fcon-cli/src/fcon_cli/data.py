@@ -419,8 +419,18 @@ def versions(settings: DatabaseSettings, name: str, out: TextIO, *, with_records
                         f"    looked up {pin.dataset} as of {_version_text(pin.version)} (commit {pin.commit})",
                         file=out,
                     )
-                for record in version_records(store, context, dataset, version.id):
-                    print(f"    {record.key} {record.change}", file=out)
+                _record_lines(store, context, dataset, version.id, out)
+
+
+def _record_lines(store: Store, context: Context, dataset: Dataset, version_id: UUID, out: TextIO) -> None:
+    """Print on `out` a line per record of the version, or why they can't be shown: the version is lost (#267)."""
+    try:
+        records = version_records(store, context, dataset, version_id)
+    except SnapshotError as err:
+        print(f"    no records shown: {err}", file=out)
+        return
+    for record in records:
+        print(f"    {record.key} {record.change}", file=out)
 
 
 # -- fcon data record ---------------------------------------------------------
@@ -441,8 +451,14 @@ def _field_lines(fields: dict[str, Any]) -> list[str]:
 
 
 def _now_lines(store: Store, context: Context, dataset: Dataset, key: str) -> list[str] | None:
-    """The record as it is now: its slice, last change, whether at the source, fields; None when never had."""
-    found = record_now(store, context, dataset, key)
+    """The record as it is now: its slice, last change, whether at the source, fields; None when never had.
+
+    Raises ProblemError when the version that last changed it is lost.
+    """
+    try:
+        found = record_now(store, context, dataset, key)
+    except SnapshotError as err:
+        raise ProblemError(problems.record_lost(key, str(err))) from None
     if found is None:
         return None
     return [

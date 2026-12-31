@@ -14,6 +14,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 from uuid import UUID
 
 import psycopg
@@ -786,6 +787,52 @@ class TestADatabaseError:
 
         assert warehouse.attempts(delivery_id) == [Attempt("running", None)]  # its next start ends it crashed
         assert (warehouse.task(claimed.id).state, warehouse.task(claimed.id).tries_spent) == ("queued", 0)
+
+
+class TestAVersionLost:
+    """A version whose stored blocks are gone, as after a restore that left them out, is marked lost when used (#267)."""
+
+    @staticmethod
+    def blocks_removed(warehouse: Warehouse, delivery_id: UUID) -> UUID:
+        version_id = warehouse.ledger.read(delivery_id).version_id
+        assert version_id is not None
+        with warehouse.store.transaction(warehouse.tenant) as tx:
+            tx.execute(
+                "DELETE FROM fcon.record_block WHERE tenant_id = %(tenant_id)s AND version_id = %(id)s",
+                {"id": version_id},
+            )
+        return version_id
+
+    def test_its_delivery_is_lost_saying_what_to_do_and_nothing_is_sent(self, warehouse: Warehouse, host: Host):
+        delivery_id = warehouse.seal(1, 2)
+        self.blocks_removed(warehouse, delivery_id)
+        claimed = warehouse.claimed()
+
+        deliver(warehouse, claimed, host)
+
+        lost = warehouse.ledger.read(delivery_id)
+        assert (lost.state, warehouse.received(), warehouse.task(claimed.id).state) == ("lost", [], "failed")
+        assert lost.reason is not None and "only when they change at the source" in lost.reason
+        [error] = warehouse.task_errors(claimed.id)
+        assert error.error_message is not None and "is lost: its stored records are gone" in error.error_message
+
+    def test_gone_once_it_started_its_delivery_ends_lost_and_nothing_is_sent(
+        self, warehouse: Warehouse, host: Host, monkeypatch: pytest.MonkeyPatch
+    ):
+        delivery_id = warehouse.seal(1)
+        claimed = warehouse.claimed()
+        start = order.start
+
+        def start_then_gone(*args: Any, **kwargs: Any) -> object:
+            started = start(*args, **kwargs)
+            self.blocks_removed(warehouse, delivery_id)  # between the start's transaction and the first block's
+            return started
+
+        monkeypatch.setattr("fcon_server.delivery.order.start", start_then_gone)
+
+        deliver(warehouse, claimed, host)
+
+        assert (warehouse.state(delivery_id), warehouse.received()) == ("lost", [])
 
 
 def test_a_retried_task_whose_failed_deliverys_slice_cannot_be_read_fails_again(
