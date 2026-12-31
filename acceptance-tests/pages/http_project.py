@@ -247,7 +247,7 @@ _NAMED_BY_EVENTS = "\n    change=fc.Events(),"  # the dataset is told of changes
 _ROUTE = '''
 
 to_send = fc.Dataset("to-send", source=FileSource("%(records)s", "%(key)s"), key="%(key)s",
-                     change=fc.Full(delete_cap=1.0), allow_empty=True)
+                     change=fc.Full(), allow_empty=True)
 sends = fc.Flow("%(flow)s", to_send, to=[fc.Route(
     http.package.operation("records", connection="%(connection)s", key="%(key)s", %(options)s),
     name="%(route)s",

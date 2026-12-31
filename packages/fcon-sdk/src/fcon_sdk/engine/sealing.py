@@ -6,8 +6,8 @@ a different fingerprint or a different slice is changed (a record that moved sli
 change, in its new slice, and its old slice gets a version too, so a route that replaces slices
 whole drops it there, R3.10), the rest unchanged and left out (R3.8). Deletes are the keys the
 source said are gone, and, after a complete `Full()` read, the keys it lacked that its source,
-asked by key, said are gone (newest-version-wins, design decision 7); when they are more, all
-together, than the dataset's cap allows, they are held for approval (#49 round 3). Then each slice with changes gets a
+asked by key, said are gone (newest-version-wins, design decision 7); a route's approval rules decide
+which of them wait for a person. Then each slice with changes gets a
 version, its changes cut into blocks that never change, and the position moves, all at once.
 """
 
@@ -19,21 +19,19 @@ from fcon_sdk.core.fingerprints import record_fingerprint
 from fcon_sdk.core.shape import fingerprinted_fields
 from fcon_sdk.declarations import Dataset
 from fcon_sdk.engine.reading import ReadOutcome
-from fcon_sdk.engine.results import Hold
 from fcon_sdk.engine.store import Entry, KeyState, Store, Version
 from fcon_sdk.values import Partition
 
 
 @dataclass
 class SealOutcome:
-    """What sealing made: the new versions, the counts it found, the deletes it held, or why it failed."""
+    """What sealing made: the new versions, the counts it found, or why it failed."""
 
     versions: list[Version] = field(default_factory=list[Version])
     added: int = 0
     changed: int = 0
     unchanged: int = 0
     deleted: int = 0
-    held: list[Hold] = field(default_factory=list[Hold])
     failure: str | None = None
 
 
@@ -79,20 +77,8 @@ def _compare(store: Store, dataset: Dataset, read: ReadOutcome, outcome: SealOut
     return draft
 
 
-def _held(dataset: Dataset, missing: Sequence[str], present: int) -> list[Hold]:
-    """The `Full()` deletes held for approval: all of them when they are more than the cap's share of the stored records."""
-    cap = dataset.change.delete_cap if isinstance(dataset.change, Full) else 1.0
-    if not missing or len(missing) <= cap * present:
-        return []
-    reason = f"{len(missing)} of {present} stored records would be deleted, more than the cap of {cap:.0%}"
-    return [Hold(key, "delete", reason) for key in missing]
-
-
 def _effective_deletes(store: Store, dataset: Dataset, read: ReadOutcome, draft: _Draft) -> list[str]:
-    """The keys the read deletes: those the source reported and those its check found gone, that record state still has.
-
-    One collection, whichever way each delete was found: the cap counts them together.
-    """
+    """The keys the read deletes: those the source reported and those its check found gone, that record state still has."""
     state = store.dataset_state(dataset.name)
     keys = dict.fromkeys([*read.deleted_keys, *read.checked_deletes])
     return [key for key in keys if key in state and state[key].present and key not in draft.states]
@@ -142,18 +128,10 @@ def _write_versions(store: Store, dataset: Dataset, draft: _Draft, block_size: i
 
 
 def seal(store: Store, dataset: Dataset, read: ReadOutcome, block_size: int) -> SealOutcome:
-    """Compares the read with record state and seals a version per slice with changes; moves the position.
-
-    The read's deletes, reported or checked, are held all together when they are more than the
-    dataset's cap allows.
-    """
-    present = sum(1 for each in store.dataset_state(dataset.name).values() if each.present)
+    """Compares the read with record state and seals a version per slice with changes; moves the position."""
     outcome = SealOutcome()
     draft = _compare(store, dataset, read, outcome)
-    deletes = _effective_deletes(store, dataset, read, draft)
-    outcome.held = _held(dataset, deletes, present)
-    held = {each.key for each in outcome.held}
-    outcome.deleted = _add_deletes(store, dataset, [key for key in deletes if key not in held], draft)
+    outcome.deleted = _add_deletes(store, dataset, _effective_deletes(store, dataset, read, draft), draft)
     outcome.versions = _write_versions(store, dataset, draft, block_size)
     if not isinstance(dataset.change, Full):
         for slice_key, position in read.positions:

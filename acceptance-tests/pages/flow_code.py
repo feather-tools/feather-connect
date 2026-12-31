@@ -70,8 +70,7 @@ try:
         print(json.dumps({"ok": True}))
     elif what == "settings":
         settings = route_named(declared, asked["route"]).destination.settings
-        resolved = settings.resolve(project=asked["project"], environment=asked["environment"],
-                                    secrets=asked["secrets"])
+        resolved = settings.resolve(environment=asked["environment"], secrets=asked["secrets"])
         values = {each.name: repr(getattr(resolved.values, each.name)) for each in settings.setting_fields}
         layers = {name: str(layer) for name, layer in resolved.layers.items()}
         print(json.dumps({"ok": True, "values": values, "layers": layers, "printed": repr(resolved.values)}))
@@ -161,7 +160,6 @@ class FlowCode:
         self.shape = None  # [(field, kind)], when declared
         self.fails_read = False
         self.contract = 1
-        self.project = {}
         self.result = None
         self.written = None  # the catalog the library wrote, parsed
 
@@ -195,9 +193,6 @@ class FlowCode:
 
     def targets_contract(self, contract):
         self.contract = contract
-
-    def project_sets(self, setting, value):
-        self.project[SETTING[setting]] = value
 
     def _settings_class(self):
         lines = []
@@ -279,7 +274,7 @@ class FlowCode:
         return self.catalog.record(self.written)
 
     def read_settings(self, route, environment=None, secrets=None):
-        asked = {"route": route, "project": self.project, "environment": environment or {}, "secrets": secrets or {}}
+        asked = {"route": route, "environment": environment or {}, "secrets": secrets or {}}
         return self._run("settings", asked)
 
     def read_settings_with_batch_size(self, route, value):

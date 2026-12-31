@@ -31,7 +31,7 @@ from fcon_sdk.core.shape import Shape, read_shape
 from fcon_sdk.errors import FlowCodeError
 from fcon_sdk.partitioning import ByKeyHash, ByValue, Split, checked_zone, scheme_of, splits_of
 from fcon_sdk.review import Review, bad_review
-from fcon_sdk.values import Partition, is_count
+from fcon_sdk.values import Partition
 
 type OnInvalid = Literal["set_aside", "fail_version"]
 type WriteMode = Literal["upsert", "replace_slice", "append"]
@@ -177,7 +177,7 @@ class Dataset:
 
     `shape` maps fields to Python types; `on_invalid` sets an invalid record aside or fails the
     read; `personal` and `person_key` name personal fields and the field that identifies a
-    person (#31 point 13); `transform_version` is bumped when a transform's output changes;
+    person (#31 point 13);
     `budget` names the call budget its reads and event fetches count against (call-budgets, decision 1);
     `fingerprint_exclude` names fields that change on every read; `allow_empty` lets a
     complete read empty a slice; `partition_labels` gives a slice's labels from its values.
@@ -199,7 +199,6 @@ class Dataset:
     person_key: str | None = None
     renamed_from: str | None = None
     budget: str | None = None
-    transform_version: int = 1
     fingerprint_exclude: tuple[str, ...] = ()
     allow_empty: bool = False
     partition_labels: Callable[[Mapping[str, object]], Mapping[str, str]] | None = None
@@ -362,7 +361,7 @@ class Dataset:
             )
 
     def _check_rest(self, where: str) -> None:
-        """Refuses a rename to itself, a budget that is no name, a key left out of the fingerprint, a `transform_version` below 1."""
+        """Refuses a rename to itself, a budget that is no name, and a key left out of the fingerprint."""
         if self.budget is not None:
             check_budget_name(self.budget)
         if self.renamed_from is not None and check_name("dataset", self.renamed_from) == self.name:
@@ -373,13 +372,6 @@ class Dataset:
                 "key-not-fingerprinted",
                 f"the key {self.key} is left out of the fingerprint",
                 "Leave only fields that change on every read out of fingerprint_exclude.",
-            )
-        if not is_count(self.transform_version, least=1):
-            raise _refuse(
-                where,
-                "bad-transform-version",
-                f"transform_version is {self.transform_version!r}",
-                "Give a whole number from 1 up, and raise it when a transform's output changes.",
             )
 
     @property
@@ -477,8 +469,7 @@ def _check_destination(where: str, destination: object) -> None:
 class Route:
     """One destination of a flow: its name in the catalog (the destination's by default), how it writes, its parent.
 
-    `write_mode` "append" needs a `dedupe_key`; `priority` orders its work beside other routes';
-    `budget` names the call budget its deliveries and reversals count against (call-budgets, decision 1).
+    `write_mode` "append" needs a `dedupe_key`; `budget` names the call budget its deliveries and reversals count against (call-budgets, decision 1).
     A route whose `destination` is a table of slices needs a name; its flow fans it out to a route
     per row (`fanned_out`), each sharing its settings, its budget and its transforms. `approval` says
     which changes wait for a person: an `Approval`, or its mode alone, such as "every-record"; without
@@ -489,7 +480,6 @@ class Route:
     destination: Destination | Slices
     name: str | None = None
     parent: ParentRoute | None = None
-    priority: int | None = None
     write_mode: WriteMode = "upsert"
     dedupe_key: str | None = None
     renamed_from: str | None = None
@@ -580,7 +570,6 @@ class Route:
                 row.destination,
                 name=f"{self.local_name}-{row.name}",
                 parent=self.parent,
-                priority=self.priority,
                 write_mode=self.write_mode,
                 dedupe_key=self.dedupe_key,
                 approval=self.approval,

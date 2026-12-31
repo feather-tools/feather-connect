@@ -95,7 +95,7 @@ def step_route_with_deletes(context, route, table, first, second, deletes):
     project = context.duckdb_project
     project.shop.make()
     project.shop.holds_orders(Order(first), Order(second))
-    project.declare_orders(cursor=None, delete_cap=pg.WHOLE_DELETE_CAP)
+    project.declare_orders(cursor=None)
     chosen, column = deletes
     project.send_to_copy(deletes=chosen, soft_column=column)
     project.run()

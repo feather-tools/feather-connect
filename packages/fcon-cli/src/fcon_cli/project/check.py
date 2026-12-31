@@ -1,15 +1,13 @@
 """`fcon check`: every finding about the project, offline, in one report (R1.5; design decision 5).
 
 Reads the project's files, imports its package's declarations (running no flow, connecting
-nowhere, reading no secret) and lists every finding: the files' own (`file_checks`) and the
-declarations' (`declared_checks`), and a dataset transform changed since the last build without
-a new transform version (`transform_versions`). An import that fails is one finding; the file
-checks still run. `fcon build` runs the same check first.
+nowhere, reading no secret) and lists every finding: the files' own (`file_checks`), the
+declarations' (`declared_checks`), and what the catalog refuses. An import that fails is one
+finding; the file checks still run. `fcon build` runs the same check first.
 
 With `--env <name>` (server-commands, design decision 6) it then sends the environment the
-package's catalog and the names of the settings `fcon.toml` gives values, and adds the server's
-findings: names another package declares there, and settings with no value there. A setting
-with no value is then the environment's to judge, so the offline warning for it gives way.
+package's catalog and adds the server's findings: settings with no value there. A setting with
+no value is then the environment's to judge, so the offline warning for it gives way.
 """
 
 from pathlib import Path
@@ -18,9 +16,9 @@ from typing import cast
 from fcon_cli.api_client import call
 from fcon_cli.environments import Environment
 from fcon_cli.problems import Level
-from fcon_cli.project import declared_checks, file_checks, transform_versions
+from fcon_cli.project import declared_checks, file_checks
 from fcon_cli.project.findings import Finding, Report, UsedWronglyError, plural
-from fcon_cli.project.layout import Project, declarations, load, require_root, settings_tables
+from fcon_cli.project.layout import Project, declarations, load, require_root
 from fcon_sdk import Declarations, FlowCodeError, catalog_definitions
 
 WITHOUT_VALUE = "setting-without-value"
@@ -72,12 +70,11 @@ def check_into(report: Report, start: Path) -> tuple[Project, Declarations | Non
     named = _package_name_findings(project, report)
     declared = _declared(project, report)
     if declared is not None:
-        for finding in declared_checks.declared_findings(declared, settings_tables(project.project_file)):
+        for finding in declared_checks.declared_findings(declared):
             report.add(finding)
-        if named:  # else there is no catalog to compare the transforms in
+        if named:  # else the catalog refuses the package's name, a finding already
             try:
-                for finding in transform_versions.transform_findings(project, declared):
-                    report.add(finding)
+                catalog_definitions(declared, package=project.package, version=project.version)
             except FlowCodeError as err:  # what the catalog refuses, such as two datasets sharing a webhook secret
                 report.add_error(err)
     return project, declared
@@ -100,15 +97,8 @@ def _check_against(report: Report, project: Project, declared: Declarations, env
         catalog = catalog_definitions(declared, package=project.package, version=project.version)
     except FlowCodeError:
         return
-    given = {
-        f"{project.package}.{name}": sorted(values) for name, values in settings_tables(project.project_file).items()
-    }
-    body: dict[str, object] = {
-        "catalog": catalog,
-        "settings": given,
-    }
     try:
-        answer = call(environment, "POST", "/api/v1/check", body)
+        answer = call(environment, "POST", "/api/v1/check", {"catalog": catalog})
     except UsedWronglyError as err:
         report.stop(err)
         return

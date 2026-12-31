@@ -3,8 +3,8 @@
 - `Cursor(field, overlap=...)`: each read starts where the last one stopped, at the field's value,
   less the overlap that catches late commits; fingerprints drop the duplicates. The overlap is
   the code's value of the dataset's look-back, which an operator may change.
-- `Full(delete_cap=0.2)`: each read is complete, and records it no longer finds become deletes;
-  deletes above the cap (a share of the stored records) wait for an approval.
+- `Full()`: each read is complete, and records it no longer finds become deletes; a route's approval
+  rules and mass-delete limit decide which of them wait for a person.
 - `Events(secret=..., signature=...)`: records pushed to the hub; with a secret, each event's
   signature is checked on the server before it is stored (build 8).
 - `Compare(schedule)`: a polled dataset's full comparison, on a schedule of its own (#207 decision 1);
@@ -56,22 +56,11 @@ class Cursor:
 
 @dataclass(frozen=True)
 class Full:
-    """Change found by comparing complete reads; deletes above `delete_cap` of the stored records are held."""
-
-    delete_cap: float = 0.2
-
-    def __post_init__(self) -> None:
-        if isinstance(self.delete_cap, bool) or not 0 < self.delete_cap <= 1:
-            raise FlowCodeError(
-                "bad-delete-cap",
-                "Full",
-                f"a delete cap of {self.delete_cap!r} is not a share above 0 and up to 1",
-                "Give a share such as 0.2, for 20% of the stored records.",
-            )
+    """Change found by comparing complete reads: a record a read no longer finds is a delete."""
 
     def as_json(self) -> dict[str, object]:
         """The change detection as the catalog keeps it."""
-        return {"kind": "full", "delete_cap": self.delete_cap}
+        return {"kind": "full"}
 
 
 @dataclass(frozen=True)

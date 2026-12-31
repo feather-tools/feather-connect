@@ -23,7 +23,6 @@ def _total(text):
 
 register_type(Code=_code, Total=_total)
 
-_SHARES = {"half": 0.5, "a fifth": 0.2, "all": 1.0}
 
 
 def _ok(problem):
@@ -40,9 +39,9 @@ def step_gives_orders(context, flow, first, second, destination):
 
 
 @given('the developer\'s test gives the flow "{flow:Code}" the orders {first:d} and {second:d} from memory, read whole '
-       'each time and deleting up to {share} of them without approval, sent to the destination "{destination:Code}"')  # fmt: skip
-def step_gives_orders_read_whole(context, flow, first, second, share, destination):
-    context.flow_tests.gives_orders(flow, [first, second], destination, whole=True, delete_cap=_SHARES[share])
+       'each time, sent to the destination "{destination:Code}"')  # fmt: skip
+def step_gives_orders_read_whole(context, flow, first, second, destination):
+    context.flow_tests.gives_orders(flow, [first, second], destination, whole=True)
 
 
 @given('the developer\'s test gives the flow "{flow:Code}" the order {order:d} with a total of {total:Total} from '
@@ -67,21 +66,19 @@ def step_gives_order_with_items(context, flow, order, first, second, destination
 
 
 @given('the developer\'s test gives the flow "{flow:Code}" the order {order:d} with the items "{first:Code}" and '
-       '"{second:Code}" from memory, read whole each time and deleting up to {share} of them without approval, sent to '
-       'the destination "{destination:Code}"')  # fmt: skip
-def step_gives_order_with_items_read_whole(context, flow, order, first, second, share, destination):
+       '"{second:Code}" from memory, read whole each time, sent to the destination "{destination:Code}"')  # fmt: skip
+def step_gives_order_with_items_read_whole(context, flow, order, first, second, destination):
     pages = context.flow_tests
     order_given = pages.an_order(order, items=[first, second])
-    pages.gives_orders(flow, [order_given], destination, whole=True, delete_cap=_SHARES[share])
+    pages.gives_orders(flow, [order_given], destination, whole=True)
 
 
 @given('the developer\'s test gives the flow "{flow:Code}" the order {order:d} of customer {customer:d} from memory, '
-       'read whole each time and deleting up to {share} of them without approval, sent to the destination '
-       '"{destination:Code}"')  # fmt: skip
-def step_gives_customer_order_read_whole(context, flow, order, customer, share, destination):
+       'read whole each time, sent to the destination "{destination:Code}"')  # fmt: skip
+def step_gives_customer_order_read_whole(context, flow, order, customer, destination):
     pages = context.flow_tests
     order_given = pages.an_order(order, customer=customer)
-    pages.gives_orders(flow, [order_given], destination, whole=True, delete_cap=_SHARES[share])
+    pages.gives_orders(flow, [order_given], destination, whole=True)
 
 
 @given('the developer\'s test gives the flow "{flow:Code}" the orders {first:d} with a total of {first_total:Total} '
@@ -323,11 +320,6 @@ def step_received_made_key_delete(context, destination, key):
 @then('"{destination:Code}" received nothing')
 def step_received_nothing(context, destination):
     _ok(context.flow_tests.received(destination, []))
-
-
-@then('the delete of order {order:d} waits for approval on "{destination:Code}"')
-def step_delete_held(context, order, destination):
-    _ok(context.flow_tests.holds([(order, "delete")]))
 
 
 @then('order {order:d} is set aside on "{destination:Code}", because "{reason:Code}"')

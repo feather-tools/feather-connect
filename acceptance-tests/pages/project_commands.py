@@ -7,8 +7,7 @@ the workspace's Python (`uv run --project <repo> fcon ...`), the way a
 developer runs them, with none of the developer's FCON_* settings. The edits a
 scenario makes to the generated code (a key left out, a missing import, a
 change stamp, a refusing destination, a
-failing test, a destination needing a setting, a dataset transform changed with
-or without a new transform version) are made here, on the texts
+failing test, a destination needing a setting) are made here, on the texts
 `fcon new` writes. Each command's exit code, output and JSON answer are kept.
 A server command (pages/server_commands.py) runs here too, given the
 settings that name its environment, so its answer is read the same way.
@@ -51,8 +50,6 @@ HUB_ADDRESS, HUB_TOKEN = "FCON_ENV_DEV_URL", "FCON_ENV_DEV_TOKEN"
 NOTHING_LISTENS, A_TOKEN = "http://127.0.0.1:9", "fcon_" + "t" * 43  # a hub no command of the scenario reaches
 NO_DELETES = "a read by %s cannot see a record deleted at the source"
 NO_SUCH_FLOW = "the project has no flow %s"
-TRANSFORM_UNVERSIONED = "the transform changed but its transform_version did not, so stored records are not made again"
-TRANSFORM_UNVERSIONED_CODE = "[transform-changed-same-version]"
 CHOOSE_ANOTHER_VERSION = "Choose a version of %s that has one"
 NO_ARM_BUILD = "the library %s %s has no ready-made build for Linux on ARM processors"
 CHECKSUM_SHOWN = "checksum %s"
@@ -95,17 +92,6 @@ class Regional(MemoryDestination):
 
     settings = RegionalSettings
 '''
-
-# The dataset transform the package is first built with, and what a later change makes it do.
-_TRANSFORM = '''
-
-@records.transform
-def clean_name(change, ctx):
-    """Each name is kept without the spaces around it."""
-    return replace(change, record={**change.record, "name": change.record["name"].strip()})
-'''
-_TRANSFORM_DOES = 'change.record["name"].strip()'
-_TRANSFORM_DOES_NOW = 'change.record["name"].strip().title()'
 
 _FAILING_TEST = '''"""A test of the developer's own that fails."""
 
@@ -324,20 +310,6 @@ class ProjectCommands:
         """The flow's orders are polled, split by the shop the order belongs to, and take the shop's webhook."""
         (self.folder / FLOW_MODULE).write_text(_POLLED_BY_SHOP_PUSHED_FLOW, encoding="utf-8")
 
-    def built_with_transform(self):
-        """The dataset gets a transform, and the package is built once: the catalog the check compares with."""
-        self._edit(FLOW_MODULE, _IMPORTS, "from dataclasses import replace\n\n" + _IMPORTS)
-        with (self.folder / FLOW_MODULE).open("a", encoding="utf-8") as file:
-            file.write(_TRANSFORM)
-        answer = self.build()
-        assert answer.exit_code == FINE, answer
-
-    def change_transform(self, raise_version):
-        """The dataset's transform does something else; its transform version is raised when `raise_version`."""
-        self._edit(FLOW_MODULE, _TRANSFORM_DOES, _TRANSFORM_DOES_NOW)
-        if raise_version:
-            self._edit(FLOW_MODULE, _FULL, _FULL + ", transform_version=2")
-
     def env_file(self, address, token):
         """The project's `.env`: its developer's own hub's address and token."""
         (self.folder / ENV_FILE).write_text("%s=%s\n%s=%s\n" % (HUB_ADDRESS, address, HUB_TOKEN, token), encoding="utf-8")
@@ -377,11 +349,6 @@ class ProjectCommands:
         if missing or "Traceback" in self.answer.output:
             return "missing %r, or a traceback: %r" % (missing, self.answer)
         return None
-
-    def no_transform_warning(self):
-        """None when the answer has no warning that a transform changed without a new version."""
-        said = [each for each in (TRANSFORM_UNVERSIONED, TRANSFORM_UNVERSIONED_CODE) if each in self.answer.output]
-        return None if not said else "warned %r: %r" % (said, self.answer)
 
     def ignored_by_git(self, name):
         done = subprocess.run(["git", "check-ignore", "-q", name], cwd=str(self.folder))  # noqa: S603, S607

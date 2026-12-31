@@ -29,13 +29,13 @@ from starlette.responses import Response
 from fcon_server.api import bodies, runs
 from fcon_server.api.access import api_caller
 from fcon_server.api.bodies import Body, Calling, allowed, store_of
-from fcon_server.api.check import CheckFinding, ProjectToCheck, check_project
+from fcon_server.api.check import CheckFinding, check_project
 from fcon_server.api.deliveries import add_delivery_routes
 from fcon_server.api.environment import Environment, is_plain_text, require_a_reason
 from fcon_server.api.errors import ApiError, ApiRoute, bad_request
 from fcon_server.api.status import Status, environment_status
 from fcon_server.budgets.limits import ListedBudget, NewLimits, clear_limits, list_budgets, set_limits
-from fcon_server.catalog.definitions import CodeValueError, NotDefinitionsError, read_definitions
+from fcon_server.catalog.definitions import CodeValueError, NotDefinitionsError, PackageDefinitions, read_definitions
 from fcon_server.dashboard import actions
 from fcon_server.dashboard.run_results import RunResult, run_result
 from fcon_server.data_views import sync_answers_path
@@ -61,24 +61,17 @@ LONGEST_VERSION = 64  # characters: a package version's number is never longer (
 CHECKSUM = re.compile("[0-9a-f]{64}")  # X-Fcon-Checksum: the package file's SHA-256
 
 
-def _project(body: dict[str, object]) -> ProjectToCheck:
-    """The project the body sends: its `catalog`, and `settings`, each dataset's or route's settings given values.
+def _project(body: dict[str, object]) -> PackageDefinitions:
+    """The project the body sends: its `catalog`, as `fcon build` writes it.
 
-    Raises `ApiError` (422) when the catalog is not a package version's definitions, or the
-    settings are not lists of names by full name.
+    Raises `ApiError` (422) when the catalog is not a package version's definitions.
     """
     try:
-        definitions = read_definitions(body.get("catalog"))
+        return read_definitions(body.get("catalog"))
     except (NotDefinitionsError, CodeValueError) as err:
         raise bad_request(
             f"the catalog is not a package's definitions: {err}", "Send what fcon build writes."
         ) from None
-    settings: object = body.get("settings", {})
-    lists = cast(dict[str, object], settings) if isinstance(settings, dict) else None
-    if lists is None or not all(isinstance(names, list) for names in lists.values()):
-        raise bad_request("settings is not a list of names for each name", 'Send {"<full name>": ["<setting>", ...]}.')
-    given = {name: frozenset(map(str, cast(list[object], names))) for name, names in lists.items()}
-    return ProjectToCheck(definitions, given)
 
 
 def _approver(request: Request, caller: Calling) -> None:

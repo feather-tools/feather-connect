@@ -25,7 +25,7 @@ from fcon_connector_duckdb.values import text_of
 from fcon_sdk.changes import Block, Fail
 from fcon_sdk.connectors import Context, Source
 from fcon_sdk.errors import FlowCodeError
-from fcon_sdk.kit.tables import BLOCK_SIZE, DELETE_CAP, position_of, resumed_at
+from fcon_sdk.kit.tables import BLOCK_SIZE, position_of, resumed_at
 from fcon_sdk.values import Deleted, Partition, Position, is_count
 
 
@@ -38,7 +38,6 @@ class _RowSource(Source, ABC):
         key: str,
         cursor: str | None = None,
         overlap: timedelta | None = None,
-        delete_cap: float = DELETE_CAP,
         block_size: int = BLOCK_SIZE,
     ) -> None:
         if not is_count(block_size, least=1):
@@ -51,7 +50,6 @@ class _RowSource(Source, ABC):
         self.key = key
         self.cursor = cursor
         self.overlap = overlap
-        self.delete_cap = delete_cap  # the dataset's, for its full reads; the read itself does not use it
         self.block_size = block_size
 
     @abstractmethod
@@ -145,10 +143,9 @@ class TableSource(_RowSource):
         key: str,
         cursor: str | None = None,
         overlap: timedelta | None = None,
-        delete_cap: float = DELETE_CAP,
         block_size: int = BLOCK_SIZE,
     ) -> None:
-        super().__init__(key=key, cursor=cursor, overlap=overlap, delete_cap=delete_cap, block_size=block_size)
+        super().__init__(key=key, cursor=cursor, overlap=overlap, block_size=block_size)
         self.table = table
 
     def _rows(self) -> Sql:
@@ -170,10 +167,9 @@ class QuerySource(_RowSource):
         key: str,
         cursor: str | None = None,
         overlap: timedelta | None = None,
-        delete_cap: float = DELETE_CAP,
         block_size: int = BLOCK_SIZE,
     ) -> None:
-        super().__init__(key=key, cursor=cursor, overlap=overlap, delete_cap=delete_cap, block_size=block_size)
+        super().__init__(key=key, cursor=cursor, overlap=overlap, block_size=block_size)
         self.sql = sql
 
     def _rows(self) -> Sql:

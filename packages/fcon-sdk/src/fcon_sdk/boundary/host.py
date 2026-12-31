@@ -97,7 +97,7 @@ class ReadTask:
     dataset: str
     position: Position
     partition: Partition | None
-    settings: Mapping[str, Mapping[str, object]]  # by layer: "project", "environment"
+    settings: Mapping[str, Mapping[str, object]]  # by layer: "environment", the operator's values
     secrets: Mapping[str, str]
     block_cap: int
     events: tuple[EventRecord, ...] | None = None  # an event seal's full events, in the source's order
@@ -154,7 +154,7 @@ class DeliverTask:
     contract: int
     modules: tuple[str, ...]
     route: str  # its name in the package
-    settings: Mapping[str, Mapping[str, object]]  # by layer: "project", "environment"
+    settings: Mapping[str, Mapping[str, object]]  # by layer: "environment", the operator's values
     secrets: Mapping[str, str]
     block_cap: int
     delivery_id: str
@@ -206,7 +206,7 @@ class TestTask:
     modules: tuple[str, ...]
     kind: str  # "dataset" for its source, "route" for its destination
     name: str  # the entry's name in the package
-    settings: Mapping[str, Mapping[str, object]]  # by layer: "project", "environment"
+    settings: Mapping[str, Mapping[str, object]]  # by layer: "environment", the operator's values
     secrets: Mapping[str, str]
     slice: Partition | None = None  # the row whose source is tested, for a dataset read from a table (#94)
 
@@ -417,8 +417,7 @@ def _settings(task: ReadTask | DeliverTask | TestTask, connector: Source | Desti
         return None
     sign_in = None if connector.binding is None else connector.binding.package.sign_in
     return settings_class.resolve(
-        project=task.settings.get("project", {}),
-        environment=cast(Mapping[str, str], task.settings.get("environment", {})),
+        environment=task.settings.get("environment", {}),
         secrets=task.secrets,
         worker_only=frozenset() if sign_in is None else sign_in.worker_only(),
     ).values

@@ -125,7 +125,6 @@ class MemoryEngine:
             unchanged=sealed.unchanged,
             deleted=sealed.deleted,
             set_aside=len(read.set_aside),
-            held=len(sealed.held),
         )
         return RunResult(
             counts=counts,
@@ -190,10 +189,8 @@ class MemoryEngine:
     def _deliver(
         self, flow: Flow, route: Route, writer: tuple[Destination, RunContext], sealed: SealOutcome
     ) -> RouteReport:
-        """Adds the new versions' deliveries and the held deletes to the route, and works its waiting deliveries."""
+        """Adds the new versions' deliveries to the route, and works its waiting deliveries."""
         route_id: RouteId = (flow.name, route.local_name)
-        holds = self.store.holds.setdefault(route_id, [])
-        holds += [hold for hold in sealed.held if hold not in holds]
         add_deliveries(self.store, route_id, route, sealed.versions, self.settings.block_size)
         report = RouteReport(set_aside=self.store.rejected.pop(route_id, []))
         destination, ctx = writer

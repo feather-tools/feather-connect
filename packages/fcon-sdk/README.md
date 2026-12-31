@@ -94,8 +94,8 @@ fcon build                     # the wheel and the catalog file, in dist/
 fcon dev orders-sync           # tries the flow on a hub of your own
 ```
 
-`fcon check` checks a connector's settings in `fcon.toml`'s `[settings.<dataset or route>]`. A hub
-uses the code's defaults and the values its operator sets, and secrets are set only there.
+A hub uses a connector's defaults from the code and the values its operator sets; secrets are set
+only there. `fcon check` warns of a setting with no default, which each environment has to give.
 
 ## Testing a flow
 

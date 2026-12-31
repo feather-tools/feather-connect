@@ -1,9 +1,8 @@
 """Checking a project against an environment through the API (server-commands, design decision 6).
 
-The command line sends the project's catalog, as `fcon build` writes it, and the names of the
-settings the project gives values; the server answers findings in the project commands' form:
-`setting-without-value` for a declared setting with no default, no project value and no operator
-value there. For an operator or above.
+The command line sends the project's catalog, as `fcon build` writes it; the server answers
+findings in the project commands' form: `setting-without-value` for a declared setting with no
+default and no operator value there. For an operator or above.
 """
 
 import secrets
@@ -75,7 +74,7 @@ def check(api: TestClient, token: str, body: dict[str, object]) -> list[dict[str
 
 
 def test_a_project_with_nothing_wrong_has_no_finding(api: TestClient, make_token: MakeToken):
-    assert check(api, make_token(Role.OPERATOR), {"catalog": catalog(a_package()), "settings": {}}) == []
+    assert check(api, make_token(Role.OPERATOR), {"catalog": catalog(a_package())}) == []
 
 
 def test_the_projects_own_names_on_the_environment_are_no_finding(api: TestClient, make_token: MakeToken, store: Store):
@@ -94,16 +93,9 @@ def test_a_setting_with_no_value_anywhere_is_found(api: TestClient, make_token: 
             "code": "setting-without-value",
             "where": "ShopSettings.region",
             "message": "region has no value on staging",
-            "fix": "Give it a default in the code or a value in fcon.toml, or ask an operator of staging to set it.",
+            "fix": "Give it a default in the code, or ask an operator of staging to set it.",
         }
     ]
-
-
-def test_a_setting_the_project_gives_a_value_is_not_found(api: TestClient, make_token: MakeToken):
-    package = a_package()
-    body: dict[str, object] = {"catalog": catalog(package, region()), "settings": {f"{package}.orders": ["region"]}}
-
-    assert check(api, make_token(Role.OPERATOR), body) == []
 
 
 def test_a_setting_with_a_default_is_not_found(api: TestClient, make_token: MakeToken):
@@ -160,10 +152,10 @@ def test_a_viewer_cannot_check_a_project(api: TestClient, make_token: MakeToken)
 
 @pytest.mark.parametrize(
     "body",
-    [{}, {"catalog": {"package": "Not A Name"}}, {"catalog": catalog("shop"), "settings": {"shop.orders": "region"}}],
-    ids=["no-catalog", "not-definitions", "settings-not-lists"],
+    [{}, {"catalog": {"package": "Not A Name"}}],
+    ids=["no-catalog", "not-definitions"],
 )
-def test_a_check_takes_a_catalog_and_the_projects_settings(
+def test_a_check_takes_a_catalog(
     api: TestClient, make_token: MakeToken, body: dict[str, object]
 ):
     answer = api.post("/api/v1/check", json=body, headers={"Authorization": f"Bearer {make_token(Role.OPERATOR)}"})

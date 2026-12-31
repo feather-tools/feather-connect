@@ -2,7 +2,7 @@
 
 A project is the folder holding `fcon.toml`, found from the current folder upwards. Its
 package's name and version are `pyproject.toml`'s; its code is `src/<module>`. `fcon.toml` holds
-`contract` and `[settings.<dataset or route>]`. A file that cannot be read is a finding, never a traceback. The declarations
+`contract`: a connector's settings are set on the hub. A file that cannot be read is a finding, never a traceback. The declarations
 are imported in this process from `src`, fresh each time.
 """
 
@@ -121,18 +121,6 @@ def load(root: Path, report: Report) -> Project:
         version,
         read_toml(root / PROJECT_FILE, report),
     )
-
-
-def settings_tables(file: Table) -> dict[str, Table]:
-    """The `[settings.<name>]` tables of a settings file, by dataset or route name; anything else is left out."""
-    settings = file.get("settings")
-    if not isinstance(settings, dict):
-        return {}
-    return {
-        str(name): dict(values)  # pyright: ignore[reportUnknownArgumentType]
-        for name, values in settings.items()  # pyright: ignore[reportUnknownVariableType]
-        if isinstance(values, dict)
-    }
 
 
 @contextmanager

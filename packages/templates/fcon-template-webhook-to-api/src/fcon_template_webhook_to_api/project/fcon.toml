@@ -1,27 +1,5 @@
-# Feather Connect's settings of this project, kept in git: `fcon check` checks each connector's
-# values here. A hub doesn't use them: it takes the code's defaults and the values its operator sets.
-# Never a secret's value: it is set on the hub, on its connection.
-#
-# These values are for the trial on your own hub (README.md, part 1), as its worker reaches the
-# systems. A hub takes a connection's values from its own page, never from here: the operator sets
-# the connections "erp" and "pos" there.
-# Here they let `fcon check` check them, and say what each needs.
+# Feather Connect's settings of this project, kept in git: the contract of the flow library the
+# package is written for. A connector's values are set on the hub, the operator's for each
+# environment, and a secret's on its connection: never here.
 
-# The contract of the flow library this package is written for.
 contract = 1
-
-# The ERP's materials, fetched through the connection "erp": its address, its token address and
-# the client id. The client secret is the secret client-secret; the webhook's, erp_webhook.
-[settings.materials]
-sign_in = "client_details"
-base_url = "http://host.docker.internal:8131/systems/erp-1/"
-token_url = "http://host.docker.internal:8131/systems/erp-1/oauth/token"
-client_id = "fcon-erp-1"
-
-# The POS's items, written through the connection "pos": its address and its token address. The
-# refresh token is the secret refresh-token.
-[settings.items-to-pos]
-sign_in = "refresh_token"
-base_url = "http://host.docker.internal:8131/systems/pos-1/"
-token_url = "http://host.docker.internal:8131/systems/pos-1/oauth/token"
-client_id = "fcon-pos-1"
