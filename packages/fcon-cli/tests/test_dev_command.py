@@ -45,7 +45,7 @@ def a_route(**changes: object) -> Json:
     route: Json = {
         "name": "shop-flows.crm", "received": 3, "deliveries": [], "delivery_count": 1, "set_aside": [],
         "set_aside_count": 0, "holds": [], "hold_count": 0, "others": [], "other_count": 0,
-        "first_received": 0,
+        "is_others_moving": False, "first_received": 0,
     }  # fmt: skip
     return route | {"deliveries": [a_delivery()]} | changes
 
@@ -333,7 +333,7 @@ def test_an_earlier_tries_failed_delivery_is_an_error_though_nothing_changed(hub
 
 
 def test_a_route_new_in_this_version_says_what_it_was_first_sent(hub: Hub):
-    sending = a_run(a_route(others=[a_delivery("applying", is_moving=True)]))
+    sending = a_run(a_route(others=[a_delivery("applying", is_moving=True)], is_others_moving=True))
     hub.answers[f"GET /api/v1/runs/{RUN}"] = [sending, a_run(a_route(others=[a_delivery()], first_received=3))]
 
     report = tried()
@@ -346,7 +346,8 @@ def test_a_route_new_in_this_version_says_what_it_was_first_sent(hub: Hub):
 def test_a_run_out_of_time_says_what_it_is_stopped_by(hub: Hub):
     moving = a_delivery("waiting", is_moving=True, error="connection refused")
     again = [{"id": "t", "kind": "read", "error": "no such host"}]
-    run = a_run(a_route(deliveries=[moving]), a_route(others=[a_delivery("applying", is_moving=True)]))
+    others = [a_delivery("applying", is_moving=True)]
+    run = a_run(a_route(deliveries=[moving]), a_route(others=others, is_others_moving=True))
     hub.answers[f"GET /api/v1/runs/{RUN}"] = run | {"is_over": False, "tried_again": again}
 
     said = refusal().message

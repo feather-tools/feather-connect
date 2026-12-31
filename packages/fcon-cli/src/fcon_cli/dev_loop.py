@@ -180,8 +180,11 @@ def _switched_on(hub: _Hub, package: str, version: str) -> None:
 
 
 def _is_done(run: Json) -> bool:
-    """Whether the run is over and nothing else on its routes is still being sent, such as an earlier try's delivery."""
-    return run["is_over"] and not any(each["is_moving"] for route in run["routes"] for each in route["others"])
+    """Whether the run is over and nothing else on its routes is still being sent, such as an earlier try's delivery.
+
+    The server says it of all of a route's others, the ones past those it lists too.
+    """
+    return run["is_over"] and not any(route["is_others_moving"] for route in run["routes"])
 
 
 def _still_going(runs: list[Json]) -> str:

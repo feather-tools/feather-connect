@@ -180,6 +180,17 @@ def test_past_the_most_listed_a_failed_delivery_is_still_shown(hub: Hub, monkeyp
     assert ([each.state for each in erp.deliveries], erp.delivery_count) == (["failed"], 2)
 
 
+def test_past_the_most_listed_another_delivery_still_moving_is_said(hub: Hub, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(run_results, "MOST_LISTED", 1)
+    fail(hub.erp, hub.erp.seal(an_order(1001)), "no answer")
+    hub.erp.seal(an_order(1002, day="2026-10-19"))  # an earlier run's, of another slice, waiting its turn
+    hub.ended()
+
+    [erp] = hub.result().routes
+
+    assert ([each.state for each in erp.others], erp.other_count, erp.is_others_moving) == (["failed"], 2, True)
+
+
 def test_another_runs_delivery_is_not_shown(hub: Hub):
     hub.erp.apply(hub.erp.seal(an_order(1001)))
     hub.ended()
@@ -197,6 +208,7 @@ def test_an_earlier_runs_failed_delivery_is_among_the_others(hub: Hub):
     [erp] = hub.result().routes
 
     assert ([(each.state, each.error) for each in erp.others], erp.other_count) == ([("failed", "no answer")], 1)
+    assert not erp.is_others_moving
 
 
 def test_the_whole_state_a_new_route_got_is_among_the_others(hub: Hub):
@@ -207,7 +219,7 @@ def test_the_whole_state_a_new_route_got_is_among_the_others(hub: Hub):
     [erp] = hub.result().routes
 
     [first] = erp.others
-    assert (first.state, first.is_moving, erp.first_received) == ("waiting", True, 0)
+    assert (first.state, first.is_moving, erp.is_others_moving, erp.first_received) == ("waiting", True, True, 0)
     hub.erp.apply(first.id)
     [erp] = hub.result().routes
     assert ([each.state for each in erp.others], erp.first_received) == (["applied"], 1)

@@ -114,6 +114,7 @@ class RouteResult:
     hold_count: int = 0
     others: tuple[DeliveryResult, ...] = ()
     other_count: int = 0
+    is_others_moving: bool = False  # whether one of its others, listed or not, can still change without a person
     first_received: int = 0  # by a route new in the run's code version, of its whole state
 
 
@@ -164,6 +165,7 @@ class _Delivery:
     changes: int
     total: int
     first_received: int
+    others_moving: bool  # of a route's others: whether one, listed or not, can still change without a person
 
 
 @dataclass(frozen=True)
@@ -247,7 +249,9 @@ _SHOWN: LiteralString = """
                 AND (ahead.commit_number, ahead.id) < (d.commit_number, d.id) AND ahead.state IN ('failed', 'held')
         ) AS is_stuck
 """
-_PICK_DELIVERIES: LiteralString = "SELECT DISTINCT ON (d.created_at, d.id) 0 AS total, 0 AS first_received,"
+_PICK_DELIVERIES: LiteralString = (
+    "SELECT DISTINCT ON (d.created_at, d.id) 0 AS total, 0 AS first_received, false AS others_moving,"
+)
 _DELIVERIES = _OF_RUN + _PICK_DELIVERIES + _SHOWN + " FROM run_delivery d ORDER BY d.created_at, d.id"
 # The routes' other deliveries, those a person must see to first (module docstring).
 _OTHER_DELIVERY: LiteralString = """
@@ -267,12 +271,18 @@ _OTHER_DELIVERY: LiteralString = """
         SELECT d.*, route.name AS route, 0 AS changes, count(*) OVER (PARTITION BY d.route_id) AS total,
             coalesce(sum(d.applied) FILTER (WHERE d.state = 'applied') OVER (PARTITION BY d.route_id), 0)::bigint
                 AS first_received,
+            bool_or(d.state IN ('applying', 'reversing') OR d.state = 'waiting' AND NOT EXISTS (
+                SELECT FROM fcon.delivery ahead
+                WHERE ahead.tenant_id = %(tenant_id)s AND ahead.route_id = d.route_id
+                    AND ahead.partition_id = d.partition_id AND (ahead.commit_number, ahead.id) < (d.commit_number, d.id)
+                    AND ahead.state IN ('failed', 'held')
+            )) OVER (PARTITION BY d.route_id) AS others_moving,
             row_number() OVER (PARTITION BY d.route_id
                 ORDER BY d.state NOT IN ('failed', 'held'), d.state = 'applied', d.created_at, d.id) AS place
         FROM other d JOIN flow_route route ON route.id = d.route_id
         WHERE NOT EXISTS (SELECT FROM run_delivery mine WHERE mine.id = d.id)
     )
-    SELECT d.total, d.first_received,"""
+    SELECT d.total, d.first_received, d.others_moving,"""
 _OTHERS = _OF_RUN + _OTHER_DELIVERY + _SHOWN + " FROM placed d WHERE d.place <= %(most)s ORDER BY d.route, d.place"
 _READ_SET_ASIDE: LiteralString = """
     SELECT route, id, key, reason, is_of_run, total, total_of_run FROM (
@@ -355,6 +365,7 @@ def _route(
         hold_count=_total(held),
         others=tuple(map(_delivery, others)),
         other_count=_total(others),
+        is_others_moving=others[0].others_moving if others else False,
         first_received=others[0].first_received if others else 0,
     )
 
