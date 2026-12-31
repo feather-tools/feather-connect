@@ -130,7 +130,8 @@ services:
       - /var/lib/fcon/hosts:mode=0755
     volumes:
       - hub-cache:/var/cache/fcon
-      # A folder of this machine for DuckDB files, when FCON_HUB_DATA in .env names one.
+      # A folder of this machine for DuckDB files, when FCON_HUB_DATA in .env names one; else an empty
+      # volume packages can't write to.
       - ${FCON_HUB_DATA:-hub-data}:/data
     cap_drop:
       - ALL

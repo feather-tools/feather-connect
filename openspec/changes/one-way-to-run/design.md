@@ -17,8 +17,8 @@ The owner agreed the design on 30-Dec-2026 (issue 271, points 1 to 6). The in-me
 As every other setting of the command line does (`fcon_cli/settings.py`). Only the folder the command
 runs in is read, not the project's from below it: one rule for every command. `[environments]` in
 `fcon.toml` is still refused, as a cloned project could send a developer's token to an address it chose.
-A `.env` a cloned project carries has the same danger, so new projects ignore the file and `fcon check`
-warns when git does not.
+A `.env` a cloned project carries has the same danger, so a token of the environment is refused for an
+address of the file: both come from the file, or the address from the environment.
 
 Rejected: keeping `fcon.local.toml` for environments only. A second file, for two values.
 
@@ -44,7 +44,10 @@ checkout's Postgres.
 ## Threats
 
 - **A token in git**: the skeleton and the templates ignore `.env`; the check warns.
-- **A folder shared with package code**: only on the developer's own hub, and only the folder they name.
+- **A cloned project's address**: a developer's exported token never goes to an address of the project's
+  files.
+- **A folder shared with package code**: only on the developer's own hub, and a folder of its own: a
+  project's folder holds the developer's token.
 
 ## Risks / Trade-offs
 

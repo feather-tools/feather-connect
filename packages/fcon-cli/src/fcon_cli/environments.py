@@ -2,7 +2,8 @@
 
 `--env <name>` names one: the address is `FCON_ENV_<NAME>_URL` and the token `FCON_ENV_<NAME>_TOKEN`
 (the name upper-cased, `-` as `_`), each from the environment, else from the `.env` file of the
-folder the command runs in, which git ignores. Neither ever comes from `fcon.toml`: a checked-in
+folder the command runs in, which git ignores. A token of the environment never goes to an address of the
+file: a cloned project may carry a `.env` of its own. Neither ever comes from `fcon.toml`: a checked-in
 address paired with a developer's own token could send that token to a host a cloned project names,
 so an `[environments]` table there is refused. An address must be https, except to this machine,
 and name no user or password; its query and fragment are dropped, and messages say only its
@@ -92,12 +93,25 @@ def _checked_url(name: str, url: str) -> str:
     )
 
 
+def _env_file(path: Path) -> dict[str, str]:
+    """The lines of the `.env` file at `path`; raises `UsedWronglyError` when it is not UTF-8."""
+    try:
+        return read_env_file(path)
+    except UnicodeDecodeError:
+        raise UsedWronglyError(
+            "bad-env-file",
+            ENV_FILE,
+            f"{ENV_FILE} is not UTF-8 text",
+            "Save it again as UTF-8: Windows PowerShell's > writes another form.",
+        ) from None
+
+
 def environment(name: str, start: Path, environ: Mapping[str, str]) -> Environment:
     """The environment `name`, from `environ` over the `.env` file of the folder `start`.
 
     Raises `UsedWronglyError` for a name not of letters, digits, `-` and `_`, `[environments]` in
-    the project's `fcon.toml`, no address or no token, a token (spaces around it
-    dropped) not of letters, digits, `-` and `_`, and an address that is not https, or http to
+    the project's `fcon.toml`, a `.env` that is not UTF-8, no address or no token, a token of the
+    environment for an address of the file, a token (spaces around it dropped) not of letters, digits, `-` and `_`, and an address that is not https, or http to
     this machine.
     """
     if not NAME.fullmatch(name) or not name.isascii():
@@ -109,7 +123,7 @@ def environment(name: str, start: Path, environ: Mapping[str, str]) -> Environme
         )
     _refuse_checked_in(start)
     url_variable, token_variable = _variable(name, "URL"), _variable(name, "TOKEN")
-    own = read_env_file(start / ENV_FILE)
+    own = _env_file(start / ENV_FILE)
     url = environ.get(url_variable) or own.get(url_variable, "")
     if not url:
         raise UsedWronglyError(
@@ -126,11 +140,19 @@ def environment(name: str, start: Path, environ: Mapping[str, str]) -> Environme
             f"there is no token for the environment {name}",
             f"Ask an administrator of {name} for a token, then set {token_variable}, or put it in {ENV_FILE} here.",
         )
+    if environ.get(token_variable) and not environ.get(url_variable):
+        raise UsedWronglyError(
+            "address-from-file",
+            f"environment {name}",
+            f"the address of {name} is from {ENV_FILE} here, but the token is not, and a cloned project could send your "
+            "token to an address it chose",
+            f"Set {url_variable} too, or put both in {ENV_FILE}.",
+        )
     if not TOKEN.fullmatch(token) or not token.isascii():
         raise UsedWronglyError(  # never with the token itself: it is a secret, however mangled
             "bad-token",
             f"environment {name}",
             f"the token for the environment {name} is not a token: it has a character other than letters, digits, - and _",
-            f"Copy the token again, whole and alone, into {token_variable}.",
+            f"Copy the token again, whole, alone and without quotes, into {token_variable}.",
         )
     return Environment(name, _checked_url(name, url), token)

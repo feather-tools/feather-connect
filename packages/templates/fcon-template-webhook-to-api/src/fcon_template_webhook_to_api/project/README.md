@@ -91,8 +91,9 @@ notepad .env                # FCON_ENV_DEV_TOKEN=<your token>
 fcon dev materials-to-pos
 ```
 
-**6. Give your hub its connections, and run the flow.** Set them on your
-hub's **Connections** page, or with these commands. The worker runs in Docker, so it finds the simulator at `host.docker.internal`:
+**6. Give your hub its connections, and run the flow.** Set them on your hub's **Connections** page,
+or with these commands. The worker runs in Docker, so it finds the simulator at
+`host.docker.internal`:
 
 ```powershell
 hub connections set erp read.sign_in    client_details --reason trial
@@ -115,7 +116,8 @@ fcon dev materials-to-pos
 
 It says it read nothing, as no webhook has named a material yet. The flow is on your hub, ready for one.
 
-**7. Change a material.** On the simulator's control page, `http://127.0.0.1:8131/`, rename ERP 1's `TEA-001` to "Masala chai".
+**7. Change a material.** On the simulator's control page, `http://127.0.0.1:8131/`, rename ERP 1's
+`TEA-001` to "Masala chai".
 
 **8. Switch the flow on, and name the hub's address and the secret**, the value set on the connection
 `erp`:

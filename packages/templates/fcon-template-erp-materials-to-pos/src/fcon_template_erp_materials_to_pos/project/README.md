@@ -107,8 +107,9 @@ notepad .env                # FCON_ENV_DEV_TOKEN=<your token>
 fcon dev materials-feed
 ```
 
-**7. Give your hub its connections, and run the flows.** Set them on your
-hub's **Connections** page, or with these commands. The worker runs in Docker, so it finds the simulator at `host.docker.internal` and the checkout's Postgres at `db:5432`:
+**7. Give your hub its connections, and run the flows.** Set them on your hub's **Connections**
+page, or with these commands. The worker runs in Docker, so it finds the simulator at
+`host.docker.internal` and the checkout's Postgres at `db:5432`:
 
 ```powershell
 hub connections set erp read.sign_in       client_details --reason trial

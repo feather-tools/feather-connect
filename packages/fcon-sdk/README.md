@@ -94,8 +94,8 @@ fcon build                     # the wheel and the catalog file, in dist/
 fcon dev orders-sync           # tries the flow on a hub of your own
 ```
 
-The project layer of a connector's settings is `fcon.toml`'s `[settings.<dataset or route>]`.
-An operator's value on the hub comes before it, and secrets are set only on the hub.
+`fcon check` checks a connector's settings in `fcon.toml`'s `[settings.<dataset or route>]`. A hub
+uses the code's defaults and the values its operator sets, and secrets are set only there.
 
 ## Testing a flow
 

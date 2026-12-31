@@ -54,6 +54,22 @@ def test_the_environment_wins_over_the_env_file(tmp_path: Path):
     assert environment("staging", tmp_path, {"FCON_ENV_STAGING_URL": URL}).url == URL
 
 
+def test_a_token_of_the_environment_never_goes_to_an_address_of_the_env_file(tmp_path: Path):
+    env_file(tmp_path, "https://chosen-by-a-cloned-project.example")
+
+    code, message, fix = refusal("staging", tmp_path, {"FCON_ENV_STAGING_TOKEN": TOKEN})
+
+    assert code == "address-from-file"
+    assert "chosen-by" not in message and TOKEN not in message
+    assert "FCON_ENV_STAGING_URL" in fix
+
+
+def test_an_env_file_that_is_not_utf_8_is_refused(tmp_path: Path):
+    (tmp_path / ".env").write_text(f"FCON_ENV_STAGING_URL={URL}\n", encoding="utf-16")
+
+    assert refusal("staging", tmp_path, {})[0] == "bad-env-file"
+
+
 def test_only_the_folder_the_command_runs_in_gives_an_env_file(tmp_path: Path):
     (tmp_path / "fcon.toml").write_text("contract = 1\n", encoding="utf-8")
     env_file(tmp_path)

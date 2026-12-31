@@ -98,4 +98,5 @@ Then git ignores the ".env" file
 
 **Reason**: A flow runs only through a hub, whose operator sets a flow's settings and secrets.
 
-**Migration**: Set them on the hub's Connections page, or with `fcon connections set` and `set-secret`.
+**Migration**: Set them on the hub's Connections page, or with `fcon connections set` and `set-secret`. A secret
+with no value stops the switch: package-switch, "A secret without a value is refused".

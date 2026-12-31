@@ -67,7 +67,9 @@ it (`fcon deliveries retry`). The hub's dashboard, at its address, shows every r
   must listen on every address, not only on `127.0.0.1`.
 - `FCON_HUB_DATA`, in the checkout's `.env`, names a folder of your machine that the worker sees as
   `/data`, for a flow that reads or writes a file, such as a DuckDB one. Every package you try can read
-  and write what is in it, so give it a folder of its own.
+  and write what is in it, so give it a folder of its own, never one with projects in it: their `.env`
+  holds your token. On Linux, open the folder and its files to every user (`chmod 777`, `chmod 666`), as
+  each package runs as a user of its own.
 - `--timeout` is how many seconds each wait (the install, the switch, the run) may take, from 1 to
   3600. A try that runs out of time says what it waited for; the hub goes on with it.
 - A library from the project's uv workspace (`workspace = true`) is refused: name it by its path. A

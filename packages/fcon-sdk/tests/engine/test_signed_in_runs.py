@@ -4,7 +4,7 @@ The in-memory engine runs a flow's tests. Each connector's `ctx` has the
 shared web client, `ctx.http`; one given a sign-in (`EngineSettings.sign_ins`, by dataset or route
 name) makes signed-in calls with its access token, or by the kind its operator would choose. A connector bound from a package that signs in
 never holds the sign-in's fields but its base address, whatever values and secrets the run has:
-the engine signs in for it and hands it only the access token.
+whoever runs the engine signs in for it and hands it only the access token.
 """
 
 import threading

@@ -25,7 +25,15 @@ TEMPLATE_GROUP = "fcon.templates"  # the entry point group a template package na
 TEMPLATE_PROJECT = "project"  # the folder of a template's module that holds its project
 # The workspace installs a template editable, so a copy reads its folder in the checkout, where a
 # developer may have run it in place: their secrets and what the tools generated stay out of a copy.
-LEFT_OUT = {".venv", ".pytest_cache", ".ruff_cache", "__pycache__", "dist", "build"}
+LEFT_OUT = {
+    ".venv",
+    ".pytest_cache",
+    ".ruff_cache",
+    "__pycache__",
+    "dist",
+    "build",
+    "fcon.local.toml",
+}  # the last: a maintainer's old local settings, which held secrets
 LEFT_OUT_ENDINGS = (".pyc", ".egg-info")
 PRIVATE_ENV = ".env"  # private environment files, `.env` and `.env.<name>`; one ending `.example` is copied
 

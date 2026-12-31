@@ -52,6 +52,7 @@ start one and make its token: `docs/project-commands.md` in the checkout, "Your 
 
 ```powershell
 $checkout = "D:\path\to\feather-connect"                  # your checkout
+$data = "D:\Trials\hub-data"                              # the files your hub reads and writes
 function fcon { uv run --project $checkout fcon @args }    # Feather Connect's own fcon
 function hub { $input | docker compose -f "$checkout\compose.yaml" --profile hub exec -T hub-server fcon @args }    # fcon on your hub
 ```
@@ -81,7 +82,8 @@ fcon test
 **5. Make the warehouse:** the DuckDB file, with its table and the DuckDB package's record of changes:
 
 ```powershell
-uv run --project $checkout python -c "import duckdb, sys; db = duckdb.connect(sys.argv[1]); [db.execute(open(each).read()) for each in sys.argv[2:]]" "$PWD\warehouse.duckdb" sql\warehouse.sql "$checkout\packages\connectors\fcon-connector-duckdb\src\fcon_connector_duckdb\change_table.sql"
+New-Item -ItemType Directory -Force $data
+uv run --project $checkout python -c "import duckdb, sys; db = duckdb.connect(sys.argv[1]); [db.execute(open(each).read()) for each in sys.argv[2:]]" "$data\materials-warehouse.duckdb" sql\warehouse.sql "$checkout\packages\connectors\fcon-connector-duckdb\src\fcon_connector_duckdb\change_table.sql"
 ```
 
 **6. Put it on your hub.** Put your token in `.env`; `fcon dev` builds the project, puts it on your
@@ -94,20 +96,23 @@ notepad .env                # FCON_ENV_DEV_TOKEN=<your token>
 fcon dev materials-to-warehouse
 ```
 
-**7. Give your hub its connections, and run the flow.** Set them on your
-hub's **Connections** page, or with these commands. The worker runs in Docker, so it finds the simulator at `host.docker.internal` and this folder's files under `/data`:
+**7. Give your hub its connections, and run the flow.** Set them on your hub's **Connections** page,
+or with these commands. The worker runs in Docker, so it finds the simulator at
+`host.docker.internal` and the files of `$data` under `/data`:
 
 ```powershell
 hub connections set erp read.sign_in         client_details --reason trial
 hub connections set erp read.base_url        http://host.docker.internal:8131/systems/erp-1/ --reason trial
 hub connections set erp read.token_url       http://host.docker.internal:8131/systems/erp-1/oauth/token --reason trial
 hub connections set erp read.client_id       fcon-erp-1 --reason trial
-hub connections set warehouse write.database /data/materials-warehouse/warehouse.duckdb --reason trial
+hub connections set warehouse write.database /data/materials-warehouse.duckdb --reason trial
 "erp-1-client-secret" | hub connections set-secret erp read.client-secret --reason trial
 ```
 
-`/data` is the folder `FCON_HUB_DATA` names in the checkout's `.env`: put `FCON_HUB_DATA=D:/Trials`
-there and start the hub again (`docker compose --profile hub up -d` in the checkout).
+`/data` is the folder `FCON_HUB_DATA` names in the checkout's `.env`: put
+`FCON_HUB_DATA=D:/Trials/hub-data` there, then start the hub again, in the checkout, with
+`docker compose --profile hub up -d`. A connection belongs to the hub: another
+project that names `warehouse` writes to the same file.
 
 ```powershell
 fcon dev materials-to-warehouse
@@ -118,7 +123,7 @@ It says what it read and delivered: 5 materials.
 **8. Look at what arrived** in the warehouse:
 
 ```powershell
-uv run --project $checkout python -c "import duckdb, sys; print(duckdb.connect(sys.argv[1], read_only=True).sql('SELECT * FROM materials ORDER BY 1'))" "$PWD\warehouse.duckdb"
+uv run --project $checkout python -c "import duckdb, sys; print(duckdb.connect(sys.argv[1], read_only=True).sql('SELECT * FROM materials ORDER BY 1'))" "$data\materials-warehouse.duckdb"
 ```
 
 ERP 1's five materials, `TEA-001` "Masala tea" among them.

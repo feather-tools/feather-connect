@@ -79,6 +79,7 @@ start one and make its token: `docs/project-commands.md` in the checkout, "Your 
 
 ```powershell
 $checkout = "D:\path\to\feather-connect"                  # your checkout
+$data = "D:\Trials\hub-data"                              # the files your hub reads and writes
 function fcon { uv run --project $checkout fcon @args }    # Feather Connect's own fcon
 function hub { $input | docker compose -f "$checkout\compose.yaml" --profile hub exec -T hub-server fcon @args }    # fcon on your hub
 ```
@@ -97,8 +98,9 @@ New-Item -ItemType Directory D:\Trials\shop-sales; Set-Location D:\Trials\shop-s
 fcon new --template pos-sales-posting
 ```
 
-**4. Check it and run its tests.** The check passes with two warnings: the sales report's file
-has no path yet (it is set on your hub in step 7), and a read of what changed can't see a bill deleted at the POS.
+**4. Check it and run its tests.** The check passes with two warnings: the sales report's file has
+no path yet (it is set on your hub in step 7), and a read of what changed can't see a bill deleted
+at the POS.
 
 ```powershell
 fcon check
@@ -116,7 +118,8 @@ docker compose -f $db exec -T db psql -U feather -c "CREATE ROLE shop_feed LOGIN
 Get-Content sql\tables.sql | docker compose -f $db exec -T db psql -U feather -d shop -v ON_ERROR_STOP=1
 Get-Content "$checkout\packages\connectors\fcon-connector-postgres\src\fcon_connector_postgres\change_table.sql" | docker compose -f $db exec -T db psql -U feather -d shop -v ON_ERROR_STOP=1
 docker compose -f $db exec -T db psql -U feather -d shop -c "GRANT SELECT, INSERT, UPDATE, DELETE ON bills, public.fcon_change TO shop_feed" -c "GRANT SELECT ON bill_lines TO shop_feed"
-uv run --project $checkout python -c "import duckdb, sys; db = duckdb.connect(sys.argv[1]); [db.execute(open(each).read()) for each in sys.argv[2:]]" "$PWD\sales-report.duckdb" sql\report.sql "$checkout\packages\connectors\fcon-connector-duckdb\src\fcon_connector_duckdb\change_table.sql"
+New-Item -ItemType Directory -Force $data
+uv run --project $checkout python -c "import duckdb, sys; db = duckdb.connect(sys.argv[1]); [db.execute(open(each).read()) for each in sys.argv[2:]]" "$data\shop-sales.duckdb" sql\report.sql "$checkout\packages\connectors\fcon-connector-duckdb\src\fcon_connector_duckdb\change_table.sql"
 ```
 
 **6. Put it on your hub.** Put your token in `.env`; `fcon dev` builds the project, puts it on your
@@ -129,8 +132,9 @@ notepad .env                # FCON_ENV_DEV_TOKEN=<your token>
 fcon dev sales-posting
 ```
 
-**7. Give your hub its connections, and run the flow.** Set them on your
-hub's **Connections** page, or with these commands. The worker runs in Docker, so it finds the simulator at `host.docker.internal`, the checkout's Postgres at `db:5432` and this folder's files under `/data`:
+**7. Give your hub its connections, and run the flow.** Set them on your hub's **Connections** page,
+or with these commands. The worker runs in Docker, so it finds the simulator at
+`host.docker.internal`, the checkout's Postgres at `db:5432` and the files of `$data` under `/data`:
 
 ```powershell
 hub connections set pos read.sign_in            refresh_token --reason trial
@@ -146,15 +150,16 @@ hub connections set shop-db write.port          5432 --reason trial
 hub connections set shop-db write.database      shop --reason trial
 hub connections set shop-db write.user          shop_feed --reason trial
 hub connections set shop-db write.tls_mode      disable --reason trial
-hub connections set sales-report write.database /data/shop-sales/sales-report.duckdb --reason trial
+hub connections set sales-report write.database /data/shop-sales.duckdb --reason trial
 "pos-1-client-secret" | hub connections set-secret pos read.client-secret --reason trial
 "pos-1-refresh-token-2" | hub connections set-secret pos read.refresh-token --reason trial
 "erp-1-client-secret" | hub connections set-secret erp write.client-secret --reason trial
 "shop-feed-password" | hub connections set-secret shop-db write.password --reason trial
 ```
 
-`/data` is the folder `FCON_HUB_DATA` names in the checkout's `.env`: put `FCON_HUB_DATA=D:/Trials`
-there and start the hub again (`docker compose --profile hub up -d` in the checkout).
+`/data` is the folder `FCON_HUB_DATA` names in the checkout's `.env`: put
+`FCON_HUB_DATA=D:/Trials/hub-data` there, then start the hub again, in the checkout, with
+`docker compose --profile hub up -d`.
 
 ```powershell
 fcon dev sales-posting
@@ -167,14 +172,14 @@ the shop's database and in the report:
 
 ```powershell
 docker compose -f $db exec -T db psql -U feather -d shop -c "SELECT bill, line, material, quantity, price, amount FROM bill_lines ORDER BY 1, 2"
-uv run --project $checkout python -c "import duckdb, sys; print(duckdb.connect(sys.argv[1], read_only=True).sql('SELECT * FROM sales_by_material'))" "$PWD\sales-report.duckdb"
+uv run --project $checkout python -c "import duckdb, sys; print(duckdb.connect(sys.argv[1], read_only=True).sql('SELECT * FROM sales_by_material'))" "$data\shop-sales.duckdb"
 ```
 
-**9. Ring up a bill, and check its price.** On the control page, add the bill `B-0006` at POS 1
-with one line, 3 `TEA-001` at 135.00, and run `fcon dev sales-posting` again: `B-0006` reaches
-the ERP and both databases. The hub remembers what it read, so the second try sends only that bill. With the ERP's prices in the same database (run
-the template `erp-materials-to-pos`'s `prices-feed` first), the price check lists its line, 135.00
-against the ERP's 120.00:
+**9. Ring up a bill, and check its price.** On the control page, add the bill `B-0006` at POS 1 with
+one line, 3 `TEA-001` at 135.00, and run `fcon dev sales-posting` again: `B-0006` reaches the ERP
+and both databases. The hub remembers what it read, so the second try sends only that bill. With the
+ERP's prices in the same database (run the template `erp-materials-to-pos`'s `prices-feed` first),
+the price check lists its line, 135.00 against the ERP's 120.00:
 
 ```powershell
 Get-Content sql\price_check.sql | docker compose -f $db exec -T db psql -U feather -d shop

@@ -51,6 +51,7 @@ start one and make its token: `docs/project-commands.md` in the checkout, "Your 
 
 ```powershell
 $checkout = "D:\path\to\feather-connect"                  # your checkout
+$data = "D:\Trials\hub-data"                              # the files your hub reads and writes
 function fcon { uv run --project $checkout fcon @args }    # Feather Connect's own fcon
 function hub { $input | docker compose -f "$checkout\compose.yaml" --profile hub exec -T hub-server fcon @args }    # fcon on your hub
 ```
@@ -84,7 +85,8 @@ docker compose -f $db exec -T db psql -U feather -d shop -c "GRANT SELECT ON ord
 **5. Make the warehouse:** the DuckDB file, with its table and the DuckDB package's record of changes:
 
 ```powershell
-uv run --project $checkout python -c "import duckdb, sys; db = duckdb.connect(sys.argv[1]); [db.execute(open(each).read()) for each in sys.argv[2:]]" "$PWD\warehouse.duckdb" sql\warehouse.sql "$checkout\packages\connectors\fcon-connector-duckdb\src\fcon_connector_duckdb\change_table.sql"
+New-Item -ItemType Directory -Force $data
+uv run --project $checkout python -c "import duckdb, sys; db = duckdb.connect(sys.argv[1]); [db.execute(open(each).read()) for each in sys.argv[2:]]" "$data\orders-warehouse.duckdb" sql\warehouse.sql "$checkout\packages\connectors\fcon-connector-duckdb\src\fcon_connector_duckdb\change_table.sql"
 ```
 
 **6. Put it on your hub.** Put your token in `.env`; `fcon dev` builds the project, puts it on your
@@ -97,8 +99,9 @@ notepad .env                # FCON_ENV_DEV_TOKEN=<your token>
 fcon dev orders-to-warehouse
 ```
 
-**7. Give your hub its connections, and run the flow.** Set them on your
-hub's **Connections** page, or with these commands. The worker runs in Docker, so it finds the checkout's Postgres at `db:5432` and this folder's files under `/data`:
+**7. Give your hub its connections, and run the flow.** Set them on your hub's **Connections** page,
+or with these commands. The worker runs in Docker, so it finds the checkout's Postgres at `db:5432`
+and the files of `$data` under `/data`:
 
 ```powershell
 hub connections set shop-db read.host        db --reason trial
@@ -106,12 +109,14 @@ hub connections set shop-db read.port        5432 --reason trial
 hub connections set shop-db read.database    shop --reason trial
 hub connections set shop-db read.user        warehouse_feed --reason trial
 hub connections set shop-db read.tls_mode    disable --reason trial
-hub connections set warehouse write.database /data/orders-warehouse/warehouse.duckdb --reason trial
+hub connections set warehouse write.database /data/orders-warehouse.duckdb --reason trial
 "warehouse-feed-password" | hub connections set-secret shop-db read.password --reason trial
 ```
 
-`/data` is the folder `FCON_HUB_DATA` names in the checkout's `.env`: put `FCON_HUB_DATA=D:/Trials`
-there and start the hub again (`docker compose --profile hub up -d` in the checkout).
+`/data` is the folder `FCON_HUB_DATA` names in the checkout's `.env`: put
+`FCON_HUB_DATA=D:/Trials/hub-data` there, then start the hub again, in the checkout, with
+`docker compose --profile hub up -d`. A connection belongs to the hub: another
+project that names `warehouse` writes to the same file.
 
 ```powershell
 fcon dev orders-to-warehouse
@@ -122,7 +127,7 @@ It says what it read and delivered: 3 orders.
 **8. Look at what arrived** in the warehouse:
 
 ```powershell
-uv run --project $checkout python -c "import duckdb, sys; print(duckdb.connect(sys.argv[1], read_only=True).sql('SELECT * FROM orders ORDER BY 1'))" "$PWD\warehouse.duckdb"
+uv run --project $checkout python -c "import duckdb, sys; print(duckdb.connect(sys.argv[1], read_only=True).sql('SELECT * FROM orders ORDER BY 1'))" "$data\orders-warehouse.duckdb"
 ```
 
 The three sample orders, order 1001 of 369.00 among them.

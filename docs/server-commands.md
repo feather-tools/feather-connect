@@ -102,7 +102,8 @@ fcon tokens revoke ci
 
 `<NAME>` is the name upper-cased, `-` as `_`: `--env eu-staging` reads `FCON_ENV_EU_STAGING_URL`. Each
 comes from the environment, else from the `.env` file of the folder the command runs in. A project from
-`fcon new` has a `.env.example` to copy, and git ignores its `.env`.
+`fcon new` has a `.env.example` to copy, and git ignores its `.env`. A token of the environment
+is never sent to an address of the file.
 
 ```sh
 # .env

@@ -1,6 +1,6 @@
 # 0026. The test kit ships in the flow library, with pytest as an optional extra
 
-- Status: accepted
+- Status: accepted; [0065](0065-a-flow-runs-only-through-a-hub.md) removes `fcon run`, so only the test kit uses the engine
 - Date: 2026-11-30
 - Decision-makers: the project owner
 - Decided in: issue #51's build (the SDK design, issue #49 point 6: "pytest fixtures")
