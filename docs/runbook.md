@@ -978,8 +978,10 @@ version; one applied already stays applied.
      still holds that it saw it. A way to send them again is #279.
   2. A delivery that reads the slice's state through the lost version fails, as a lasting error
      that names the version. That happens on a route that replaces whole slices, and to a replay.
-     The slice's state can't be read as of a later commit either, so skip each such delivery:
-     `fcon deliveries skip <delivery> --reason "..." --env <name>`, or Skip on its page.
+     The slice's state can't be read as of any later commit, so that slice can't be sent to such
+     a route yet. Leave the delivery failed: a skip makes a catch-up from the same state, which
+     fails the same way. Tell the destination's owner which slice is behind; #279 is to give a way
+     past it.
   3. Don't put records back by hand: a lost version stays lost, and its deliveries too.
 - **When to escalate:** versions lost with no restore behind them mean something removes stored
   blocks. Send the log lines to the developers.

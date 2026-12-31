@@ -533,6 +533,19 @@ def test_a_lost_versions_applied_delivery_stays_applied(warehouse: Ledger, datab
     assert one(warehouse, delivery_id).state == "applied"  # so it still refuses an older version's replay
 
 
+def test_a_lost_versions_delivery_being_sent_is_left_to_its_sender(warehouse: Ledger, database_url: str):
+    delivery_id = warehouse.seal(an_order(1001))
+    warehouse.started(delivery_id)
+    version_id = warehouse.read(delivery_id).version_id
+    assert version_id is not None
+    with psycopg.connect(database_url) as connection:
+        connection.execute(b"DELETE FROM fcon.record_block WHERE version_id = %s", [version_id])
+
+    check_version_blocks(warehouse.store, warehouse.tenant, version_id)
+
+    assert one(warehouse, delivery_id).state == "applying"  # it still holds back its slice's next delivery
+
+
 def test_a_lost_versions_delivery_another_transaction_holds_is_marked_at_its_own_use(
     warehouse: Ledger, database_url: str
 ):

@@ -258,7 +258,7 @@ def test_a_version_missing_a_block_is_marked_lost_and_the_read_fails_saying_what
     remove_record_blocks(store, tenant, second.version_id)
 
     with pytest.raises(
-        snapshot.VersionLostError, match="version 2 of .* is lost: its stored records are gone; skip the delivery"
+        snapshot.VersionLostError, match="version 2 of .* is lost: its stored records are gone; the slice's state can't"
     ):
         snapshot.slice_as_of(store, tenant, dataset, slice_id, 2)
 
@@ -296,7 +296,9 @@ def test_a_lost_version_fails_the_read_saying_what_to_do(store: Store, tenant: C
     [second] = read_once(store, tenant, dataset, [an_order(1002, amount="12.00")])
     mark(store, tenant, second.version_id, "lost")
 
-    with pytest.raises(snapshot.SnapshotError, match=r"is lost; cannot read as of commit 2; skip the delivery"):
+    with pytest.raises(
+        snapshot.SnapshotError, match=r"is lost; cannot read as of commit 2; the slice's state can't be read past it"
+    ):
         snapshot.slice_as_of(store, tenant, dataset, slice_id, 2)
 
 

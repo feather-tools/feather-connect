@@ -458,12 +458,14 @@ _OF_VERSION = (
 def mark_lost(tx: Transaction, version_id: UUID, reason: str) -> None:
     """Marks every delivery of a version not applied yet lost, giving `reason`: its version is lost.
 
-    Waiting, held, failed and applying ones: one applied, reversed or ended otherwise keeps its
-    state, so an applied one still refuses the replay of an older version (convention 20; Codex
-    review, round 2). One another transaction holds is skipped, never waited for: the caller may hold a delivery of
+    Waiting, held and failed ones: one applied, reversed or ended otherwise keeps its state, so an
+    applied one still refuses the replay of an older version (convention 20; Codex review, round
+    2). One applying is left to its sender, which may be sending a block right now: ended lost here,
+    it would no longer hold back its slice's next delivery. Its sender fails it at its next read of
+    the version, or its next start does, and the worker then marks it lost (round 3). One another transaction holds is skipped, never waited for: the caller may hold a delivery of
     the version itself, as a delivery's start does (Codex review, round 1). The skipped one is
     marked when it is next used, since a lost version refuses every use.
     """
-    params = {"version_id": version_id, "not_applied": ["waiting", "held", "failed", "applying"]}
+    params = {"version_id": version_id, "not_applied": ["waiting", "held", "failed"]}
     for delivery in tx.fetch_all(Delivery, _OF_VERSION, params):
         ledger.move(tx, delivery, "lost", {"reason": reason})

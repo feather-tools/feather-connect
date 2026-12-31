@@ -57,7 +57,7 @@ class VersionLostError(SnapshotError):
         self.version_id = version_id
 
 
-_WHAT_TO_DO = "skip the delivery that needs it, and see the runbook's A version lost"
+_WHAT_TO_DO = "the slice's state can't be read past it; see the runbook's A version lost"
 
 
 def mark_again(store: Store, context: Context, err: SnapshotError) -> None:

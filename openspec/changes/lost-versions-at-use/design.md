@@ -79,8 +79,11 @@ released and listed versions read as if whole.
 
 The worker fails the delivery and its task as a lasting error, as for any refused read, then
 marks the version lost again, which moves the failed delivery to lost (any state may move to
-lost). Only deliveries not applied yet are marked (waiting, held, failed, applying): an applied
-one keeps its state, so it still refuses the replay of an older version over what it sent
+lost). Only deliveries not started or ended are marked (waiting, held, failed). An applying one
+is left to its sender, which may be sending a block right now: ended lost, it would let the
+slice's next delivery start before that call returns (Codex review, round 3). Its sender fails it
+at its next read of the version, or its next start does, and the worker then marks it lost. An
+applied one keeps its state, so it still refuses the replay of an older version over what it sent
 (convention 20; Codex review, round 2). *Rejected:* marking first, which leaves the worker trying
 to fail a delivery that is already final; its next start would only end the task; and marking
 applied deliveries lost too, which lets an older version be replayed over the newer one.
@@ -113,9 +116,9 @@ the snapshot's message with the slice's name.
 - [A read now writes] → only when the blocks are missing, once per version.
 - [A slice whose state is read through a lost version stays refused as of every later commit, as
   stored-versions decision 9 says, so a route that replaces whole slices can't send that slice
-  until a base above it exists, and building a base reads through it too] → the read fails as a
-  lasting error that names the version, and the runbook says to skip the delivery. A way past a
-  lost version is left to a follow-up issue; it is a product question for the owner.
+  again, and building a base reads through it too] → the delivery fails as a lasting error that
+  names the version and stays failed. A skip would make a catch-up from the same state, so the
+  runbook says to leave it and tell the destination's owner. A way past it goes with issue 279.
 - [A future retention job that removes blocks must expire the version first] → the check skips
   every version that is not sealed.
 
