@@ -54,19 +54,35 @@ The function that finds the gap marks the version lost in the caller's transacti
 already). A page that catches the refusal and shows "not kept" commits the mark with its
 transaction. Where the error ends the transaction instead (a worker's delivery, `fcon data record
 --as-of`, a lookup), the code that catches it marks the version again in a transaction of its
-own, through `check_version_blocks()`, which does nothing to a version already lost. *Rejected:*
-marking through a second connection from inside the read, which can wait forever on a lock the
-read's own transaction holds, such as the delivery row a worker's start locks; and marking only
-at the outer boundaries, which misses every page that catches the refusal.
+own, through `check_version_blocks()`. That leaves a version already lost lost, and marks its
+deliveries not yet marked. The deliveries are locked `SKIP LOCKED`: a delivery another
+transaction holds is never waited for, since that transaction may itself hold a delivery of the
+version and wait for the version's row (Codex review, round 1: two workers starting two routes
+of one damaged version). A lost version refuses every use, so a delivery skipped is marked at
+its own next use. *Rejected:* marking through a second connection from inside the read, which
+can wait forever on a lock the read's own transaction holds, such as the delivery row a worker's
+start locks; locking the deliveries in order while holding one, which still waits on the other
+worker; and marking only at the outer boundaries, which misses every page that catches the
+refusal.
 
-### 3. A delivery that found its version lost fails first, then ends lost
+### 3. Every reader of a version's blocks checks it
+
+The check runs wherever the hub reads a version's own blocks, not through the snapshot alone: a
+delivery of a version's changes at its start; a forced or released delivery's source versions,
+before a block reads one of their records; the `fcon data` listing of a version's records and of
+a record now; and compaction, which reads a slice's state to build its base (Codex review,
+round 1). A released record read from a slice's state keeps the snapshot's `VersionLostError`, so
+the worker marks it again. *Rejected:* the snapshot alone, which leaves the records of forced,
+released and listed versions read as if whole.
+
+### 4. A delivery that found its version lost fails first, then ends lost
 
 The worker fails the delivery and its task as a lasting error, as for any refused read, then
 marks the version lost again, which moves the failed delivery to lost (any state may move to
 lost). *Rejected:* marking first, which leaves the worker trying to fail a delivery that is
 already final; its next start would only end the task.
 
-### 4. The reason names no record or slice
+### 5. The reason names no record or slice
 
 A lost delivery's `reason` says: "version N is lost: its stored records are gone from the hub, as
 after a database restore. It is not sent. Read the slice again in full to send what the source

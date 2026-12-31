@@ -295,10 +295,9 @@ class PinnedLookups:
         with self._store.transaction(self._context) as tx:
             looked_up, commit = self._pinned_commit(tx, dataset)
         try:
-            with self._store.transaction(self._context) as tx:
+            with snapshot.marking_lost(self._store, self._context), self._store.transaction(self._context) as tx:
                 return snapshot.records_as_of(tx, looked_up, keys, commit)
         except snapshot.SnapshotError as err:
-            snapshot.mark_again(self._store, self._context, err)  # the read's transaction rolled back the mark
             raise LookupFailedError(f"{dataset} cannot be looked up as pinned: {err}") from None
 
     def _pinned_commit(self, tx: Transaction, dataset: str) -> tuple[Dataset, int]:

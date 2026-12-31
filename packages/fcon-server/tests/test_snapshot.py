@@ -300,6 +300,30 @@ def test_a_lost_version_fails_the_read_saying_what_to_do(store: Store, tenant: C
         snapshot.slice_as_of(store, tenant, dataset, slice_id, 2)
 
 
+def test_a_version_already_lost_is_refused_by_the_check_before_a_use(store: Store, tenant: Context):
+    dataset = orders()
+    first_read_of_three(store, tenant, dataset)
+    [second] = read_once(store, tenant, dataset, [an_order(1002, amount="12.00")])
+    remove_record_blocks(store, tenant, second.version_id)
+    mark(store, tenant, second.version_id, "lost")
+    assert second.version_id is not None
+
+    with store.transaction(tenant) as tx, pytest.raises(snapshot.VersionLostError, match="version 2 .* is lost"):
+        snapshot.whole_or_lost(tx, second.version_id)
+
+
+def test_compaction_through_a_version_missing_blocks_marks_it_lost(store: Store, tenant: Context):
+    dataset = orders()
+    slice_id = first_read_of_three(store, tenant, dataset)
+    [second] = read_once(store, tenant, dataset, [an_order(1002, amount="12.00")])
+    remove_record_blocks(store, tenant, second.version_id)
+
+    with pytest.raises(snapshot.VersionLostError):
+        snapshot.build_base(store, tenant, dataset, slice_id)
+
+    assert version_state(store, tenant, second.version_id) == "lost"
+
+
 def test_a_version_not_sealed_or_not_there_is_left_by_the_check_before_a_use(store: Store, tenant: Context):
     dataset = orders()
     first_read_of_three(store, tenant, dataset)

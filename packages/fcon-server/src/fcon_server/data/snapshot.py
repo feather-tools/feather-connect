@@ -13,7 +13,8 @@ read, never the audit log. Sealing writes the versions this reads; the `fcon dat
 where it is found, with its deliveries, and the read refused (`VersionLostError`; issue 267).
 """
 
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Generator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, cast
 from uuid import UUID
@@ -65,6 +66,16 @@ def mark_again(store: Store, context: Context, err: SnapshotError) -> None:
         check_version_blocks(store, context, err.version_id)
 
 
+@contextmanager
+def marking_lost(store: Store, context: Context) -> Generator[None]:
+    """Around a use's own transaction: a version it found lost is marked again once that transaction rolled back."""
+    try:
+        yield
+    except SnapshotError as err:
+        mark_again(store, context, err)
+        raise
+
+
 @dataclass(frozen=True)
 class _Kept:
     """A version's number, commit and stored blocks, as its row keeps them."""
@@ -84,10 +95,14 @@ def whole_or_lost(tx: Transaction, version_id: UUID) -> None:
     """Checks, before a use, that a sealed version's stored blocks are all there; marks it lost and raises when not.
 
     Counts without a lock; only a version found short is locked, counted again and marked
-    (lost-versions-at-use design decision 1). Raises `VersionLostError` naming the version and what to do.
+    (lost-versions-at-use design decision 1). A version lost already is refused too, and its
+    deliveries not yet marked are marked. Raises `VersionLostError` naming the version and what to
+    do; a version neither sealed nor lost (open, cleaned up, expired) is left to the use.
     """
     kept = tx.fetch_one(_Kept, _KEPT, {"id": version_id})
-    if kept is None or kept.state != "sealed" or blocks_there(tx, version_id) == kept.block_count:
+    if kept is None or kept.state not in {"sealed", "lost"}:
+        return
+    if kept.state == "sealed" and blocks_there(tx, version_id) == kept.block_count:
         return
     mark_if_blocks_missing(tx, version_id)
     raise VersionLostError(
@@ -229,10 +244,14 @@ def _check_tail(
     """
     for version in tail:
         name = f'version {version.number} of "{business_name(dataset.scheme, version.values, version.labels)}"'
+        if version.state == "lost":  # refused as lost, so the deliveries not yet marked are marked again
+            raise VersionLostError(
+                version.id,
+                f"{name} (commit {version.commit_number}) is lost; cannot read as of commit {up_to}; {_WHAT_TO_DO}",
+            )
         if version.state != "sealed":
-            advice = f"; {_WHAT_TO_DO}" if version.state == "lost" else ""
             raise SnapshotError(
-                f"{name} (commit {version.commit_number}) is {version.state}; cannot read as of commit {up_to}{advice}"
+                f"{name} (commit {version.commit_number}) is {version.state}; cannot read as of commit {up_to}"
             )
         if sum(1 for block in blocks if block.version_id == version.id) != version.block_count:
             mark_if_blocks_missing(tx, version.id)
@@ -314,12 +333,8 @@ def slice_as_of(store: Store, context: Context, dataset: Dataset, partition_id: 
     the read needs is no longer kept; `LookupError` for a slice that is not the dataset's. A version
     found lost stays marked, though the read's transaction rolls back.
     """
-    try:
-        with store.transaction(context) as tx:
-            return content_as_of(tx, dataset, partition_id, commit_number)
-    except SnapshotError as err:
-        mark_again(store, context, err)
-        raise
+    with marking_lost(store, context), store.transaction(context) as tx:
+        return content_as_of(tx, dataset, partition_id, commit_number)
 
 
 def content_as_of(tx: Transaction, dataset: Dataset, partition_id: UUID, commit_number: int) -> Content:
@@ -381,17 +396,13 @@ def record_as_of(store: Store, context: Context, dataset: Dataset, key: str, com
     developer's command, too slow for a page over a large dataset. Raises `SnapshotError` as
     `slice_as_of` does, for any slice it reads, a version found lost marked as there.
     """
-    try:
-        with store.transaction(context) as tx:
-            _check_commit(tx, dataset, commit_number)
-            for partition in _partitions(tx, dataset):
-                content = _as_of(tx, dataset, partition, commit_number)
-                if key in content:
-                    name = business_name(dataset.scheme, partition.values, partition.labels)
-                    return RecordAsOf(key, name, content[key])
-    except SnapshotError as err:
-        mark_again(store, context, err)
-        raise
+    with marking_lost(store, context), store.transaction(context) as tx:
+        _check_commit(tx, dataset, commit_number)
+        for partition in _partitions(tx, dataset):
+            content = _as_of(tx, dataset, partition, commit_number)
+            if key in content:
+                name = business_name(dataset.scheme, partition.values, partition.labels)
+                return RecordAsOf(key, name, content[key])
     return None
 
 
@@ -496,9 +507,10 @@ def build_base(  # noqa: PLR0913  # the block size is a setting beside what to b
     The base's row is `building` until `swap_base`; its content is written in blocks of
     `rows_per_block` records, in key order, each in a transaction of its own. It never takes the
     sealing lock, so seals go on meanwhile (decision 9). Raises `SnapshotError` for a commit the
-    dataset has not reached or no newer than the slice's current base.
+    dataset has not reached or no newer than the slice's current base, a version found lost marked
+    as a read marks it.
     """
-    with store.transaction(context) as tx:
+    with marking_lost(store, context), store.transaction(context) as tx:
         content, built = _start_base(tx, dataset, partition_id, commit_number)
     records = [BlockRecord(content[key]) for key in sorted(content)]
     starts = range(0, len(records), rows_per_block)

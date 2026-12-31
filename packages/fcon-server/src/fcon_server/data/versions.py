@@ -332,7 +332,7 @@ class _Count:
 def lost_reason(number: int) -> str:
     """What a lost version's deliveries say: what happened, and what to do (convention 19).
 
-    It names no slice, so no value of a slice's name reaches anyone who sees the reason (design decision 4).
+    It names no slice, so no value of a slice's name reaches anyone who sees the reason (lost-versions-at-use design decision 5).
     """
     return (
         f"version {number} is lost: its stored records are gone from the hub, as after a database restore."
@@ -351,8 +351,9 @@ def mark_if_blocks_missing(tx: Transaction, version_id: UUID) -> bool:
     """Whether every block of the version is there (its `block_count`); marks it lost, with its deliveries, when one is not.
 
     Locks the version's row and counts again, so a mark is never made on a stale count. A version
-    already lost stays as it is: a use whose transaction rolled back marks it again (design
-    decision 2). Raises `LookupError` for a version that is not there, and `StateMoveError` when
+    already lost stays lost, and its deliveries not yet marked are marked now: a use whose
+    transaction rolled back marks them again (design decision 2), and one another transaction held
+    is marked at its own use. Raises `LookupError` for a version that is not there, and `StateMoveError` when
     blocks are missing from a version that is not sealed, since only a sealed version can be lost.
     """
     version = tx.fetch_one(VersionRow, _FOR_CHECK, {"id": version_id})
@@ -363,10 +364,6 @@ def mark_if_blocks_missing(tx: Transaction, version_id: UUID) -> bool:
         return True
     if version.state != "lost":
         move_state(tx, version, "lost", {})
-        # Here, not at the top: the ledger reads versions, so it is imported once they are defined.
-        from fcon_server.delivery.operating import mark_lost
-
-        mark_lost(tx, version_id, lost_reason(version.number or 0))  # a sealed version always has its number
         logger.warning(
             "version %s of tenant %s marked lost: %d of its %d stored blocks are there",
             version_id,
@@ -374,6 +371,10 @@ def mark_if_blocks_missing(tx: Transaction, version_id: UUID) -> bool:
             there,
             version.block_count,
         )
+    # Here, not at the top: the ledger reads versions, so it is imported once they are defined.
+    from fcon_server.delivery.operating import mark_lost
+
+    mark_lost(tx, version_id, lost_reason(version.number or 0))  # a sealed version always has its number
     return False
 
 

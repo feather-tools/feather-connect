@@ -18,6 +18,7 @@ from fcon_server.data.listing import (
 )
 from fcon_server.data.reading import ReadSettings, start_read
 from fcon_server.data.sealing import SliceResult
+from fcon_server.data.snapshot import VersionLostError
 from fcon_server.data.versions import Counts, Dataset
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
@@ -53,6 +54,39 @@ def read_once(
 def stored(result: SliceResult) -> UUID:
     assert result.version_id is not None
     return result.version_id
+
+
+def remove_blocks(store: Store, tenant: Context, version_id: UUID) -> None:
+    with store.transaction(tenant) as tx:
+        tx.execute(
+            "DELETE FROM fcon.record_block WHERE tenant_id = %(tenant_id)s AND version_id = %(id)s", {"id": version_id}
+        )
+
+
+def is_lost(store: Store, tenant: Context, dataset: Dataset) -> list[bool]:
+    return [
+        version.state == "lost" for shown in slices_with_versions(store, tenant, dataset) for version in shown.versions
+    ]
+
+
+def test_a_version_whose_records_are_gone_is_marked_lost_when_its_records_are_listed(store: Store, tenant: Context):
+    dataset = orders()
+    version_id = stored(read_once(store, tenant, dataset, [an_order(1001)]))
+    remove_blocks(store, tenant, version_id)
+
+    with pytest.raises(VersionLostError, match="version 1 .* is lost"):
+        version_records(store, tenant, dataset, version_id)
+
+    assert is_lost(store, tenant, dataset) == [True]
+
+
+def test_a_record_whose_last_version_is_lost_is_refused_naming_it(store: Store, tenant: Context):
+    dataset = orders()
+    version_id = stored(read_once(store, tenant, dataset, [an_order(1001)]))
+    remove_blocks(store, tenant, version_id)
+
+    with pytest.raises(VersionLostError, match="read the slice again in full"):
+        record_now(store, tenant, dataset, "1001")
 
 
 def test_a_dataset_shows_each_slice_with_its_versions(store: Store, tenant: Context):

@@ -134,6 +134,35 @@ def test_versions_with_records_lists_what_each_version_changed(
     ]
 
 
+def remove_stored_records(database: str) -> None:
+    """Every version's stored records gone, as a restore that left them out leaves them (#267)."""
+    with psycopg.connect(database) as connection:
+        connection.execute("DELETE FROM fcon.record_block")
+
+
+def test_versions_with_records_says_a_version_whose_records_are_gone_is_lost(
+    database: str, capsys: pytest.CaptureFixture[str], tmp_path: Path
+):
+    read(capsys, tmp_path, an_order(1001))
+    remove_stored_records(database)
+
+    _, out, _ = fcon(capsys, "data", "versions", DATASET, "--records")
+
+    [line] = [line for line in out.splitlines() if line.startswith("    ")]
+    assert line.startswith("    no records shown: version 1 (commit 1) is lost: its stored records are gone")
+
+
+def test_a_record_whose_version_is_lost_is_refused_saying_what_to_do(
+    database: str, capsys: pytest.CaptureFixture[str], tmp_path: Path
+):
+    read(capsys, tmp_path, an_order(1001))
+    remove_stored_records(database)
+
+    code, _, err = fcon(capsys, "data", "record", DATASET, "1001")
+
+    assert (code, "cannot show record 1001: version 1" in err, "Read the slice again in full" in err) == (2, True, True)
+
+
 def test_versions_with_records_says_what_each_versions_read_looked_up_before_its_records(
     database: str, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ):
