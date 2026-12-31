@@ -72,7 +72,6 @@ ERP_CLIENT_DETAILS, ERP_ADDRESSES_ONLY = "client details", "addresses only"
 POS_BILLS = 5  # the bills POS 1 starts with (openspec/changes/light-simulator, pos-simulator)
 READ, WRITE = "read", "write"
 SETUP_REASON = "set up by the acceptance suite"
-LOCAL_FILE = "fcon.local.toml"
 
 # The token rows, as the audit log names them, and the hub's code for a refresh token the system did not accept
 # (POS 1 refusing it answers the standard OAuth2 reason `invalid_grant`).
@@ -197,7 +196,6 @@ class OAuth2Project:
         self.runs = []  # the ids of the runs queued, in order
         self._stand_ins = {}  # each side's token address, of the scenario's own
         self._elsewhere = None  # another address, which counts what it was sent
-        self.local_answer = None
 
     # -- the scenario's folders and the simulator ---------------------------------------
 
@@ -594,31 +592,6 @@ class OAuth2Project:
                                                                           and row[3] is not False)]  # fmt: skip
         return None if not spent else "the delivery spent tries: %r (task or attempt, state, tries, chargeable)" % rows
 
-    # -- a local run ---------------------------------------------------------------------------
-
-    def local_settings(self):
-        """The project's local settings hold the client details and refresh token POS 1 takes, for the read side."""
-        self.ensure_recorded()
-        text = ('[settings.%s]\n%s = "%s"\n\n[secrets]\n%s = "%s"\n%s = "%s"\n'
-                % (BILLS, o2.CLIENT_ID, pos.CLIENT_ID, o2.CLIENT_SECRET_NAME, pos.CLIENT_SECRET,
-                   o2.REFRESH_TOKEN_NAME, pos.REFRESH_TOKEN))  # fmt: skip
-        (self.folder() / LOCAL_FILE).write_text(text, encoding="utf-8")
-
-    def run_locally(self, project_commands):
-        """`fcon run bills-in --json` in the flow package's folder, as the developer runs it."""
-        project_commands.folder = self.folder()
-        self.local_answer = project_commands.fcon("run", BILLS_FLOW, "--json")
-        return self.local_answer
-
-    def local_read_problem(self, count=POS_BILLS):
-        """Why the local run did not end well reading `count` records, if it did not."""
-        answer = self.local_answer
-        try:
-            read = answer.json().get("counts", {}).get("read")
-        except AssertionError:
-            read = None
-        return None if answer.exit_code == 0 and read == count else "expected the run to read %d: %r" % (count, answer)
-
     # -- what the package's code was given -------------------------------------------------------
 
     def sign_in_secrets(self):
@@ -635,7 +608,7 @@ class OAuth2Project:
             return "the package's code noted no task"
         given = [note for value in self.sign_in_secrets() for note in self.notes.tasks_given(value)]
         held = [note for note in notes if note["given"].get(o2.CLIENT_SECRET) or note["given"].get(o2.REFRESH_TOKEN)]
-        output = self.workers.output() + (self.local_answer.output if self.local_answer else "")
+        output = self.workers.output()
         if given or held:
             return "the package's code was given a sign-in secret: %r" % (given or held)
         return "the run's output holds a sign-in secret" if any(v in output for v in self.sign_in_secrets()) else None

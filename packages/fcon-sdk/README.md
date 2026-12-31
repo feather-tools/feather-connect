@@ -82,21 +82,20 @@ out with `remove`.
 
 ## Starting a project
 
-The `fcon` command's project commands (`docs/project-commands.md`) make and check a project
-without the server:
+The `fcon` command's project commands (`docs/project-commands.md`) make, check, test and
+build a project without a server. `fcon dev` runs a flow, on a hub on your own machine:
 
 ```sh
 fcon new flow orders-sync      # in an empty folder: the project, the flow and its test
 fcon new connector crm         # a connector, its settings and the connector kit's checks
 fcon check                     # every finding, offline; --json for a program
-fcon run orders-sync           # one run in memory, with fcon.toml and fcon.local.toml
 fcon test                      # the project's tests
 fcon build                     # the wheel and the catalog file, in dist/
+fcon dev orders-sync           # tries the flow on a hub of your own
 ```
 
-The project layer of a connector's settings is `fcon.toml`'s `[settings.<dataset or route>]`;
-a local run lays `fcon.local.toml`'s over it and takes secrets from its `[secrets]` or from
-`FCON_SECRET_<NAME>`.
+`fcon check` checks a connector's settings in `fcon.toml`'s `[settings.<dataset or route>]`. A hub
+uses the code's defaults and the values its operator sets, and secrets are set only there.
 
 ## Testing a flow
 

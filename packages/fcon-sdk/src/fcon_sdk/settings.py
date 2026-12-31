@@ -66,7 +66,7 @@ class Secret:
             )
 
     def with_value(self, value: str) -> Self:
-        """The same secret, holding its value: only the hub, or a local run, calls this."""
+        """The same secret, holding its value: only the hub, or a flow's test, calls this."""
         return type(self)(self.name, value)
 
     def reveal(self) -> str:
@@ -79,7 +79,7 @@ class Secret:
                 "secret-without-value",
                 self.name,
                 f"the secret {self.name} has no value here",
-                f"Set the value of {self.name} for the environment, or in fcon.local.toml.",
+                f"Set the value of {self.name} for the environment.",
             )
         return self._value
 
@@ -229,8 +229,7 @@ def _checked(owner: str, each: SettingField, value: object, layer: Layer) -> obj
             "secret-set-as-setting",
             where,
             f"{each.name} is the secret {name}, and a value for it is set {_SET_IN[layer]}",
-            f"Never write a secret's value in a setting: set the value of the secret {name} for the environment, "
-            "or in fcon.local.toml.",
+            f"Never write a secret's value in a setting: set the value of the secret {name} for the environment.",
         )
     typed = _from_text(each, value) if layer is Layer.ENVIRONMENT and isinstance(value, str) else value
     if typed is _NO_DEFAULT or not _is_of_kind(each, typed):
@@ -378,7 +377,7 @@ def _secret_value(
             "secret-without-value",
             f"{cls.__name__}.{each.name}",
             f"the secret {secret.name} has no value",
-            f"Set the value of {secret.name} for the environment, or in fcon.local.toml.",
+            f"Set the value of {secret.name} for the environment.",
         )
     return secret.with_value(secrets[secret.name])
 

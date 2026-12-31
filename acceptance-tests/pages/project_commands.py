@@ -2,11 +2,11 @@
 scenarios.
 
 The scenario's folder is made empty, of its own, named as the scenario says
-("shop-flows"); `fcon new`, `check`, `run`, `test` and `build` run in it with
+("shop-flows"); `fcon new`, `check`, `test` and `build` run in it with
 the workspace's Python (`uv run --project <repo> fcon ...`), the way a
 developer runs them, with none of the developer's FCON_* settings. The edits a
 scenario makes to the generated code (a key left out, a missing import, a
-change stamp, a refusing destination, a destination needing a secret, a
+change stamp, a refusing destination, a
 failing test, a destination needing a setting, a dataset transform changed with
 or without a new transform version) are made here, on the texts
 `fcon new` writes. Each command's exit code, output and JSON answer are kept.
@@ -45,9 +45,11 @@ MODULE_MISSING = "the module %s is missing"
 INSTALL_IT = "Install the package that gives %s"
 STATE_THE_CONTRACT = "which contract of the flow library"
 NEVER_A_SECRET = "Never write a secret's value in the project's settings"
-LOCAL_FILE = "fcon.local.toml"
+SET_ON_THE_HUB = "set it on the hub"
+ENV_FILE = ".env"  # git-ignored: the developer's own server addresses and tokens
+HUB_ADDRESS, HUB_TOKEN = "FCON_ENV_DEV_URL", "FCON_ENV_DEV_TOKEN"
+NOTHING_LISTENS, A_TOKEN = "http://127.0.0.1:9", "fcon_" + "t" * 43  # a hub no command of the scenario reaches
 NO_DELETES = "a read by %s cannot see a record deleted at the source"
-NO_VALUE = "the secret %s has no value"
 NO_SUCH_FLOW = "the project has no flow %s"
 TRANSFORM_UNVERSIONED = "the transform changed but its transform_version did not, so stored records are not made again"
 TRANSFORM_UNVERSIONED_CODE = "[transform-changed-same-version]"
@@ -78,20 +80,6 @@ _WITHOUT_KEY = "), change="
 _FULL = "change=fc.Full()"
 _DESTINATION = 'MemoryDestination("orders-sync-destination")'
 _IMPORTS = "import fcon_sdk as fc\n"
-
-_CRM = '''
-
-class CrmSettings(fc.Settings):
-    """The destination's settings: a secret, by its name."""
-
-    token: fc.Secret = fc.Secret("crm_token")
-
-
-class Crm(MemoryDestination):
-    """A destination that needs its secret to send."""
-
-    settings = CrmSettings
-'''
 
 # A destination whose settings need a value the code gives no default.
 _NEEDS_SETTING = '''
@@ -317,10 +305,6 @@ class ProjectCommands:
         self._edit(FLOW_MODULE, _DESTINATION,
                    'MemoryDestination("orders-sync-destination", Faults(refuse={%r: %r}))' % (str(record), reason))  # fmt: skip
 
-    def destination_needs_secret(self):
-        self._edit(FLOW_MODULE, "\nSAMPLE", _CRM + "\n\nSAMPLE")
-        self._edit(FLOW_MODULE, _DESTINATION, 'Crm("orders-sync-destination")')
-
     def destination_needs_setting(self, setting):
         """The flow's destination needs `setting`, with no default in the code and no value in fcon.toml."""
         self._edit(FLOW_MODULE, "\nSAMPLE", _NEEDS_SETTING % setting + "\n\nSAMPLE")
@@ -354,8 +338,9 @@ class ProjectCommands:
         if raise_version:
             self._edit(FLOW_MODULE, _FULL, _FULL + ", transform_version=2")
 
-    def local_secret(self, name):
-        (self.folder / LOCAL_FILE).write_text('[secrets]\n%s = "%s"\n' % (name, SECRET_VALUE), encoding="utf-8")
+    def env_file(self, address, token):
+        """The project's `.env`: its developer's own hub's address and token."""
+        (self.folder / ENV_FILE).write_text("%s=%s\n%s=%s\n" % (HUB_ADDRESS, address, HUB_TOKEN, token), encoding="utf-8")
 
     def project_secret(self, name):
         with (self.folder / "fcon.toml").open("a", encoding="utf-8") as file:

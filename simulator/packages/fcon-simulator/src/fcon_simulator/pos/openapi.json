@@ -22,7 +22,7 @@
         "operationId": "token",
         "summary": "Trade the refresh token for a bearer token, valid an hour",
         "security": [],
-        "description": "The one refresh token is made up: pos-1-refresh-token. A client id and secret may be sent; any are taken.",
+        "description": "The two refresh tokens are made up: pos-1-refresh-token and pos-1-refresh-token-2, one for each side of a connection. A client id and secret may be sent; any are taken.",
         "requestBody": {
           "required": true,
           "content": {

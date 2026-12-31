@@ -41,6 +41,8 @@ yarn-error.log*
 pnpm-debug.log*
 
 # Environment and local secrets
+# Held secrets before ADR 0065; a checkout may still have one.
+fcon.local.toml
 .env
 .env.*
 !.env.example

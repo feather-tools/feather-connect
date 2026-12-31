@@ -241,9 +241,9 @@ jobs:
     name: Acceptance (shard ${{ matrix.shard }}/10)
     if: github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    # By the times recorded on 25-Dec-2026 (#196), a shard takes about 16 minutes
-    # with its setup; the first two queue runs took 11-20, by the machine. Ten
-    # since the crash tests (#47): eight would have come to 27 minutes each.
+    # By the times recorded on 30-Dec-2026 (PR 275's queue run, #271), a shard
+    # takes about 18 minutes of scenarios, 19-20 with its setup. Ten since the
+    # crash tests (#47): eight would have come to 27 minutes each.
     timeout-minutes: 30
     strategy:
       fail-fast: false

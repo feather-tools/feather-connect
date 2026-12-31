@@ -102,16 +102,13 @@ def test_the_project_is_found_from_a_folder_below_it(
 
 
 def test_a_settings_file_that_is_not_toml_is_an_error(project: Path, fcon: Fcon) -> None:
-    (project / "fcon.local.toml").write_text("batch_size = \n", encoding="utf-8")
-    (project / ".gitignore").write_text("fcon.local.toml\n", encoding="utf-8")
-    assert _codes(fcon) == [("error", "bad-toml")]
+    (project / "fcon.toml").write_text("contract = \n", encoding="utf-8")
+    assert ("error", "bad-toml") in _codes(fcon)
 
 
 def test_files_saved_with_a_byte_order_mark_are_read(project: Path, fcon: Fcon) -> None:
     for name in ("fcon.toml", "pyproject.toml"):  # PowerShell 5.1's Set-Content -Encoding utf8 writes one
         (project / name).write_text((project / name).read_text(encoding="utf-8"), encoding="utf-8-sig")
-    (project / "fcon.local.toml").write_text("[secrets]\n", encoding="utf-8-sig")
-    (project / ".gitignore").write_text("fcon.local.toml\n", encoding="utf-8")
     assert _codes(fcon) == []
 
 
@@ -141,7 +138,7 @@ def test_the_contract_must_be_one_this_library_supports(project: Path, fcon: Fco
 def test_a_secrets_table_in_the_project_file_is_an_error_without_its_value(project: Path, fcon: Fcon) -> None:
     _settings(project, '[secrets]\ncrm_token = "s3cret-value"')
     code, output = fcon("check")
-    assert code == 1 and "holds the value of the secret crm_token" in output and "fcon.local.toml" in output
+    assert code == 1 and "holds the value of the secret crm_token" in output and "set it on the hub" in output
     assert "s3cret-value" not in output
     assert _codes(fcon) == [("error", "literal-secret")]
 
@@ -153,13 +150,13 @@ def test_an_address_with_a_password_in_the_project_file_is_an_error(project: Pat
     assert _codes(fcon) == [("error", "literal-secret")]
 
 
-def test_a_local_file_git_does_not_ignore_is_a_warning(project: Path, fcon: Fcon) -> None:
-    (project / "fcon.local.toml").write_text("", encoding="utf-8")
+def test_an_env_file_git_does_not_ignore_is_a_warning(project: Path, fcon: Fcon) -> None:
+    (project / ".env").write_text("", encoding="utf-8")
     assert _codes(fcon) == []
     (project / ".gitignore").write_text("dist/\n", encoding="utf-8")
-    assert _codes(fcon) == [("warning", "local-file-not-ignored")]
+    assert _codes(fcon) == [("warning", "env-file-not-ignored")]
     (project / ".gitignore").unlink()
-    assert _codes(fcon) == [("warning", "local-file-not-ignored")]
+    assert _codes(fcon) == [("warning", "env-file-not-ignored")]
 
 
 def test_a_module_that_cannot_be_imported_is_named_and_the_file_checks_still_run(project: Path, fcon: Fcon) -> None:

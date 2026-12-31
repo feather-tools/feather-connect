@@ -1,6 +1,6 @@
 # 0027. A project's files, and one answer form for the project commands
 
-- Status: accepted
+- Status: accepted; amended by [0065](0065-a-flow-runs-only-through-a-hub.md) (no local settings file, no local run)
 - Date: 2026-11-30
 - Decision-makers: the project owner (accepted 30-Nov-2026)
 - Decided in: issue #52's build (the SDK design, issue #49 points 4 and 7)

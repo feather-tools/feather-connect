@@ -9,29 +9,24 @@ the workspace's `fcon`, as the template's README has a developer run them. Befor
 folder's files are noted, so a refusal can be shown to have written nothing. A scenario that uses
 both templates starts the second beside the first, in a sibling folder.
 
-"The project keeps the example settings it came with": the copy's `fcon.toml` is left as it came. Its
-example values are for a developer's machine, so, as a developer copies `fcon.local.example.toml` to
-`fcon.local.toml` and fills it in (the README's step 6), the scenario writes the copy's
-`fcon.local.toml` with each settings table of `fcon.toml` and of the example: ERP 1's and POS 1's
-addresses moved to the scenario's simulator (support/simulator.py), the Postgres tables pointed at
-the scenario's shop database (pages/shop_database.py) and its write user, and the sales report's or
-the warehouse's DuckDB file given its full path in the project's folder (the DuckDB connector refuses
-a relative one); the example's secrets are kept, the database user's password given. The shop's
-tables are made with the copy's own `sql/tables.sql` (the table template's sample, `sql/sample.sql`,
-in a shop database made without its own orders table, whose name it takes), run as an operator runs
-it, and the DuckDB file with the copy's `sql/report.sql` or `sql/warehouse.sql` and the DuckDB
-package's record of changes.
+"The project keeps the example settings it came with": the copy's `fcon.toml` is left as it came. The
+scenario's own values take the place of the example ones where they must: ERP 1's and POS 1's addresses
+moved to the scenario's simulator (support/simulator.py), the Postgres tables pointed at the scenario's
+shop database (pages/shop_database.py) and its write user, and the sales report's or the warehouse's
+DuckDB file given its full path in the project's folder. The secrets are those the README names, the
+database user's password given. The shop's tables are made with the copy's own `sql/tables.sql` (the
+table template's sample, `sql/sample.sql`, in a shop database made without its own orders table, whose
+name it takes), run as an operator runs it, and the DuckDB file with the copy's `sql/report.sql` or
+`sql/warehouse.sql` and the DuckDB package's record of changes.
 
-A flow is run as the developer runs it on their machine, `fcon run <flow>`, unless the scenario needs
-what only the hub keeps between runs: the versions a later run compares with ("only a changed price
-is sent again") or a hold an approver approves. Those scenarios run the project on the hub as its
-README's second part says: recorded in the catalog from its code (pages/workers.py), its
-connections set as an operator sets them (pages/connection_commands.py) with the same values as the
-local file, a worker on its folder kept running, and each run queued and waited for until its
-deliveries have ended. A hold is approved with `fcon holds approve` on the scenario's own server
-(pages/approvals.py). The webhook template's project runs on the hub too: its webhook's secret set on
-its connection, its flow switched on, the scenario's server and a worker running; a webhook is posted
-to the server, signed as pages/shop_webhook.py signs one.
+A flow runs on the hub, the one way to run a flow (ADR 0065): the project recorded in the catalog from
+its code (pages/workers.py), its connections set as an operator sets them (pages/connection_commands.py)
+with the values above, one worker on every project of the scenario's kept running, and each run queued and
+waited for until its deliveries have ended. "The developer runs the flow" is that same run: `fcon dev`,
+which chains the hub's own steps, is the dev-loop capability's. A hold is approved with
+`fcon holds approve` on the scenario's own server (pages/approvals.py). The webhook template's project has
+its webhook's secret set on its connection and its flow switched on, with the scenario's server running; a
+webhook is posted to the server, signed as pages/shop_webhook.py signs one.
 
 What reached POS 1 and ERP 1 is read through the simulator's control API (pages/pos_control_api.py,
 pages/erp_control_api.py, the call log through pages/connection_token.py); what reached the shop's
@@ -63,7 +58,7 @@ from support import stack
 TEMPLATE_FLAG = "--template"
 
 # The copy's files.
-PROJECT_SETTINGS, LOCAL_SETTINGS, LOCAL_EXAMPLE = "fcon.toml", "fcon.local.toml", "fcon.local.example.toml"
+PROJECT_SETTINGS = "fcon.toml"
 PYPROJECT = "pyproject.toml"
 TABLES_SQL, REPORT_SQL, PRICE_CHECK_SQL = "sql/tables.sql", "sql/report.sql", "sql/price_check.sql"
 SAMPLE_SQL, WAREHOUSE_SQL = "sql/sample.sql", "sql/warehouse.sql"  # the generic templates' SQL
@@ -77,8 +72,8 @@ NO_TEMPLATE = "no template %s"
 HOLDS_PROJECT = "already holds the project %s"
 CHECKED = "checked %s "  # the check's line naming the package, then its version and flows
 
-# The settings tables a local run reads, the connectors' settings and the secrets' names.
-SETTINGS, SECRETS = "settings", "secrets"
+# The settings tables of `fcon.toml`, the connectors' settings and the secrets' names.
+SETTINGS = "settings"
 SIGN_IN, BASE_URL, TOKEN_URL = "sign_in", "base_url", "token_url"
 REFRESH_TOKEN_SIGN_IN = "refresh_token"
 PG_HOST, PG_PORT, PG_DATABASE, PG_USER, PG_TLS = "host", "port", "database", "user", "tls_mode"
@@ -86,6 +81,15 @@ NO_TLS = "disable"  # the shop's database server offers none
 DUCKDB_DATABASE = "database"
 CLIENT_SECRET, REFRESH_TOKEN, PASSWORD = "client-secret", "refresh-token", "password"
 READ, WRITE = "read", "write"
+
+# The simulator's made-up secrets, as the READMEs give them, by connection and side. The hub refuses one refresh
+# token for both sides of a connection, so the two templates that use "pos" give each side its own.
+SIMULATOR_SECRETS = {
+    ("erp", READ): {CLIENT_SECRET: "erp-1-client-secret"},
+    ("erp", WRITE): {CLIENT_SECRET: "erp-1-client-secret"},
+    ("pos", READ): {CLIENT_SECRET: "pos-1-client-secret", REFRESH_TOKEN: "pos-1-refresh-token-2"},
+    ("pos", WRITE): {CLIENT_SECRET: "pos-1-client-secret", REFRESH_TOKEN: "pos-1-refresh-token"},
+}
 
 # The shop's tables and views, as the templates' SQL makes them (design decision 5).
 MATERIALS, PRICES, MATERIAL_PRICES = "materials", "prices", "material_prices"
@@ -156,14 +160,8 @@ TEMPLATES = {
         webhook=("materials", "erp_webhook"),
     ),
 }
+DUCKDB_CONNECTIONS = ("sales-report", "warehouse")  # whose file's path the operator gives
 SALES_TO_ERP = "sales-to-erp"  # the route a large sale waits on
-
-
-def _toml_value(value):
-    """A setting's value written as TOML: a number as it is, anything else as a basic string."""
-    if isinstance(value, int):
-        return str(value)
-    return '"%s"' % str(value).replace("\\", "\\\\").replace('"', '\\"')
 
 
 def _amount(value):
@@ -173,20 +171,18 @@ def _amount(value):
 
 @dataclass
 class Copy:
-    """One project started from a template: its folder, its package and version, and how its flows run."""
+    """One project started from a template: its folder, its package and version, and its settings."""
 
     template: str
     folder: object
     package: str = ""
     version: str = ""
-    on_hub: bool = False
     hub_ready: bool = False
-    values: dict = field(default_factory=dict)  # {settings table: {setting: value}}, as the local file has them
-    secrets: dict = field(default_factory=dict)  # the local file's secrets
+    values: dict = field(default_factory=dict)  # {settings table: {setting: value}}, as the scenario gives them
 
 
 class TemplateProject:
-    """The scenario's projects started from a template: started, their settings pointed, run locally or on the hub;
+    """The scenario's projects started from a template: started, their settings pointed, run on the hub;
     what POS 1, ERP 1, the shop's tables, the sales report and the price check then hold."""
 
     def __init__(  # noqa: PLR0913 - the page objects it drives
@@ -204,7 +200,6 @@ class TemplateProject:
         self.approvals = Approvals(self, server_commands)
         self.copies = {}  # {template: Copy}, in the order started
         self.files_before = None  # the folder's files and their checksums, before the latest start
-        self.runs = []  # the answers of the local runs of the copies' flows
         self.price_check_rows = None
 
     # -- starting it ------------------------------------------------------------------
@@ -268,9 +263,9 @@ class TemplateProject:
 
     # -- its settings, the simulator, the shop's database and the report ----------------------
 
-    def _scenario_values(self, copy, values):
-        """A settings table's values as the scenario gives them: the simulator's addresses, the shop's database, the
-        DuckDB file's full path; any other value as the example gives it."""
+    def _scenario_values(self, values):
+        """A settings table's values as the scenario gives them: the simulator's addresses, the shop's
+        database; any other value as the example gives it."""
         given = dict(values)
         address = self.simulator.start()
         for setting in (BASE_URL, TOKEN_URL):
@@ -279,38 +274,26 @@ class TemplateProject:
         if PG_HOST in given:
             given.update({PG_HOST: self.shop.host, PG_PORT: int(self.shop.port), PG_DATABASE: self.shop.name,
                           PG_USER: self.shop.users[WRITE], PG_TLS: NO_TLS})  # fmt: skip
-        elif DUCKDB_DATABASE in given:
-            given[DUCKDB_DATABASE] = (copy.folder / TEMPLATES[copy.template].duckdb[1]).resolve().as_posix()
         return given
 
     def keep_example_settings(self, template=None):
         """The project's example settings pointed at the scenario's simulator, shop database and DuckDB file, whose
-        tables it makes; the local settings file written as the developer fills it in."""
+        tables it makes."""
         copy = self._copy(template)
         folder = copy.folder
         kind = TEMPLATES[copy.template]
         tables = tomllib.loads((folder / PROJECT_SETTINGS).read_text(encoding="utf-8")).get(SETTINGS, {})
-        example = tomllib.loads((folder / LOCAL_EXAMPLE).read_text(encoding="utf-8"))
         if kind.shop_sql is not None:
             self._make_shop(copy, kind)
         if kind.duckdb is not None:
             self._make_duckdb(copy, *kind.duckdb)
-        merged = {name: {**tables.get(name, {}), **example.get(SETTINGS, {}).get(name, {})}
-                  for name in [*tables, *example.get(SETTINGS, {})]}  # fmt: skip
-        copy.values = {name: self._scenario_values(copy, values) for name, values in merged.items()}
-        password = {PASSWORD: self.shop.passwords[WRITE]} if kind.shop_sql is not None else {}
-        copy.secrets = {**example.get(SECRETS, {}), **password}
-        lines = []
-        for name, values in copy.values.items():
-            lines.append('[%s."%s"]' % (SETTINGS, name))
-            lines.extend("%s = %s" % (key, _toml_value(value)) for key, value in values.items())
-            lines.append("")
-        lines.append("[%s]" % SECRETS)
-        lines.extend('"%s" = %s' % (key, _toml_value(value)) for key, value in copy.secrets.items())
-        (folder / LOCAL_SETTINGS).write_text("\n".join(lines) + "\n", encoding="utf-8")
+        copy.values = {name: self._scenario_values(values) for name, values in tables.items()}
+        for name, (connection, _side) in kind.sides.items():
+            if connection in DUCKDB_CONNECTIONS:  # the example gives no path: the file is the developer's own
+                copy.values[name] = {DUCKDB_DATABASE: (folder / kind.duckdb[1]).resolve().as_posix()}
         shop = "" if kind.shop_sql is None else " and the shop's database %s, its tables made with %s" % (
             self.shop.name, kind.shop_sql)  # fmt: skip
-        self.world.screen.note("%s points at the simulator (%s)%s" % (LOCAL_SETTINGS, self.simulator.base_url, shop))
+        self.world.screen.note("%s points at the simulator (%s)%s" % (copy.package, self.simulator.base_url, shop))
 
     def ensure_settings(self, template=None):
         """The project's example settings kept, unless they are."""
@@ -335,28 +318,14 @@ class TemplateProject:
 
     # -- runs -----------------------------------------------------------------------------
 
-    def on_hub(self, template=None):
-        """The project's flows run on the hub from now on."""
-        self._copy(template).on_hub = True
-
     def run(self, *flows):
-        """Each flow run, in turn, as its project runs: `fcon run <flow>` in its folder, or on the hub to the end of its
-        deliveries."""
+        """Each flow run on the hub, in turn, to the end of its deliveries; fails unless each run succeeded."""
         for flow in flows:
             copy = self._copy_of_flow(flow)
             if copy is None:
                 raise AssertionError("no project of the scenario's has the flow %s" % flow)
             self.ensure_settings(copy.template)
-            if copy.on_hub:
-                self._run_on_hub(copy, flow)
-            else:
-                self.commands.folder = copy.folder
-                self.runs.append(self.commands.fcon("run", flow))
-
-    def runs_failed(self):
-        """Why a local run of the copies' flows did not end well, if one did not."""
-        failed = [answer for answer in self.runs if answer.exit_code != pc.FINE]
-        return None if not failed else "a run failed: %r" % failed
+            self._run_on_hub(copy, flow)
 
     def _ensure_on_hub(self, copy):
         """The copy recorded in the catalog, its connections set as the operator sets them."""
@@ -374,8 +343,16 @@ class TemplateProject:
             for setting, value in values.items():  # the kind of sign-in and the token address before the secrets
                 self.connections.has_set_side_setting(connection, side, setting, str(value))
             for secret in self._secrets_of(values):
-                self.connections.has_set_side_secret(connection, side, secret, copy.secrets[secret])
+                value = self.shop.passwords[WRITE] if secret == PASSWORD else SIMULATOR_SECRETS[connection, side][secret]
+                self.connections.has_set_side_secret(connection, side, secret, value)
         copy.hub_ready = True
+        if self.workers.is_running():  # its worker hosts the scenario's other projects: one hosting this one too follows
+            self.workers.stop()
+
+    def _ensure_worker(self):
+        """A worker running, on every project the hub has."""
+        if not self.workers.is_running():
+            self.workers.start_versions(*((copy.package, copy.version) for copy in self.copies.values() if copy.hub_ready))
 
     @staticmethod
     def _secrets_of(values):
@@ -385,15 +362,13 @@ class TemplateProject:
         return (PASSWORD,) if PG_HOST in values else ()
 
     def _run_on_hub(self, copy, flow):
-        """A run of the flow queued on the hub, a worker on the copy's folder running, waited for until it succeeded and
+        """A run of the flow queued on the hub, a worker running, waited for until it succeeded and
         its routes' new deliveries have ended."""
         self._ensure_on_hub(copy)
         routes = ["%s.%s" % (copy.package, route) for route in TEMPLATES[copy.template].flows[flow]]
         before = {route: len(self.workers.deliveries_of(route)) for route in routes}
-        running = self.workers.is_running()
         run_id = self.workers.queue_project_flow(copy.folder, copy.package, flow, copy.version)
-        if not running:
-            self.workers.start_versions((copy.package, copy.version))
+        self._ensure_worker()
         why = self.workers.run_succeeded(run_id)
         if why:
             raise AssertionError(why)
@@ -413,7 +388,6 @@ class TemplateProject:
         set, its flows switched on, the scenario's server and a worker on its folder running."""
         copy = self._copy(template)
         self.ensure_settings(template)
-        copy.on_hub = True
         self._ensure_on_hub(copy)
         dataset, secret = TEMPLATES[template].webhook
         self.connections.has_set_secret(TEMPLATES[template].sides[dataset][0], secret, WEBHOOK_SECRET_VALUE)
@@ -421,8 +395,7 @@ class TemplateProject:
             switched = self.workers.catalog.set("%s.%s" % (copy.package, flow), "switch", "on")
             assert switched.ended_well(), "the flow %s was not switched on: %r" % (flow, switched)
         self.server_commands.start(ENVIRONMENT)
-        if not self.workers.is_running():
-            self.workers.start_versions((copy.package, copy.version))
+        self._ensure_worker()
 
     def send_webhook(self, key, template):
         """A webhook naming the record `key`, signed with the secret the operator set, posted to the hub's address of
@@ -503,7 +476,7 @@ class TemplateProject:
     def within(question, problem):
         """Asks `question` until `problem` of its answer is None, or ARRIVES_WITHIN_S passed: the last problem, or None.
 
-        A local run has ended by then; a hub's approved delivery may still be on its way."""
+        An approved delivery may still be on its way."""
         deadline = time.monotonic() + ARRIVES_WITHIN_S
         while True:
             why = problem(question())
@@ -527,11 +500,23 @@ class TemplateProject:
             bills[row[BILL]] = bills.get(row[BILL], 0) + 1
         return bills
 
+    @staticmethod
+    def _reading(path):
+        """The DuckDB file open to read, once the hub's worker has let go of it."""
+        deadline = time.monotonic() + ARRIVES_WITHIN_S
+        while True:
+            try:
+                return duckdb.connect(str(path), read_only=True)
+            except duckdb.IOException:
+                if time.monotonic() >= deadline:
+                    raise
+            time.sleep(POLL_S)
+
     def report_sold(self, material):
         """The sales report's line of `material` (quantity, amount), and every bill's quantity of it in the report's
         bills, by bill number."""
         path = self._copy("pos-sales-posting").folder / REPORT_FILE
-        with duckdb.connect(str(path), read_only=True) as report:
+        with self._reading(path) as report:
             sold = report.execute("SELECT quantity, amount FROM %s WHERE material = ?" % SALES_BY_MATERIAL,
                                   [material]).fetchone()  # fmt: skip
             lines = report.execute(
@@ -546,7 +531,7 @@ class TemplateProject:
     def warehouse_rows(self, table, key):
         """The rows of the warehouse's table, by the text of their `key` column, each a dict of its columns."""
         path = self._copy().folder / WAREHOUSE_FILE
-        with duckdb.connect(str(path), read_only=True) as warehouse:
+        with self._reading(path) as warehouse:
             cursor = warehouse.execute("SELECT * FROM %s" % table)
             columns = [column[0] for column in cursor.description]
             rows = [dict(zip(columns, row, strict=True)) for row in cursor.fetchall()]

@@ -2,7 +2,26 @@
 #   docker compose up -d
 # The project name is fixed, so a second worktree reuses this container
 # instead of starting its own copy. For the developer's machine only.
+#
+# The profile "hub" adds a Feather Connect of the developer's own, which `fcon dev` tries flows on
+# (docs/project-commands.md, "Your own hub"):
+#   docker compose --profile hub up -d --build
+# Start it from one checkout only: its two keys come from that checkout's .env (.env.example says how to
+# make them), and another checkout's encryption key can't open the secrets it holds.
 name: feather-connect
+
+# What the hub's own containers share: the image built from this checkout, with no right it can go
+# without (deploy/compose.yaml says why each is there).
+x-hub: &hub
+  profiles: ["hub"]
+  build:
+    context: .
+  image: fcon-hub:local
+  read_only: true
+  security_opt:
+    - "no-new-privileges:true"
+  extra_hosts:
+    - "host.docker.internal:host-gateway"  # a simulated system on the developer's machine
 
 services:
   db:
@@ -28,5 +47,106 @@ services:
       retries: 30
     restart: unless-stopped
 
+  # Runs once: refuses to go on without the checkout's keys, and makes the hub's own database, so no
+  # checkout's server and no test ever meets its data.
+  hub-database:
+    profiles: ["hub"]
+    image: postgres:18
+    environment:
+      PGHOST: db
+      PGUSER: feather
+      PGPASSWORD: feather
+      PGDATABASE: feather
+      KEYS: ${FCON_SECRET_KEY:+secret} ${FCON_ENCRYPTION_KEY:+encryption}
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        if [ "$$KEYS" != "secret encryption" ]; then
+          echo "FCON_SECRET_KEY and FCON_ENCRYPTION_KEY must both be in .env, beside compose.yaml:" \
+               ".env.example says how to make each" >&2
+          exit 1
+        fi
+        psql -qtAc "SELECT 1 FROM pg_database WHERE datname = 'feather_hub'" | grep -q 1 || createdb feather_hub
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  hub-upgrade:
+    <<: *hub
+    command: ["db", "upgrade"]
+    environment:
+      FCON_DATABASE_URL: &hub-database-url postgresql://feather:feather@db:5432/feather_hub
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    depends_on:
+      hub-database:
+        condition: service_completed_successfully
+    restart: "no"
+
+  hub-server:
+    <<: *hub
+    command: ["server"]
+    environment:
+      FCON_DATABASE_URL: *hub-database-url
+      FCON_SECRET_KEY: ${FCON_SECRET_KEY:-}
+      FCON_ENCRYPTION_KEY: ${FCON_ENCRYPTION_KEY:-}
+      FCON_ENVIRONMENT: dev
+      FCON_PROTECTED: "off"  # `fcon dev` refuses a protected server
+      FCON_SIGN_IN_ALLOW_HTTP: "true"  # connections may sign in to a simulated system
+      TMPDIR: /var/tmp
+    # 127.0.0.1 only, never every network interface.
+    ports:
+      - "127.0.0.1:8088:8080"
+    tmpfs:
+      - /tmp
+    volumes:
+      - hub-uploads:/var/tmp
+    cap_drop:
+      - ALL
+    depends_on:
+      hub-upgrade:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  # Root, with only the rights it needs to run each package's code as a user of its own
+  # (deploy/compose.yaml): a flow meets here what it will meet in production.
+  hub-worker:
+    <<: *hub
+    command: ["worker"]
+    user: "0:0"
+    environment:
+      FCON_DATABASE_URL: *hub-database-url
+      FCON_ENCRYPTION_KEY: ${FCON_ENCRYPTION_KEY:-}
+      FCON_WORKER_CACHE: /var/cache/fcon/environments
+      FCON_SIGN_IN_ALLOW_HTTP: "true"
+    healthcheck:
+      disable: true  # the image's check asks the server's page; a worker serves none
+    init: true
+    tmpfs:
+      - /tmp
+      - /var/lib/fcon/hosts:mode=0755
+    volumes:
+      - hub-cache:/var/cache/fcon
+      # A folder of this machine for DuckDB files, when FCON_HUB_DATA in .env names one; else an empty
+      # volume packages can't write to.
+      - ${FCON_HUB_DATA:-hub-data}:/data
+    cap_drop:
+      - ALL
+    cap_add:
+      - SETUID
+      - SETGID
+      - CHOWN
+      - KILL
+    depends_on:
+      hub-upgrade:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
 volumes:
   db-data:
+  hub-uploads:
+  hub-cache:
+  hub-data:

@@ -134,7 +134,7 @@ def by_key(address: str) -> KeySignIn:
 
 
 def signed_in(connector: fc.Source | fc.Destination, address: str) -> Context:
-    """The connector's `ctx` as a local run hands it: its side at `address`, signed in with a key."""
+    """The connector's `ctx` as a run hands it: its side at `address`, signed in with a key."""
     clock = ControlledClock(datetime(2026, 12, 26, 12, tzinfo=UTC))
     return context_for(connector, "orders", clock, {"orders": {"base_url": address}}, {}, by_key(address))
 

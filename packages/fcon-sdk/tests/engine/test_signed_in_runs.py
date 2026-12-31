@@ -1,10 +1,10 @@
 """A run in memory of a connector whose package signs in (oauth2-tokens design decisions 6 and 10; issue 88, C7; issue 210, task 3.7).
 
-The in-memory engine runs `fcon run`'s flows and a flow's tests. Each connector's `ctx` has the
+The in-memory engine runs a flow's tests. Each connector's `ctx` has the
 shared web client, `ctx.http`; one given a sign-in (`EngineSettings.sign_ins`, by dataset or route
 name) makes signed-in calls with its access token, or by the kind its operator would choose. A connector bound from a package that signs in
 never holds the sign-in's fields but its base address, whatever values and secrets the run has:
-the command line signs in for it and hands it only the access token.
+whoever runs the engine signs in for it and hands it only the access token.
 """
 
 import threading

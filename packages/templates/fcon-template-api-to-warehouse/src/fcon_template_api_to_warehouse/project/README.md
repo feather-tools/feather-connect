@@ -31,7 +31,7 @@ the template never changes it.
 ```
 pyproject.toml            the package; Feather Connect's packages from its package index
 fcon.toml                 the settings, in git: ERP 1's addresses, no secret
-fcon.local.example.toml   copy it to fcon.local.toml (git-ignored): the warehouse's file, the secrets and your own values
+.env.example              copy it to .env (git-ignored): your own hub's address and token
 src/api_to_warehouse/     the flow and the route's transform (flows.py)
 tests/                    the tests, with simulated ERP records: fcon test
 sql/warehouse.sql         DuckDB: the warehouse's table materials
@@ -43,13 +43,18 @@ The steps are for PowerShell on Windows, with Docker Desktop running and a check
 Connect. ERP 1 is the simulated ERP that comes with the checkout; the warehouse is a DuckDB file in
 the project's folder.
 
-### Part 1: run it on your machine
+### Part 1: run it on your own hub
 
-**1. Name the checkout, and the `fcon` command.** In every new PowerShell window:
+Your own hub is a server and a worker on this machine, `http://127.0.0.1:8088`. If you have none yet,
+start one and make its token: `docs/project-commands.md` in the checkout, "Your own hub".
+
+**1. Name the checkout, the `fcon` command, and your hub's own.** In every new PowerShell window:
 
 ```powershell
 $checkout = "D:\path\to\feather-connect"                  # your checkout
+$data = "D:\Trials\hub-data"                              # the files your hub reads and writes
 function fcon { uv run --project $checkout fcon @args }    # Feather Connect's own fcon
+function hub { $input | docker compose -f "$checkout\compose.yaml" --profile hub exec -T hub-server fcon @args }    # fcon on your hub
 ```
 
 **2. Start the simulator** in a window of its own, and leave it running:
@@ -67,7 +72,7 @@ fcon new --template api-to-warehouse
 ```
 
 **4. Check it and run its tests.** The check passes with two warnings: the warehouse's file is set
-in step 6, and a read of what changed can't see a record deleted in the API.
+on your hub in step 7, and a read of what changed can't see a record deleted in the API.
 
 ```powershell
 fcon check
@@ -77,22 +82,40 @@ fcon test
 **5. Make the warehouse:** the DuckDB file, with its table and the DuckDB package's record of changes:
 
 ```powershell
-uv run --project $checkout python -c "import duckdb, sys; db = duckdb.connect(sys.argv[1]); [db.execute(open(each).read()) for each in sys.argv[2:]]" "$PWD\warehouse.duckdb" sql\warehouse.sql "$checkout\packages\connectors\fcon-connector-duckdb\src\fcon_connector_duckdb\change_table.sql"
+New-Item -ItemType Directory -Force $data
+uv run --project $checkout python -c "import duckdb, sys; db = duckdb.connect(sys.argv[1]); [db.execute(open(each).read()) for each in sys.argv[2:]]" "$data\materials-warehouse.duckdb" sql\warehouse.sql "$checkout\packages\connectors\fcon-connector-duckdb\src\fcon_connector_duckdb\change_table.sql"
 ```
 
-**6. Give your settings and secrets.** Copy the example and put the warehouse file's full path in it:
+**6. Put it on your hub.** Put your token in `.env`; `fcon dev` builds the project, puts it on your
+hub and runs a flow. This first try stops before the run: it names the settings and secrets the
+connections still need.
 
 ```powershell
-Copy-Item fcon.local.example.toml fcon.local.toml
-notepad fcon.local.toml     # database = "D:/Trials/materials-warehouse/warehouse.duckdb"
+Copy-Item .env.example .env
+notepad .env                # FCON_ENV_DEV_TOKEN=<your token>
+fcon dev materials-to-warehouse
 ```
 
-**7. Run the flow.** The simulator's token address is plain http, so allow a sign-in there, in this
-window only:
+**7. Give your hub its connections, and run the flow.** Set them on your hub's **Connections** page,
+or with these commands. The worker runs in Docker, so it finds the simulator at
+`host.docker.internal` and the files of `$data` under `/data`:
 
 ```powershell
-$env:FCON_SIGN_IN_ALLOW_HTTP = "true"
-fcon run materials-to-warehouse
+hub connections set erp read.sign_in         client_details --reason trial
+hub connections set erp read.base_url        http://host.docker.internal:8131/systems/erp-1/ --reason trial
+hub connections set erp read.token_url       http://host.docker.internal:8131/systems/erp-1/oauth/token --reason trial
+hub connections set erp read.client_id       fcon-erp-1 --reason trial
+hub connections set warehouse write.database /data/materials-warehouse.duckdb --reason trial
+"erp-1-client-secret" | hub connections set-secret erp read.client-secret --reason trial
+```
+
+`/data` is the folder `FCON_HUB_DATA` names in the checkout's `.env`: put
+`FCON_HUB_DATA=D:/Trials/hub-data` there, then start the hub again, in the checkout, with
+`docker compose --profile hub up -d`. A connection belongs to the hub: another
+project that names `warehouse` writes to the same file.
+
+```powershell
+fcon dev materials-to-warehouse
 ```
 
 It says what it read and delivered: 5 materials.
@@ -100,15 +123,14 @@ It says what it read and delivered: 5 materials.
 **8. Look at what arrived** in the warehouse:
 
 ```powershell
-uv run --project $checkout python -c "import duckdb, sys; print(duckdb.connect(sys.argv[1], read_only=True).sql('SELECT * FROM materials ORDER BY 1'))" "$PWD\warehouse.duckdb"
+uv run --project $checkout python -c "import duckdb, sys; print(duckdb.connect(sys.argv[1], read_only=True).sql('SELECT * FROM materials ORDER BY 1'))" "$data\materials-warehouse.duckdb"
 ```
 
 ERP 1's five materials, `TEA-001` "Masala tea" among them.
 
 **9. Change a material.** On the simulator's control page, `http://127.0.0.1:8131/`, rename ERP 1's
-`TEA-001` to "Masala chai", then run `fcon run materials-to-warehouse` again: the warehouse has the
-new name. Every local run is a first run, so it writes all 5 materials again; on a server, a later
-run writes only what changed.
+`TEA-001` to "Masala chai", then run `fcon dev materials-to-warehouse` again: the warehouse has the
+new name. The hub remembers what it read, so the second try writes only that material.
 
 ### Part 2: run it on a server
 

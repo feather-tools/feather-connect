@@ -92,7 +92,7 @@ failure scenario: `access-tokens-expired`.
 
 | Call | Does |
 |---|---|
-| `POST /oauth/token` | A form, `grant_type=refresh_token&refresh_token=pos-1-refresh-token` (made up; a client id and secret may be sent, any taken). 400 `invalid_grant` for another refresh token, `unsupported_grant_type` for another grant. |
+| `POST /oauth/token` | A form, `grant_type=refresh_token&refresh_token=pos-1-refresh-token` (made up; `pos-1-refresh-token-2` is taken too, for a connection's other side; a client id and secret may be sent, any taken). 400 `invalid_grant` for another refresh token, `unsupported_grant_type` for another grant. |
 | `GET /api/bills` | The bills changed since a time, a page at a time, each `{"bill", "sold_at", "currency", "total", "changed_at", "lines": [{"line", "material", "name", "quantity", "price", "amount"}]}`. A line's amount is its quantity times its price; the total is the sum of the lines. A bill counts as changed when one of its lines is added, changed or deleted. A bill without lines is not rung up yet and is left out. |
 | `GET /api/bills/<bill>` | One bill with its lines, or 404, as for a bill it does not hold, when the bill has no lines. |
 | `PUT /api/items/<material>`, `PUT /api/prices/<material>` | An item (`name`, `unit`) or a price (`amount`, `currency`), kept by material number (sending it again replaces it), answered `{"item": ...}` or `{"price": ...}`; 422 for a value it cannot keep. |

@@ -139,7 +139,7 @@ def drop_database(database_url):
 
 
 def fcon_environment(settings):
-    """The environment of an `fcon` command (a worker and a local run too): none of the developer's
+    """The environment of an `fcon` command (a worker's too): none of the developer's
     FCON_* variables, only signing in over http allowed and the settings given, which may refuse it."""
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("FCON_")}
     for name in CLEARED_VARIABLES:
