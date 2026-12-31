@@ -1,6 +1,6 @@
 # 0065. A flow runs only through a hub server
 
-- Status: proposed (needs the owner's acceptance)
+- Status: accepted (the owner, 31-Dec-2026)
 - Date: 2026-12-31
 - Decision-makers: the project owner
 - Decided in: issue #271 (agreed 30-Dec-2026; `openspec/changes/one-way-to-run`)
