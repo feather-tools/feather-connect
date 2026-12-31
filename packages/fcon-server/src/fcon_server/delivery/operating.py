@@ -454,7 +454,7 @@ _OF_VERSION = (
 )
 
 
-def mark_lost(tx: Transaction, version_id: UUID) -> None:
-    """Marks every delivery of a version lost: its version is lost."""
+def mark_lost(tx: Transaction, version_id: UUID, reason: str) -> None:
+    """Marks every delivery of a version lost, giving `reason`: its version is lost."""
     for delivery in tx.fetch_all(Delivery, _OF_VERSION, {"version_id": version_id}):
-        ledger.move(tx, delivery, "lost")
+        ledger.move(tx, delivery, "lost", {"reason": reason})

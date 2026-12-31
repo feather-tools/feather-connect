@@ -289,15 +289,17 @@ class PinnedLookups:
 
         The pin is taken in a short transaction of its own, which holds the delivery's row shared,
         and the records read in another once it commits: the snapshot pin keeps that state
-        readable, and the attempt's lease renewal, which locks the row, never waits for the read.
+        readable, and the attempt's lease renewal, which locks the row, never waits for the read. A
+        version the read finds lost is marked again once its transaction has rolled back (#267).
         """
         with self._store.transaction(self._context) as tx:
             looked_up, commit = self._pinned_commit(tx, dataset)
-        with self._store.transaction(self._context) as tx:
-            try:
+        try:
+            with self._store.transaction(self._context) as tx:
                 return snapshot.records_as_of(tx, looked_up, keys, commit)
-            except snapshot.SnapshotError as err:
-                raise LookupFailedError(f"{dataset} cannot be looked up as pinned: {err}") from None
+        except snapshot.SnapshotError as err:
+            snapshot.mark_again(self._store, self._context, err)  # the read's transaction rolled back the mark
+            raise LookupFailedError(f"{dataset} cannot be looked up as pinned: {err}") from None
 
     def _pinned_commit(self, tx: Transaction, dataset: str) -> tuple[Dataset, int]:
         """The looked-up dataset and the commit the owner's lookups of it read, pinned now when not yet.

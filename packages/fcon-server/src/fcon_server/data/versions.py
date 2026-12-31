@@ -5,9 +5,11 @@ blocks; `sealing` seals them; `listing` shows them. Here: what a read knows of i
 (`Dataset`), a version's row (`VersionRow`) and its counts, the state machine (open → sealed or
 cleaned up; sealed → lost or expired, and nothing else), writing blocks set-based (ADR 0022), the
 errors a command can show, and the check that marks a sealed version lost when one of its blocks is
-gone, with its deliveries (`fcon_server.delivery.operating.mark_lost`).
+gone, with its deliveries (`fcon_server.delivery.operating.mark_lost`). The check runs when a version
+is used (issue 267, the owner's answer): the snapshot and a delivery's start call it.
 """
 
+import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -20,6 +22,8 @@ from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
 from fcon_server.store.tables import VERSION
 from fcon_server.store.transaction import Store, Transaction
+
+logger = logging.getLogger("fcon.data")
 
 type VersionKind = Literal["complete", "changes_only", "starting"]
 type VersionState = Literal["open", "sealed", "cleaned_up", "lost", "expired"]
@@ -325,22 +329,55 @@ class _Count:
     count: int
 
 
-def check_version_blocks(store: Store, context: Context, version_id: UUID) -> bool:
-    """Whether every block of the version is there (its `block_count`); marks it lost when one is not.
+def lost_reason(number: int) -> str:
+    """What a lost version's deliveries say: what happened, and what to do (convention 19).
 
-    Raises `LookupError` for a version that is not there, and `StateMoveError` when blocks are
-    missing from a version that is not sealed, since only a sealed version can be lost.
+    It names no slice, so no value of a slice's name reaches anyone who sees the reason (design decision 4).
     """
-    with store.transaction(context) as tx:
-        version = tx.fetch_one(VersionRow, _FOR_CHECK, {"id": version_id})
-        if version is None:
-            raise LookupError(f"no version {version_id}")
-        found = tx.fetch_one(_Count, _BLOCKS_THERE, {"id": version_id})
-        if found is not None and found.count == version.block_count:
-            return True
+    return (
+        f"version {number} is lost: its stored records are gone from the hub, as after a database restore."
+        " It is not sent. Read the slice again in full to send what the source holds now"
+        " (runbook: A version lost)"
+    )
+
+
+def blocks_there(tx: Transaction, version_id: UUID) -> int:
+    """How many stored blocks of the version are there, counted without a lock (design decision 1)."""
+    found = tx.fetch_one(_Count, _BLOCKS_THERE, {"id": version_id})
+    return 0 if found is None else found.count
+
+
+def mark_if_blocks_missing(tx: Transaction, version_id: UUID) -> bool:
+    """Whether every block of the version is there (its `block_count`); marks it lost, with its deliveries, when one is not.
+
+    Locks the version's row and counts again, so a mark is never made on a stale count. A version
+    already lost stays as it is: a use whose transaction rolled back marks it again (design
+    decision 2). Raises `LookupError` for a version that is not there, and `StateMoveError` when
+    blocks are missing from a version that is not sealed, since only a sealed version can be lost.
+    """
+    version = tx.fetch_one(VersionRow, _FOR_CHECK, {"id": version_id})
+    if version is None:
+        raise LookupError(f"no version {version_id}")
+    there = blocks_there(tx, version_id)
+    if there == version.block_count:
+        return True
+    if version.state != "lost":
         move_state(tx, version, "lost", {})
         # Here, not at the top: the ledger reads versions, so it is imported once they are defined.
         from fcon_server.delivery.operating import mark_lost
 
-        mark_lost(tx, version_id)
+        mark_lost(tx, version_id, lost_reason(version.number or 0))  # a sealed version always has its number
+        logger.warning(
+            "version %s of tenant %s marked lost: %d of its %d stored blocks are there",
+            version_id,
+            tx.tenant_id,
+            there,
+            version.block_count,
+        )
     return False
+
+
+def check_version_blocks(store: Store, context: Context, version_id: UUID) -> bool:
+    """`mark_if_blocks_missing` in a transaction of its own: for a use whose own transaction rolled back."""
+    with store.transaction(context) as tx:
+        return mark_if_blocks_missing(tx, version_id)

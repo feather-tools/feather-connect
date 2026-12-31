@@ -10,7 +10,7 @@ import pytest
 from server_kit import Ledger, a_catalog, an_order
 
 from fcon_sdk.changes import ChangeBlock
-from fcon_server.data.versions import check_version_blocks
+from fcon_server.data.versions import check_version_blocks, lost_reason
 from fcon_server.delivery import ledger, operating, order, outgoing, recording, sending, starting
 from fcon_server.delivery.ledger import StateMoveError
 from fcon_server.delivery.making import NewDelivery, add_delivery
@@ -516,7 +516,8 @@ def test_a_lost_versions_deliveries_are_lost(warehouse: Ledger, database_url: st
 
     check_version_blocks(warehouse.store, warehouse.tenant, version_id)
 
-    assert one(warehouse, delivery_id).state == "lost"
+    lost = warehouse.read(delivery_id)
+    assert (lost.state, lost.reason) == ("lost", lost_reason(1))
 
 
 def test_a_reverse_racing_the_next_deliverys_start_lets_one_go(reversible: Ledger, database_url: str):

@@ -9,7 +9,8 @@ this one at that commit (decision 8). What it cannot read exactly, it refuses, n
 without the sealing lock, and swaps it in whole; a replaced base expires once no pin (`add_pin`)
 needs it: its blocks are removed and its row kept, so the bases' own rows say what can still be
 read, never the audit log. Sealing writes the versions this reads; the `fcon data record
---as-of` command calls `record_as_of`.
+--as-of` command calls `record_as_of`. A sealed version found missing stored blocks is marked lost
+where it is found, with its deliveries, and the read refused (`VersionLostError`; issue 267).
 """
 
 from collections.abc import Collection, Sequence
@@ -21,7 +22,15 @@ from fcon_sdk.core.keys import record_key
 from fcon_sdk.core.partitions import business_name
 from fcon_server.data.blocks import BlockRecord, decode_records, encode_records
 from fcon_server.data.partitions import Partition
-from fcon_server.data.versions import Dataset, StoredBlock, VersionState, stored_blocks
+from fcon_server.data.versions import (
+    Dataset,
+    StoredBlock,
+    VersionState,
+    blocks_there,
+    check_version_blocks,
+    mark_if_blocks_missing,
+    stored_blocks,
+)
 from fcon_server.store.context import Context
 from fcon_server.store.errors import AlreadyExistsError, ChangedBySomeoneElseError
 from fcon_server.store.ids import new_id
@@ -33,6 +42,58 @@ type Content = dict[str, dict[str, Any]]  # each key's fields
 
 class SnapshotError(Exception):
     """A slice that cannot be read exactly as of the commit asked; the message says why."""
+
+
+class VersionLostError(SnapshotError):
+    """A version found missing stored blocks, and marked lost in the transaction that found it.
+
+    `version_id` names it, so that where that transaction rolls back the mark is made again in one
+    of its own (`mark_again`, lost-versions-at-use design decision 2).
+    """
+
+    def __init__(self, version_id: UUID, message: str) -> None:
+        super().__init__(message)
+        self.version_id = version_id
+
+
+_WHAT_TO_DO = "read the slice again in full, or skip the delivery that needs it (runbook: A version lost)"
+
+
+def mark_again(store: Store, context: Context, err: SnapshotError) -> None:
+    """Marks again, in a transaction of its own, the version a rolled-back transaction found lost; any other refusal is left."""
+    if isinstance(err, VersionLostError):
+        check_version_blocks(store, context, err.version_id)
+
+
+@dataclass(frozen=True)
+class _Kept:
+    """A version's number, commit and stored blocks, as its row keeps them."""
+
+    number: int
+    commit_number: int
+    state: VersionState
+    block_count: int
+
+
+_KEPT = """
+    SELECT number, commit_number, state, block_count FROM fcon.version WHERE tenant_id = %(tenant_id)s AND id = %(id)s
+"""
+
+
+def whole_or_lost(tx: Transaction, version_id: UUID) -> None:
+    """Checks, before a use, that a sealed version's stored blocks are all there; marks it lost and raises when not.
+
+    Counts without a lock; only a version found short is locked, counted again and marked
+    (lost-versions-at-use design decision 1). Raises `VersionLostError` naming the version and what to do.
+    """
+    kept = tx.fetch_one(_Kept, _KEPT, {"id": version_id})
+    if kept is None or kept.state != "sealed" or blocks_there(tx, version_id) == kept.block_count:
+        return
+    mark_if_blocks_missing(tx, version_id)
+    raise VersionLostError(
+        version_id,
+        f"version {kept.number} (commit {kept.commit_number}) is lost: its stored records are gone; {_WHAT_TO_DO}",
+    )
 
 
 @dataclass(frozen=True)
@@ -159,16 +220,26 @@ _TAIL = """
 """
 
 
-def _check_tail(dataset: Dataset, tail: list[_TailVersion], blocks: list[StoredBlock], up_to: int) -> None:
-    """Refuses a tail with a version that is not sealed (lost or expired), or that is missing blocks."""
+def _check_tail(
+    tx: Transaction, dataset: Dataset, tail: list[_TailVersion], blocks: list[StoredBlock], up_to: int
+) -> None:
+    """Refuses a tail with a version that is not sealed (lost or expired), or that is missing blocks.
+
+    A version missing blocks is marked lost, with its deliveries, before the read is refused.
+    """
     for version in tail:
         name = f'version {version.number} of "{business_name(dataset.scheme, version.values, version.labels)}"'
         if version.state != "sealed":
+            advice = f"; {_WHAT_TO_DO}" if version.state == "lost" else ""
             raise SnapshotError(
-                f"{name} (commit {version.commit_number}) is {version.state}; cannot read as of commit {up_to}"
+                f"{name} (commit {version.commit_number}) is {version.state}; cannot read as of commit {up_to}{advice}"
             )
         if sum(1 for block in blocks if block.version_id == version.id) != version.block_count:
-            raise SnapshotError(f"{name} (commit {version.commit_number}) is missing blocks")
+            mark_if_blocks_missing(tx, version.id)
+            raise VersionLostError(
+                version.id,
+                f"{name} (commit {version.commit_number}) is lost: its stored records are gone; {_WHAT_TO_DO}",
+            )
 
 
 def _apply(  # noqa: PLR0913  # the version's block, the content it changes, and the keys kept of it
@@ -208,7 +279,7 @@ def _as_of(
     params = {"dataset_id": dataset.id, "partition_id": partition.id, "after": after, "up_to": up_to}
     tail = tx.fetch_all(_TailVersion, _TAIL, params)
     blocks = stored_blocks(tx, [version.id for version in tail])
-    _check_tail(dataset, tail, blocks, up_to)
+    _check_tail(tx, dataset, tail, blocks, up_to)
     for version in tail:
         for block in blocks:
             if block.version_id == version.id and block.kind == "records":
@@ -240,10 +311,15 @@ def slice_as_of(store: Store, context: Context, dataset: Dataset, partition_id: 
     """The slice's records as of the dataset's commit `commit_number`: each key with its fields.
 
     Raises `SnapshotError` for a commit the dataset has not reached, and when a version or base
-    the read needs is no longer kept; `LookupError` for a slice that is not the dataset's.
+    the read needs is no longer kept; `LookupError` for a slice that is not the dataset's. A version
+    found lost stays marked, though the read's transaction rolls back.
     """
-    with store.transaction(context) as tx:
-        return content_as_of(tx, dataset, partition_id, commit_number)
+    try:
+        with store.transaction(context) as tx:
+            return content_as_of(tx, dataset, partition_id, commit_number)
+    except SnapshotError as err:
+        mark_again(store, context, err)
+        raise
 
 
 def content_as_of(tx: Transaction, dataset: Dataset, partition_id: UUID, commit_number: int) -> Content:
@@ -303,15 +379,19 @@ def record_as_of(store: Store, context: Context, dataset: Dataset, key: str, com
 
     It reads each slice of the dataset as of that commit until one holds the key: fine for a
     developer's command, too slow for a page over a large dataset. Raises `SnapshotError` as
-    `slice_as_of` does, for any slice it reads.
+    `slice_as_of` does, for any slice it reads, a version found lost marked as there.
     """
-    with store.transaction(context) as tx:
-        _check_commit(tx, dataset, commit_number)
-        for partition in _partitions(tx, dataset):
-            content = _as_of(tx, dataset, partition, commit_number)
-            if key in content:
-                name = business_name(dataset.scheme, partition.values, partition.labels)
-                return RecordAsOf(key, name, content[key])
+    try:
+        with store.transaction(context) as tx:
+            _check_commit(tx, dataset, commit_number)
+            for partition in _partitions(tx, dataset):
+                content = _as_of(tx, dataset, partition, commit_number)
+                if key in content:
+                    name = business_name(dataset.scheme, partition.values, partition.labels)
+                    return RecordAsOf(key, name, content[key])
+    except SnapshotError as err:
+        mark_again(store, context, err)
+        raise
     return None
 
 
