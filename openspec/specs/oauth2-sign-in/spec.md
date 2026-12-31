@@ -315,15 +315,3 @@ When the operator sets the write side's refresh token of "shop-pos" to the same 
 Then it is refused, saying that refresh token is already used by the read side of "shop-pos"
 And the write side's refresh token stays not set
 ```
-
-### Requirement: A local run signs in the same way
-The system SHALL sign a local run of a flow in with the secrets in the project's local settings, and hand the package's code only the access token.
-
-#### Scenario: A local run reads the bills
-
-```gherkin
-Given the project's local settings hold the client details and refresh token POS 1 accepts for the read side of "shop-pos"
-When the developer runs the flow that reads the bills of "shop-pos" locally
-Then the run reads the 5 bills
-And the read was never given the client secret or the refresh token
-```
