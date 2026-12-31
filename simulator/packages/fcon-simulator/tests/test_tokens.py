@@ -26,12 +26,12 @@ CLIENT = {"grant_type": "client_credentials", "client_id": "a-client", "client_s
 REFRESH = {"grant_type": "refresh_token", "refresh_token": REFRESH_TOKEN}
 
 
-def desk_system(name: str, refresh_token: str | None) -> SimulatedSystem:
+def desk_system(name: str, *refresh_tokens: str) -> SimulatedSystem:
     """A made-up system whose only calls are the token address and one signed-in call."""
 
     def routes(state: SystemState) -> APIRouter:
         router = APIRouter()
-        desk = token_desk(state, refresh_token)
+        desk = token_desk(state, frozenset(refresh_tokens))
         add_token_route(router, desk)
 
         @router.get("/api/ping")
@@ -44,7 +44,7 @@ def desk_system(name: str, refresh_token: str | None) -> SimulatedSystem:
 
         return router
 
-    scenarios = (ACCESS_TOKENS_EXPIRED,) if refresh_token is None else (ACCESS_TOKENS_EXPIRED, REFRESH_REFUSED)
+    scenarios = (ACCESS_TOKENS_EXPIRED,) if not refresh_tokens else (ACCESS_TOKENS_EXPIRED, REFRESH_REFUSED)
     return SimulatedSystem(name=name, title=name.title(), serves=(), routes=routes, scenarios=scenarios)
 
 
@@ -55,7 +55,7 @@ def clock() -> Clock:
 
 @pytest.fixture
 def client_state(clock: Clock) -> SystemState:
-    return SystemState(desk_system("client", None), clock=clock)
+    return SystemState(desk_system("client"), clock=clock)
 
 
 @pytest.fixture
@@ -231,7 +231,7 @@ def test_a_token_still_works_after_a_reset(by_client: TestClient, client_state: 
 
 
 def test_a_token_still_works_after_a_restart(clock: Clock, tmp_path: Path):
-    system = desk_system("client", None)
+    system = desk_system("client")
     store = Store(str(tmp_path / "state.sqlite3"))
     first = SystemState(system, clock=clock, store=store)
     token = token_of(TestClient(system.app(first)), CLIENT)

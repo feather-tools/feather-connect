@@ -2,7 +2,7 @@
 
 One desk per system's state answers `POST /oauth/token` for one OAuth 2.0 grant, with RFC 6749's
 errors: client credentials (ERP 1: any non-empty client id and secret, in a Basic header or the
-form, none of them kept) or a refresh token (POS 1: the one made-up token its module names). It
+form, none of them kept) or a refresh token (POS 1: the made-up ones its module names). It
 gives random bearer tokens from `secrets`, never from the seeded random numbers (R13.9), each
 lasting TOKEN_LIFETIME on the kit's clock, and keeps the MAX_TOKENS newest with the state
 (`state.keep`), so they last across a restart and a reset. A token is never logged: the call log
@@ -42,8 +42,8 @@ REFRESH_REFUSED = Scenario(
 _desks: WeakKeyDictionary[SystemState, TokenDesk] = WeakKeyDictionary()
 
 
-def token_desk(state: SystemState, refresh_token: str | None = None) -> TokenDesk:
-    """The system's one desk, made at the first ask: for `refresh_token` when one is given, else for client credentials.
+def token_desk(state: SystemState, refresh_tokens: frozenset[str] = frozenset()) -> TokenDesk:
+    """The system's one desk, made at the first ask: for `refresh_tokens` when any is given, else for client credentials.
 
     `routes(state)` runs each time an app is built on the state, so the desk is kept per state:
     every app on it shares the tokens given.
@@ -51,7 +51,7 @@ def token_desk(state: SystemState, refresh_token: str | None = None) -> TokenDes
     with state.lock:
         desk = _desks.get(state)
         if desk is None:
-            desk = _desks[state] = TokenDesk(state, refresh_token)
+            desk = _desks[state] = TokenDesk(state, refresh_tokens)
         return desk
 
 
@@ -69,9 +69,9 @@ def add_token_route(router: APIRouter, desk: TokenDesk) -> None:
 class TokenDesk:
     """One system's sign-in: the tokens given, each with when it expires, oldest first, and the checks on them."""
 
-    def __init__(self, state: SystemState, refresh_token: str | None) -> None:
+    def __init__(self, state: SystemState, refresh_tokens: frozenset[str]) -> None:
         self.state = state
-        self.refresh_token = refresh_token
+        self.refresh_tokens = refresh_tokens
         self._times_seen_switched_on = 0
         with state.lock:
             kept = state.kept(KEPT)
@@ -98,14 +98,14 @@ class TokenDesk:
 
     def _grant_problem(self, form: Mapping[str, str], authorization: str | None) -> str | None:
         """What is wrong with the grant `form` makes, as RFC 6749 names it; None when it is good."""
-        if self.refresh_token is None:
+        if not self.refresh_tokens:
             if form.get("grant_type") != CLIENT_CREDENTIALS:
                 return "unsupported_grant_type"
             client_id, secret = _client(form, authorization)
             return None if client_id and secret else "invalid_client"
         if form.get("grant_type") != REFRESH_TOKEN_GRANT:
             return "unsupported_grant_type"
-        if form.get("refresh_token") != self.refresh_token or self.state.hits(REFRESH_REFUSED.name):
+        if form.get("refresh_token") not in self.refresh_tokens or self.state.hits(REFRESH_REFUSED.name):
             return "invalid_grant"
         return None
 
