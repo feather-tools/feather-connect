@@ -16,7 +16,7 @@ from fcon_connector_duckdb.connecting import Connection
 from fcon_connector_duckdb.statements import Sql, filled, listed, quoted, table_name, trusted
 from fcon_connector_duckdb.values import fitting, text_of
 from fcon_sdk.changes import Change, Fail
-from fcon_sdk.core.exact_json import exact_json
+from fcon_sdk.kit.exact_json import exact_json
 
 _COLUMNS = (
     "SELECT column_name, data_type FROM information_schema.columns WHERE table_catalog = current_database()"

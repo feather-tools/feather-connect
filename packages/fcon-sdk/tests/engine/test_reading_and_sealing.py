@@ -6,7 +6,7 @@ from decimal import Decimal
 import pytest
 
 import fcon_sdk as fc
-from fcon_sdk.engine import ControlledClock, Killed, MemoryEngine, RunResult, SetAside
+from fcon_sdk.engine import ControlledClock, MemoryEngine, RunResult, SetAside
 from fcon_sdk.engine.context import RunContext
 from fcon_sdk.testing import FetchingMemorySource, MemoryDestination, MemorySource
 

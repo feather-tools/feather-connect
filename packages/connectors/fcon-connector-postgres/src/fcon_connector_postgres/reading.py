@@ -130,7 +130,7 @@ class _RowSource(Source, ABC):
 class TableSource(_RowSource):
     """A table's rows, by its name (`orders` or `shop.orders`), keyed by `key`, found changed by `cursor` or read whole."""
 
-    def __init__(  # noqa: PLR0913  # the flow's options, as the kit makes the source with them
+    def __init__(  # the flow's options, as the kit makes the source with them
         self,
         *,
         table: str,
@@ -154,7 +154,7 @@ class TableSource(_RowSource):
 class QuerySource(_RowSource):
     """The rows a query gives (`sql`), keyed by `key`, found changed by `cursor` or read whole."""
 
-    def __init__(  # noqa: PLR0913  # the flow's options, as the kit makes the source with them
+    def __init__(  # the flow's options, as the kit makes the source with them
         self,
         *,
         sql: str,

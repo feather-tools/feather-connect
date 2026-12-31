@@ -27,14 +27,15 @@ Chosen option: "public modules that re-export". One implementation stays where i
 what is promised.
 
 - `fcon_sdk`, `fcon_sdk.kit`, `fcon_sdk.kit.web` (a connector's web client's answers), `kit.exact_json`,
-  `kit.signing_in` and `kit.frames` (the frame limits a connector stays inside), and `fcon_sdk.testing`
-  are the public interface. A name they list in `__all__` keeps its meaning between versions; a removal
-  or an incompatible change takes a new major version (semver, the `change-modes` skill).
-- `fcon_sdk.boundary`, `core` and `engine` are internal: any release may change them.
+  `kit.signing_in` and `kit.frames` (the frame limits a connector stays inside), `fcon_sdk.testing` and
+  the package `fcon_sdk.engine` (the in-memory engine a flow's tests run) are the public interface. A
+  name they list in `__all__` keeps its meaning between versions; a removal or an incompatible change
+  takes a new major version (semver, the `change-modes` skill).
+- `fcon_sdk.boundary` and `core`, and the modules inside `fcon_sdk.engine`, are internal: any release
+  may change them.
 - The code of every package under `packages/connectors/` and `packages/templates/` imports none of them,
   checked by `tests/test_import_rule.py`; the ready-made integrations' repository runs a copy of that
-  test. A connector's tests may use the internal engine's clock and contexts until the test kit offers
-  them (#25).
+  test. A connector's own tests may still use internal modules, to drive the package host (#25).
 
 ### Consequences
 

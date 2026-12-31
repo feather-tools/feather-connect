@@ -158,7 +158,9 @@ def test_a_secret_with_no_value_is_refused_saying_where_to_set_it():
 
 
 def test_a_secrets_value_given_as_a_setting_is_refused():
-    error = refused("secret-set-as-setting", Every.resolve, environment={"token": "value-of-the-token"}, secrets=SECRETS)
+    error = refused(
+        "secret-set-as-setting", Every.resolve, environment={"token": "value-of-the-token"}, secrets=SECRETS
+    )
 
     assert "Never write a secret's value in a setting" in error.fix
 

@@ -28,6 +28,7 @@ from fcon_sdk.boundary.context import HostContext, Wire, masked_record
 from fcon_sdk.boundary.crossing import crossing
 from fcon_sdk.boundary.endings import ended
 from fcon_sdk.boundary.frames import ProtocolError
+from fcon_sdk.boundary.labels import slice_labels
 from fcon_sdk.boundary.signing_in import SignInFail, TokenRejected
 from fcon_sdk.changes import Fail, Record, Retry
 from fcon_sdk.core.order import last_answers
@@ -193,14 +194,17 @@ def _answered(dataset: Dataset, batch: Sequence[str], answer: _Answer) -> list[s
     return [key for key in batch if key in returned]
 
 
-def _body(dataset: Dataset, records: Sequence[Mapping[str, object]], ctx: HostContext, wire: Wire) -> bytes:
-    """The block's records as they cross: transformed, checked, masked of the task's secrets.
+def _body(
+    dataset: Dataset, records: Sequence[Mapping[str, object]], ctx: HostContext, wire: Wire
+) -> tuple[bytes, list[dict[str, object]]]:
+    """The block's records as they cross, transformed, checked, masked of the task's secrets; their slices' labels.
 
     A record a transform skipped does not cross; its key is answered all the same, so the hub
     notes its tickets (newest-version-wins, design decision 3).
     """
     crossed = [each for record in records if (each := crossing(dataset, record, ctx)) is not None]
-    return encode_block([masked_record(wire.redactor, each) for each in crossed])
+    masked_records = [masked_record(wire.redactor, each) for each in crossed]
+    return encode_block(masked_records), slice_labels(dataset, masked_records)
 
 
 def _sent(
@@ -211,7 +215,7 @@ def _sent(
     Raises `ProtocolError` for an answer that is neither, and `Fail` for a block over the cap.
     """
     for number, answer in enumerate(answers, start=1):
-        body = _body(dataset, answer.records, ctx, wire)
+        body, labels = _body(dataset, answer.records, ctx, wire)
         if len(body) > wire.body_cap:
             raise Fail(f"a block of {len(body)} bytes is over the cap of {wire.body_cap}: records are too large")
         wire.send_block(
@@ -224,6 +228,7 @@ def _sent(
             last=number == blocks,
             read=len(answer.records),
             **closing(answer.closed_through),
+            **({"labels": labels} if labels else {}),
         )
         reply = wire.receive()
         if reply.type == "stop":

@@ -155,9 +155,7 @@ def test_a_viewer_cannot_check_a_project(api: TestClient, make_token: MakeToken)
     [{}, {"catalog": {"package": "Not A Name"}}],
     ids=["no-catalog", "not-definitions"],
 )
-def test_a_check_takes_a_catalog(
-    api: TestClient, make_token: MakeToken, body: dict[str, object]
-):
+def test_a_check_takes_a_catalog(api: TestClient, make_token: MakeToken, body: dict[str, object]):
     answer = api.post("/api/v1/check", json=body, headers={"Authorization": f"Bearer {make_token(Role.OPERATOR)}"})
 
     assert (answer.status_code, answer.json()["error"]["code"]) == (422, "bad-request")

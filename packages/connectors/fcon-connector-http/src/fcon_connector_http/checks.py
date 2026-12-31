@@ -9,9 +9,9 @@ for each set side.
 
 from fcon_connector_http.calls import Api
 from fcon_connector_http.refusals import UNAUTHORIZED
-from fcon_sdk.boundary.web import PassingAnswer, RedirectedElsewhere
 from fcon_sdk.changes import Fail, Retry
 from fcon_sdk.connectors import Context
+from fcon_sdk.kit.web import PassingAnswer, RedirectedElsewhere
 
 
 def check_side(ctx: Context) -> None:

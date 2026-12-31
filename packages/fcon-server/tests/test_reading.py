@@ -21,6 +21,7 @@ from fcon_server.data.reading import (
     Read,
     ReadCounts,
     ReadSettings,
+    SliceLabels,
     clean_up_in,
     clean_up_read,
     park_read,
@@ -290,6 +291,43 @@ def test_a_candidate_is_written_with_the_fingerprint_it_was_read_with(store: Sto
     assert [record.fingerprint for record in records_of_read(store, tenant, read.read_id)] == [
         record_fingerprint(an_order(1001), None)
     ]
+
+
+def test_a_field_the_dataset_leaves_out_of_its_fingerprint_makes_no_change(store: Store, tenant: Context):
+    dataset = replace(orders(), fingerprint_exclude=("read_at",))
+    first = start_read(store, tenant, dataset)
+    first.add([an_order(1001) | {"read_at": "2026-10-18T09:00:00+00:00"}])
+    first.seal()
+    read = start_read(store, tenant, dataset)
+
+    read.add([an_order(1001) | {"read_at": "2026-10-18T10:00:00+00:00"}])
+
+    assert blocks_of_read(store, tenant, read.read_id) == 0
+    assert [record.fingerprint for record in records_of_read(store, tenant, first.read_id)] == [
+        record_fingerprint(an_order(1001), None)
+    ]
+
+
+def test_a_label_given_again_unchanged_writes_nothing(store: Store, tenant: Context):
+    read = start_read(store, tenant, orders())
+    north = SliceLabels(SHOP_12_ON_18_OCT, {"shop": "North"})
+
+    read.add_block([an_order(1001)], labels=[north])
+    read.add_block([an_order(1002)], labels=[north])
+
+    with store.transaction(tenant) as tx:
+        found = tx.fetch_all(
+            Labelled,
+            "SELECT labels, row_version FROM fcon.partition WHERE tenant_id = %(tenant_id)s AND dataset_id = %(id)s",
+            {"id": read.dataset.id},
+        )
+    assert found == [Labelled({"shop": "North"}, 2)]  # made with no label, then labelled once
+
+
+@dataclass(frozen=True)
+class Labelled:
+    labels: dict[str, str]
+    row_version: int
 
 
 # -- a read resumed after waiting for its budget ---------------------------------------------------

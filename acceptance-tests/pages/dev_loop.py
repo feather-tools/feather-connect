@@ -24,12 +24,15 @@ DEV, ENV_FLAG, JSON_FLAG = "dev", "--env", "--json"
 HUB = "dev"  # the environment's name, which `fcon dev` takes when none is given
 DESTINATION = "orders-sync-destination"  # the flow's one route, as `fcon new flow` names it
 A_FOURTH_ORDER = '{"id": 4, "name": "fourth"}'
+READ_AT, FIRST_READ, LATER_READ = "read_at", "2026-12-01T09:00:00+00:00", "2026-12-01T10:00:00+00:00"
+_LEFT_OUT = ', fingerprint_exclude=("%s",)' % READ_AT  # the dataset's fields that make no change
 
 # What the command says.
 ONLY_THIS_MACHINE = "a flow is tried only on a server on this machine"
 IS_PROTECTED = "%s is protected"
 
 _SAMPLE = re.compile(r"^SAMPLE = \[.*?\]$", re.MULTILINE | re.DOTALL)
+_SAMPLE_NAME = re.compile(r'("name": "\w+")\}')
 _PUBLISHED = "SELECT count(*) FROM fcon.package WHERE name = %(package)s"
 
 
@@ -81,6 +84,24 @@ class DevLoop:
         self.try_flow(flow)
         problem = self.project.exited(pc.FINE)
         assert problem is None, problem
+
+    def tried_with_read_times(self, flow, folder):
+        """The flow started in a new project, each sample saying when it was read, a field its dataset leaves out
+        of its fingerprint; then tried once, well."""
+        self.project.started_flow(folder, flow)
+        path = self.project.folder / pc.FLOW_MODULE
+        text = _SAMPLE_NAME.sub(r'\1, "%s": "%s"}' % (READ_AT, FIRST_READ), path.read_text(encoding="utf-8"))
+        assert text.count(FIRST_READ) == 3, text
+        path.write_text(text.replace("change=fc.Full())", "change=fc.Full()%s)" % _LEFT_OUT, 1), encoding="utf-8")
+        assert _LEFT_OUT in path.read_text(encoding="utf-8")
+        self.try_flow(flow)
+        problem = self.project.exited(pc.FINE)
+        assert problem is None, problem
+
+    def read_again_later(self):
+        """Each sample says it was read an hour later; nothing else of it changes."""
+        path = self.project.folder / pc.FLOW_MODULE
+        path.write_text(path.read_text(encoding="utf-8").replace(FIRST_READ, LATER_READ), encoding="utf-8")
 
     def add_fourth_order(self):
         """The flow's source gives a fourth order from now on."""

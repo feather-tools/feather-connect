@@ -13,8 +13,8 @@ or keys fetched, is `event_reads.py`'s): a slice of a dataset read from a table
 through its row's source, the table's field set on each record to the row's name (#94). Each block's records go through the
 dataset transforms and the shape check (an invalid record is marked with its reason, not dropped,
 #49 round 5), are masked of the task's secrets and sent beside their source keys (round 6), with the keys the
-source says are gone (http-connector, design decision 7); then
-the host waits for the supervisor's answer before reading on (decision 3). It ends the task with
+source says are gone (http-connector, design decision 7) and the labels the flow gives the slices
+they name (`labels.py`); then the host waits for the supervisor's answer before reading on (decision 3). It ends the task with
 an `end` frame saying how (decision 7), or a `crash` frame when it runs out of memory.
 
 A `deliver` task sends a block of a route's changes to its destination, shaped by the route's
@@ -55,6 +55,7 @@ from fcon_sdk.boundary.endings import ended
 from fcon_sdk.boundary.event_reads import EventRecord, events_of, read_events, read_fetched
 from fcon_sdk.boundary.frames import BLOCK_CAP, DELETED_KEYS_CAP, Frame, ProtocolError, read_frame
 from fcon_sdk.boundary.judging import ShapedBlock, encode_current, encode_shaped
+from fcon_sdk.boundary.labels import slice_labels
 from fcon_sdk.boundary.secrets import Redactor
 from fcon_sdk.boundary.self_check import CheckTask, run_check
 from fcon_sdk.boundary.signing_in import hidden_values, sign_in_of_task
@@ -264,10 +265,11 @@ def _last_of_each_key(dataset: Dataset, records: Sequence[Record]) -> Sequence[R
 
 def _block_body(
     task: ReadTask, dataset: Dataset, block: Block, ctx: HostContext, redactor: Redactor
-) -> tuple[bytes, list[str]]:
+) -> tuple[bytes, list[str], list[dict[str, object]]]:
     """The block's records as they cross: the slice's when listed, their row's, transformed, checked, masked.
 
-    And the keys of those a transform skipped, masked: read all the same, so a complete read keeps them.
+    And the keys of those a transform skipped, masked: read all the same, so a complete read keeps them;
+    and the labels of the slices the records name (`labels.slice_labels`).
     """
     listed = _of_slice(dataset, task.partition, block.records) if task.list_all else block.records
     records = _last_of_each_key(dataset, _owned(dataset, task.partition, listed))
@@ -279,7 +281,8 @@ def _block_body(
             skipped.append(redactor.text(str(record[dataset.key_field])))
         else:
             crossed.append(each)
-    return encode_block([masked_record(redactor, each) for each in crossed]), skipped
+    masked_records = [masked_record(redactor, each) for each in crossed]
+    return encode_block(masked_records), skipped, slice_labels(dataset, masked_records)
 
 
 def _deleted_keys(dataset: Dataset, block: Block) -> list[str]:
@@ -350,7 +353,7 @@ def _read(task: ReadTask, dataset: Dataset, ctx: HostContext, wire: Wire) -> dic
     blocks: Iterator[Block] = source.list_all(ctx) if task.list_all else source.read(ctx, task.position, task.partition)
     try:
         for block in blocks:
-            body, skipped = _block_body(task, dataset, block, ctx, wire.redactor)
+            body, skipped, labels = _block_body(task, dataset, block, ctx, wire.redactor)
             if len(body) > task.block_cap:
                 raise Fail(f"a block of {len(body)} bytes is over the cap of {task.block_cap}: yield smaller blocks")
             deleted_keys = _deleted_keys(dataset, block)
@@ -369,6 +372,7 @@ def _read(task: ReadTask, dataset: Dataset, ctx: HostContext, wire: Wire) -> dic
                 **closing(None if task.list_all else block.closed_through),
                 **({"deleted_keys": deleted_keys} if deleted_keys else {}),
                 **({"skipped": skipped} if skipped else {}),
+                **({"labels": labels} if labels else {}),
             )
             if (end := _answered(wire, ctx)) is not _GO_ON:
                 return end

@@ -67,6 +67,7 @@ def dataset_of(dataset_id: UUID, definition: dict[str, object], package_version_
         key_field=str(definition["key"]),
         scheme=Scheme(tuple(Field(**each) for each in fields), str(definition["time_zone"])),
         shape=None if shape is None else tuple(shape),
+        fingerprint_exclude=tuple(str(each) for each in cast(list[object], definition.get("fingerprint_exclude", []))),
         allows_empty=bool(definition["allow_empty"]),
         package_version_id=package_version_id,
         row_field=None if table is None else str(table["field"]),

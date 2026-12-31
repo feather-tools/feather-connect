@@ -31,3 +31,11 @@ def test_a_dataset_that_takes_events_notes_every_answers_tickets(event_kind: str
 
 def test_a_polled_dataset_that_takes_no_events_notes_only_its_candidates_tickets():
     assert not dataset_of(new_id(), orders(), new_id()).is_pushed
+
+
+def test_the_fields_a_dataset_leaves_out_of_its_fingerprint_come_from_its_definition():
+    assert dataset_of(new_id(), orders(fingerprint_exclude=["read_at"]), new_id()).fingerprint_exclude == ("read_at",)
+
+
+def test_a_definition_that_names_no_exclusions_excludes_nothing():
+    assert dataset_of(new_id(), orders(), new_id()).fingerprint_exclude == ()
