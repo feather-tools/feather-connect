@@ -19,4 +19,4 @@
 
 ## 4. Completion
 
-- [ ] 4.1 Local checks, Codex review, archive
+- [x] 4.1 Local checks, Codex review, archive
