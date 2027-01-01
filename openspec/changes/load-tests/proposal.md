@@ -18,7 +18,8 @@ and its last runs. A slowdown shows within a week, with the numbers to find it b
   server and one worker sharing 2 processors and 4 GB, with as much again for Postgres; and a webhook's answer (Q-18) is
   judged at 99 in 100.
 
-Not in this change: making anything faster. Q-01 is missed until #254 is fixed, and the report says so without failing.
+Not in this change: making anything faster. Q-01 is measured with one worker, as the standard setup has; with two,
+webhooks wait for each other (#148).
 
 ## Capabilities
 

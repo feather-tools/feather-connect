@@ -449,7 +449,7 @@ Each must pass before the milestone it belongs to is released.
 
 | ID | Target | Checked by | M |
 |---|---|---|---|
-| Q-01 | Webhook received to destination updated: 30 s or less for 95 in 100 events (aim: 5 s), at 50 events a second | The weekly load run (#283). Missed until #254 is fixed | M1 |
+| Q-01 | Webhook received to destination updated: 30 s or less for 95 in 100 events (aim: 5 s), at 50 events a second | The weekly load run (#283), with one worker | M1 |
 | Q-02 | At least 15,000 rows a second per worker from source to spool in M1, and 20,000 in M2 (owner, 30-Nov-2026; #48) | The weekly load run (#283): a first load of a million new records, until its version is sealed | M1 |
 | Q-03 | At least 5 million records a day per environment on the smallest supported deployment: one server and one worker sharing 2 processors and 4 GB, and as much again for Postgres (owner, 1-Jan-2027) | The weekly load run (#283) | M1 |
 | Q-04 | No delivery lost or doubled when any process is killed, the database restarts, or the network is slow | The crash tests, and the weekly durability run (#47) | M1 |

@@ -37,7 +37,7 @@ costs money on a public repository too.
 ### 3. A known miss is named, and does not fail the run
 
 A run that fails every week is soon ignored. So a target the product is known to miss carries its issue, and the report
-says it first. Rejected: leaving the number out until its issue is fixed, which loses the "before".
+says it first. Getting 20% worse than usual still fails it. Rejected: leaving the number out until its issue is fixed, which loses the "before".
 
 ### 4. Each measurement has a hub of its own
 

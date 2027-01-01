@@ -1574,8 +1574,8 @@ each route before the workers start, with the destination's owner when in doubt:
   middle of the last 4 runs on `main` on the same kind of processor. GitHub's machines differ, so the report names
   the processor, and how many runs it could compare with. With fewer than 3 such runs, only the target counts. Exit code 2: the run could not finish.
 - **A known miss** is a target the product is known not to reach yet. Its issue is in `KNOWN_MISSES`
-  (`scripts/load_report.py`); the report says so first, and the run does not fail for it. The change that
-  closes the issue takes the mark out. Releasing with one is the owner's decision.
+  (`scripts/load_report.py`); the report says so first, and the run does not fail for it, unless it is 20%
+  worse than usual. The change that closes the issue takes the mark out. Releasing with one is the owner's decision.
 - **If it is too slow:** start the workflow again first, as one run can land on a busy machine. If it stays slow,
   compare the commit in the last good report with this one's, and measure both on one machine with `--only`. Open an
   issue with both reports. A slowdown that is accepted stops failing by itself after about three runs, as long as the

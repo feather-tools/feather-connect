@@ -64,16 +64,22 @@ def test_a_slowdown_that_is_accepted_stops_failing_after_three_runs():
 def test_a_known_miss_comes_first_and_does_not_fail_the_run(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setitem(KNOWN_MISSES, "arrival", 254)
 
-    lines = judged(_run(first_load=20_000, arrival=500), [_run(arrival=40)] * 4)
+    lines = judged(_run(first_load=20_000, arrival=40), [_run(arrival=38)] * 4)
 
     assert [(each.name, each.verdict) for each in lines] == [("arrival", "missed, known: #254"), ("first-load", "ok")]
     assert not any(each.is_too_slow for each in lines)
 
 
-def test_a_known_miss_that_is_met_says_to_take_its_mark_out(monkeypatch: pytest.MonkeyPatch):
+def test_a_known_miss_that_gets_much_worse_is_too_slow(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setitem(KNOWN_MISSES, "arrival", 254)
 
-    assert _only(judged(_run(arrival=5), [])).verdict == "met: take the mark of #254 out"
+    assert _only(judged(_run(arrival=60), [_run(arrival=40)] * 4)).verdict == "TOO SLOW: 50% worse than usual"
+
+
+def test_a_known_miss_that_is_met_still_shows_its_mark(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setitem(KNOWN_MISSES, "arrival", 254)
+
+    assert _only(judged(_run(arrival=5), [])).verdict == "met, still marked: #254"
 
 
 def test_a_number_without_a_target_is_only_reported():
