@@ -639,16 +639,17 @@ def _run_deliver(task: DeliverTask, body: bytes, wire: Wire) -> _Answer:
     beside the piece itself, masked, then name the source keys sent nothing. Raises `ProtocolError`
     for a body the hub never sends, and `MemoryError`. Nothing is sent once the task's time to send,
     `send_by` on the steady clock it shares with its worker on the one machine, has passed: checked
-    once shaped, just before the block goes to the destination (#255, #202 group 1 B), so a pause of
-    either process since the worker set it counts. A block that started in time is written whole.
+    as the block comes, before the route's transforms (#255, #202 group 1 B), so a pause of either
+    process since the worker set it counts, and transforms that take long never use up a healthy
+    task's time. A block that started in time is shaped and written whole.
     """
     block = task.block(body)
     send_by = task.send_by
 
     def send(route: Route, shaping: RouteShaping, ctx: HostContext) -> tuple[str, bytes]:
         """The block's outcomes, once shaped and sent."""
-        made = RoutePieces(block.changes) if task.reverse or task.ready else shaped(block, shaping, ctx)
         in_time(send_by)
+        made = RoutePieces(block.changes) if task.reverse or task.ready else shaped(block, shaping, ctx)
         outcomes = outcomes_of(route.connector, ctx, replace(block, changes=made.sent), reversing=task.reverse)
         pieces = _masked_pieces(wire.redactor, made.sent)
         masked_outcomes = _masked_outcomes(wire.redactor, outcomes)
