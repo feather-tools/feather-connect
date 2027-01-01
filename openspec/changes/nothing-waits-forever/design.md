@@ -73,21 +73,28 @@ while it is sent.
 
 The row that names the scheduling server gets the time its turn ends. It takes its turn, or another
 server takes it over, only when that time has passed, raising the term; it renews it at each tick, at
-its term. Writes that need the turn check the term and that its lease has not ended, so a frozen server
-that wakes writes nothing. Its tick records when it last scheduled. Any server that finds nothing
-scheduled for three minutes logs it as an error, and the workers' list says so. The product has no
-alerts yet (#127), so this log line is the alert the design asks for until it does.
+its term, and stepping down ends it. The lease lasts 20 seconds, four ticks. Writes that need the turn
+check the term and that its lease has not ended, so a frozen server that wakes writes nothing. When the
+lease ended, or the turn was taken, tells since when nothing has been scheduled: no other column. Any
+server that follows and finds nothing scheduled for three minutes logs it as an error, once while it
+lasts; the workers' list already says "no server schedules" once the lease has ended. The product has
+no alerts yet (#127), so this log line is the alert the design asks for until it does. ADR 0070,
+proposed, records the lease in place of ADR 0035's session lock.
 
 Rejected: keeping the advisory lock and adding keep-alives. A frozen process's connection stays alive,
 so its lock never goes.
 
 ### 5. A database error that never clears fails after a limit in time, not in tries
 
-A task records when its database errors began, cleared when it next gets through. It waits longer each
-time, as a retry does, and spends no try, so a short outage is still ridden out. Once the errors have
-lasted longer than the limit (`FCON_WORKER_DATABASE_RETRY_FOR`, 15 minutes by default), the work fails
-for good, saying what is wrong and what to do. This covers reads, deliveries before their attempt, and
-event seals.
+A task records when its database errors began (`database_failing_since`), set by the one ending that
+retries a database error and cleared by every other ending. It waits about as long as its errors have
+lasted so far, from the first wait up to the longest, and spends no try, so a short outage is still
+ridden out. Once the errors have lasted the limit (`FCON_WORKER_DATABASE_RETRY_FOR`, 15 minutes by
+default), the task fails for good, saying what is wrong and what to do; a delivery not started yet
+fails with it. This covers reads and deliveries before their attempt, plans and seals, and every run
+the supervisor sees end on a database error, event seals among them, which it gave up to the sweeper
+before. A database that fails the retry itself gives the task up to the sweeper, as before. A
+statement stopped over its time limit still spends a try.
 
 Rejected: counting the errors as tries, which a short outage would use up.
 

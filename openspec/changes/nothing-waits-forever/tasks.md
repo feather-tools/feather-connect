@@ -19,18 +19,18 @@
 
 ## 4. Build 8 C: a frozen scheduling server (#257)
 
-- [ ] 4.1 Migration: the scheduler's lease and when it last scheduled
-- [ ] 4.2 The turn is taken, renewed and taken over by the lease; writes check it
-- [ ] 4.3 Nothing scheduled for three minutes is logged as an error and shown on the workers' list
-- [ ] 4.4 The #257 crash test passes
+- [x] 4.1 Migration: the scheduler's lease
+- [x] 4.2 The turn is taken, renewed and taken over by the lease; writes check it
+- [x] 4.3 Nothing scheduled for three minutes is logged as an error; the workers' list says no server schedules
+- [x] 4.4 The #257 crash test passes
 
 ## 5. Build 8 D: a database error that never clears (#202 item 1)
 
-- [ ] 5.1 Migration: when a task's database errors began
-- [ ] 5.2 Reads, deliveries before their attempt and event seals fail for good past the limit
-- [ ] 5.3 `FCON_WORKER_DATABASE_RETRY_FOR`, documented
+- [x] 5.1 Migration: when a task's database errors began
+- [x] 5.2 Reads, deliveries before their attempt, plans, seals and event seals fail for good past the limit
+- [x] 5.3 `FCON_WORKER_DATABASE_RETRY_FOR`, documented
 
 ## 6. Checks
 
-- [ ] 6.1 `docs/runbook.md`, `docs/requirements.md` § 7
+- [x] 6.1 `docs/runbook.md`, `docs/requirements.md` § 7
 - [ ] 6.2 Inner tests of the touched files; the crash and fault tests; static checks; `openspec validate`
