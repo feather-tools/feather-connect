@@ -74,7 +74,7 @@ def test_an_operators_change_to_a_precondition_the_flow_has_applies():
 
 
 def test_a_mode_of_an_earlier_version_is_the_mode_it_means():
-    assert policy(operator={"approval": "always"}).mode == "every-delivery"
+    assert policy(operator={"approval": "every-delivery"}).mode == "every-delivery"
 
 
 def test_an_operators_rule_goes_over_the_flows_of_its_name():
@@ -175,7 +175,7 @@ def test_what_is_no_share_is_none(typed: str):
 
 def test_the_fingerprint_is_the_same_however_the_policy_came_about():
     flows = policy({"approval": "every-delivery", MOVES: "price change > 30%", FREE: "any new"})
-    operators = policy({FREE: "any new"}, {MOVES: "price change > 30%", "approval": "always"})
+    operators = policy({FREE: "any new"}, {MOVES: "price change > 30%", "approval": "every-delivery"})
 
     assert flows.fingerprint == operators.fingerprint
 

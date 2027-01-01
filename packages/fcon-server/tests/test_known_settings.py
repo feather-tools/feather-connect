@@ -350,8 +350,6 @@ def test_a_setting_of_another_kind_is_unknown():
     ("setting", "typed", "canonical"),
     [
         ("approval", "watch", "watch"),
-        ("approval", "always", "every-delivery"),
-        ("approval", "per-record", "every-record"),
         ("approval-group", " department ", "department"),
         ("mass-delete-number", "0050", "50"),
         ("mass-delete-number", "none", "none"),

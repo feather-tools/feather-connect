@@ -46,33 +46,6 @@ def test_a_rule_is_written_back_as_its_line(line: str, rule: Rule):
     assert str(rule) == line
 
 
-EARLIER_WORDS: list[tuple[str, str]] = [
-    ("price moves over 30%", "price change > 30%"),
-    ("price moves over 5.00", "price change > 5.00"),
-    ("price below 1.00", "price < 1.00"),
-    ("price above 9999", "price > 9999"),
-    ("balance below -50, hold group", "balance < -50, hold group"),
-]
-
-
-@pytest.mark.parametrize(("words", "symbols"), EARLIER_WORDS)
-def test_a_line_in_the_earlier_words_is_read_as_the_rule_its_symbols_spell(words: str, symbols: str):
-    assert read_rule(words) == read_rule(symbols)
-
-
-@pytest.mark.parametrize(("words", "symbols"), EARLIER_WORDS)
-def test_a_line_in_the_earlier_words_is_written_back_with_symbols(words: str, symbols: str):
-    assert str(read_rule(words)) == symbols
-
-
-def test_change_before_a_greater_than_is_always_the_move():
-    assert read_rule("price change > 5") == Moves("price", Decimal(5), is_percent=False)
-
-
-def test_a_rule_holds_only_the_change_unless_it_says_more():
-    assert read_rule("any delete").scope == "change"
-
-
 @pytest.mark.parametrize(
     ("typed", "canonical"),
     [
@@ -85,8 +58,6 @@ def test_a_rule_holds_only_the_change_unless_it_says_more():
         ("price>-5", "price > -5"),
         ("price < -0.00", "price < 0.00"),
         ("price change > 100%", "price change > 100%"),
-        ("  price   moves  over 30 %  ", "price change > 30%"),
-        ("price  above  01.00", "price > 1.00"),
         ("any  delete ,hold   group", "any delete, hold group"),
     ],
 )
@@ -119,9 +90,9 @@ def test_a_fields_name_keeps_its_own_spaces():
         "< 1.00",
         "price < NaN",
         "price < ١",  # an Arabic-Indic one: a digit, but not one the grammar spells
-        "price moves over",  # the earlier words are read as strictly as the symbols
-        "price moves over -30%",
-        "price below 30%",
+        "price moves over 30%",  # a rule is written with symbols alone (ADR 0068)
+        "price below 1.00",
+        "price above 9999",
         "below 1.00",
         "any",
         "any insert",

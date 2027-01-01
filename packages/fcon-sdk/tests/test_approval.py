@@ -32,8 +32,6 @@ def test_a_route_that_says_nothing_about_approval_gives_no_settings(crm: fc.Dest
         ("every-record", "every-record"),
         ("watch", "watch"),
         ("never", "never"),
-        ("always", "every-delivery"),
-        ("per-record", "every-record"),
     ],
 )
 def test_a_mode_alone_may_be_given_as_a_text(crm: fc.Destination, given: Any, mode: str):

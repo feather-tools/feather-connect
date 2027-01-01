@@ -31,6 +31,7 @@ WHOLE_DELIVERY = "delivery"  # a hold's kind: the delivery waits as a whole; "re
 WAITING_TOO_LONG = "waiting_too_long"  # in a hold of `fcon holds --json`: true once it passes the route's limit
 MATCHED_BY_RULE = "matched_by_rule"  # in a delivery of `fcon data deliveries --json`: {"price-moves": 1}
 FLOW_REQUIRES = "the flow requires at least"
+NO_RULE = "is not a rule: a rule is one of"
 LAPSED = "the operator's, %s, no longer applies: the flow has no such precondition now"
 NEEDS_A_REASON = "needs a reason"
 SETTING_VALUE, SETTING_BY, SETTING_NOTE = 1, 2, -1  # the columns of `fcon settings show`: value, set by, note
@@ -100,6 +101,10 @@ class Approvals:
         """Why the latest setting was not refused because the flow requires at least that limit, if so."""
         return self.deliveries.refused(FLOW_REQUIRES, limit)
 
+    def rule_refused(self, line):
+        """Why the latest setting was not refused as no rule, giving `line` as how one is written, if so."""
+        return self.deliveries.refused(NO_RULE, line)
+
     def _rule_shown(self, route, name):
         """The columns of the rule's line in `fcon settings show`; fails when it shows no such rule."""
         result = self.project.catalog.show(self.project.full_name(route))
@@ -113,11 +118,6 @@ class Approvals:
         columns = self._rule_shown(route, name)
         shown = (columns[SETTING_VALUE], columns[SETTING_BY], columns[SETTING_NOTE])
         return None if shown == (operators, OPERATORS, THE_CODES % flows) else "it shows %r" % (shown,)
-
-    def shows_rule_as(self, route, name, line):
-        """Why `fcon settings show` does not give the rule's value in force as that line, if so."""
-        shown = self._rule_shown(route, name)[SETTING_VALUE]
-        return None if shown == line else "it shows %s as %r, not %r" % (rules.RULE_SETTING % name, shown, line)
 
     def shows_lapsed(self, route, name, operators):
         """Why `fcon settings show` does not give the rule as off, saying the operator's no longer applies, if so."""

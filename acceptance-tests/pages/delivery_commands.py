@@ -85,7 +85,7 @@ _DELIVER_TASKS_TO_WORK = """
 ON = "on"
 SWITCHED_ON, SWITCHED_OFF = "on", "off"
 PAUSED_UNTIL = "paused-until"
-APPROVAL, ALWAYS = "approval", "always"
+APPROVAL, EVERY_DELIVERY = "approval", "every-delivery"
 BATCH_SIZE = "batch-size"
 PARENT_WAIT_LIMIT = "parent-wait-limit"
 PAUSE_HOURS = 12  # "paused for the night"
@@ -204,7 +204,7 @@ class DeliveryCommands:
         self._clear(route, PAUSED_UNTIL)
 
     def needs_approval(self, route):
-        self._set(route, APPROVAL, ALWAYS)
+        self._set(route, APPROVAL, EVERY_DELIVERY)
 
     def in_blocks_of(self, route, size):
         self._set(route, BATCH_SIZE, str(size))
