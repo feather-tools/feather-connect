@@ -112,3 +112,19 @@ def test_a_save_that_names_no_addresses_is_refused_and_keeps_nothing(site: Site,
 
     assert alert_of(save(operator, form)) == (409, ADDRESSES_CHANGED)
     assert set_secrets(site) == ["read.client-secret"]
+
+
+def test_the_refusal_is_audited_and_logged_naming_the_secret_never_its_value(
+    site: Site, operator: TestClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    form = opened_form(operator)
+    set_value(site.store, site.context, "write.base_url", OTHER_BASE_URL)
+
+    with caplog.at_level(logging.INFO, logger="fcon.connections"):
+        save(operator, form)
+
+    [refused] = refusals(site)
+    [line] = [each.getMessage() for each in caplog.records if each.name == "fcon.connections"]
+    assert refused == (f"{ERP}/write.client-secret", ADDRESSES_CHANGED[0].lower() + ADDRESSES_CHANGED[1:])
+    assert "write.client-secret of shop-erp: the addresses of shop-erp's write side were changed" in line
+    assert WRITE_SECRET not in line
