@@ -1,0 +1,58 @@
+"""A sign-in secret's form on a connection's page while its side's addresses change, through the whole app (issue 159).
+
+refuse-stale-secret-form design decisions 1 to 4. "shop-flows 1.0" posts its sales through
+"shop-erp", the write side's addresses set and its own client secret not. The form carries the
+fingerprint of the addresses the page shows; a save whose side's addresses changed since is
+refused (409), saying so, and keeps nothing.
+"""
+
+from collections.abc import Iterator
+
+import pytest
+from bs4 import Tag
+from fastapi.testclient import TestClient
+from httpx2 import Response
+from pages_kit import Site, a_site, alert_of, page, signed_in
+from read_client_kit import ERP, KEY, WRITE_SECRET, given_erp, set_value
+
+pytestmark = pytest.mark.database
+
+PAGE = f"/connections/{ERP}"
+OTHER_BASE_URL = "https://other.example.test/api"
+ADDRESSES_CHANGED = (
+    "The addresses of shop-erp's write side were changed by someone else since you opened this form. "
+    "Nothing was saved. Check the addresses, then enter the secret again."
+)
+
+
+@pytest.fixture
+def site(empty_database_url: str) -> Site:
+    site = a_site(empty_database_url)
+    given_erp(site.store, site.context)
+    return site
+
+
+@pytest.fixture
+def operator(site: Site) -> Iterator[TestClient]:
+    with signed_in(site, key=KEY) as client:
+        yield client
+
+
+def opened_form(client: TestClient) -> Tag:
+    """The form of the write side's client secret, opened on the connection's page."""
+    form = page(client, f"{PAGE}?secret=write.client-secret").select_one("form:has(input[name=value][type=password])")
+    assert form is not None, "no open form for the secret"
+    return form
+
+
+def save(client: TestClient, form: Tag, value: str = WRITE_SECRET, reason: str = "a write client") -> Response:
+    """Posts the form as the browser does, with its hidden fields and what the operator typed."""
+    hidden = {str(each["name"]): str(each["value"]) for each in form.select("input[type=hidden]")}
+    return client.post(str(form["action"]), data={**hidden, "value": value, "reason": reason})
+
+
+def test_a_save_after_the_base_address_changed_is_refused_saying_so(site: Site, operator: TestClient) -> None:
+    form = opened_form(operator)
+    set_value(site.store, site.context, "write.base_url", OTHER_BASE_URL)
+
+    assert alert_of(save(operator, form)) == (409, ADDRESSES_CHANGED)
