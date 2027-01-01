@@ -17,7 +17,6 @@ Standard library only, and git.
 
 import argparse
 import hashlib
-import html
 import re
 import subprocess
 import sys
@@ -30,7 +29,7 @@ from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from product_index import build_wheels
+from product_index import NoWheelsError, build_wheels, project_of, sha256_of, write_index
 
 ROOT = Path(__file__).resolve().parent.parent
 PRODUCT = ("fcon-sdk", "fcon-server", "fcon-cli")
@@ -245,49 +244,6 @@ def write_setup(root: Path, version: str, image: str, output: Path) -> Path:
     return path
 
 
-def _sha256(path: Path) -> str:
-    """The file's SHA-256, in hex."""
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def _project(wheel: Path) -> str:
-    """The package a wheel is of, as an index's address takes it: fcon_sdk-0.1.0-... is of fcon-sdk."""
-    return wheel.name.split("-", 1)[0].replace("_", "-").lower()
-
-
-def _page(title: str, links: Iterable[tuple[str, str]]) -> str:
-    """A page of a simple package index (PEP 503): a link for each (address, text)."""
-    anchors = "".join(f'<a href="{html.escape(address)}">{html.escape(text)}</a><br>\n' for address, text in links)
-    return (
-        '<!DOCTYPE html>\n<html lang="en">\n<head><meta charset="utf-8">'
-        f'<meta name="pypi:repository-version" content="1.0"><title>{html.escape(title)}</title></head>\n'
-        f"<body>\n<h1>{html.escape(title)}</h1>\n{anchors}</body>\n</html>\n"
-    )
-
-
-def write_index(wheels: Path, site: Path) -> None:
-    """Writes the package index of every wheel in `wheels` into `site`, under simple/, the wheels beside their page.
-
-    Raises `ReleaseError` when there is no wheel: the site is replaced whole, so an empty one would take every
-    released version away.
-    """
-    by_project: dict[str, list[Path]] = {}
-    for wheel in sorted(wheels.glob("*.whl")):
-        by_project.setdefault(_project(wheel), []).append(wheel)
-    if not by_project:
-        raise ReleaseError(f"There is no wheel in {wheels}, so the index would be empty. Nothing was written.")
-    simple = site / "simple"
-    for project, files in by_project.items():
-        folder = simple / project
-        folder.mkdir(parents=True, exist_ok=True)
-        for wheel in files:
-            (folder / wheel.name).write_bytes(wheel.read_bytes())
-        links = [(f"{wheel.name}#sha256={_sha256(wheel)}", wheel.name) for wheel in files]
-        (folder / "index.html").write_text(_page(project, links), encoding="utf-8")
-    links = [(f"{project}/", project) for project in by_project]
-    (simple / "index.html").write_text(_page("Feather Connect's packages", links), encoding="utf-8")
-
-
 class _NoRedirects(urllib.request.HTTPRedirectHandler):
     """Follows no redirect, as a server's registry follows none: the redirect is then an error."""
 
@@ -315,8 +271,8 @@ def check_index(wheels: Path, index: str) -> int:
     """
     released = sorted(wheels.glob("*.whl"))
     for wheel in released:
-        page_url = urllib.parse.urljoin(index, f"{_project(wheel)}/")
-        digest = _sha256(wheel)
+        page_url = urllib.parse.urljoin(index, f"{project_of(wheel)}/")
+        digest = sha256_of(wheel)
         if f'"{wheel.name}#sha256={digest}"' not in _fetched(page_url).decode("utf-8"):
             raise ReleaseError(f"{page_url} does not list {wheel.name} with this release's SHA-256.")
         if hashlib.sha256(_fetched(urllib.parse.urljoin(page_url, wheel.name))).hexdigest() != digest:
@@ -405,7 +361,7 @@ def main(argv: Sequence[str], run: Runner = subprocess.run) -> int:
     args = _parser().parse_args(argv)
     try:
         print(_run(args, run))
-    except ReleaseError as err:
+    except (ReleaseError, NoWheelsError) as err:
         print(f"release.py: {err}", file=sys.stderr)
         return 2
     except subprocess.CalledProcessError as err:
