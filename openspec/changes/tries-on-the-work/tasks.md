@@ -7,8 +7,8 @@
 
 ## 2. Build 9 B: a deliver task failed by the sweeper fails its delivery
 
-- [ ] 2.1 The sweeper's reclaim fails the delivery with its task, saying what to do; an undo stays stuck
-- [ ] 2.2 The #202 crash test of a delivery whose worker died three times passes, and its mark goes
+- [x] 2.1 The sweeper's reclaim fails the delivery with its task, saying what to do; an undo stays stuck
+- [x] 2.2 The #202 crash test of a delivery whose worker died three times passes, and its mark goes
 
 ## 3. Build 9 C: events of a dataset no longer in the code
 

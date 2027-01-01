@@ -39,7 +39,6 @@ def killed_after_a(kind: str, hub: CrashHub) -> Callable[[], bool]:
     return lambda: any(each.kind == kind for each in hub.outside.requests()[before:])
 
 
-@known_fault("#202", "a delivery whose worker died three times stays marked as being sent, and holds its slice")
 def test_a_delivery_that_kills_its_worker_three_times_ends_failed(opens: Opens):
     with opens("orders-copy") as hub:
         hub.outside.change({"id": 1})

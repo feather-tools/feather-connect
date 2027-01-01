@@ -23,7 +23,7 @@ from fcon_server.engine.attempts import finish
 from fcon_server.engine.claims import ClaimedTask, claim
 from fcon_server.engine.runs import NewRun, add_run
 from fcon_server.engine.settings import default_settings
-from fcon_server.engine.sweeper import catch_missed_wakes, close_ended_day_runs, reclaim_expired_leases
+from fcon_server.engine.sweeper import WORKER_DIED, catch_missed_wakes, close_ended_day_runs, reclaim_expired_leases
 from fcon_server.engine.tasks import NewTask, TaskKind, add_task
 from fcon_server.engine.waits import wake
 from fcon_server.store.clock import FixedClock
@@ -177,6 +177,79 @@ def test_a_task_whose_lease_expired_at_its_third_claim_fails(
     reclaim_expired_leases(store, tenant)
 
     assert read_task(store, tenant, task_id).state == "failed"
+
+
+@dataclass(frozen=True)
+class DeliveryRow:
+    state: str
+    reason: str | None
+
+
+def delivery_of(store: Store, tenant: Context, task_id: UUID) -> DeliveryRow:
+    with store.transaction(tenant) as tx:
+        row = tx.fetch_one(
+            DeliveryRow,
+            "SELECT d.state, d.reason FROM fcon.task AS t JOIN fcon.delivery AS d"
+            " ON d.tenant_id = t.tenant_id AND d.id = t.delivery_id"
+            " WHERE t.tenant_id = %(tenant_id)s AND d.tenant_id = %(tenant_id)s AND t.id = %(id)s",
+            {"id": task_id},
+        )
+    assert row is not None
+    return row
+
+
+def test_a_deliver_task_failed_by_the_reclaim_fails_its_delivery_saying_what_to_do(
+    store: Store, tenant: Context, flow_id: UUID, force_task: ForceTask
+):
+    task_id = add(store, tenant, flow_id)
+    expired(store, tenant, force_task, task_id, claim_count=3)
+
+    reclaim_expired_leases(store, tenant)
+
+    assert delivery_of(store, tenant, task_id).state == "failed"
+    with store.transaction(tenant) as tx:
+        found = tx.fetch_one(
+            Message,
+            "SELECT a.error_message FROM fcon.task AS t JOIN fcon.delivery_attempt AS a"
+            " ON a.tenant_id = t.tenant_id AND a.delivery_id = t.delivery_id"
+            " WHERE t.tenant_id = %(tenant_id)s AND a.tenant_id = %(tenant_id)s AND t.id = %(id)s",
+            {"id": task_id},
+        )
+    assert found == Message(WORKER_DIED)
+
+
+@dataclass(frozen=True)
+class Message:
+    error_message: str | None
+
+
+@dataclass(frozen=True)
+class DeliveryOfTask:
+    delivery_id: UUID
+
+
+def delivery_id_of(store: Store, tenant: Context, task_id: UUID) -> UUID:
+    with store.transaction(tenant) as tx:
+        found = tx.fetch_one(
+            DeliveryOfTask,
+            "SELECT delivery_id FROM fcon.task WHERE tenant_id = %(tenant_id)s AND id = %(id)s",
+            {"id": task_id},
+        )
+    assert found is not None
+    return found.delivery_id
+
+
+def test_a_deliver_task_failed_by_the_reclaim_leaves_a_delivery_that_has_ended(
+    store: Store, tenant: Context, flow_id: UUID, force_task: ForceTask, force_delivery: ForceTask
+):
+    task_id = add(store, tenant, flow_id)
+    expired(store, tenant, force_task, task_id, claim_count=3)
+    found = delivery_id_of(store, tenant, task_id)
+    force_delivery(tenant, found, state="skipped")
+
+    reclaim_expired_leases(store, tenant)
+
+    assert (read_task(store, tenant, task_id).state, delivery_of(store, tenant, task_id).state) == ("failed", "skipped")
 
 
 def test_a_read_failed_by_the_reclaim_fails_its_run(

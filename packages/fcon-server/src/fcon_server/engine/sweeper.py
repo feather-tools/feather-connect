@@ -23,7 +23,9 @@ from typing import LiteralString
 from uuid import UUID
 from zoneinfo import ZoneInfoNotFoundError
 
+from fcon_server.delivery.ledger import StateMoveError
 from fcon_server.delivery.parents import expire_waiting_children
+from fcon_server.delivery.recording import fail_unstarted
 from fcon_server.engine import ENGINE
 from fcon_server.engine.runs import close_day_run, finish_run, lock_run, run_held_open
 from fcon_server.engine.waits import wake_unchanged
@@ -60,10 +62,11 @@ class _ExpiredLease:
 
 @dataclass(frozen=True)
 class _Reclaimed:
-    """A reclaimed task's new state, and whether its cancel was asked for."""
+    """A reclaimed task's new state, whether its cancel was asked for, and its delivery, for a deliver task."""
 
     state: str
     is_cancel_requested: bool
+    delivery_id: UUID | None = None
 
 
 @dataclass(frozen=True)
@@ -113,8 +116,14 @@ _RECLAIM = """
         updated_at = %(now)s, updated_by = %(engine)s, row_version = row_version + 1
     WHERE tenant_id = %(tenant_id)s AND id = %(id)s AND state = 'claimed' AND claim_token = %(claim_token)s
         AND lease_ends_at < statement_timestamp()
-    RETURNING state, is_cancel_requested
+    RETURNING state, is_cancel_requested, delivery_id
 """
+
+# What a delivery failed with its task says (#202 group 2 B).
+WORKER_DIED = (
+    f"its worker died {CLAIMS_BEFORE_FAILING} times while sending it: look at the workers' log for its task,"
+    " then retry it, or skip it once the destination is checked"
+)
 
 # A missed wake, rechecking its scan's condition (`across_tenants`) in the task's tenant, so a task
 # woken, or waiting for something else, since the scan is left as it is.
@@ -211,8 +220,24 @@ def _reclaim(tx: Transaction, lease: _ExpiredLease) -> None:
             *named,
             CLAIMS_BEFORE_FAILING,
         )
+        if reclaimed.delivery_id is not None:
+            _fail_delivery(tx, reclaimed.delivery_id)
     if run_id is not None:
         finish_run(tx, run_id)
+
+
+def _fail_delivery(tx: Transaction, delivery_id: UUID) -> None:
+    """Fails the delivery of a deliver task the reclaim failed, so it holds its slice no more (#202 group 2 B).
+
+    One still to go fails, saying what happened and what to do; an undo stays reversing, saying it is
+    stuck. One that has ended, or that another sender holds, is left as it is.
+    """
+    try:
+        fail_unstarted(tx, delivery_id, WORKER_DIED)
+    except StateMoveError as err:
+        logger.info("delivery %s left as it is: %s", delivery_id, err)
+    else:
+        logger.warning("delivery %s failed with its task: %s", delivery_id, WORKER_DIED)
 
 
 def catch_missed_wakes(store: Store, sweeper: Context) -> None:
