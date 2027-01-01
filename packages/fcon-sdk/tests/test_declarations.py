@@ -623,3 +623,25 @@ def test_a_route_over_a_table_with_a_parent_is_refused(orders: fc.Dataset, shop:
     parent = fc.ParentRoute(orders, "crm", "order_id")
 
     refused("fan-out-with-parent", fc.Route, stores(shop, crm), name="store-pos", parent=parent)
+
+
+def test_a_route_that_replaces_whole_slices_and_waits_for_a_parent_is_refused(orders: fc.Dataset, crm: fc.Destination):
+    crm.write_mode = "replace_slice"
+
+    with pytest.raises(fc.FlowCodeError) as refusal:
+        fc.Route(crm, parent=fc.ParentRoute(orders, "dw", "order_id"))
+
+    error = refusal.value
+    assert (error.code, error.where) == ("slices-with-parent", "route crm")
+    assert error.message == "it replaces whole slices and waits for a parent"
+    assert error.fix == (
+        "Let its destination update by key (write_mode upsert), or leave out parent: a child left out of a "
+        "slice's replacement would be removed from the destination."
+    )
+
+
+@pytest.mark.parametrize("mode", ["upsert", "append"])
+def test_a_route_that_does_not_replace_slices_may_wait_for_a_parent(orders: fc.Dataset, crm: fc.Destination, mode: str):
+    crm.write_mode = cast(WriteMode, mode)
+
+    assert fc.Route(crm, parent=fc.ParentRoute(orders, "dw", "order_id")).parent is not None

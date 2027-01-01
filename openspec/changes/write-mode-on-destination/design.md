@@ -65,10 +65,10 @@ are this change's own.
 `Route` refuses `replace_slice` with a parent (`slices-with-parent`), as it refuses a route over a table
 with one, so `fcon check`, a catalog written and a test run all say it. A version published before has
 it in its catalog only: the switch's readiness (`switch_readiness.problems_of`) lists it as a problem,
-so the switch and its preview refuse it with the same fix. What went only with the combination goes: a
-block marked whole though a child was taken out, and the tests of a child released from a slice's state
-on a replacing route. The reading of a released record from a state stays: a start on a route that
-updates by key sends state too.
+so the switch and its preview refuse it with the same fix. Reading the code for what went only with the
+combination found none: a block marked whole only when nothing was left out also covers records the
+route holds newer, and a child released from a slice's state is read from it the same way when a
+superseding delivery sent that state. Those stay, and so do their tests.
 
 Rejected: keeping the combination and sending a slice's children in its replacement, which would
 make a child go before its parent.

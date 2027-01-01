@@ -38,6 +38,8 @@ NAME_THE_KEY = "Name the field that identifies a record"
 NO_WRITE_MODE = "does not say how it writes"
 SET_A_WRITE_MODE = "Set write_mode to one of %s."
 WRITE_MODES = ("upsert", "replace_slice", "append")
+SLICES_WITH_PARENT = "replaces whole slices and waits for a parent"
+UPDATE_OR_LEAVE_OUT = ("update by key", "leave out parent")
 NOT_A_WHOLE_NUMBER = "%s set for the environment is %r, not a whole number"
 GIVE_A_WHOLE_NUMBER = "Give a whole number, such as %d."
 MISSING = "%s is missing"
@@ -127,6 +129,11 @@ flow = fc.Flow("%(flow)s", orders, to=[%(routes)s])
 '''
 
 
+def _mode_line(mode):
+    """The line of the destination "crm" that says its write mode, none for None."""
+    return "" if mode is None else '    write_mode = "%s"\n' % mode
+
+
 class Outcome:
     """What one run of the script printed and how it ended."""
 
@@ -184,6 +191,19 @@ class FlowCode:
         """The destination "crm" says nothing of how it writes."""
         self.crm["write_mode"] = None
 
+    def crm_replaces_slices_with_parent(self):
+        """The destination "crm" replaces whole slices, and its route waits for the orders on "crm" as parent."""
+        self.crm["write_mode"] = "replace_slice"
+        self.crm["parent"] = True
+
+    def _route_text(self, name):
+        """How the flow's code names the route to the destination `name`."""
+        if name != "crm":
+            return 'Warehouse("%s")' % name
+        if self.crm.get("parent"):
+            return 'fc.Route(Crm("crm"), parent=fc.ParentRoute(orders, "crm", "order_id"))'
+        return 'Crm("crm")'
+
     def crm_settings(self, batch_size=None, region=None, secret=None, secret_optional=False):
         """The settings of the destination "crm": a batch size's default, a
         region's (options, default), a secret's name and whether "crm" can do without it."""
@@ -231,11 +251,11 @@ class FlowCode:
 
     def module_text(self):
         settings_class, settings_line = self._settings_class()
-        routes = ", ".join('%s("%s")' % ("Crm" if name == "crm" else "Warehouse", name) for name in self.destinations)
+        routes = ", ".join(self._route_text(name) for name in self.destinations)
         return _MODULE % {
             "settings_class": settings_class,
             "settings_line": settings_line,
-            "crm_write_mode": "" if self.crm.get("write_mode", "upsert") is None else '    write_mode = "upsert"\n',
+            "crm_write_mode": _mode_line(self.crm.get("write_mode", "upsert")),
             "dataset": self._dataset_text(),
             "flow": self.flow,
             "routes": routes,

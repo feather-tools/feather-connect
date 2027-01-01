@@ -499,6 +499,14 @@ class Route:
     def __post_init__(self) -> None:
         self.name = check_name("route", self._checked_name())
         where = f"route {self.name}"
+        if self.parent is not None and not isinstance(self.destination, Slices) and self.write_mode == "replace_slice":
+            raise _refuse(
+                where,
+                "slices-with-parent",
+                "it replaces whole slices and waits for a parent",
+                "Let its destination update by key (write_mode upsert), or leave out parent: a child left out of a "
+                "slice's replacement would be removed from the destination.",
+            )
         if self.renamed_from is not None and check_name("route", self.renamed_from) == self.name:
             raise _refuse(where, "renamed-from-itself", "it is renamed from its own name", "Leave out renamed_from.")
         if self.approval is not None and not isinstance(self.approval, Approval):

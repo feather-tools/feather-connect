@@ -8,7 +8,17 @@ matches a longer step that starts the same way."""
 import parse
 from behave import given, register_type, then, when
 
-from pages.flow_code import GIVE_A_WHOLE_NUMBER, INSTALL, NAME_THE_KEY, NO_KEY, NO_WRITE_MODE, SET_A_WRITE_MODE, TARGETS
+from pages.flow_code import (
+    GIVE_A_WHOLE_NUMBER,
+    INSTALL,
+    NAME_THE_KEY,
+    NO_KEY,
+    NO_WRITE_MODE,
+    SET_A_WRITE_MODE,
+    SLICES_WITH_PARENT,
+    TARGETS,
+    UPDATE_OR_LEAVE_OUT,
+)
 
 
 @parse.with_pattern(r'[^"]+')
@@ -77,6 +87,13 @@ def step_without_key(context, flow, dataset):
 def step_no_write_mode(context, flow):
     context.flow_code.written_flow(flow, destinations=["crm"])
     context.flow_code.crm_says_no_write_mode()
+
+
+@given('the developer has written the flow "{flow:Code}", whose own destination "crm" replaces whole slices and '
+       "waits for a parent")  # fmt: skip
+def step_slices_with_parent(context, flow):
+    context.flow_code.written_flow(flow, destinations=["crm"])
+    context.flow_code.crm_replaces_slices_with_parent()
 
 
 @given('the developer has written the flow "{flow:Code}", its dataset "{dataset:Code}" declaring the shape: '
@@ -210,6 +227,17 @@ def step_refused_no_write_mode(context, destination):
 @then('it says to give the destination a write mode of "{first:Code}", "{second:Code}" or "{third:Code}"')
 def step_says_set_a_write_mode(context, first, second, third):
     _ok(context.flow_code.refused_with(fix_part=SET_A_WRITE_MODE % ", ".join((first, second, third))))
+
+
+@then('it is refused, saying the route "{route:Code}" replaces whole slices and waits for a parent')
+def step_refused_slices_with_parent(context, route):
+    _ok(context.flow_code.refused_with(message_part=SLICES_WITH_PARENT, where="route %s" % route))
+
+
+@then("it says to update by key or to leave out the parent")
+def step_says_update_or_leave_out(context):
+    for part in UPDATE_OR_LEAVE_OUT:
+        _ok(context.flow_code.refused_with(fix_part=part))
 
 
 @then("it says to name the field that identifies a record")

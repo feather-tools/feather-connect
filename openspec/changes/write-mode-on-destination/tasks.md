@@ -27,9 +27,9 @@
 
 ## 6. Build 11: a replacing route with a parent (#202 item 12)
 
-- [ ] 6.1 `Route` refuses `slices-with-parent`, with its fix
-- [ ] 6.2 The switch's readiness lists a version's replacing route with a parent
-- [ ] 6.3 The code and tests that exist only for the combination go
+- [x] 6.1 `Route` refuses `slices-with-parent`, with its fix
+- [x] 6.2 The switch's readiness lists a version's replacing route with a parent
+- [x] 6.3 The code and tests that exist only for the combination go: none found, each is shared (design decision 5)
 
 ## 7. Build 11: approvals (#202 items 13 and 14)
 
