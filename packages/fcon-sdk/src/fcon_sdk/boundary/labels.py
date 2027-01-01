@@ -4,8 +4,9 @@ Only the package's process runs its code (R2.17), so the package host runs the f
 slice the block's records name, from the records as they cross, masked, so the slice is the one the
 supervisor sorts them into. A record that names no slice is set aside on the hub and labels nothing.
 The labels ride in the block's header; the supervisor checks them again and keeps them on the slice.
-A read labels each slice once, with the first block whose header still has room for it: the
-header also carries the deleted and skipped keys, so a block's labels take at most `LABELS_CAP`.
+A read labels each slice once, with the first block that names it: the header also carries the
+deleted and skipped keys, so a header's labels take at most `LABELS_CAP`, and a block with more goes
+after empty blocks that carry the rest.
 A slice the function gives no label is sent `{}`, so the slice drops a label it had; so is every slice of
 a dataset without the function, so labels an earlier version gave go once it is removed. Never imports
 the server or the command line.
@@ -50,15 +51,30 @@ class SliceLabeller:
     def of(self, records: Sequence[CrossingRecord]) -> list[dict[str, object]]:
         """The labels of the slices the records name that this read has not labelled, as `{"values", "labels"}`.
 
-        None for a dataset not split in slices; `{}` for each slice of one without `partition_labels`. When the block's share of the header is full, the rest
-        wait for a later block that names them; a slice none names again keeps the labels it has.
-        Raises `Fail`, saying what to change, for labels `checked_labels` refuses; what the function
-        itself raises goes on, as a transform's does.
+        What fits one block's share of its header: the rest wait for a later block that names them,
+        as an event read's blocks keep coming.
+        """
+        return self._runs(records, whole=False)[0]
+
+    def runs(self, records: Sequence[CrossingRecord]) -> list[list[dict[str, object]]]:
+        """All the labels `of` would give, in runs that each fit a header's share; one run at least.
+
+        The last rides with the block; the others go in empty blocks ahead of it, whose labels the
+        hub keeps until the block's records meet their slices.
+        """
+        return self._runs(records, whole=True)
+
+    def _runs(self, records: Sequence[CrossingRecord], *, whole: bool) -> list[list[dict[str, object]]]:
+        """The labels in runs within `LABELS_CAP`, only the first unless `whole`.
+
+        None for a dataset not split in slices; `{}` for each slice of one without
+        `partition_labels`. Raises `Fail`, saying what to change, for labels `checked_labels`
+        refuses; what the function itself raises goes on, as a transform's does.
         """
         if not self._dataset.scheme.fields:
-            return []
+            return [[]]
         labelled = self._dataset.partition_labels
-        given: list[dict[str, object]] = []
+        runs: list[list[dict[str, object]]] = [[]]
         size = 2  # the list's brackets
         for values in _slices_named(self._dataset, records):
             key = values_key(values)
@@ -70,9 +86,12 @@ class SliceLabeller:
                 raise Fail(f"partition_labels of the dataset {self._dataset.name}: {err}") from None
             entry: dict[str, object] = {"values": values, "labels": labels}
             more = len(json.dumps(entry, separators=(",", ":"))) + 1
-            if size + more > LABELS_CAP:
-                break
+            if size + more > LABELS_CAP and runs[-1]:
+                if not whole:
+                    break
+                runs.append([])
+                size = 2
             size += more
             self._labelled.add(key)
-            given.append(entry)
-        return given
+            runs[-1].append(entry)
+        return runs

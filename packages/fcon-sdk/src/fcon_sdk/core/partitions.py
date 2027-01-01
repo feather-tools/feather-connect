@@ -174,8 +174,8 @@ def checked_labels(scheme: Scheme, labels: object) -> dict[str, str]:
     for name, label in cast(Mapping[object, object], labels).items():
         if name not in fields:
             raise ValueError(f"{name!r} is no field of the split: label one of {', '.join(sorted(fields)) or 'none'}")
-        if not isinstance(label, str) or len(label) > LABEL_MOST:
-            raise ValueError(f"the label of {name} is not a text of at most {LABEL_MOST} characters")
+        if not isinstance(label, str) or len(label) > LABEL_MOST or "\x00" in label:
+            raise ValueError(f"the label of {name} is not a text of at most {LABEL_MOST} characters, without NUL")
         checked[str(name)] = label
     return checked
 

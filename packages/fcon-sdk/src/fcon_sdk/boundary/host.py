@@ -355,13 +355,14 @@ def _read(task: ReadTask, dataset: Dataset, ctx: HostContext, wire: Wire) -> dic
     try:
         for block in blocks:
             body, skipped, crossed = _block_body(task, dataset, block, ctx, wire.redactor)
-            labels = labeller.of(crossed)
             if len(body) > task.block_cap:
                 raise Fail(f"a block of {len(body)} bytes is over the cap of {task.block_cap}: yield smaller blocks")
             deleted_keys = _deleted_keys(dataset, block)
             *earlier, skipped = _in_headers(skipped)
-            for keys in earlier:  # more skipped keys than the block's header takes: theirs cross first
-                wire.send_block(b"", cursor=None, deletes=0, last=False, read=0, skipped=keys)
+            *ahead, labels = labeller.runs(crossed)
+            # more skipped keys or labels than the block's header takes: theirs cross first, in empty blocks
+            for extra in [{"skipped": keys} for keys in earlier] + [{"labels": run} for run in ahead]:
+                wire.send_block(b"", cursor=None, deletes=0, last=False, read=0, **extra)
                 if (end := _answered(wire, ctx)) is not _GO_ON:
                     return end
             wire.send_block(

@@ -324,6 +324,21 @@ def test_a_label_given_again_unchanged_writes_nothing(store: Store, tenant: Cont
     assert found == [Labelled({"shop": "North"}, 2)]  # made with no label, then labelled once
 
 
+def test_labels_given_ahead_of_the_block_that_meets_their_slice_are_kept_on_it(store: Store, tenant: Context):
+    read = start_read(store, tenant, orders())
+
+    read.add_block([], labels=[SliceLabels(SHOP_12_ON_18_OCT, {"shop": "North"})])
+    read.add_block([an_order(1001)])
+
+    with store.transaction(tenant) as tx:
+        found = tx.fetch_all(
+            Labelled,
+            "SELECT labels, row_version FROM fcon.partition WHERE tenant_id = %(tenant_id)s AND dataset_id = %(id)s",
+            {"id": read.dataset.id},
+        )
+    assert [each.labels for each in found] == [{"shop": "North"}]
+
+
 @dataclass(frozen=True)
 class Labelled:
     labels: dict[str, str]

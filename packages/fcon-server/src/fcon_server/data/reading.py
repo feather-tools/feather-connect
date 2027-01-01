@@ -288,6 +288,7 @@ class Read:
         self._dataset = dataset
         self._settings = settings
         self._partitions: dict[str, Partition] = {}
+        self._labels_waiting: dict[str, dict[str, str]] = {}  # given ahead of the block whose records meet the slice
         self._candidates: dict[str, Values] = {}  # the keys of the unsealed part's candidates, each with its slice
         self._held: dict[UUID, Partition] = {}  # the versions this read opened and has not sealed, by id
         self._blocks = 0
@@ -783,14 +784,16 @@ class Read:
         return [self._partition(tx, values) for values in unique.values()]
 
     def _label(self, tx: Transaction, labels: Sequence[SliceLabels]) -> None:
-        """Keeps on each slice this read met the labels given for it, when they differ from those it has."""
-        for each in labels:
-            key = values_key(each.values)
-            met = self._partitions.get(key)
-            if met is not None and met.labels != dict(each.labels):
-                self._partitions[key] = ensure_partition(
-                    tx, self._dataset.id, self._dataset.scheme, met.values, each.labels
-                )
+        """Keeps on each slice this read met the labels given for it, when they differ from those it has.
+
+        Labels of a slice not met yet wait for the block that meets it: the host sends what its
+        block's header has no room for in empty blocks ahead of it.
+        """
+        self._labels_waiting |= {values_key(each.values): dict(each.labels) for each in labels}
+        for key in [each for each in self._labels_waiting if each in self._partitions]:
+            given, met = self._labels_waiting.pop(key), self._partitions[key]
+            if met.labels != given:
+                self._partitions[key] = ensure_partition(tx, self._dataset.id, self._dataset.scheme, met.values, given)
 
     def _partition(self, tx: Transaction, values: Values) -> Partition:
         """The slice's row for `values`, made the first time any read sees them, then kept by the read."""
