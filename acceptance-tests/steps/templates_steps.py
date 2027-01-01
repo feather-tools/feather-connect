@@ -337,3 +337,9 @@ def step_database_rates(context, first, first_day, second, second_day):
 def step_rates_written(context, count):
     written = _template(context).rates_written()
     assert written == count, "the run wrote %d rates" % written
+
+
+@then("that run asked only for the rates since {day:TDay}")
+def step_rates_asked_since(context, day):
+    asked = _template(context).rates_api.asked_from
+    assert asked[-1] == day, "the runs asked for the rates since %r" % asked

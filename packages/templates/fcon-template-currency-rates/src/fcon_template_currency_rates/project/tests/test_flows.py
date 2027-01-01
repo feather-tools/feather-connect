@@ -8,7 +8,7 @@ latest row as the Postgres package's `upsert` does.
 from datetime import date, timedelta
 from decimal import Decimal
 
-from currency_rates.flows import RATES_TO_TABLE, rates, rates_to_postgres, with_ids
+from currency_rates.flows import FIRST_DAY, RATES_TO_TABLE, rates, rates_in, rates_to_postgres
 
 import fcon_connector_http as http
 import fcon_sdk as fc
@@ -19,7 +19,7 @@ from fcon_sdk.testing import MemoryDestination, MemorySource, RunResult
 def rupees(day: str, rate: float) -> dict[str, object]:
     """What 1 dollar is worth in rupees on a day, as the flow makes it of the API's answer."""
     answer = http.Answer(200, {}, [{"date": day, "base": "USD", "quote": "INR", "rate": rate}])
-    return with_ids(answer)[0]
+    return rates_in(answer)[0]
 
 
 def two_days() -> MemorySource:
@@ -40,6 +40,12 @@ def days_sent(result: RunResult) -> list[object]:
 
 def test_a_rate_is_named_by_its_two_currencies_and_its_day() -> None:
     assert rupees("2026-12-29", 85.4)["rate_id"] == "USD-INR-2026-12-29"
+
+
+def test_a_day_before_the_first_is_left_out_as_a_read_goes_back_a_week() -> None:
+    day_before = (date.fromisoformat(FIRST_DAY) - timedelta(days=1)).isoformat()
+    body = [{"date": each, "base": "USD", "quote": "INR", "rate": 85.4} for each in (day_before, FIRST_DAY)]
+    assert [each["date"] for each in rates_in(http.Answer(200, {}, body))] == [FIRST_DAY]
 
 
 def test_a_rate_reaches_the_table_with_its_day_a_date_and_its_rate_exact(fcon_engine: MemoryEngine) -> None:

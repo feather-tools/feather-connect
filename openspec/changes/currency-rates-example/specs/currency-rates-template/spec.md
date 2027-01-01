@@ -34,5 +34,6 @@ Given the developer has run the flow "rates-to-postgres", and the database holds
 And the rates service has since corrected 2026-12-29 to 85.45 rupees, and gives 85.60 for 2026-12-31
 When the developer runs the flow "rates-to-postgres" again
 Then the database holds the dollar at 85.45 rupees for 2026-12-29 and at 85.60 for 2026-12-31
+And that run asked only for the rates since 2026-12-23
 And that run wrote 2 rates
 ```

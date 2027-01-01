@@ -17,8 +17,8 @@
 
 ## 4. Completion
 
-- [ ] 4.1 Run the change's scenarios by name: every one passes, zero pending/undefined steps
-- [ ] 4.2 Every end-of-change check of the Python column passes for the files the change touches, deptry per package; each template copied and checked (`scripts/check_templates.py`)
-- [ ] 4.3 Review by another Claude model, at most three rounds, its findings triaged
+- [x] 4.1 Run the change's scenarios by name: every one passes, zero pending/undefined steps
+- [x] 4.2 Every end-of-change check of the Python column passes for the files the change touches, deptry per package; each template copied and checked (`scripts/check_templates.py`)
+- [x] 4.3 Review by a fresh Claude session, its findings triaged (a different Claude model was not available: see the pull request)
 - [ ] 4.4 The owner approves the proposal and the scenarios, and runs the template once against the real API
 - [ ] 4.5 Sync the specs and archive the change as the branch's last commit

@@ -30,9 +30,16 @@ SCHEDULE = "every 6h"  # the code's default: an operator changes it, and clears 
 RATES_TO_TABLE = "rates-to-table"
 
 
-def with_ids(answer: http.Answer) -> list[dict[str, object]]:
-    """The API's rates, each with a `rate_id` such as "USD-INR-2026-12-30": none of its own fields names a rate."""
-    return [{**rate, "rate_id": f"{rate['base']}-{rate['quote']}-{rate['date']}"} for rate in answer.body]
+def rates_in(answer: http.Answer) -> list[dict[str, object]]:
+    """The API's rates since `FIRST_DAY`, each with a `rate_id` such as "USD-INR-2026-12-30".
+
+    None of the API's own fields names a rate. A later read goes back a week, which may be before `FIRST_DAY`.
+    """
+    return [
+        {**rate, "rate_id": f"{rate['base']}-{rate['quote']}-{rate['date']}"}
+        for rate in answer.body
+        if rate["date"] >= FIRST_DAY
+    ]
 
 
 rates = fc.Dataset(
@@ -42,7 +49,7 @@ rates = fc.Dataset(
         connection=RATES_CONNECTION,
         path="/v2/rates",
         params={"base": BASE, "quotes": ",".join(QUOTES), "from": FIRST_DAY},
-        records=with_ids,
+        records=rates_in,
         key="rate_id",
         changed=http.ChangedSince("from", field="date"),  # takes the place of the first day, once a read has ended
         overlap=LOOK_BACK,

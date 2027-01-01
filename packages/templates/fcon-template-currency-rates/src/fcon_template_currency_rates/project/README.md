@@ -40,7 +40,7 @@ sql/tables.sql            Postgres: the table currency_rate
 ## The trial, step by step
 
 The steps are for PowerShell on Windows, with Docker Desktop running and a checkout of Feather
-Connect. On Linux and macOS they are the same, with the shell's own way to name things. The
+Connect; [on Linux and macOS](#part-1-on-linux-and-macos), the same commands follow them. The
 database is one of its own in the checkout's development Postgres.
 
 ### Part 1: run it on your own hub
@@ -52,6 +52,7 @@ start one and make its token: `docs/project-commands.md` in the checkout, "Your 
 
 ```powershell
 $checkout = "D:\path\to\feather-connect"                  # your checkout
+$db = "$checkout\compose.yaml"                            # its Postgres
 function fcon { uv run --project $checkout fcon @args }    # Feather Connect's own fcon
 function hub { $input | docker compose -f "$checkout\compose.yaml" --profile hub exec -T hub-server fcon @args }    # fcon on your hub
 ```
@@ -69,7 +70,8 @@ Then, in the window you work in, and in every new one:
 $env:UV_INDEX = "feather-connect=http://127.0.0.1:8140/simple/"
 ```
 
-After the release, skip this step, and leave `--bundle` out of the commands below.
+After pulling changes to the checkout, start the script again, and delete the project's `uv.lock` if it has
+one: it holds the checksums of the packages built before. After the release, skip this step, and leave `--bundle` out of the commands below.
 
 **3. Copy the template** into an empty folder. The project is named after the folder, so name it
 with lower-case letters, digits and `-` (or add `--package <name>`):
@@ -91,7 +93,6 @@ fcon test
 your own password for `rates_feed`:
 
 ```powershell
-$db = "$checkout\compose.yaml"
 docker compose -f $db exec -T db psql -U feather -c "CREATE ROLE rates_feed LOGIN PASSWORD 'rates-feed-password'" -c "CREATE DATABASE rates"
 Get-Content sql\tables.sql | docker compose -f $db exec -T db psql -U feather -d rates -v ON_ERROR_STOP=1
 Get-Content "$checkout\packages\connectors\fcon-connector-postgres\src\fcon_connector_postgres\change_table.sql" | docker compose -f $db exec -T db psql -U feather -d rates -v ON_ERROR_STOP=1
@@ -137,6 +138,54 @@ docker compose -f $db exec -T db psql -U feather -d rates -c "SELECT rate_date, 
 **9. Run it again**, now and on another day. Straight away, it reads the last week's rates, finds them
 unchanged and writes nothing. Once the API has a new day's rates, it adds one for each currency; a
 corrected rate shows as changed.
+
+### Part 1 on Linux and macOS
+
+What each step does is said above. In one window, until Feather Connect's first release:
+
+```sh
+cd /path/to/feather-connect && uv run scripts/product_index.py
+```
+
+In another:
+
+```sh
+checkout=/path/to/feather-connect
+fcon() { uv run --project "$checkout" fcon "$@"; }
+hub() { docker compose -f "$checkout/compose.yaml" --profile hub exec -T hub-server fcon "$@"; }
+db() { docker compose -f "$checkout/compose.yaml" exec -T db psql -U feather -v ON_ERROR_STOP=1 "$@"; }
+export UV_INDEX=feather-connect=http://127.0.0.1:8140/simple/    # until the first release
+
+mkdir my-rates && cd my-rates
+fcon new --template currency-rates
+fcon check
+fcon test
+
+db -c "CREATE ROLE rates_feed LOGIN PASSWORD 'rates-feed-password'" -c "CREATE DATABASE rates"
+db -d rates < sql/tables.sql
+db -d rates < "$checkout/packages/connectors/fcon-connector-postgres/src/fcon_connector_postgres/change_table.sql"
+db -d rates -c "GRANT SELECT, INSERT, UPDATE, DELETE ON currency_rate, public.fcon_change TO rates_feed"
+
+cp .env.example .env    # then put your token in it: FCON_ENV_DEV_TOKEN=<your token>
+```
+
+With the token in `.env`:
+
+```sh
+fcon dev rates-to-postgres --bundle    # stops, naming what the connections need
+
+hub connections set rates-api read.sign_in  none --reason trial
+hub connections set rates-api read.base_url https://api.frankfurter.dev --reason trial
+hub connections set rates-db write.host     db --reason trial
+hub connections set rates-db write.port     5432 --reason trial
+hub connections set rates-db write.database rates --reason trial
+hub connections set rates-db write.user     rates_feed --reason trial
+hub connections set rates-db write.tls_mode disable --reason trial
+echo "rates-feed-password" | hub connections set-secret rates-db write.password --reason trial
+
+fcon dev rates-to-postgres --bundle
+db -d rates -c "SELECT rate_date, quote, rate FROM currency_rate ORDER BY rate_date DESC, quote LIMIT 10"
+```
 
 ### Part 2: run it on a server
 

@@ -174,9 +174,14 @@ def test_a_project_locks_from_it_by_uv_index_alone_with_the_checksums_a_build_ne
 
 
 def test_every_new_project_calls_the_published_index_by_the_name_uv_index_takes():
-    templates = Path(product_index.ROOT, "packages", "templates").glob("*/src/*/project/pyproject.toml")
+    packages = product_index.ROOT / "packages"
+    files = [
+        *packages.glob("templates/*/src/*/project/pyproject.toml"),
+        *packages.glob("fcon-cli/src/*/project/skeleton/pyproject.toml.tmpl"),
+    ]
 
-    for file in templates:
+    assert {file.name for file in files} >= {"pyproject.toml", "pyproject.toml.tmpl"}
+    for file in files:
         assert [each["name"] for each in tomllib.loads(file.read_text("utf-8"))["tool"]["uv"]["index"]] == [
             product_index.INDEX_NAME
         ]

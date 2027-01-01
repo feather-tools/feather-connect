@@ -34,7 +34,7 @@ flowchart LR
 
 ## Risks / Trade-offs
 
-- The API may change or go away: the tests never call it, so CI won't tell. The guide names it once,
-  as a connection's address, and the flow's path once.
+- The API may change or go away: the tests never call it, so CI won't tell. A new address is a
+  connection's setting, and its path one line of the flow.
 - The local index works with `--bundle` only: a hub in Docker can't reach an index on the developer's machine.
 - Undo: a new package and its list entries; the index's script is a developer's tool.

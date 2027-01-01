@@ -166,7 +166,7 @@ def main(
         return 2
     with server:
         address = f"http://127.0.0.1:{server.server_address[1]}/simple/"
-        print(f"Serving {folder} at {address} - stop it with Ctrl+C.")
+        print(f"Serving {site} at {address} - stop it with Ctrl+C.")
         print(f"A project uses it while UV_INDEX is {INDEX_NAME}={address}", flush=True)
         try:
             wait(server)
