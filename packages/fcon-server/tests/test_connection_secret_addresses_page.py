@@ -12,13 +12,14 @@ import pytest
 from bs4 import Tag
 from fastapi.testclient import TestClient
 from httpx2 import Response
-from pages_kit import Site, a_site, alert_of, page, signed_in
+from pages_kit import Site, a_site, alert_of, page, signed_in, soup
 from read_client_kit import ERP, KEY, WRITE_SECRET, given_erp, set_value
 
 pytestmark = pytest.mark.database
 
 PAGE = f"/connections/{ERP}"
 OTHER_BASE_URL = "https://other.example.test/api"
+OPEN_FORM = "form:has(input[name=value][type=password])"
 ADDRESSES_CHANGED = (
     "The addresses of shop-erp's write side were changed by someone else since you opened this form. "
     "Nothing was saved. Check the addresses, then enter the secret again."
@@ -40,7 +41,7 @@ def operator(site: Site) -> Iterator[TestClient]:
 
 def opened_form(client: TestClient) -> Tag:
     """The form of the write side's client secret, opened on the connection's page."""
-    form = page(client, f"{PAGE}?secret=write.client-secret").select_one("form:has(input[name=value][type=password])")
+    form = page(client, f"{PAGE}?secret=write.client-secret").select_one(OPEN_FORM)
     assert form is not None, "no open form for the secret"
     return form
 
@@ -56,3 +57,14 @@ def test_a_save_after_the_base_address_changed_is_refused_saying_so(site: Site, 
     set_value(site.store, site.context, "write.base_url", OTHER_BASE_URL)
 
     assert alert_of(save(operator, form)) == (409, ADDRESSES_CHANGED)
+
+
+def test_a_form_opened_again_after_another_refusal_keeps_the_addresses_first_read(
+    site: Site, operator: TestClient
+) -> None:
+    form = opened_form(operator)
+    set_value(site.store, site.context, "write.base_url", OTHER_BASE_URL)
+    again = soup(save(operator, form, reason="").text).select_one(OPEN_FORM)
+    assert again is not None, "the refused form did not open again"
+
+    assert alert_of(save(operator, again)) == (409, ADDRESSES_CHANGED)
