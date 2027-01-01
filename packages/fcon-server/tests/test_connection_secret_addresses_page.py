@@ -94,3 +94,11 @@ def test_a_secret_removed_by_the_new_address_and_entered_again_is_refused(site: 
     set_secret_value(site.store, site.context, "write.client-secret", ANOTHER_SECRET)  # at version 1 again
 
     assert alert_of(save(operator, form)) == (409, ADDRESSES_CHANGED)
+
+
+def test_a_secret_the_new_address_removed_is_refused_naming_the_addresses(site: Site, operator: TestClient) -> None:
+    set_secret_value(site.store, site.context, "write.client-secret", WRITE_SECRET)
+    form = opened_form(operator)
+    set_value(site.store, site.context, "write.base_url", OTHER_BASE_URL)
+
+    assert alert_of(save(operator, form)) == (409, ADDRESSES_CHANGED)
