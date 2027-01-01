@@ -142,6 +142,7 @@ class Changes(fc.Source):
 
 
 class Warehouse(fc.Destination):
+    write_mode = "upsert"
     # A route of the warehouse, which recognises a repeat in the way `repeat_safe` says.
 
     def __init__(self, name, repeat_safe="update_by_key"):
@@ -203,8 +204,7 @@ FLOWS = {  # each flow by name, with the setting-up it needs, added to the code 
     "orders-ours": 'fc.Flow("orders-ours", orders, to=[Warehouse("ours", "external_id")])',
     "orders-searched": 'fc.Flow("orders-searched", orders, to=[Warehouse("searched", "search_first")])',
     "orders-logged": 'fc.Flow("orders-logged", orders, to=[fc.Route(importlib.import_module("fcon_connector_duckdb")'
-    '.package.operation("append", connection="log-file", table="order_log", key="id"), name="logged",'
-    ' write_mode="append", dedupe_key="id")])',
+    '.package.operation("append", connection="log-file", table="order_log", key="id"), name="logged")])',
     "polled-copy": 'fc.Flow("polled-copy", polled, to=[Warehouse("polled-out")], schedule="*/5 * * * *")',
     "counted-copy": 'fc.Flow("counted-copy", counted, to=[Warehouse("counted-out")])',
     "closing-copy": 'fc.Flow("closing-copy", closing, to=[Warehouse("closing-out")])',

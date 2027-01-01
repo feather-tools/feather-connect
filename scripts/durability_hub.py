@@ -107,6 +107,7 @@ class Changed(Shop):
 class Warehouse(fc.Destination):
     """The warehouse, which updates its records by key."""
 
+    write_mode = "upsert"
     repeat_safe = "update_by_key"
 
     def write(self, ctx, block):

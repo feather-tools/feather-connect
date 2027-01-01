@@ -102,7 +102,7 @@ STORE_QUERY = "SELECT * FROM orders WHERE store = '%s'"
 _INTO_MEMORY_OF = {ORDERS: (ORDERS_IN, "orders", "order-copies"), PAID_ORDERS: (PAID_ORDERS_IN, "paid_orders", "paid-copies")}
 _INTO_MEMORY = '\n%(variable)s = fc.Flow("%(flow)s", %(dataset)s, to=[MemoryDestination("%(copies)s")])\n'
 _ROUTE = ('\norders_out = fc.Flow("%(flow)s", orders, to=[fc.Route(%(code)s.operation("%(operation)s", '
-          'connection="%(connection)s", table="%(table)s", key="%(key)s"%(options)s), name="%(route)s"%(route_options)s)])\n')  # fmt: skip
+          'connection="%(connection)s", table="%(table)s", key="%(key)s"%(options)s), name="%(route)s")])\n')  # fmt: skip
 
 _APPLIED_ATTEMPT = """
     SELECT started_at, ended_at FROM fcon.delivery_attempt
@@ -250,21 +250,18 @@ class PostgresProject(FlowRuns):
         """The flow "orders-out" sending the orders to the route "order-copy": by key, or replacing slices; its
         deletes as the flow chose ("apply", "skip" or "soft" in `soft_column`). "The flow" from now on."""
         options = code_options(deletes=deletes, soft_column=soft_column)
-        route_options = ', write_mode="replace_slice"' if operation == REPLACE_SLICE else ""
-        self._send(ORDER_COPY, operation, db.ORDER_COPY, options, route_options)
+        self._send(ORDER_COPY, operation, db.ORDER_COPY, options)
 
     def send_to_log(self):
-        """The flow "orders-out" appending the orders to the route "order-log", each change a row. "The flow" from now on.
+        """The flow "orders-out" appending the orders to the route "order-log", each change a row. "The flow" from now on."""
+        self._send(ORDER_LOG, APPEND, db.ORDER_LOG, "")
 
-        An appending route names a dedupe key: an order's change time, which each change of it moves."""
-        self._send(ORDER_LOG, APPEND, db.ORDER_LOG, "", ', write_mode="append", dedupe_key="%s"' % db.CHANGE_COLUMN)
-
-    def _send(self, route, operation, table, options, route_options):  # noqa: PLR0913 - the route, as the code names it
+    def _send(self, route, operation, table, options):
         if "orders" not in self.declared:
             self.declare_orders()
         names = {"flow": ORDERS_OUT, "code": self.connector.code, "operation": operation,
                  "connection": self.connection, "table": table, "key": db.ORDER_KEY, "options": options,
-                 "route": route, "route_options": route_options}  # fmt: skip
+                 "route": route}  # fmt: skip
         self.declared["orders_out"] = _ROUTE % names
         self.flow, self.route = ORDERS_OUT, route
 

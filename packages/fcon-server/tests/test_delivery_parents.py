@@ -62,7 +62,12 @@ def family(store: Store, tenant: Context) -> Family:
 
 @pytest.fixture
 def state_family(store: Store, tenant: Context) -> Family:
-    """As `family`, its child replacing whole slices: every delivery of it sends a slice's state."""
+    """As `family`, every delivery of its child sending a slice's state, as a superseding one does.
+
+    Its catalog row says `replace_slice`, a way the flow library refuses beside a parent since #202 item
+    12, only to make each delivery a state: a child released from a superseding delivery's state is read
+    from that state the same way.
+    """
     return a_family(store, tenant, {"write_mode": "replace_slice"})
 
 

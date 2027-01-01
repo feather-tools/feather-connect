@@ -46,7 +46,7 @@ def answered(route: Ledger, attempt: Started, outcome: recording.Outcome, reason
         for block in sending.blocks_to_send(tx, attempt):
             changes = sending.block_changes(tx, attempt, block.number).changes
             answers = [recording.Answer.to(change, outcome, dest_id="W-1", reason=reason) for change in changes]
-            recording.block_done(tx, attempt, block.number, answers)
+            recording.block_done(tx, attempt, block.number, answers, sent=changes)
         recording.finish(tx, attempt)
 
     route.run(send)
@@ -163,3 +163,76 @@ def test_a_record_given_back_replaces_an_older_open_row_of_its_key(warehouse: Le
     warehouse.run(lambda tx: operating.skip(tx, made, "not now"))
 
     assert [(each.reason, each.state) for each in rows(warehouse)] == [("still unknown", "open"), ("older", "replaced")]
+
+
+# The same record at the same version sent twice (#202 item 10).
+
+
+def test_a_set_aside_record_the_route_takes_since_at_its_version_is_closed_as_already_delivered(warehouse: Ledger):
+    refused_once(warehouse)
+    first = warehouse.deliveries()[0]
+
+    replayed = warehouse.run(lambda tx: operating.replay(tx, first, "the product list was fixed"))
+    answered(warehouse, warehouse.started(replayed), "applied")
+
+    assert [(each.reason, each.state) for each in rows(warehouse)] == [(resending.ALREADY_DELIVERED, "resolved")]
+
+
+def test_a_set_aside_record_refused_again_at_its_version_stays_open(warehouse: Ledger):
+    refused_once(warehouse)
+    first = warehouse.deliveries()[0]
+
+    replayed = warehouse.run(lambda tx: operating.replay(tx, first, "tried again"))
+    answered(warehouse, warehouse.started(replayed), "refused", "still unknown")
+
+    assert [(each.reason, each.state) for each in rows(warehouse)] == [("still unknown", "open")]
+
+
+def test_a_record_sent_again_that_the_route_sends_nothing_for_is_closed(warehouse: Ledger):
+    row = refused_once(warehouse)
+    made = warehouse.run(lambda tx: resending.resend(tx, row.id))
+    attempt = warehouse.started(made)
+
+    def sends_nothing(tx: Transaction) -> None:
+        for block in sending.blocks_to_send(tx, attempt):
+            recording.block_done(tx, attempt, block.number, [])
+        recording.finish(tx, attempt)
+
+    warehouse.run(sends_nothing)
+
+    assert [(each.reason, each.state) for each in rows(warehouse)] == [(resending.SENDS_NOTHING, "resolved")]
+
+
+def test_a_released_delivery_that_takes_the_key_leaves_another_open_record_of_it_open(warehouse: Ledger):
+    row = refused_once(warehouse)
+    first = warehouse.deliveries()[0]
+    made = warehouse.run(lambda tx: resending.resend(tx, row.id))
+
+    def another_piece(tx: Transaction) -> None:  # refused at the same commit, say another piece of the record
+        values = {"dataset_id": warehouse.dataset_id, "route_id": warehouse.route_id, "block_number": 0}
+        piece = {**values, "row_index": 0, "key": "1001", "reason_kind": "refused", "reason": "piece 2 refused"}
+        tx.insert(SET_ASIDE_RECORD, {**piece, "state": "open", "delivery_id": first})
+
+    warehouse.run(another_piece)
+    answered(warehouse, warehouse.started(made), "applied")
+
+    assert [(each.reason, each.state) for each in rows(warehouse)] == [
+        ("unknown product", "resolved"),
+        ("piece 2 refused", "open"),
+    ]
+
+
+def test_a_record_taken_though_a_piece_of_it_was_held_back_leaves_its_set_aside_record_open(warehouse: Ledger):
+    refused_once(warehouse)
+    replayed = warehouse.run(lambda tx: operating.replay(tx, warehouse.deliveries()[0], "tried again"))
+    attempt = warehouse.started(replayed)
+
+    def one_piece_held(tx: Transaction) -> None:  # held for approval, so not among what was sent whole
+        changes = sending.block_changes(tx, attempt, 0).changes
+        answers = [recording.Answer.to(change, "applied", dest_id="W-1") for change in changes]
+        recording.block_done(tx, attempt, 0, answers, sent=[])
+        recording.finish(tx, attempt)
+
+    warehouse.run(one_piece_held)
+
+    assert [each.state for each in rows(warehouse)] == ["open"]

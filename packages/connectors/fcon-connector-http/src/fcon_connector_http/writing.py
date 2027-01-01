@@ -24,7 +24,7 @@ from fcon_connector_http.repeats import Call, ExternalId, IdempotencyKey, Repeat
 from fcon_connector_http.searching import found_first
 from fcon_connector_http.write_calls import WriteCalls
 from fcon_sdk.changes import Change, Fail, Outcome, Record, Retry
-from fcon_sdk.connectors import Context, Destination
+from fcon_sdk.connectors import Context, Destination, WriteMode
 from fcon_sdk.errors import FlowCodeError
 from fcon_sdk.kit.web import WebAnswer
 
@@ -33,6 +33,8 @@ _NO_UPDATE = "the API has it already, perhaps an older version, and the flow giv
 
 class RecordDestination(Destination):
     """Writes records to the API by the calls a flow gives, each safe to send twice in the way it names."""
+
+    write_mode: WriteMode | None = "upsert"
 
     # One call a record, so one record a block: what the API took is kept before the next call, and a busy API
     # stops a delivery where it is, instead of sending again what it had done.

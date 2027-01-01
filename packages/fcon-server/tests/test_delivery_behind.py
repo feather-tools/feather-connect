@@ -30,7 +30,8 @@ from gate_kit import (
 )
 from server_kit import Ledger, an_order
 
-from fcon_sdk.changes import Change
+from fcon_sdk.boundary.judging import ShapedBlock
+from fcon_sdk.changes import Change, ChangeBlock
 from fcon_sdk.core.keys import change_id
 from fcon_server.delivery import deciding, ledger, listing, operating, recording, sending, starting
 from fcon_server.store.context import Context
@@ -157,6 +158,52 @@ def test_a_later_change_of_a_waiting_group_waits_behind_it(route: NewRoute):
 
     assert still_waiting(orders) == [("1001", "approval"), ("1002", "earlier"), ("1003", "approval")]
     assert len(waiting_holds(orders)) == 2
+
+
+class CountingShop(Shop):
+    """A shop whose route's table transform writes on each record how many records its block has."""
+
+    def shape(self, block: ChangeBlock, preconditions: frozenset[str]) -> ShapedBlock:
+        shaped = super().shape(block, preconditions)
+        rows = str(len(block.changes))
+        return replace(
+            shaped, pieces=tuple(replace(each, record={**(each.record or {}), "rows": rows}) for each in shaped.pieces)
+        )
+
+
+def test_a_delivery_judged_whole_is_shaped_without_what_waits_behind_a_group(route: NewRoute):
+    settings = {"approval-group": "note", "approval-rule.low": "amount < 2.00, hold group", **OVER_TWO}
+    shop, orders = CountingShop(), route(settings, table_transforms=[{"name": "count"}])
+    deliver(orders, shop, noted(1001, "dairy", amount="1.00"))
+
+    deliver(orders, shop, noted(1002, "dairy"), noted(1003, "bakery"))
+
+    assert (shop.got, [(each.record or {})["rows"] for each in shop.written[-1].changes]) == (
+        [("upsert", "1003")],
+        ["1"],
+    )
+    assert still_waiting(orders) == [("1001", "approval"), ("1002", "earlier")]
+
+
+class AloneInDairyShop(Shop):
+    """A shop whose route's table transform puts a record alone in its block under the note dairy."""
+
+    def shape(self, block: ChangeBlock, preconditions: frozenset[str]) -> ShapedBlock:
+        shaped = super().shape(block, preconditions)
+        if len(block.changes) != 1:
+            return shaped
+        dairy = tuple(replace(each, record={**(each.record or {}), "note": "dairy"}) for each in shaped.pieces)
+        return replace(shaped, pieces=dairy)
+
+
+def test_a_record_that_falls_into_a_waiting_group_once_shaped_again_waits_behind_it_too(route: NewRoute):
+    settings = {"approval-group": "note", "approval-rule.low": "amount < 2.00, hold group", **OVER_TWO}
+    shop, orders = AloneInDairyShop(), route(settings, table_transforms=[{"name": "alone-in-dairy"}])
+    deliver(orders, shop, noted(1001, "dairy", amount="1.00"))
+
+    deliver(orders, shop, noted(1002, "dairy"), noted(1003, "bakery"))
+
+    assert (shop.got, still_waiting(orders)) == ([], [("1001", "approval"), ("1002", "earlier"), ("1003", "earlier")])
 
 
 def test_a_later_change_of_a_record_behind_a_group_waits_with_it(route: NewRoute):

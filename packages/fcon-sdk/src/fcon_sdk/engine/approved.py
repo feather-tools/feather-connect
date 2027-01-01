@@ -35,13 +35,14 @@ class Approved:
         """Reads what the destination has now; what changed since waits again, and this says whether all of the delivery does."""
         pieces = [each for block in self._kept for each in block.pieces]
         now = read(self._sending, [each.piece for each in pieces])
+        replaces = self._sending.replaces_slices and self._delivery.kind != "changes"  # clears what it doesn't send
         since = {
-            each.change_id: since_approved(_as_seen(each), now[each.change_id])
+            each.change_id: since_approved(_as_seen(each), now[each.change_id], clears_absent=replaces)
             for each in pieces
             if each.change_id in now
         }
         changed = {each for each, what in since.items() if what == "changed"}
-        if self._delivery.kind == "changes":  # a slice's replacement goes whole, or what it leaves out would be removed
+        if not replaces:  # a slice's replacement goes whole, or what it leaves out would be removed
             self._there = {each for each, what in since.items() if what == "already there"}
         if not changed:
             return False

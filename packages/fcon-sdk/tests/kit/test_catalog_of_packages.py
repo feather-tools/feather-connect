@@ -115,6 +115,7 @@ def test_a_listed_package_lists_its_streams_and_operations(till: ConnectorPackag
             "name": "prices",
             "key": "sku",
             "shape": None,
+            "write_mode": "upsert",
             "repeat_safe": "update_by_key",
             "deletes": "apply",
             "overridable": ["pricebook"],

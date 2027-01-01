@@ -25,7 +25,7 @@ from typing import Protocol
 from fcon_sdk.approval import Approval, Rule
 from fcon_sdk.change_detection import ChangeDetection, Cursor, Full
 from fcon_sdk.changes import Block, Change, ChangeBlock, Outcomes, Record
-from fcon_sdk.connectors import Context, Destination, Source
+from fcon_sdk.connectors import Context, Destination, Source, WriteMode
 from fcon_sdk.declarations import Dataset, Flow, Route
 from fcon_sdk.engine.clock import ControlledClock
 from fcon_sdk.engine.context import Killed
@@ -168,6 +168,8 @@ def a_record_moving_slices_is_one_change(make: EngineFactory) -> None:
 class _SliceReplacer(MemoryDestination):
     """A destination that replaces a slice whole with each complete block, keeping the keys by slice."""
 
+    write_mode: WriteMode | None = "replace_slice"
+
     def __init__(self, name: str) -> None:
         super().__init__(name)
         self.slices: dict[str, list[str]] = {}
@@ -182,7 +184,7 @@ def a_record_moving_slices_leaves_its_old_slice(make: EngineFactory) -> None:
     """On a route that replaces slices whole, an order that moved is gone from its old slice."""
     source, dw = _source(), _SliceReplacer("dw")
     orders = Dataset("orders", source=source, key="order_id", change=Cursor("updated_at"), partition=ByValue("shop"))
-    flow = Flow("orders-sync", orders, to=[Route(_SliceReplacer("dw"), write_mode="replace_slice")])
+    flow = Flow("orders-sync", orders, to=[Route(_SliceReplacer("dw"))])
     engine = make(ControlledClock())
     engine.run(flow, destinations={"dw": dw})
     source.put(_order(1001, shop=2, updated_at=2))
@@ -533,7 +535,7 @@ def fewer_deletes_than_the_least_go(make: EngineFactory) -> None:
 def a_route_that_replaces_slices_waits_whole(make: EngineFactory) -> None:
     """A slice's replacement that would lose ten of twenty orders waits as one, and goes once approved."""
     source, dw = _shop_of_twenty(), _SliceReplacer("dw")
-    flow = _gated(source, route=Route(_SliceReplacer("dw"), write_mode="replace_slice"))
+    flow = _gated(source, route=Route(_SliceReplacer("dw")))
     engine = make(ControlledClock())
     engine.run(flow, destinations={"dw": dw})
     for order_id in range(1001, 1011):

@@ -38,6 +38,7 @@ def _switched(name):
 
 
 class Warehouse(fc.Destination):
+    write_mode = "upsert"
     # Writes each change it gets to received.jsonl; says every order costs 5 there now.
 
     repeat_safe = "update_by_key"

@@ -179,6 +179,7 @@ class ShopReads(fc.Source):
 class ShopStock(fc.Destination):
     """The shop's stock: each change posted as one call, with its idempotency key."""
 
+    write_mode = "upsert"
     repeat_safe = "idempotency_key"
 
     def write_each(self, ctx, change):

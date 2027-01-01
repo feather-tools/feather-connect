@@ -5,11 +5,16 @@ judges a delivery as a worker does: its pieces as they would be sent, against wh
 and that a test approves or rejects what waits, as an approver would.
 """
 
+# pyarrow ships no type information, so pyright cannot follow its calls.
+# pyright: reportMissingTypeStubs=false, reportUnknownMemberType=false
+
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal
+from typing import Any
 
+import pyarrow as pa
 import pytest
 
 import fcon_sdk as fc
@@ -264,13 +269,15 @@ def test_a_rule_that_holds_a_group_holds_the_others_of_it_too() -> None:
 class Slices(MemoryDestination):
     """Tills that replace a store's prices whole; the test's flow has one store."""
 
+    write_mode = "replace_slice"
+
     def write(self, ctx: fc.Context, block: fc.ChangeBlock) -> fc.Outcomes:
         self.records.clear()
         return super().write(ctx, block)
 
 
 def _replacing(approval: fc.Approval | None = None) -> fc.Route:
-    return fc.Route(Slices("tills"), write_mode="replace_slice", approval=approval)
+    return fc.Route(Slices("tills"), approval=approval)
 
 
 def test_a_replaced_slice_waits_whole_for_the_records_it_would_lose() -> None:
@@ -424,6 +431,48 @@ def test_a_later_change_of_a_waiting_group_waits_behind_it() -> None:
     result = shop.run()
     assert _sent(result) == [("upsert", "1003")]
     assert [(each.key, each.behind) for each in result.holds("tills")] == [("1001", 1)]
+
+
+def _rows_in_block(table: Any, ctx: fc.Context) -> Any:
+    """A table transform that writes on each row how many rows its block has."""
+    return table.append_column("rows", pa.array([table.num_rows] * table.num_rows))
+
+
+def test_a_table_transform_sees_only_what_is_sent_when_a_record_waits_behind_a_group() -> None:
+    items = _item(1001, department="dairy"), _item(1002, department="dairy"), _item(1003, department="bakery")
+    route = _route(fc.Approval(group="department", rules={"price-moves": "price change > 30%, hold group"}))
+
+    route.transform_table(_rows_in_block)
+    shop = Shop(route, *items)
+    shop.run()
+    shop.change(1001, "200.00", department="dairy")
+    shop.run()
+    shop.change(1002, "110.00", department="dairy")
+    shop.change(1003, "110.00", department="bakery")
+    result = shop.run()
+    assert [(each.key, (each.record or {}).get("rows")) for each in result.received("tills")] == [("1003", 1)]
+
+
+def _alone_in_dairy(table: Any, ctx: fc.Context) -> Any:
+    """A table transform that puts a record alone in its block in the department dairy."""
+    if table.num_rows != 1:
+        return table
+    column = table.schema.get_field_index("department")
+    return table.set_column(column, "department", pa.array(["dairy"]))
+
+
+def test_a_record_that_falls_into_a_waiting_group_once_shaped_again_waits_behind_it_too() -> None:
+    items = _item(1001, department="dairy"), _item(1002, department="dairy"), _item(1003, department="bakery")
+    route = _route(fc.Approval(group="department", rules={"price-moves": "price change > 30%, hold group"}))
+    route.transform_table(_alone_in_dairy)
+    shop = Shop(route, *items)
+    shop.run()
+    shop.change(1001, "200.00", department="dairy")
+    shop.run()
+    shop.change(1002, "110.00", department="dairy")
+    shop.change(1003, "110.00", department="bakery")
+    result = shop.run()
+    assert (_sent(result), [(each.key, each.behind) for each in result.holds("tills")]) == ([], [("1001", 2)])
 
 
 def test_a_change_behind_another_is_kept_when_the_rest_of_its_delivery_waits_whole() -> None:
@@ -691,12 +740,24 @@ class ReadableSlices(Readable, Slices):
 
 
 def test_a_replaced_slice_approved_goes_whole_though_the_destination_has_some_of_it() -> None:
-    route = fc.Route(ReadableSlices("tills"), write_mode="replace_slice", approval=fc.Approval(mode="every-delivery"))
+    route = fc.Route(ReadableSlices("tills"), approval=fc.Approval(mode="every-delivery"))
     shop = Shop(route)
     shop.run()
     _by_hand(shop, 1002, "100.00")
     shop.engine.approve(shop.flow, "tills")
     assert (_sent(shop.run()), len(shop.tills.records)) == ([("upsert", "1001"), ("upsert", "1002")], 2)
+
+
+def test_a_replaced_slice_approved_waits_again_when_a_field_it_would_clear_changed() -> None:
+    route = fc.Route(ReadableSlices("tills"), approval=fc.Approval(mode="every-delivery"))
+    shop = Shop(route)
+    shop.tills.records["1002#0"] = _item(1002)
+    shop.run()
+    shop.tills.records["1002#0"] = _item(1002, note="by hand")
+    shop.engine.approve(shop.flow, "tills")
+    result = shop.run()
+    assert (result.deliveries("tills")[0].state, _sent(result)) == ("held", [])
+    assert ("1002", "upsert", "changed at the destination since it was approved") in _waits(result)
 
 
 def test_an_approved_change_waits_until_the_destination_can_be_read() -> None:

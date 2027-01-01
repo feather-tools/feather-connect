@@ -41,9 +41,10 @@ def test_the_catalog_names_everything_in_the_package(
 
 
 # The SHA-256 of the definitions below as the catalog's file holds them, spelled as the server spells them for its
-# checksum: code that binds no connector package records exactly as without packages (#118). Changed once since, by
-# #209's removal of the options the hub ignored (delete_cap, priority, key_memory, transform_version, partitions).
-_BEFORE_CONNECTOR_PACKAGES = "464389bf58e79ddc31debd222030271830041b90bd12d82c94e9cd37a229bfd7"
+# checksum: code that binds no connector package records exactly as without packages (#118). Changed twice since, by
+# #209's removal of the options the hub ignored (delete_cap, priority, key_memory, transform_version, partitions) and
+# of a route's dedupe_key, when the write mode moved to the destination.
+_BEFORE_CONNECTOR_PACKAGES = "3189a705ac1cfd42e835c1281489bd5706f83c33ad02710758e587ef5e7dddba"
 
 
 def test_the_definitions_of_code_that_binds_no_connector_package_are_unchanged(
@@ -105,7 +106,8 @@ def test_a_route_item_holds_its_destination_with_its_settings_schema(orders: fc.
         "shop-flows.orders",
         "upsert",
     )
-    assert (route["parent"], route["dedupe_key"], route["transforms"]) == (None, None, [])
+    assert (route["parent"], route["transforms"]) == (None, [])
+    assert "dedupe_key" not in route
     assert "renamed_from" not in route
 
 
@@ -182,6 +184,7 @@ def test_a_route_that_says_nothing_about_approval_leaves_its_definition_as_it_wa
 class KeyedApi(fc.Destination):
     """A destination that takes each change with its idempotency key."""
 
+    write_mode = "upsert"
     repeat_safe = "idempotency_key"
 
     def write_each(self, ctx: fc.Context, change: fc.Change) -> fc.Outcome:
@@ -255,6 +258,7 @@ def test_the_catalog_file_is_the_definitions_as_utf8_json(tmp_path: Path, orders
 class Reversing(fc.Destination):
     """A destination that can undo a block it wrote."""
 
+    write_mode = "upsert"
     repeat_safe = "idempotency_key"
 
     def write(self, ctx: fc.Context, block: fc.ChangeBlock) -> fc.Outcomes:
@@ -401,6 +405,7 @@ def test_a_read_by_change_of_a_source_that_keeps_missing_records_is_written():
 class OneAtATime(fc.Destination):
     """A destination that makes a call for each record."""
 
+    write_mode = "upsert"
     repeat_safe = "update_by_key"
     records_per_block = 1
 
