@@ -18,5 +18,5 @@
 ## 4. Checks
 
 - [x] 4.1 The approval tests of the server and the command line, unchanged but for the behaviour removed
-- [ ] 4.2 The approval scenarios
+- [x] 4.2 The approval scenarios
 - [x] 4.3 Static checks, coverage of the touched files, `openspec validate`
