@@ -244,11 +244,12 @@ def router() -> APIRouter:
         return _test(request, name)
 
     @routes.post(CONNECTION_PATH + "/secrets/{secret:path}")
-    def secret_form(  # noqa: PLR0913  # the address's two names and the form's four fields
+    def secret_form(  # noqa: PLR0913  # the address's two names and the form's five fields
         request: Request,
         name: str,
         secret: str,
         version: Annotated[int, Form()],
+        addresses: Annotated[str, Form()] = "",
         change: Annotated[str, Form()] = views.SET_CHANGE,
         value: Annotated[str, Form()] = "",
         reason: Annotated[str, Form()] = "",
@@ -256,8 +257,9 @@ def router() -> APIRouter:
         """Sets or replaces the secret, sealed under the server's key, or clears it, at the version the page read.
 
         Only the write side's client secret of a package whose write side takes the read side's
-        client is cleared (`changing.clear_secret`).
+        client is cleared (`changing.clear_secret`). A sign-in secret is kept only for the `addresses`
+        the form was opened with: one posted without them is refused as if they had changed (issue 159).
         """
-        return _secret_change(request, Target(name, secret, version), change, value, reason)
+        return _secret_change(request, Target(name, secret, version, addresses), change, value, reason)
 
     return routes

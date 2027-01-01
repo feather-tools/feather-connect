@@ -39,6 +39,8 @@ class ShownSecret:
     """One secret: whether it is set, who set it last and when, and its version; never its value.
 
     `addresses_fingerprint` is of the addresses a sign-in's secret was saved for; None for any other.
+    `entered_for` is of the addresses its side is shown with, which one entered now would go to (issue 159);
+    None for a secret of no sign-in, or of a side whose operator chooses how it signs in.
     For the write side's client secret where the write side takes the read side's client (issue
     218): `from_read_side` says it is not set and the read side's is in force; `read_side_elsewhere`
     that it is not set and the read side's is saved for other addresses, so none is; `can_clear`
@@ -54,3 +56,4 @@ class ShownSecret:
     from_read_side: bool = False
     read_side_elsewhere: bool = False
     can_clear: bool = False
+    entered_for: str | None = field(default=None, repr=False)

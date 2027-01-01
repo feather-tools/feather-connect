@@ -160,10 +160,14 @@ class SettingLine:
 
 @dataclass(frozen=True)
 class SecretForm:
-    """A secret's open Set or Replace: where it posts, the version it read, and Cancel. It never holds a value."""
+    """A secret's open Set or Replace: where it posts, the version it read, and Cancel. It never holds a value.
+
+    `addresses` is the fingerprint of the addresses a sign-in secret is entered for; empty for any other.
+    """
 
     action: str
     version: int
+    addresses: str
     cancel_href: str
 
 
@@ -278,7 +282,7 @@ def _secret_line(name: str, secret: ShownSecret, asked: Asked) -> SecretLine:
     editing = None
     if asked.secret == secret.secret:
         version = secret.version if asked.version is None else asked.version
-        editing = SecretForm(secret_path(name, secret.secret), version, connection_path(name))
+        editing = SecretForm(secret_path(name, secret.secret), version, secret.entered_for or "", connection_path(name))
     changed = f"{secret.changed_by}, {when(secret.changed_at)}" if secret.changed_at is not None else ""
     state, detail = _secret_state(secret)
     clear = None
