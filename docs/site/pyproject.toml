@@ -1,0 +1,11 @@
+# The tool that builds the documentation site (issue 233, ADR 0069): a uv project of its own, apart
+# from the product, so neither the product's lock file nor its checks change with it.
+# scripts/docs_site.py writes the site's source; README.md beside this file says how to build it.
+[project]
+name = "feather-connect-docs-site"
+version = "0"
+requires-python = ">=3.14"
+dependencies = ["zensical"]
+
+[tool.uv]
+package = false
