@@ -33,7 +33,7 @@ pyproject.toml            the package; Feather Connect's packages from its packa
 fcon.toml                 the contract of the flow library, in git
 .env.example              copy it to .env (git-ignored): your own hub's address and token
 src/currency_rates/       the flow, the rates' ids and the route's transform (flows.py)
-tests/                    the tests, with a stand-in for the API and made-up rates: fcon test
+tests/                    the tests, with made-up rates: fcon test
 sql/tables.sql            Postgres: the table currency_rate
 ```
 

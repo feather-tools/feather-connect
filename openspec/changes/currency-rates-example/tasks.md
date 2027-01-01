@@ -11,7 +11,7 @@
 ## 3. What no scenario drives — each arrives with the inner test that needs it
 
 - [x] 3.1 `scripts/product_index.py`: the release's index pages, asked for again each time, built whatever `UV_INDEX` says; a project locks from it by `UV_INDEX` alone
-- [x] 3.2 `packages/templates/fcon-template-currency-rates`: flow, `sql/tables.sql`, stand-in API and made-up rates, tests, README
+- [x] 3.2 `packages/templates/fcon-template-currency-rates`: flow, `sql/tables.sql`, made-up rates, tests, README
 - [x] 3.3 Workspace (`pyproject.toml`, `uv.lock`), Dockerfile, CI (deptry), `scripts/release.py` `TEMPLATES`, the CLI's template tests
 - [x] 3.4 Docs: `docs/project-commands.md`, the getting started page, `docs/architecture.md`, `docs/requirements.md` § 7 (R1.7, R13.11, R13.17), AGENTS.md convention 9
 
