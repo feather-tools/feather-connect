@@ -1579,6 +1579,9 @@ each route before the workers start, with the destination's owner when in doubt:
 - **A known miss** is a target the product is known not to reach yet. Its issue is in `KNOWN_MISSES`
   (`scripts/load_report.py`); the report says so first, and the run does not fail for it, unless it is 20%
   worse than usual. A number that varies too much from run to run is marked so, and is not compared until then. The change that closes the issue takes the mark out. Releasing with one is the owner's decision.
+- **Known misses on 1-Jan-2027**, from two trials on GitHub's runner: the first load (#48), 12,900 and 16,100 records a second
+  on two processors, and the webhook's answer (#148), 2.3 s and 216 ms. Webhook to destination took 13 s and 10 s, and the
+  smallest setup sent 328 and 428 million records a day.
 - **If it is too slow:** start the workflow again first, as one run can land on a busy machine. If it stays slow,
   compare the commit in the last good report with this one's, and measure both on one machine with `--only`. Open an
   issue with both reports. A slowdown that is accepted stops failing by itself after about three runs, as long as the

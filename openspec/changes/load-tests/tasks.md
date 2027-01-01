@@ -20,5 +20,5 @@
 ## 4. Completion
 
 - [x] 4.1 `docs/requirements.md`, `docs/runbook.md`, the release checklist
-- [ ] 4.2 Static checks, coverage of the new files, `openspec validate`
-- [ ] 4.3 Review by another Claude model, at most three rounds
+- [x] 4.2 Static checks, coverage of the new files, `openspec validate`
+- [x] 4.3 Review, at most three rounds (two, by a fresh session of the same model: another was not available)

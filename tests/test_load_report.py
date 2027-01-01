@@ -17,6 +17,13 @@ from load_report import (
 )
 
 
+@pytest.fixture(autouse=True)
+def no_known_miss(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each test names the known misses it needs, whatever the product's are."""
+    for name in list(KNOWN_MISSES):
+        monkeypatch.delitem(KNOWN_MISSES, name)
+
+
 def _run(processor: str = "4 x fast", load: int = 1, at: str = "2027-01-03", **values: float) -> Measured:
     named = {name.replace("_", "-"): value for name, value in values.items()}
     return Measured(processor, {"size": load}, named, {}, at, "abc")

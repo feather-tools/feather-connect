@@ -61,7 +61,10 @@ class KnownMiss:
     is_steady: bool = True
 
 
-KNOWN_MISSES: dict[str, KnownMiss] = {}
+KNOWN_MISSES = {  # the owner, 1-Jan-2027
+    "first-load": KnownMiss(48),
+    "answer": KnownMiss(148, is_steady=False),  # from 216 ms to 2.3 s on two of GitHub's machines
+}
 
 
 @dataclass(frozen=True)
