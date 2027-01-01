@@ -69,6 +69,13 @@ def refusals(site: Site) -> list[tuple[str, str]]:
         ).fetchall()
 
 
+def test_a_save_while_the_addresses_stay_the_same_is_kept(site: Site, operator: TestClient) -> None:
+    answer = save(operator, opened_form(operator))
+
+    assert answer.status_code == 303
+    assert "write.client-secret" in set_secrets(site)
+
+
 def test_a_save_after_the_base_address_changed_is_refused_saying_so(site: Site, operator: TestClient) -> None:
     form = opened_form(operator)
     set_value(site.store, site.context, "write.base_url", OTHER_BASE_URL)
