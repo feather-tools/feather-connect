@@ -55,9 +55,62 @@ Rejected (option B): skipping a record whose field value the table holds already
 oldest version and drop newer ones (convention 20); (option C) keeping it as a declaration nothing
 uses.
 
+## Build 11: the approval gate's leftovers and the double send
+
+Agreed with the owner on issue 202, 29-Dec-2026 (group 5, items 12 to 14, and item 10). The choices below
+are this change's own.
+
+### 5. A replacing route with a parent is refused by `Route`, and by the switch for a version published before
+
+`Route` refuses `replace_slice` with a parent (`slices-with-parent`), as it refuses a route over a table
+with one, so `fcon check`, a catalog written and a test run all say it. A version published before has
+it in its catalog only: the switch's readiness (`switch_readiness.problems_of`) lists it as a problem,
+so the switch and its preview refuse it with the same fix. What went only with the combination goes: a
+block marked whole though a child was taken out, and the tests of a child released from a slice's state
+on a replacing route. The reading of a released record from a state stays: a start on a route that
+updates by key sends state too.
+
+Rejected: keeping the combination and sending a slice's children in its replacement, which would
+make a child go before its parent.
+
+### 6. The check before sending an approved replacement compares every field the replacement clears
+
+`since_approved` takes `clears_absent`: on a route that replaces slices, a field of the destination's
+record the change does not send is cleared by the write, so every field the approver saw or the
+destination has now is compared, a missing one as empty. The server's approved sending and the
+engine's pass their route's `replaces_slices`. A change held again says what it always says,
+`CHANGED_SINCE`, with the destination's record now.
+
+### 7. Records behind a group are taken out before the block judged is shaped
+
+A record that follows a waiting group is found only once its block is shaped, since the group is
+matched on the shaped record. When any is found, the block is shaped again without them, and that
+shape is judged and its digest kept; the send shapes the same records, so a table transform sees the
+same rows both times. The records taken out are judged when they are released, as today.
+
+Rejected: forbidding table transforms that look at other records, which blocks cut by size already
+make fragile, and no check can see.
+
+### 8. An entry whose record the route has at its version is closed; Send again does not send it twice
+
+- When a block's answer takes a record at commit C, an open set-aside record of that key on the route,
+  at commit C and set aside by another delivery, is closed `resolved`, with the reason "already
+  delivered"; one older than C is `replaced`, as today. A key a piece of which the same block refused is
+  left open.
+- Send again first asks the route's cross-references: when the route holds the record at the entry's
+  commit or a newer one, the entry is closed as above and no delivery is made; the page says so.
+- A released delivery that ends applied with an entry still `retrying` closes it: `replaced` when the
+  route holds the record newer, else `resolved` with the reason "the route sends nothing for it"
+  (transforms that skip it, say). Nothing is then left retrying (convention 19).
+
+Idempotency keys stay one per delivery, block and piece. The reason goes in the record's `reason`, as a
+dismissal's does; the audit record keeps the one before. No migration.
+
 ## Risks
 
 - A `replace_slice` route now replaces because its operation does. The tests that pin a replacement
   (the engine's, the server's delivery tests, the connectors' and the acceptance scenarios) must pass
   with the route's argument removed, since that is the one behaviour the mode switches.
+- Build 11 removes a way to write a flow: a route that replaces slices with a parent. Nothing in use
+  has one (the product is not in use yet); a version published with one is refused at its switch.
 - Undone by reverting the PR: no data changes shape.

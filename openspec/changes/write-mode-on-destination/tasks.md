@@ -20,3 +20,29 @@
 - [x] 4.1 Inner tests of the touched packages; `replace_slice` tests in the engine, the server and the connectors
 - [x] 4.2 The new scenario and the changed ones by name
 - [x] 4.3 Static checks, coverage, `openspec validate`
+
+## 5. Build 11: acceptance
+
+- [ ] 5.1 Steps for "A route that replaces whole slices and waits for a parent is refused" and "A set-aside order the warehouse got since is closed as already delivered"
+
+## 6. Build 11: a replacing route with a parent (#202 item 12)
+
+- [ ] 6.1 `Route` refuses `slices-with-parent`, with its fix
+- [ ] 6.2 The switch's readiness lists a version's replacing route with a parent
+- [ ] 6.3 The code and tests that exist only for the combination go
+
+## 7. Build 11: approvals (#202 items 13 and 14)
+
+- [ ] 7.1 `since_approved(clears_absent=)`; the server's approved sending and the engine pass it
+- [ ] 7.2 A block with records behind a group is shaped again without them before it is judged, in the server's gate and the engine's
+
+## 8. Build 11: Send again (#202 item 10)
+
+- [ ] 8.1 A record taken at an open entry's commit closes it as already delivered
+- [ ] 8.2 Send again closes an entry the route already has, making no delivery
+- [ ] 8.3 A released delivery applied closes what it still retries
+- [ ] 8.4 `docs/runbook.md` and `docs/requirements.md` § 7
+
+## 9. Build 11: checks
+
+- [ ] 9.1 Inner tests of the touched files; the new and changed scenarios by name; static checks
