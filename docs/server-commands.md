@@ -87,8 +87,6 @@ fcon tokens revoke ci
 - There is no developer role (ADR 0052). A developer who needs a team's **test** server gets the operator role there, which lets them
   publish, install, switch, set connections, run flows and check a project against it. A
   **production** server gives a developer nothing: they hand the built file to its administrator.
-  Users and tokens that had the developer role became operators' at the upgrade; the audit log
-  lists each one, changed by `system:migration`.
 
 ## Naming an environment
 

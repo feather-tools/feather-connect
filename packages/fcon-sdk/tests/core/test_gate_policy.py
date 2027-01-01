@@ -73,10 +73,6 @@ def test_an_operators_change_to_a_precondition_the_flow_has_applies():
     assert rules(policy(flow, operator)) == {"clearance": "flow code, hold group"}
 
 
-def test_a_mode_of_an_earlier_version_is_the_mode_it_means():
-    assert policy(operator={"approval": "every-delivery"}).mode == "every-delivery"
-
-
 def test_an_operators_rule_goes_over_the_flows_of_its_name():
     now = policy({MOVES: "price change > 30%"}, {MOVES: "price change > 50%"})
 

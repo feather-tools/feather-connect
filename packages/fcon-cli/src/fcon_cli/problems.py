@@ -391,6 +391,9 @@ def _not_ready(check: DatabaseCheck) -> tuple[str, tuple[str, ...]]:
                 " point FCON_DATABASE_URL at it, then run: fcon db upgrade"
             )
             return what, (todo,)
+        case database.Problem.BEHIND if status.is_too_old:
+            too_old = database_too_old()
+            return too_old.what, too_old.todo
         case database.Problem.BEHIND:
             return f"the database is {_upgrades(len(status.waiting))} behind this version.", (RUN_UPGRADE,)
         case database.Problem.AUDIT_MONTH_MISSING:

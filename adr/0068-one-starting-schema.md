@@ -28,7 +28,8 @@ Chosen option: "one starting schema now". The owner, 01-Jan-2027: "let us comple
 build changes can be a migration since it takes some more time to complete it".
 
 1. `20261228T1201Z_starting_schema.sql` makes every table. Its time is just after the last migration it
-   replaced, so a migration of any branch still open comes after it.
+   replaced, so a new migration always comes after it. One that an open branch
+   stamped earlier is given a later time before it merges.
 2. `scripts/compare_schemas.py` makes one database from the 42 migrations, read from git, and one from the
    starting schema, and compares them. What differs on purpose is listed there, each with what it became and
    why: the unused columns, the developer role, and what was optional only for rows of earlier versions. CI
@@ -37,8 +38,8 @@ build changes can be a migration since it takes some more time to complete it".
    files go, as they were at the commit named there. The starting schema itself is a migration like any other:
    never edited, and each change adds a file after it.
 4. `fcon db upgrade` refuses a database made before the starting schema, and says to make it again.
-5. The code for versions never released goes: the developer role, the check for packages built with an earlier
-   flow library, and the words approval rules were written in before ADR 0059.
+5. The code for versions never released goes: the developer role, the flag that told a host built with an earlier
+   flow library apart (`fetches_by_row`), and the words approval rules were written in before ADR 0059.
 
 ### Consequences
 

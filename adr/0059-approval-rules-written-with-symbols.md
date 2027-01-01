@@ -1,6 +1,7 @@
 # 0059. Approval rules are written with symbols, and the earlier words are still read
 
-- Status: accepted (the owner's merge word, 27-Dec-2026: "once done merge those prs")
+- Status: accepted (the owner's merge word, 27-Dec-2026: "once done merge those prs"); amended by
+  [0068](0068-one-starting-schema.md) (the earlier words are no longer read)
 - Date: 2026-12-27
 - Decision-makers: the project owner
 - Decided in: issue #198 (`openspec/changes/approval-ticks`)

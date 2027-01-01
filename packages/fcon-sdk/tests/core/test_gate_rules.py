@@ -138,7 +138,6 @@ def test_a_long_line_that_is_no_rule_is_refused_without_being_repeated(line: str
         "p" * 400 + " changes",
         "a" + " " * 280 + "change > 5",
         "a" + " " * 280 + "< 5",
-        "a" + " " * 280 + "moves over 5",
     ],
 )
 def test_a_long_rule_that_is_stored_is_read(line: str):

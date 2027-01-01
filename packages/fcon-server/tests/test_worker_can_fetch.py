@@ -1,8 +1,7 @@
 """Whether a complete read's source fetches a record by its key (newest-version-wins, design decision 7; task 3.12).
 
 The worker reads it from the catalog's definition at the task's version: the source's own, or, for
-a slice of a dataset read from a table, its row's, when the package's library says its host
-fetches through a row's source; a package built with an earlier library says nothing, and fetches none.
+a slice of a dataset read from a table, its row's.
 """
 
 from uuid import UUID

@@ -402,7 +402,6 @@ CREATE TABLE fcon.dataset_progress (
 );
 
 -- Rows change: a slice's snapshot base as of a commit number (decision 9);
-
 -- one current base per slice.
 CREATE TABLE fcon.snapshot_base (
     tenant_id text COLLATE pg_c_utf8 NOT NULL REFERENCES fcon.tenant (tenant_id),
@@ -982,7 +981,6 @@ CREATE INDEX cross_reference_prev_delivery ON fcon.cross_reference (tenant_id, p
 
 -- Rows change: a hold, waiting until a caller with the approver grant
 -- approves or rejects it (decision 7). A delivery's hold names its delivery;
-
 -- a shape change's, reserved for R3.14, names its dataset alone.
 CREATE TABLE fcon.hold (
     tenant_id text COLLATE pg_c_utf8 NOT NULL REFERENCES fcon.tenant (tenant_id),
@@ -1141,7 +1139,6 @@ CREATE INDEX lookup_pin_snapshot_pin ON fcon.lookup_pin (tenant_id, snapshot_pin
 -- names and values live in fcon_server.connections.
 
 -- Rows change: an operator's value of one setting of one connection, as text;
-
 -- null once cleared, never deleted, as fcon.operator_setting.
 CREATE TABLE fcon.connection_setting (
     tenant_id text COLLATE pg_c_utf8 NOT NULL REFERENCES fcon.tenant (tenant_id),
@@ -1183,7 +1180,6 @@ CREATE TABLE fcon.connection_secret (
 );
 
 -- Rows only added: one test of one connection, OK or the reason it failed;
-
 -- the last one by created_at is shown with the connection.
 CREATE TABLE fcon.connection_test (
     tenant_id text COLLATE pg_c_utf8 NOT NULL REFERENCES fcon.tenant (tenant_id),
@@ -1632,7 +1628,6 @@ CREATE INDEX package_state_target ON fcon.package_state (tenant_id, target_versi
 -- Rows change: the sign-in of one side of one connection, shared by every
 -- worker. The access token and a rotated refresh token are sealed under
 -- FCON_ENCRYPTION_KEY (ADR 0036), each with the id of the key that sealed it;
-
 -- refresh_hash is a keyed hash of the refresh token in force, unique per
 -- tenant so two sides never hold one (B3, C3). generation moves with every
 -- operator edit, and a refresh's write lands only at the generation and

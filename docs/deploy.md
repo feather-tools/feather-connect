@@ -261,6 +261,9 @@ volumes. Keep the old folder: going back is `docker compose up -d` in it.
 `cp feather-connect/deploy/.env feather-connect-0.3.0-setup/`. The setup is named `fcon` there too, so its
 volumes stay. Going back is `docker compose -f deploy/compose.yaml up -d` in the checkout, as you left it.
 
+A database made by a checkout from before 01-Jan-2027 can't be upgraded: `migrate` says so and changes nothing.
+Drop it, create it again empty, and run `migrate` once more. What it held is lost.
+
 `docker compose run --rm migrate` upgrades the database while the old server keeps serving: upgrades only add,
 so the old version keeps working on the upgraded database. If it fails, it says why, and nothing
 else has changed: fix the cause, often the database's address or its server, and run it again. An
