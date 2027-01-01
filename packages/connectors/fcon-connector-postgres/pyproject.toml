@@ -7,7 +7,7 @@ license = "MIT"
 requires-python = ">=3.14"
 dependencies = [
     "fcon-sdk>=0.1.0rc1",
-    "psycopg[binary]>=3.3.9",
+    "psycopg[binary]>=3.3.11",
 ]
 
 # How a flow package's host finds the package object (ADR 0041).
