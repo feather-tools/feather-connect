@@ -78,6 +78,7 @@ class StockSettings(fc.Settings):
     base_url: str
 
 class Stock(fc.Destination):
+    write_mode = "upsert"
     repeat_safe = "update_by_key"
     settings = StockSettings
 

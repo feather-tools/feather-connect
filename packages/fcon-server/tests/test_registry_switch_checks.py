@@ -3,13 +3,21 @@
 `needed_values` finds the settings and secrets a version's connectors require with no default;
 `missing_values` says which have no value in the environment; `sides_not_ready` what a side whose
 operator chooses how it signs in still needs; `never_served` refuses going back
-to an older version that has not served.
+to an older version that has not served; `slices_with_parent` names a route that replaces whole slices
+and waits for a parent (#202 item 12).
 """
 
 from choice_kit import ADDRESS, OTHER_ADDRESS, connector
 
 from fcon_server.connections.sign_in_values import addresses_fingerprint
-from fcon_server.registry.switch_checks import Needed, missing_values, needed_values, never_served, sides_not_ready
+from fcon_server.registry.switch_checks import (
+    Needed,
+    missing_values,
+    needed_values,
+    never_served,
+    sides_not_ready,
+    slices_with_parent,
+)
 from fcon_server.registry.version_order import is_older
 
 SCHEMA = {
@@ -183,3 +191,15 @@ def test_python_orders_versions_for_going_back():
     assert is_older("1.3rc1", "1.3") is True
     assert is_older("1.3", "1.3") is False
     assert is_older("not a version", "1.3") is False
+
+
+def test_a_route_that_replaces_whole_slices_and_waits_for_a_parent_is_named():
+    parent = {"dataset": "shop-flows.orders", "route": "shop-flows.crm", "link_field": "order_id"}
+    entries = [
+        ("shop-flows.orders", ORDERS),
+        ("shop-flows.lines-out", {"write_mode": "replace_slice", "parent": parent}),
+        ("shop-flows.lines-kept", {"write_mode": "upsert", "parent": parent}),
+        ("shop-flows.stores", {"write_mode": "replace_slice", "parent": None}),
+    ]
+
+    assert slices_with_parent(entries) == ["shop-flows.lines-out"]

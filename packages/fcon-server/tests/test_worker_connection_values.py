@@ -98,6 +98,7 @@ class Stock(MemorySource):
 
 
 class Warehouse(fc.Destination):
+    write_mode = "upsert"
     repeat_safe = "update_by_key"
     connection = "erp-prices"
     settings = ErpSettings

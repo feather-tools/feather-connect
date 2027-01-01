@@ -794,6 +794,7 @@ class WarehouseSettings(fc.Settings):
     region: str = "eu"
 
 class Warehouse(fc.Destination):
+    write_mode = "upsert"
     repeat_safe = "search_first"
     settings = WarehouseSettings
 
@@ -826,6 +827,7 @@ def failing_destination(raised: str) -> str:
             token: fc.Secret = fc.Secret("shop_token")
             region: str = "eu"
         class Warehouse(fc.Destination):
+            write_mode = "upsert"
             repeat_safe = "update_by_key"
             settings = Settings
             def write(self, ctx, block):
@@ -1168,6 +1170,7 @@ class Prices(fc.Source):
             raise fc.Fail("the ERP refused the key " + ctx.settings.key.reveal())
 
 class Untested(fc.Destination):
+    write_mode = "upsert"
     repeat_safe = "update_by_key"
     connection = "erp-prices"
 
@@ -1175,6 +1178,7 @@ class Untested(fc.Destination):
         return fc.Outcomes.all_applied(block)
 
 class Stores(fc.Destination):
+    write_mode = "upsert"
     repeat_safe = "update_by_key"
     settings = ErpSettings
 

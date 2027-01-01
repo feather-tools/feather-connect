@@ -39,6 +39,7 @@ class Invoices(fc.Source):
 class Prices(fc.Destination):
     """The till's prices, written by SKU to a price list, in batches."""
 
+    write_mode = "upsert"
     repeat_safe = "update_by_key"
 
     def __init__(self, name: str, pricebook: str = "Store", batch_size: int = 50) -> None:

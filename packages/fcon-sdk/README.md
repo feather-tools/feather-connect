@@ -17,6 +17,7 @@ class CrmSettings(fc.Settings):
 
 
 class Crm(fc.Destination):
+    write_mode = "upsert"  # how its routes write: "upsert", "replace_slice" or "append"
     repeat_safe = "idempotency_key"  # how sending a change twice does no harm
     settings = CrmSettings
 

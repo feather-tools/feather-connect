@@ -14,6 +14,8 @@ CHANGES = tuple(fc.Change(f"{key}#0", "upsert", key, {"price": 12}, f"idem-{key}
 class Tills(fc.Destination):
     """A destination that answers `current` with what the test gives it."""
 
+    write_mode = "upsert"
+
     def __init__(self, answer: object) -> None:
         super().__init__("tills")
         self.answer = answer

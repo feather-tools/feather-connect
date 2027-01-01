@@ -34,6 +34,7 @@ class TillSettings(fc.Settings):
     token: fc.Secret = fc.Secret("till_token")
 
 class Tills(fc.Destination):
+    write_mode = "upsert"
     repeat_safe = "update_by_key"
     settings = TillSettings
     # DELETES

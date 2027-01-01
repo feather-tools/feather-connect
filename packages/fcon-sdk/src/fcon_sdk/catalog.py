@@ -259,7 +259,6 @@ def _route(full: Callable[[str], str], flow: Flow, route: Route) -> Item:
             "dataset": full(flow.dataset.name),
             "destination": _destination(route.connector),
             "write_mode": route.write_mode,
-            "dedupe_key": route.dedupe_key,
             "parent": None
             if parent is None
             else {"dataset": full(parent.dataset.name), "route": full(parent.route), "link_field": parent.link_field},

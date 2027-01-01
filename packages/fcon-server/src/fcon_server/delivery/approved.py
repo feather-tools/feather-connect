@@ -39,18 +39,23 @@ def _seen(change: KeptChange) -> Record | NoRecord:
     return NoRecord.NOT_KNOWN if change.known_from == "not known" else NoRecord.NOT_THERE
 
 
-def read_again(host: GateHost, block: ChangeBlock, approved: Mapping[str, KeptChange]) -> ReadAgain:
+def read_again(
+    host: GateHost, block: ChangeBlock, approved: Mapping[str, KeptChange], *, clears_absent: bool = False
+) -> ReadAgain:
     """Reads the destination's records of the block's approved changes and compares each with what its approver saw.
 
-    One the destination can't say goes, as do all where it can't be read. Raises `CannotReadError`
-    when the read failed: nothing is then written.
+    One the destination can't say goes, as do all where it can't be read. With `clears_absent`, the
+    block replaces its slice, so the fields a write would clear are compared too (#202 item 13). Raises
+    `CannotReadError` when the read failed: nothing is then written.
     """
     now = host.current(block) if block.changes else None
     if now is None:
         return ReadAgain()
     since = {
         each.change_id: since_approved(
-            Piece(each.op, each.record, _seen(approved[each.change_id])), now[each.change_id]
+            Piece(each.op, each.record, _seen(approved[each.change_id])),
+            now[each.change_id],
+            clears_absent=clears_absent,
         )
         for each in block.changes
         if each.change_id in now
@@ -154,4 +159,5 @@ class Approved:
         approved = {each: kept_as.change for each, kept_as in (read.of.approved or {}).items()}
         left = tuple(each for each in read.block.changes if each.change_id not in self._blocks.taken_out)
         with self._blocks.kept_alive():
-            return read_again(self._blocks.host, replace(read.block, changes=left), approved)
+            block = replace(read.block, changes=left)
+            return read_again(self._blocks.host, block, approved, clears_absent=self._blocks.replaces_slice)

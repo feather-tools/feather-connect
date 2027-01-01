@@ -27,6 +27,7 @@ if TYPE_CHECKING:
 
 type RepeatSafe = Literal["update_by_key", "same_transaction", "idempotency_key", "external_id", "search_first"]
 type Deletes = Literal["apply", "skip", "soft"]
+type WriteMode = Literal["upsert", "replace_slice", "append"]
 
 REPEAT_SAFE: tuple[RepeatSafe, ...] = (
     "update_by_key",
@@ -36,6 +37,7 @@ REPEAT_SAFE: tuple[RepeatSafe, ...] = (
     "search_first",
 )
 DELETES: tuple[Deletes, ...] = ("apply", "skip", "soft")
+WRITE_MODES: tuple[WriteMode, ...] = ("upsert", "replace_slice", "append")
 _DESCRIBED = (str, int, float, bool, type(None))
 # Names and values a connector should never hold as plain text: left out of its description, so
 # a mistake (a password in an attribute) never reaches the catalog.
@@ -163,9 +165,11 @@ class Source(_Connector):
 
 
 class Destination(_Connector):
-    """A destination, by its name: says how it is repeat-safe, and writes a block, or each change.
+    """A destination, by its name: says how it writes and how it is repeat-safe, and writes a block, or each change.
 
-    `repeat_safe` is how sending a change twice does no harm (#49 round 1, fix 2); `deletes`
+    `write_mode` is how its routes write: "upsert" by key, "replace_slice" a slice's whole state at once,
+    or "append" a row for each change; a route writes as its destination says, never otherwise (issue
+    209, build 6). `repeat_safe` is how sending a change twice does no harm (#49 round 1, fix 2); `deletes`
     what it does with a delete. Each is the class's value, unless an instance sets its own, as an
     operation does from the flow's choice (connector-postgres, design decision 2; http-connector,
     design decision 6). `records_per_block` is how many records a block holds unless
@@ -174,6 +178,7 @@ class Destination(_Connector):
     not sent again after a later call fails. None leaves the hub's own default.
     """
 
+    write_mode: WriteMode | None = None
     repeat_safe: RepeatSafe | None = None
     deletes: Deletes = "apply"
     records_per_block: ClassVar[int | None] = None

@@ -54,6 +54,8 @@ class KeepsDeletes(MemoryDestination):
 class Slices(MemoryDestination):
     """A destination that replaces a slice whole, keeping each block it got."""
 
+    write_mode = "replace_slice"
+
     def __init__(self, name: str) -> None:
         super().__init__(name)
         self.kinds: list[str] = []
@@ -100,7 +102,7 @@ class Flaky(MemoryDestination):
 
 def test_a_replace_slice_route_gets_the_slices_complete_records_and_no_deletes() -> None:
     source, slices, engine = _source(), Slices("dw"), MemoryEngine(ControlledClock())
-    flow = _flow(source, fc.Route(Slices("dw"), write_mode="replace_slice"))
+    flow = _flow(source, fc.Route(Slices("dw")))
     engine.run(flow, destinations={"dw": slices})
     source.put(_order(1001, updated_at=2) | {"total": Decimal("13.00")})
     source.delete("1002")
@@ -111,7 +113,7 @@ def test_a_replace_slice_route_gets_the_slices_complete_records_and_no_deletes()
 def test_a_replace_slice_route_gets_one_empty_block_when_its_slice_is_emptied() -> None:
     source = MemorySource([_order(1001)], key="order_id", cursor="updated_at")
     slices, engine = Slices("dw"), MemoryEngine(ControlledClock())
-    flow = _flow(source, fc.Route(Slices("dw"), write_mode="replace_slice"))
+    flow = _flow(source, fc.Route(Slices("dw")))
     engine.run(flow, destinations={"dw": slices})
     source.delete("1001")
     engine.run(flow, destinations={"dw": slices})

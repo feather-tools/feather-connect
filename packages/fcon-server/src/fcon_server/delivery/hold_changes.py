@@ -110,9 +110,13 @@ _WAITING = """
 """
 
 
-def _of_records_hold(tx: Transaction, hold_id: UUID, start: Place) -> list[tuple[Place, KeptChange]]:
-    """A page and one more of the changes of a hold of records that still wait, from `start`, in the order they would go."""
-    params = {"hold_id": hold_id, **vars(start), "limit": HOLD_PAGE + 1}
+type Held = tuple[Place, KeptChange]
+"""A change of a hold, and where it is kept."""
+
+
+def _of_records_hold(tx: Transaction, hold_id: UUID, start: Place, limit: int | None) -> list[Held]:
+    """Up to `limit` of the changes of a hold of records that still wait, from `start`, in the order they would go."""
+    params = {"hold_id": hold_id, **vars(start), "limit": limit}
     rows = tx.fetch_all(_Where, _WAITING, params)
     blocks = kept.read(tx, {row.kept_block_id for row in rows})
     # A block a decision dropped since the rows were read was decided meanwhile: none of it waits now.
@@ -123,12 +127,20 @@ def _of_records_hold(tx: Transaction, hold_id: UUID, start: Place) -> list[tuple
     ]
 
 
-def _of_delivery_hold(tx: Transaction, delivery_id: UUID, start: Place) -> list[tuple[Place, KeptChange]]:
-    """A page and one more of the changes of a delivery that waits whole, from `start`.
+def _of_delivery_hold(tx: Transaction, delivery_id: UUID, start: Place, limit: int | None) -> list[Held]:
+    """At least `limit` of the changes of a delivery that waits whole, from `start`, or all of them.
 
-    The records its slice would lose are among them; a delete that does nothing is not. Reads one kept block at a time.
+    The records its slice would lose are among them; a delete that does nothing is not. A page reads one kept block
+    at a time; all of them are read in one query (Codex's review).
     """
-    found: list[tuple[Place, KeptChange]] = []
+    if limit is None:
+        return [
+            (Place(block.number, block.id, row), change)
+            for block in kept.of_whole_delivery(tx, delivery_id)
+            for row, change in enumerate(block.changes)
+            if change.role != "undeleted" and (block.number, block.id, row) >= astuple(start)
+        ]
+    found: list[Held] = []
     for block in kept.whole_blocks_from(tx, delivery_id, start.block_number, start.kept_block_id):
         at = Place(block.number, block.id, 0)
         found += [
@@ -137,9 +149,23 @@ def _of_delivery_hold(tx: Transaction, delivery_id: UUID, start: Place) -> list[
             for row, change in enumerate(kept.read(tx, [block.id]).get(block.id, []))
             if change.role != "undeleted" and (at.block_number, at.kept_block_id, row) >= astuple(start)
         ]
-        if len(found) > HOLD_PAGE:
+        if len(found) >= limit:
             break
     return found
+
+
+def held_changes(
+    tx: Transaction, hold_id: UUID, held_whole: UUID | None, start: Place = _FIRST, limit: int | None = None
+) -> list[Held]:
+    """The changes the waiting hold would make, from `start`, in the order they would go, each with where it is kept.
+
+    The one reader of what a hold holds, whichever its size: of the delivery `held_whole` when it is held as one,
+    else of the hold's waiting records. With `limit`, at least that many where there are (one kept block is read
+    whole), else all.
+    """
+    if held_whole is None:
+        return _of_records_hold(tx, hold_id, start, limit)
+    return _of_delivery_hold(tx, held_whole, start, limit)
 
 
 @dataclass(frozen=True)
@@ -152,10 +178,7 @@ class KeptPage:
 
 def kept_page(tx: Transaction, hold_id: UUID, held_whole: UUID | None, start: Place = _FIRST) -> KeptPage:
     """A page of the waiting hold's changes, from `start`, in the order they would go; `held_whole` as `changes_of` takes it."""
-    if held_whole is None:
-        found = _of_records_hold(tx, hold_id, start)
-    else:
-        found = _of_delivery_hold(tx, held_whole, start)
+    found = held_changes(tx, hold_id, held_whole, start, HOLD_PAGE + 1)
     following = found[HOLD_PAGE][0].text if len(found) > HOLD_PAGE else None
     return KeptPage([change for _, change in found[:HOLD_PAGE]], following)
 
@@ -230,39 +253,14 @@ _RECORDS_COUNTED = """
 """
 
 # What a delivery held as one keeps, as `kept.whole_blocks_from` reads it: deletes it skips left out.
-_WHOLE_COUNTED = """
+_WHOLE_COUNTED = (
+    """
     SELECT coalesce(sum(k.new_count + k.update_count + k.delete_count), 0)::integer AS changes,
         coalesce(sum(k.new_count), 0)::integer AS new, coalesce(sum(k.delete_count), 0)::integer AS deletes
     FROM fcon.kept_change_block k
-    WHERE k.tenant_id = %(tenant_id)s AND k.delivery_id = %(delivery_id)s
-        AND NOT EXISTS (
-            SELECT FROM fcon.waiting_record w WHERE w.tenant_id = %(tenant_id)s AND w.kept_block_id = k.id)
-"""
-
-
-@dataclass(frozen=True)
-class _Unkept:
-    """How many changes of a hold wait and are not kept, or whether its whole delivery has none kept."""
-
-    records: int
-    is_whole: bool
-
-
-# A hold from before what waits was kept has nothing a page could show, though it can be decided.
-_UNKEPT = """
-    SELECT (SELECT count(*) FROM fcon.waiting_record w WHERE w.tenant_id = %(tenant_id)s
-            AND w.hold_id = %(hold_id)s AND w.state = 'waiting' AND w.kept_block_id IS NULL) AS records,
-        %(held_whole)s::uuid IS NOT NULL AND NOT EXISTS (SELECT FROM fcon.kept_change_block k
-            WHERE k.tenant_id = %(tenant_id)s AND k.delivery_id = %(held_whole)s) AS is_whole
-"""
-
-
-def unkept_of(tx: Transaction, hold_id: UUID, held_whole: UUID | None) -> int | None:
-    """How many of the waiting hold's changes were not kept, so can't be shown: 0 for none, None for a whole delivery's."""
-    found = tx.fetch_one(_Unkept, _UNKEPT, {"hold_id": hold_id, "held_whole": held_whole})
-    if found is None:  # pragma: no cover - a SELECT of values gives one row
-        raise LookupError(hold_id)
-    return None if found.is_whole else found.records
+    WHERE k.tenant_id = %(tenant_id)s AND k.delivery_id = %(delivery_id)s AND """  # noqa: S608  # the text put in is kept's own
+    + kept.WHOLE_BLOCK
+)
 
 
 def totals_of(tx: Transaction, hold_id: UUID, held_whole: UUID | None, *, paged: bool = True) -> Totals:

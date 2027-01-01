@@ -68,7 +68,6 @@ from fcon_server.store.transaction import Store, Transaction
 
 HOLDS_A_SECRET = "it needs approval and holds a secret of the connection, so it can't be kept to wait"  # noqa: S105  # a reason
 REJECTED_BEFORE = "was rejected before, and sent again"
-NOT_SEEN = "it was approved before its changes could be shown"
 
 
 class CannotKeepError(Exception):
@@ -145,7 +144,7 @@ def judged(
         if delivery.state == "reversing":
             return None
         found = route(tx, delivery.route_id)
-        approval = "as kept" if delivery.content == "kept" else verdicts.approval_of(tx, delivery)
+        is_approved = delivery.content == "kept" or verdicts.is_approved(tx, delivery)
         blocks = AttemptBlocks(store, context, attempt, host, found, delivery)
         blocks.taken_out = sending.taken_out(tx, delivery.id)
         gate = Gate(blocks)
@@ -153,13 +152,10 @@ def judged(
         gate.waiting_groups = behind.waiting_groups(tx, delivery) if may_follow else {}
         gate.rejected_before = rejected_keys(tx, delivery.id)
         may_leave_out = bool(blocks.taken_out or gate.rejected_before) or may_follow
-        is_judged = approval == "none" and (gate.needs_whole(tx) or judges_pieces(found.policy) or may_leave_out)
-    if approval == "as kept":
+        is_judged = not is_approved and (gate.needs_whole(tx) or judges_pieces(found.policy) or may_leave_out)
+    if is_approved:
         approved = Approved(blocks)
         return "held" if delivery.content != "kept" and approved.waits_again(on_held) else approved
-    if approval == "not seen":
-        gate.hold_whole(gate.count(), on_held, because=NOT_SEEN)
-        return "held"
     if not is_judged:
         return None
     if gate.is_whole_needed and gate.waits_whole(on_held):
@@ -215,7 +211,7 @@ class Gate:
             return False
         counted = self.count()
         if counted.verdict.is_whole:
-            self.hold_whole(counted, on_held)
+            self._hold_whole(counted, on_held)
             return True
         self.verdict = counted.verdict
         with self._blocks.store.transaction(self._blocks.context) as tx:
@@ -247,11 +243,9 @@ class Gate:
         removed = {key_of(each) for each in counted.removed}
         return Counter({MASS_DELETE: len(removed)} if counted.verdict.mass_delete is not None and removed else {})
 
-    def hold_whole(
-        self, counted: _Counted, on_held: Callable[[Transaction], None], *, because: str = EVERY_DELIVERY
-    ) -> None:
-        """Keeps every change of the delivery still to send and holds it, for `because` when its policy gives no reason."""
-        verdict = replace(counted.verdict, is_whole=True, why=counted.verdict.why or because)
+    def _hold_whole(self, counted: _Counted, on_held: Callable[[Transaction], None]) -> None:
+        """Keeps every change of the delivery still to send and holds it, for every delivery's reason when its policy gives none."""
+        verdict = replace(counted.verdict, is_whole=True, why=counted.verdict.why or EVERY_DELIVERY)
         matched = self._matched_by_removal(counted)
         unkept: list[Answer] = []
         blocks: list[NewKeptBlock] = []
@@ -365,10 +359,17 @@ class Gate:
             compares = whole_needs_current(self._policy, replaces_slices=self._blocks.replaces_slice)
         is_compared = compares or bool(self.waiting_groups)
         looked = _Looked(read, shaped, self._look_up(read.block, shaped.pieces) if is_compared else {})
-        return self._without_followers(looked) if self.waiting_groups else looked
+        # Shaped again, a record may fall into a waiting group too: again until none does (Codex's review).
+        while self.waiting_groups and (left := self._without_followers(looked)) is not looked:
+            looked = left
+        return looked
 
     def _without_followers(self, looked: _Looked) -> _Looked:
-        """The block without the records that follow a waiting group: each is taken out whole, to be shaped again later."""
+        """The block without the records that follow a waiting group: each is taken out whole, to be shaped again later.
+
+        The rest is shaped again without them, so the block is judged as it is sent: a table transform sees the
+        same records both times (#202 item 14).
+        """
         read, shaped = looked.read, looked.shaped
         commits = {change.key: change.commit_number for change in read.changes}
         groups: dict[str, str] = {}
@@ -383,11 +384,12 @@ class Gate:
         with self._blocks.store.transaction(self._blocks.context) as tx:
             behind.take_out_followers(tx, self._blocks.attempt, read.changes, groups)
         going = [change for change in read.changes if change.key not in groups]
-        pieces = tuple(piece for piece in shaped.pieces if key_of(piece.change_id) not in groups)
         block = replace(
             read.block, changes=tuple(each for each in read.block.changes if key_of(each.change_id) not in groups)
         )
-        return replace(looked, read=replace(read, changes=going, block=block), shaped=replace(shaped, pieces=pieces))
+        left = replace(read, changes=going, block=block)
+        reshaped = self._shape(left)
+        return _Looked(left, reshaped, self._look_up(block, reshaped.pieces))
 
     def _shape(self, read: ReadBlock) -> ShapedBlock:
         """What the route's transforms make of the block."""

@@ -162,3 +162,15 @@ def test_a_write_that_changes_nothing_that_would_not_run_when_called_is_refused(
     made = refusal(lambda: Operation("prices", Prices, key="sku", check_write=check))  # pyright: ignore[reportArgumentType]
 
     assert made.code == "check-write-not-a-function"
+
+
+def test_an_operation_whose_class_does_not_say_how_it_writes_is_refused():
+    class Silent(fc.Destination):
+        """Writes nothing, and says no write mode."""
+
+        repeat_safe = "update_by_key"
+
+    made = refusal(lambda: Operation("prices", Silent, key="sku"))
+
+    assert (made.code, made.where) == ("no-write-mode", "operation prices")
+    assert made.fix == "Set write_mode on the class to one of upsert, replace_slice, append."

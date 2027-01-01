@@ -50,14 +50,18 @@ FOLDER = Path(%(folder)r)
 class Tills(fc.Destination):
     """The tills: every store's items with their prices, in one JSON file, by store and item.
 
-    With replaces_store, the first block of a new delivery empties the store before it is written.
+    With replaces_store, it replaces slices: the first block of a new delivery empties the store before it is
+    written.
     """
 
+    write_mode = "upsert"
     repeat_safe = "update_by_key"
 
     def __init__(self, name, replaces_store=False):
         super().__init__(name)
         self.replaces_store = replaces_store
+        if replaces_store:
+            self.write_mode = "replace_slice"
         self._replaced_by = None
 
     def _held(self):
@@ -102,8 +106,7 @@ prices = fc.Dataset("%(prices)s", source=MemorySource(key="%(item)s"), key="%(it
 prices_flow = fc.Flow(
     "%(prices_flow)s",
     prices,
-    to=[fc.Route(%(tills_class)s("%(tills)s", replaces_store=%(replaces)r), name="%(tills)s",
-                 write_mode="%(write_mode)s"%(approval)s%(review)s)],
+    to=[fc.Route(%(tills_class)s("%(tills)s", replaces_store=%(replaces)r), name="%(tills)s"%(approval)s%(review)s)],
 )
 '''
 
@@ -196,7 +199,6 @@ class PriceProject(dp.DeliveryProject):
             "prices_flow": PRICES_FLOW, "tills": TILLS, "item": ITEM, "store": STORE, "price": PRICE,
             "held_file": HELD_FILE, "received_file": RECEIVED_FILE, "rate_file": RATE_FILE,
             "replaces": self.replaces_store,
-            "write_mode": "replace_slice" if self.replaces_store else "upsert",
             "tills_class": "ReadableTills" if self.readable else "Tills",
             "approval": self._approval_code(),
             "review": ", review=fc.Review(title=%r)" % NAME if self.titled_by_name else "",

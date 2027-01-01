@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 
 from fcon_sdk.changes import Block, Change, ChangeBlock, Fail, Outcome, Outcomes, Record, Retry
-from fcon_sdk.connectors import Context, Destination, RepeatSafe, Source
+from fcon_sdk.connectors import Context, Destination, RepeatSafe, Source, WriteMode
 from fcon_sdk.core.keys import record_key
 from fcon_sdk.engine.context import Killed
 from fcon_sdk.values import Deleted, Partition, Position
@@ -164,6 +164,7 @@ class MemoryDestination(Destination):
     Its id for a piece is the piece's `change_id`, so the pieces of a split record each get their own.
     """
 
+    write_mode: WriteMode | None = "upsert"
     repeat_safe: RepeatSafe | None = "update_by_key"
 
     def __init__(self, name: str, faults: Faults | None = None) -> None:

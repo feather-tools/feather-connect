@@ -127,7 +127,9 @@ def block_done(  # noqa: PLR0913  # the count left out and the masker are option
     older than the route's decision (convention 20; #207).
     `replaced_before` counts the changes `block_changes` left out because the route holds them newer.
     On a parent route, the children waiting for the keys it took are released (`parents`); a released
-    delivery settles the set-aside records it retried (`resending`).
+    delivery settles the set-aside records it retried (`resending`). An open set-aside record of another
+    delivery, of a key `sent` whole and taken at its own commit by one that is not released, is closed as
+    already delivered (#202 item 10).
     """
     delivery = running_delivery(tx, attempt)
     running = check_running(tx, attempt)
@@ -166,6 +168,11 @@ def block_done(  # noqa: PLR0913  # the count left out and the masker are option
     answered = {answer.key for answer in cleaned}
     silent = {change.key: change.commit_number for change in sent if change.key not in answered}
     _replace_older(tx, delivery, silent | {answer.key: _commit(delivery, answer) for answer in taken})
+    if delivery.kind != "released":  # a released delivery may carry only some pieces of a record (Codex's review)
+        # Only a record that went whole: none of its pieces refused, nor held for approval (Codex's review).
+        whole = {change.key for change in sent} - {answer.key for answer in cleaned if answer.outcome == "refused"}
+        delivered = {answer.key: _commit(delivery, answer) for answer in taken if answer.key in whole}
+        resending.close_delivered(tx, delivery.route_id, delivery.id, delivered)
     parents.release_children(tx, delivery.route_id, parent_keys)
     return True
 
@@ -382,7 +389,7 @@ def _replace_older(tx: Transaction, delivery: Delivery, taken: Mapping[str, int]
 
 
 def finish(tx: Transaction, attempt: Started) -> None:
-    """Applies the delivery: its attempt succeeded, its pinned commit let go.
+    """Applies the delivery: its attempt succeeded, its pinned commit let go; a released one closes what it still retries.
 
     Raises `BlocksNotDoneError` while a block is not done, and `LeaseLostError` as every service.
     """
@@ -392,6 +399,8 @@ def finish(tx: Transaction, attempt: Started) -> None:
     delivery = running_delivery(tx, attempt)
     running = check_running(tx, attempt)
     tx.update(DELIVERY_ATTEMPT, {"id": running.id}, {"state": "succeeded", "ended_at": tx.now()}, running.row_version)
+    if delivery.kind == "released":
+        resending.close_unanswered(tx, delivery.id)
     ledger.move(tx, delivery, "applied")
 
 

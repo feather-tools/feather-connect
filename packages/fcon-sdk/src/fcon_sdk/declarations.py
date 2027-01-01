@@ -16,13 +16,13 @@ a-z, 0-9, `-` and `_`.
 
 import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import KW_ONLY, dataclass, field
 from datetime import timedelta
 from typing import Literal, cast, overload
 
 from fcon_sdk.approval import Approval, Check, Precondition, approval_required, approval_settings
 from fcon_sdk.change_detection import ChangeDetection, Compare, Cursor, Events, Full
-from fcon_sdk.connectors import DELETES, REPEAT_SAFE, Destination, Source, implements
+from fcon_sdk.connectors import DELETES, REPEAT_SAFE, WRITE_MODES, Destination, Source, WriteMode, implements
 from fcon_sdk.core.gate import Mode, Scope
 from fcon_sdk.core.gate_policy import Required
 from fcon_sdk.core.partitions import Scheme
@@ -34,13 +34,11 @@ from fcon_sdk.review import Review, bad_review
 from fcon_sdk.values import Partition
 
 type OnInvalid = Literal["set_aside", "fail_version"]
-type WriteMode = Literal["upsert", "replace_slice", "append"]
 type Transform = Callable[..., object]
 
 _NAME = re.compile(r"[a-z][a-z0-9_-]{0,63}")
 _BUDGET_NAME = re.compile(r"[a-z][a-z0-9-]{0,63}")  # the server's rule for a budget's name, as a connection's: no _
 _ON_INVALID = ("set_aside", "fail_version")
-_WRITE_MODES = ("upsert", "replace_slice", "append")
 
 
 def check_name(kind: str, name: object) -> str:
@@ -431,7 +429,7 @@ def _destination_name(destination: Destination) -> str:
 
 
 def _check_destination(where: str, destination: object) -> None:
-    """Refuses a destination that is not one, says no way to be repeat-safe, or cannot write."""
+    """Refuses a destination that is not one, says no way to write or to be repeat-safe, or cannot write."""
     if not isinstance(destination, Destination):
         raise _refuse(
             where,
@@ -440,6 +438,14 @@ def _check_destination(where: str, destination: object) -> None:
             "Give an instance of a Destination class.",
         )
     kind = type(destination).__name__
+    if destination.write_mode not in WRITE_MODES:
+        named = getattr(destination, "name", None)
+        raise _refuse(
+            where if named is None else f"destination {named}",
+            "no-write-mode",
+            f"{kind} does not say how it writes",
+            f"Set write_mode to one of {', '.join(WRITE_MODES)}.",
+        )
     if destination.repeat_safe not in REPEAT_SAFE:
         raise _refuse(
             where,
@@ -467,9 +473,9 @@ def _check_destination(where: str, destination: object) -> None:
 
 @dataclass(eq=False)
 class Route:
-    """One destination of a flow: its name in the catalog (the destination's by default), how it writes, its parent.
+    """One destination of a flow: its name in the catalog (the destination's by default) and its parent.
 
-    `write_mode` "append" needs a `dedupe_key`; `budget` names the call budget its deliveries and reversals count against (call-budgets, decision 1).
+    It writes as its destination says (`write_mode`). `budget` names the call budget its deliveries and reversals count against (call-budgets, decision 1).
     A route whose `destination` is a table of slices needs a name; its flow fans it out to a route
     per row (`fanned_out`), each sharing its settings, its budget and its transforms. `approval` says
     which changes wait for a person: an `Approval`, or its mode alone, such as "every-record"; without
@@ -480,8 +486,7 @@ class Route:
     destination: Destination | Slices
     name: str | None = None
     parent: ParentRoute | None = None
-    write_mode: WriteMode = "upsert"
-    dedupe_key: str | None = None
+    _: KW_ONLY  # what follows is given by name, so an old call's write_mode is never taken for another (Codex's review)
     renamed_from: str | None = None
     approval: Approval | Mode | None = None
     budget: str | None = None
@@ -494,16 +499,13 @@ class Route:
     def __post_init__(self) -> None:
         self.name = check_name("route", self._checked_name())
         where = f"route {self.name}"
-        if self.write_mode not in _WRITE_MODES:
-            raise _refuse(
-                where, "bad-write-mode", f"write_mode is {self.write_mode!r}", f"Give one of {', '.join(_WRITE_MODES)}."
-            )
-        if (self.write_mode == "append") != (self.dedupe_key is not None):
+        if self.parent is not None and not isinstance(self.destination, Slices) and self.write_mode == "replace_slice":
             raise _refuse(
                 where,
-                "dedupe-key",
-                "an appending route needs a dedupe key, and only an appending route takes one",
-                'Give write_mode="append" with dedupe_key="<field>", or neither.',
+                "slices-with-parent",
+                "it replaces whole slices and waits for a parent",
+                "Let its destination update by key (write_mode upsert), or leave out parent: a child left out of a "
+                "slice's replacement would be removed from the destination.",
             )
         if self.renamed_from is not None and check_name("route", self.renamed_from) == self.name:
             raise _refuse(where, "renamed-from-itself", "it is renamed from its own name", "Leave out renamed_from.")
@@ -554,6 +556,11 @@ class Route:
         return self.name or ""
 
     @property
+    def write_mode(self) -> WriteMode:
+        """How the route writes: as its destination says, checked when the route was made."""
+        return cast(WriteMode, self.connector.write_mode)
+
+    @property
     def connector(self) -> Destination:
         """The route's destination; a route over a table has none of its own, only the routes it fans out to."""
         assert isinstance(self.destination, Destination)  # noqa: S101 - a flow holds only fanned-out routes
@@ -570,8 +577,6 @@ class Route:
                 row.destination,
                 name=f"{self.local_name}-{row.name}",
                 parent=self.parent,
-                write_mode=self.write_mode,
-                dedupe_key=self.dedupe_key,
                 approval=self.approval,
                 budget=self.budget,
                 review=self.review,

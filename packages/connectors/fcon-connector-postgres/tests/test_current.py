@@ -228,7 +228,11 @@ def test_a_table_replaced_by_the_slice_is_read_by_key_too(shop: Shop, context: M
 
     now = replacer.current(context(shop.settings()), [_price(1001), _price(1002)])
 
-    assert now == {"1001#0": {"item": 1001, "amount": Decimal("100.00")}, "1002#0": None}
+    # Every column: a replacement clears the ones it doesn't send, so an approval is checked against them too.
+    assert now == {
+        "1001#0": {"item": 1001, "amount": Decimal("100.00"), "unit": "pc", "deleted_at": None},
+        "1002#0": None,
+    }
 
 
 def test_a_table_appended_to_says_nothing_of_its_records(shop: Shop):

@@ -109,6 +109,7 @@ class PosB(PosSource):
 class PosPrices(fc.Destination):
     """A store's prices on its own system: written to received/<store>/, unless that system is down."""
 
+    write_mode = "upsert"
     repeat_safe = "update_by_key"
 
     def __init__(self, system, store):

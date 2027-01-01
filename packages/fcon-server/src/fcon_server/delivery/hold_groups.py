@@ -12,10 +12,9 @@ from typing import Literal
 from uuid import UUID
 
 from fcon_sdk.core.gate import value_text
-from fcon_server.delivery import kept
-from fcon_server.delivery.hold_changes import Place, place_of, totals_of
+from fcon_server.delivery.hold_changes import Held, held_changes, place_of, totals_of
 from fcon_server.delivery.kept import KeptChange
-from fcon_server.delivery.parts import NO_RULE, Group, digest_of, group_value, kept_of, waiting_of
+from fcon_server.delivery.parts import NO_RULE, Group, digest_of, group_value
 from fcon_server.store.transaction import Transaction
 
 type By = Literal["reason", "field"]
@@ -40,39 +39,21 @@ class ChangeGroup:
     deletes: int
 
 
-type Kept = tuple[Place, KeptChange]
-"""A change of a hold, and where it is kept."""
-
-
-def all_of(tx: Transaction, hold_id: UUID, held_whole: UUID | None) -> list[Kept]:
-    """Every change the waiting hold would make, as they are kept; of the delivery `held_whole` when it is held as one."""
-    if held_whole is not None:
-        return [
-            (Place(block.number, block.id, row), each)
-            for block in kept.of_whole_delivery(tx, held_whole)
-            for row, each in enumerate(block.changes)
-            if each.role != "undeleted"
-        ]
-    waiting = waiting_of(tx, hold_id, locked=False)
-    changes = kept_of(tx, waiting)
-    return [(place, changes[each.id]) for each in waiting if each.id in changes and (place := each.place) is not None]
-
-
 def _name_of(change: KeptChange, field_name: str | None) -> str:
     """What tells the change's group from the others here: its rule, `NO_RULE` for none; or the digest of its value."""
     return change.rule or NO_RULE if field_name is None else digest_of(change, field_name)
 
 
-def grouped(changes: Sequence[Kept], field_name: str | None, *, may_see: bool) -> list[ChangeGroup]:
+def grouped(changes: Sequence[Held], field_name: str | None, *, may_see: bool) -> list[ChangeGroup]:
     """The changes by reason, or by `field_name`, the largest group first; values only when `may_see`."""
-    groups: dict[str, list[Kept]] = {}
+    groups: dict[str, list[Held]] = {}
     for place, change in changes:
         groups.setdefault(_name_of(change, field_name), []).append((place, change))
     found = [_group(name, each, field_name, may_see=may_see) for name, each in groups.items()]
     return sorted(found, key=lambda group: -group.changes)
 
 
-def _group(name: str, changes: list[Kept], field_name: str | None, *, may_see: bool) -> ChangeGroup:
+def _group(name: str, changes: list[Held], field_name: str | None, *, may_see: bool) -> ChangeGroup:
     """The group of these changes."""
     deletes = sum(each.op == "delete" for _, each in changes)
     place, first = changes[0]
@@ -82,7 +63,7 @@ def _group(name: str, changes: list[Kept], field_name: str | None, *, may_see: b
     return ChangeGroup(None, Group(field_name, place).text, says, len(changes), deletes)
 
 
-def of_group(changes: Sequence[Kept], field_name: str | None, only: str) -> list[Kept]:
+def of_group(changes: Sequence[Held], field_name: str | None, only: str) -> list[Held]:
     """The changes of the group `only`: a rule's name, or with a field where a change of it is kept; none when it has none left."""
     name: str | None = only
     if field_name is not None:
@@ -91,7 +72,7 @@ def of_group(changes: Sequence[Kept], field_name: str | None, only: str) -> list
     return [each for each in changes if _name_of(each[1], field_name) == name]
 
 
-def shown_group(changes: Sequence[Kept], group: Group, *, may_see: bool) -> tuple[ChangeGroup, int]:
+def shown_group(changes: Sequence[Held], group: Group, *, may_see: bool) -> tuple[ChangeGroup, int]:
     """The group as the hold's page shows it, and its number there; one of its changes must be among `changes`."""
     [(first, _), *_] = of_group(changes, group.field, group.place.text)
     name = Group(group.field, first).text
@@ -133,5 +114,5 @@ def groups_of(  # noqa: PLR0913  # the hold, what it holds, how to group it, and
         return None
     if totals_of(tx, hold_id, held_whole).changes <= MOST_READ:
         field_name = grouped_by if by == "field" else None
-        return grouped(all_of(tx, hold_id, held_whole), field_name, may_see=may_see)
+        return grouped(held_changes(tx, hold_id, held_whole), field_name, may_see=may_see)
     return counted_by_reason(tx, hold_id) if by == "reason" and held_whole is None else None

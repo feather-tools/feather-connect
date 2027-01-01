@@ -995,7 +995,10 @@ only there (other routes and slices go on).
   version they wait behind. `fcon data set-aside <route>` lists records refused one by one. On
   the dashboard the route's page groups its failed deliveries by error, a delivery's own page says
   which version it waits behind, and the Set aside tab sends a record again or dismisses it with a
-  reason; one set aside as it was read has no route, so it can only be dismissed.
+  reason; one set aside as it was read has no route, so it can only be dismissed. A record the route
+  has taken since at the same version (a replay, a start) is closed as "already delivered", and one
+  sent again that the route's transforms turn into nothing as "the route sends nothing for it": neither
+  is offered again.
 - **What to do,** on the delivery's page or with `fcon deliveries` and an operator's token: if the
   cause is fixed (a password, a missing field at the destination), Retry, or `fcon deliveries retry
   <delivery id> --env <name>`. If a newer version holds the slice's whole state, Supersede, or

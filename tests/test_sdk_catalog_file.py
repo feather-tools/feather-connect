@@ -29,6 +29,7 @@ class CrmSettings(fc.Settings):
 class Crm(fc.Destination):
     """A destination that writes each change."""
 
+    write_mode = "upsert"
     repeat_safe = "idempotency_key"
     settings = CrmSettings
 
