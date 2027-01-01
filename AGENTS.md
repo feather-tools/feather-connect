@@ -154,10 +154,11 @@ How to see it, and to add a page: [`docs/site/README.md`](docs/site/README.md).
 6. The flow library never imports the server or the command line.
 7. Database calls are sync, through psycopg, with plain SQL in the store layer.
 8. Tests that need a database are marked as such, and never skip.
-9. Examples and names are generic: no real organisation, customer, vendor system or site. The
-   exception is a ready-made connector package, its simulated system or template, which names the
-   system it connects to or simulates under `docs/requirements.md` R13.17; it lives in
-   fcon-ready-made-integrations, not here. Checked by review.
+9. Examples and names are generic: no real organisation, customer, vendor system or site. Two
+   exceptions, both under `docs/requirements.md` R13.17: a template may name a free public data API
+   it reads (#295); and a ready-made connector package, its simulated system or template names the
+   system it connects to or simulates, and lives in fcon-ready-made-integrations, not here. Checked
+   by review.
 10. Technical names use `fcon`: the packages, imports, the command, `FCON_*` settings, and
     anything new such as the database schema, loggers, cookies and images. Text people read says
     Feather Connect.

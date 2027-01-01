@@ -77,10 +77,39 @@ it (`fcon deliveries retry`). The hub's dashboard, at its address, shows every r
 - `--bundle` puts the libraries in the package file, for a hub that reaches no package index.
 - Refused, with nothing sent: an address that is not this machine's (`not-this-machine`). Refused,
   with nothing published: a protected server (`protected-server`), and one with no worker (`no-worker`).
+- Until Feather Connect's first release: [Before the first release](#before-the-first-release).
 - Start the hub from one checkout only. Its keys come from that checkout's `.env`, and another
   checkout's can't open the secrets the hub holds. To update the hub, pull and run the `up` command again.
 - `docker compose --profile hub stop hub-server hub-worker` stops it and keeps its data. Never
   `docker compose down -v`: it deletes every worktree's database too.
+
+### Before the first release
+
+A project takes Feather Connect's own packages from its package index, which has nothing until the first
+release is published. Until then, and whenever you try a project on unreleased changes, serve them from
+your checkout. In a window of its own, in the checkout, left running:
+
+```sh
+uv run scripts/product_index.py     # builds the packages, then serves them on http://127.0.0.1:8140/simple/
+```
+
+In the window you run `fcon dev` or `fcon build` in, name that index, once in each new window:
+
+```sh
+export UV_INDEX=feather-connect=http://127.0.0.1:8140/simple/           # Linux and macOS
+$env:UV_INDEX = "feather-connect=http://127.0.0.1:8140/simple/"         # PowerShell
+```
+
+Then add `--bundle`, since your hub runs in Docker and can't reach an index on your machine:
+
+```sh
+fcon dev orders-sync --bundle
+```
+
+uv takes this index in place of the one of that name in your `pyproject.toml`, so your project's files stay
+as they are, and every other library still comes from PyPI. After pulling changes, stop the script and
+start it again: it builds the packages anew. If your project has a `uv.lock`, delete it then, as it
+holds the checksums of the packages built before.
 
 ## A project's files
 

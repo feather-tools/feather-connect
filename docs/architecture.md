@@ -848,7 +848,8 @@ only: `erp-materials-to-pos` sends ERP 1's materials and prices to POS 1 and int
 `pos-sales-posting` reads POS 1's bills once and sends them to ERP 1 as sales, into Postgres and
 into a DuckDB report; `table-to-warehouse` copies a Postgres table into DuckDB, `api-to-warehouse`
 a JSON web API's list, and `webhook-to-api` fetches each record a signed webhook names from one
-API and writes it to another (#59). Ready-made connectors, each for one vendor's system, with their simulated
+API and writes it to another (#59); `currency-rates` keeps the daily rates of a free public web API in
+Postgres, the one that runs on live data (#295). Ready-made connectors, each for one vendor's system, with their simulated
 systems and templates, live in their own repository, fcon-ready-made-integrations, and install like
 any third-party package (ADR 0063).
 
