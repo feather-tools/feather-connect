@@ -40,11 +40,14 @@ lent through those tasks (ADR 0056), and a delivery without a task needs a backs
 
 ### 2. A worker judges by its own clock that its claim ran out
 
-The renewal keeps the time of its last renewal that came back, on the process's monotonic clock. A timer
-of its own, apart from the renewal's call, gives the task up once the lease, less a margin, has passed
-since then, and stops the task's package at once. So a call to a database that never answers can't keep
-a worker sending. Every connection also gets a connect time limit and keep-alive checks, as the
-scheduler's already has, so a silent connection fails in seconds rather than never.
+The renewal keeps the time its last good renewal was sent, on the process's monotonic clock: the
+database's lease counts from later. A timer of its own, apart from the renewal's call, gives the task up
+once the lease less half a renewal has passed since then (25 s of 30), and stops the task's package at
+once. So a call to a database that never answers can't keep a worker sending. A renewal that fails is
+tried again a second later. Every connection also gets a connect time limit of 15 seconds, as long as
+the line may stay silent, and keep-alive checks, as the scheduler's already has, so a silent connection
+fails in seconds rather than never, while a silence shorter than that is ridden out (the crash test "a
+silence shorter than a lease changes nothing" holds it).
 
 Rejected: a time limit on each statement alone. It is the database's own, and a silent network never
 lets it answer.
@@ -75,13 +78,13 @@ while it is sent.
 The row that names the scheduling server gets the time its turn ends. It takes its turn, or another
 server takes it over, only when that time has passed, raising the term; it renews it at each tick, at
 its term, and every decision's term check renews it too, so a long step that makes progress keeps its
-turn; stepping down ends it. The lease lasts 20 seconds, four ticks. Writes that need the turn
+turn; stepping down ends it. The lease lasts 60 seconds, twelve ticks (the owner, accepting ADR 0070). Writes that need the turn
 check the term and that its lease has not ended, so a frozen server that wakes writes nothing. When the
 lease ended, or the turn was taken, tells since when nothing has been scheduled: no other column. Any
 server that follows and finds nothing scheduled for three minutes logs it as an error, once while it
 lasts; the workers' list already says "no server schedules" once the lease has ended. The product has
 no alerts yet (#127), so this log line is the alert the design asks for until it does. ADR 0070,
-proposed, records the lease in place of ADR 0035's session lock.
+accepted by the owner on 01-Jan-2027, records the lease in place of ADR 0035's session lock.
 
 Rejected: keeping the advisory lock and adding keep-alives. A frozen process's connection stays alive,
 so its lock never goes.

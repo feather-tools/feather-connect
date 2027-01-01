@@ -33,4 +33,4 @@
 ## 6. Checks
 
 - [x] 6.1 `docs/runbook.md`, `docs/requirements.md` § 7
-- [ ] 6.2 Inner tests of the touched files; the crash and fault tests; static checks; `openspec validate`
+- [x] 6.2 Inner tests of the touched files; the crash and fault tests; static checks; `openspec validate`
