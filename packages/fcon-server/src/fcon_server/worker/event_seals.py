@@ -150,7 +150,14 @@ def _claimed(  # noqa: PLR0913  # where it runs, the task, its slice, the seal's
         renew(tx, claimed, task.settings)
         settings = fetch_settings(tx, partition.dataset_id)
         expiry = max(seal, settings.time_limit) + CLAIM_MARGIN
-        release_earlier_claims(tx, _partition_id(claimed.partition_id), claimed.claim_token)
+        lost = release_earlier_claims(tx, _partition_id(claimed.partition_id), claimed.claim_token)
+        if lost:
+            log.warning(
+                "event seal task %s of tenant %s: %d events set aside, their seals lost",
+                claimed.id,
+                claimed.tenant_id,
+                lost,
+            )
         if not is_flow_on(tx, partition.dataset_name):  # switched off since the task was added: its events wait
             return _Claim([], Chosen(), settings)
         limit = budgets.batch_limit(tx, claimed.id)

@@ -1,9 +1,9 @@
 ## 1. Build 9 A: a lost seal counts against its events (#258)
 
-- [ ] 1.1 Migration: `fcon.inbox_event.worker_crashes`, shown to the manager before the push
-- [ ] 1.2 Taking back a lost seal's claims counts a crash on each event, and sets aside one at its third
-- [ ] 1.3 A slice with a crashed event waiting seals one event at a time
-- [ ] 1.4 The #258 crash test passes, and its known-fault mark goes
+- [x] 1.1 Migration: `fcon.inbox_event.worker_crashes`, shown to the manager before the push
+- [x] 1.2 Taking back a lost seal's claims counts a crash on each event, and sets aside one at its third
+- [x] 1.3 A slice with a crashed event waiting seals one event at a time
+- [x] 1.4 The #258 crash test passes, and its known-fault mark goes
 
 ## 2. Build 9 B: a deliver task failed by the sweeper fails its delivery
 

@@ -35,12 +35,15 @@ from fcon_server.engine.runs import NewRun, add_run
 from fcon_server.engine.settings import default_settings
 from fcon_server.engine.tasks import NewTask, add_task
 from fcon_server.events.claims import (
+    FETCH_FAILED,
     RETRY_WAITS,
+    SEAL_LOST,
     ClaimedEvent,
     claim_events,
     keep_newest,
     kept_marks,
     next_wait,
+    release_earlier_claims,
     still_held,
 )
 from fcon_server.events.inbox import Event, pushed_dataset, store_events
@@ -1085,7 +1088,34 @@ def test_a_reclaimed_task_takes_back_the_events_its_earlier_attempt_claimed(
 
     shop.sealed(again)
 
-    assert ([row.state for row in events(shop)], sealed_records(shop)) == (["done", "done"], [("shipped", False)])
+    assert [row.state for row in events(shop)] == ["done", "waiting"]  # one at a time once a seal was lost (#258)
+    shop.sealed(shop.claimed())  # the slice's next seal
+    assert [row.state for row in events(shop)] == ["done", "done"]
+    assert ("shipped", False) in sealed_records(shop)
+
+
+def test_an_event_whose_seal_was_lost_three_times_is_set_aside_and_the_others_go_on(
+    shop: Shop, force_task: Callable[..., None]
+):
+    shop.push("orders", an_order("evt-1", "paid"))
+    task = shop.claimed()
+    for _ in range(3):  # each seal takes the last one's claim back, then its own worker dies
+        token = new_id()
+        with shop.store.transaction(shop.tenant) as tx:
+            release_earlier_claims(tx, _partition(shop, task), token)
+            claim_events(tx, _partition(shop, task), token, timedelta(minutes=5))
+    shop.push_only("orders", Event("evt-2", record={"order_id": 1002, "status": "paid"}))
+    again = replace(task, claim_token=new_id())
+    force_task(shop.tenant, again.id, claim_token=again.claim_token)
+
+    shop.sealed(again)  # its third lost seal: set aside; the one left goes
+
+    with shop.store.transaction(shop.tenant) as tx:
+        found = tx.fetch_all(
+            Reason, "SELECT reason_kind, reason FROM fcon.set_aside_record WHERE tenant_id = %(tenant_id)s"
+        )
+    assert [row.state for row in events(shop)] == ["set_aside", "done"]
+    assert found == [Reason(FETCH_FAILED, SEAL_LOST)]
 
 
 def test_a_claim_cut_short_takes_a_keys_events_in_the_order_stored(shop: Shop, monkeypatch: pytest.MonkeyPatch):
