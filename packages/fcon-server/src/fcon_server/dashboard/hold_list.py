@@ -3,7 +3,7 @@
 Each line says why the hold waits, by its rules' names and the mass delete's count, and how many changes
 it holds, so an approver sees what to look at first; none of it is a record's value. The list goes on
 from a key, which says whether it is among the waiting holds, listed oldest first, or the decided
-ones, newest first (convention 14). `fcon holds` and the API still give every hold (`holds.list_holds`).
+ones, newest first (convention 14). The API's list, which `fcon holds` reads, gives the same pages.
 """
 
 from collections.abc import Mapping

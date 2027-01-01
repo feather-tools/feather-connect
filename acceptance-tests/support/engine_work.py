@@ -29,7 +29,8 @@ lasting error, naming a starting delivery of a package of its own (a task's
 delivery must exist, #36); `waiting-delivery` reads and seals one record of a dataset, so a
 route has a delivery waiting, its task not before a given time; `operator-value` gives a catalog entry an operator's value of a
 connector's setting through the store's helper, with its audit record, as no
-command takes a connector's setting yet.
+command takes a connector's setting yet; `waiting-holds` adds holds waiting, each of a starting delivery of a
+package of its own held whole, so an approver has many to page through.
 
 For the run-monitoring scenarios (basic-dashboard), in the default tenant unless said:
 `clean-engine` removes the tenant's log lines, attempts, tasks, runs and workers, so a scenario's
@@ -82,6 +83,7 @@ from fcon_server.store.tables import (
     CATALOG_DEFINITION,
     CATALOG_ENTRY,
     DELIVERY,
+    HOLD,
     OPERATOR_SETTING,
     PACKAGE_VERSION,
     PARTITION,
@@ -257,7 +259,7 @@ def ended_read(store, context, asked):
 def _a_delivery(tx):
     """A delivery of its own for a deliver task to name: a package of a dataset and a route, a slice, a starting
     delivery (a task's delivery must exist)."""
-    package = "work-%s" % new_id().hex[:8]
+    package = "work-%s" % new_id().hex[-12:]  # the random end: ids made together share their start
     version = tx.insert(PACKAGE_VERSION, {"package": package, "version": "1.0", "checksum": "0" * 64})["id"]
     dataset, route = (
         tx.insert(CATALOG_ENTRY, {"kind": kind, "name": "%s.%s" % (package, kind), "package": package,
@@ -302,6 +304,30 @@ def waiting_delivery(store, context, asked):
                                   {"id": route_id})  # fmt: skip
         tx.execute(_DELIVER_LATER, {"delivery_id": delivery.id, "delay": timedelta(seconds=asked["delay_s"])})
     return {"delivery_id": str(delivery.id)}
+
+
+_OF_DELIVERY = "SELECT route_id, dataset_id FROM fcon.delivery WHERE tenant_id = %(tenant_id)s AND id = %(id)s"
+
+
+@dataclass(frozen=True)
+class _Ends:
+    """The route and dataset of a delivery."""
+
+    route_id: UUID
+    dataset_id: UUID
+
+
+def waiting_holds(store, context, asked):
+    """`count` holds waiting, each of a delivery of its own held whole, made one after another: their ids, oldest
+    first."""
+    made = []
+    with store.transaction(context) as tx:
+        for _ in range(asked["count"]):
+            delivery_id = _a_delivery(tx)
+            ends = tx.fetch_one(_Ends, _OF_DELIVERY, {"id": delivery_id})
+            made.append(tx.insert(HOLD, {"kind": "delivery", "route_id": ends.route_id, "dataset_id": ends.dataset_id,
+                                         "delivery_id": delivery_id, "state": "waiting"})["id"])  # fmt: skip
+    return {"holds": [str(each) for each in made]}
 
 
 def operator_value(store, context, asked):
@@ -562,6 +588,7 @@ WORK = {
     "failed-delivery": failed_delivery,
     "waiting-delivery": waiting_delivery,
     "operator-value": operator_value,
+    "waiting-holds": waiting_holds,
     "clean-engine": clean_engine,
     "flow-run": flow_run,
     "run-state": run_state,

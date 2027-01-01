@@ -49,6 +49,14 @@ class HoldShown:
     decided: DecidedInAll | None = None
 
 
+@dataclass(frozen=True)
+class HoldsListed:
+    """A page of holds as `fcon holds` lists them, and where the next page starts: None on the last."""
+
+    holds: list[HoldShown]
+    next: str | None
+
+
 @dataclass(frozen=True, kw_only=True)
 class HoldWithChanges(HoldShown):
     """A hold as `fcon holds show` shows it: as in the list, what of it still waits, and how many later changes do behind it."""
@@ -83,7 +91,7 @@ class Listed:
     is_route_in_code: bool
 
 
-# The tenant's holds as they are listed; `hold_list` reads a page of them by it too.
+# The tenant's holds as they are listed; `hold_list` reads a page of them by it.
 HOLDS: LiteralString = """
     SELECT h.id, h.kind, e.name AS route, h.dataset_id, p."values", p.labels, v.number AS version, h.state,
         CASE WHEN u.name IS NULL THEN h.decided_by
@@ -100,15 +108,7 @@ HOLDS: LiteralString = """
     LEFT JOIN fcon.version v ON v.tenant_id = %(tenant_id)s AND v.id = d.version_id
     WHERE h.tenant_id = %(tenant_id)s
 """
-_ALL = HOLDS + " ORDER BY h.state <> 'waiting', h.created_at, h.id"
 _ONE = HOLDS + " AND h.id = %(id)s"
-
-
-def list_holds(store: Store, caller: Caller) -> list[HoldShown]:
-    """The tenant's holds, waiting ones first, oldest first; for an approver (`require_hold_approver`)."""
-    require_hold_approver(store, caller)
-    with store.transaction(caller.context) as tx:
-        return shown_of(tx, tx.fetch_all(Listed, _ALL), may_see=caller.may_see_personal_data)
 
 
 def shown_of(tx: Transaction, found: Sequence[Listed], *, may_see: bool) -> list[HoldShown]:

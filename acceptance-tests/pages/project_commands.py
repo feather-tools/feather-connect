@@ -35,6 +35,7 @@ from pages.package_index import FAST_SUMS, FAST_SUMS_VERSION, FLOW_LIBRARY, Deve
 from support import stack
 
 FINE, FAILING, USED_WRONGLY = 0, 1, 2  # the project commands' exit codes (#49 point 7)
+ERROR, ERROR_WHAT, ERROR_DO = "error", "what", "do"  # a JSON answer that stopped: {"error": {"what", "do"}}
 SECRET_VALUE = "value-of-crm-token-for-this-scenario"
 FLOW_MODULE = "src/shop_flows/orders_sync.py"
 
@@ -356,6 +357,13 @@ class ProjectCommands:
 
     def findings(self):
         return self.answer.json()["findings"]
+
+    def says_what_and_do(self):
+        """Why the JSON answer's `error` does not say what is wrong and what to do, if it does not."""
+        error = self.answer.json().get(ERROR)
+        if isinstance(error, dict) and error.get(ERROR_WHAT) and error.get(ERROR_DO):
+            return None
+        return "no error saying what is wrong and what to do: %r" % self.answer
 
     def wheel_built(self, package, version):
         wheel = self.folder / "dist" / ("%s-%s-py3-none-any.whl" % (package.replace("-", "_"), version))

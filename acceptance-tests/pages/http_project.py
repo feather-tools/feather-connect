@@ -673,7 +673,7 @@ class HttpProject(FlowRuns):
         result = self._fcon([dc.DATA, SET_ASIDE_FLAG, self.full_name(self.route or ORDER_COPIES), JSON_FLAG])
         if not result.ended_well():
             raise AssertionError("the records set aside could not be listed: %r" % result)
-        return json.loads(result.output)
+        return json.loads(result.output)["set_aside"]
 
     def none_set_aside(self):
         """Which records are set aside on the route, if any."""

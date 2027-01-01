@@ -37,10 +37,12 @@ from fcon_server.api.status import Status, environment_status
 from fcon_server.budgets.limits import ListedBudget, NewLimits, clear_limits, list_budgets, set_limits
 from fcon_server.catalog.definitions import CodeValueError, NotDefinitionsError, PackageDefinitions, read_definitions
 from fcon_server.dashboard import actions
+from fcon_server.dashboard.hold_list import HoldsFilter, hold_key, holds_page
 from fcon_server.dashboard.run_results import RunResult, run_result
 from fcon_server.data_views import sync_answers_path
 from fcon_server.delivery import deciding, holds
 from fcon_server.delivery.hold_groups import By
+from fcon_server.delivery.holds import HoldsListed
 from fcon_server.delivery.parts import Group, Kind, Part, group_of
 from fcon_server.registry.indexes import Fetching
 from fcon_server.registry.installing import InstallAsked, InstallShown, install, wait_for_install
@@ -359,9 +361,16 @@ def _add_holds(routes: APIRouter, environment: Environment) -> None:
     """Adds what an approver asks of holds: the list, one with what it would change, and its decision, whole or in part."""
 
     @routes.get("/holds")
-    def listed_holds(request: Request, caller: Calling) -> dict[str, list[holds.HoldShown]]:
-        """The tenant's holds, waiting ones first; for an approver."""
-        return {"holds": holds.list_holds(store_of(request), caller)}
+    def listed_holds(
+        request: Request, caller: Calling, start: Annotated[str | None, Query(alias="from")] = None
+    ) -> HoldsListed:
+        """A page of the tenant's holds, waiting ones first, from `from` (else the first); for an approver.
+
+        `next` is where the next page starts, None on the last: paged by key, as the Holds page is
+        (convention 14). A place that does not read back as one starts the list.
+        """
+        page = holds_page(store_of(request), caller, HoldsFilter(), hold_key(start))
+        return HoldsListed([line.hold for line in page.holds], None if page.next is None else page.next.text)
 
     @routes.get("/holds/{hold_id}")
     def shown_hold(

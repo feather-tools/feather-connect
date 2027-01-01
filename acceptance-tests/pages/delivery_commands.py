@@ -30,6 +30,9 @@ rely on live here; the steps only ask questions.
 """
 
 import json
+import shutil
+import subprocess
+import tempfile
 import time
 from datetime import UTC, datetime, timedelta
 
@@ -93,6 +96,9 @@ PAUSE_HOURS = 12  # "paused for the night"
 # `fcon data deliveries --json`.
 ROUTE_STARTS = "starts"
 DELIVERY_LIST = "deliveries"
+SET_ASIDE_LIST, WAITING_LIST = "set_aside", "waiting"  # the lists of `fcon data set-aside|waiting --json`
+# `fcon holds --json`: a page of holds, and where the next one starts (`--from`), none on the last page.
+HOLD_LIST, NEXT_PAGE, FROM_FLAG = "holds", "next", "--from"
 LIVE, STARTING = "live", "starting"  # a delivery's kind: of a version, or a route's starting point
 WAITING_STATE, APPLIED, FAILED, SKIPPED, SUPERSEDED, REVERSED = (
     "waiting", "applied", "failed", "skipped", "superseded", "reversed")  # fmt: skip
@@ -116,6 +122,7 @@ NEWER_VERSION = "version %d"  # a refused replay names the newer version, and it
 NEEDS_THE_RIGHT = "deciding holds needs the right to decide holds"
 
 # The token this page decides which hold a step means with, and the environment for the deliveries scenarios.
+ENGINE_WORK = stack.ACCEPTANCE / "support" / "engine_work.py"  # makes holds no command makes
 CHECKER = "hold-checker"
 OPERATOR = "operator"
 APPROVALS_ENVIRONMENT = "staging"
@@ -377,7 +384,7 @@ class DeliveryCommands:
     # -- set-aside and waiting records ------------------------------------------------------
 
     def set_aside(self, route=WAREHOUSE):
-        return self._json(self._data(SET_ASIDE, self._route(route), JSON_FLAG))
+        return self._json(self._data(SET_ASIDE, self._route(route), JSON_FLAG))[SET_ASIDE_LIST]
 
     def set_aside_of(self, key, route=WAREHOUSE):
         """(the set-aside record of that key on the route, all of them shown)."""
@@ -408,7 +415,7 @@ class DeliveryCommands:
         return self._move(DISMISS, self._route(route), self.set_aside_of(key, route)[0]["id"], REASON_FLAG, reason)
 
     def waiting(self, route):
-        return self._json(self._data(WAITING, self._route(route), JSON_FLAG))
+        return self._json(self._data(WAITING, self._route(route), JSON_FLAG))[WAITING_LIST]
 
     def wait_past_limit(self):
         """The route's wait limit passes (and half a second more)."""
@@ -464,15 +471,40 @@ class DeliveryCommands:
         self.result = result
         return result
 
-    def holds(self, token=None):
-        """`fcon holds --env <environment> --json`, with the token named (this page's own, when none)."""
+    def holds_wait(self, count):
+        """`count` holds waiting on the environment, each of a delivery of its own, made one after another by
+        support/engine_work.py (`waiting-holds`) on the scenario's database: their ids, oldest first."""
+        self.environment()
+        asked = {"database_url": self.world.product_database_url(), "count": count}
+        command = [shutil.which("uv") or "uv", "run", "--project", str(stack.REPO_ROOT), "python", str(ENGINE_WORK),
+                   "waiting-holds"]  # fmt: skip
+        done = subprocess.run(  # noqa: S603 - our own uv, our own script
+            command, cwd=tempfile.gettempdir(), env=stack.fcon_environment(PIPE_ENCODING), input=json.dumps(asked),
+            capture_output=True, text=True, encoding="utf-8", timeout=stack.COMMAND_TIMEOUT_S,
+        )  # fmt: skip
+        if done.returncode != 0:
+            raise AssertionError("engine_work.py waiting-holds failed:\n%s%s" % (done.stdout, done.stderr))
+        made = json.loads(done.stdout)[HOLD_LIST]
+        self.world.screen.note("%d holds waiting on %s" % (len(made), self.environment()))
+        return made
+
+    def holds_page(self, token=None, start=None):
+        """`fcon holds --env <environment> --json [--from <start>]`, with the token named (this page's own, when
+        none): the page's holds, and where the next page starts (None on the last)."""
         if token is None:
             self._checker()
             token = CHECKER
-        answer = self.holds_command([HOLDS, ENV_FLAG, self.environment(), JSON_FLAG], token)
+        arguments = [HOLDS, ENV_FLAG, self.environment(), JSON_FLAG] + ([FROM_FLAG, start] if start else [])
+        answer = self.holds_command(arguments, token)
         if answer.exit_code != 0:
             raise AssertionError("the holds could not be listed; %r" % answer)
-        return answer.json()
+        page = answer.json()
+        return page[HOLD_LIST], page[NEXT_PAGE]
+
+    def holds(self, token=None):
+        """The first page of `fcon holds --env <environment> --json`, with the token named (this page's own, when
+        none): a scenario's holds fit on one page."""
+        return self.holds_page(token)[0]
 
     def hold(self, version, token=None):
         """(the hold on that version of the scenario's slice on the warehouse, all holds shown)."""

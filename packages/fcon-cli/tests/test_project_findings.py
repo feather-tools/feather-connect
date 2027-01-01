@@ -50,6 +50,14 @@ def test_the_json_answer_is_one_object_with_the_schema_and_the_commands_data() -
     }
 
 
+def test_a_command_used_wrongly_says_in_its_json_what_is_wrong_and_what_to_do() -> None:
+    report = Report("check")
+    report.stop(UsedWronglyError("no-project", ".", "no project here", "Start one."))
+    out = io.StringIO()
+    report.print(out, as_json=True)
+    assert json.loads(out.getvalue())["error"] == {"what": "no project here", "do": "Start one."}
+
+
 def test_the_text_answer_is_the_lines_the_findings_then_the_closing_line() -> None:
     report = Report("check", lines=["checked it."], closing="the check fails with 1 error.")
     report.add_error(NO_KEY)

@@ -313,6 +313,11 @@ def step_json_no_flow(context, flow, known):
     assert known in findings[0]["fix"], findings
 
 
+@then("the answer's error says what is wrong and what to do")
+def step_json_error(context):
+    _ok(_project(context).says_what_and_do())
+
+
 @then('the answer says {count:d} test failed, naming "{name:Code}"')
 def step_json_test_failed(context, count, name):
     answer = _project(context).answer.json()
