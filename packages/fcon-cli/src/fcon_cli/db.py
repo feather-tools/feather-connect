@@ -103,8 +103,12 @@ def status_lines(status: MigrationStatus) -> list[str]:
 def show_status(settings: DatabaseSettings, out: TextIO) -> None:
     """Print every upgrade with its state, then a count, on `out`; read through the app's address, changing nothing.
 
-    Raises ProblemError when the database cannot be used.
+    Raises ProblemError when the database cannot be used, or was made before the starting schema: its
+    upgrades would read as newer than this version, when it can only be made again.
     """
     _usable(settings.database_url, "FCON_DATABASE_URL")
-    for line in status_lines(migration_status(settings.database_url)):
+    status = migration_status(settings.database_url)
+    if status.is_too_old:
+        raise ProblemError(problems.database_too_old())
+    for line in status_lines(status):
         print(line, file=out)

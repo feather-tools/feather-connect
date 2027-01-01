@@ -9,7 +9,7 @@ from psycopg import conninfo
 
 import worktree_env
 from fcon_server.connections.sealing import EncryptionKey
-from fcon_server.store.migrate import MIGRATIONS
+from fcon_server.store.migrate import MIGRATIONS, STARTING_SCHEMA
 
 FILES = sorted(path.name for path in MIGRATIONS.glob("*.sql"))
 
@@ -232,7 +232,9 @@ def test_the_command_refuses_a_database_from_before_the_starting_schema(
     try:
         worktree_env.main([str(number)], root=tmp_path, server_url=database_url)
         with psycopg.connect(conninfo.make_conninfo(database_url, dbname=f"feather_issue_{number}")) as connection:
-            connection.execute("UPDATE fcon.migration SET name = '20261121T1530Z_first_tables.sql'")
+            connection.execute(
+                "UPDATE fcon.migration SET name = '20261121T1530Z_first_tables.sql' WHERE name = %s", [STARTING_SCHEMA]
+            )
 
         code = worktree_env.main([str(number)], root=tmp_path, server_url=database_url)
 
