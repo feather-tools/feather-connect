@@ -1,9 +1,9 @@
 ## 1. Build 7: a delivery goes as soon as the one in front is done (#254)
 
-- [ ] 1.1 A deliver task behind an earlier delivery parks, waiting for its predecessor
-- [ ] 1.2 A delivery's turn ending wakes the slice's first delivery not done
-- [ ] 1.3 The sweep wakes a parked task that nothing holds up
-- [ ] 1.4 The #254 crash test passes, its known-fault mark removed
+- [x] 1.1 A deliver task behind an earlier delivery parks, waiting for its predecessor
+- [x] 1.2 A delivery's turn ending wakes the slice's first delivery not done
+- [x] 1.3 The sweep wakes a parked task that nothing holds up
+- [x] 1.4 The #254 crash test passes, its known-fault mark removed
 
 ## 2. Build 8 A: a silent database (#256)
 

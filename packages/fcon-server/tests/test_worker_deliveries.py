@@ -25,7 +25,7 @@ from fcon_server.connections.tokens import WaitForSignIn
 from fcon_server.data.reading import start_read
 from fcon_server.data.snapshot import SnapshotError
 from fcon_server.data.versions import Dataset
-from fcon_server.delivery import order
+from fcon_server.delivery import operating, order
 from fcon_server.delivery.ledger import StateMoveError
 from fcon_server.delivery.left_behind import ROUTE_LEFT
 from fcon_server.delivery.order import Started
@@ -35,6 +35,7 @@ from fcon_server.delivery.sending import RecordsGoneError
 from fcon_server.engine.claims import ClaimedTask, claim
 from fcon_server.engine.errors import LeaseLostError
 from fcon_server.engine.settings import default_settings
+from fcon_server.engine.sweeper import wake_missed_deliveries
 from fcon_server.store.context import Context
 from fcon_server.store.errors import BusyError
 from fcon_server.store.ids import new_id
@@ -398,8 +399,10 @@ class TestTheLedgerSaysTriedAgain:
 
 
 class TestTheLedgerSaysWait:
-    def test_a_delivery_behind_a_failed_one_waits_the_longest_wait(self, warehouse: Warehouse, host: Host):
-        warehouse.seal(1)
+    def test_a_delivery_behind_a_failed_one_waits_for_it_taking_no_place_until_it_is_skipped(
+        self, warehouse: Warehouse, host: Host
+    ):
+        failed = warehouse.seal(1)
         warehouse.switch("refuse")
         deliver(warehouse, warehouse.claimed(), host)
         later = warehouse.seal(1, 2)
@@ -408,18 +411,39 @@ class TestTheLedgerSaysWait:
         deliver(warehouse, claimed, host)
 
         task = warehouse.task(claimed.id)
-        assert (task.state, task.tries_spent, warehouse.state(later)) == ("queued", 0, "waiting")
-        assert 14 * 60 < task.wait_s <= 15 * 60
+        assert (task.state, task.tries_spent, warehouse.state(later)) == ("waiting", 0, "waiting")
+        warehouse.ledger.run(lambda tx: operating.skip(tx, failed, "checked at the warehouse"))
+        assert (warehouse.task(claimed.id).state, warehouse.task(claimed.id).wait_s <= 0) == ("queued", True)
 
-    def test_a_delivery_behind_one_still_to_go_waits_a_minute(self, warehouse: Warehouse, host: Host):
+    def test_a_delivery_behind_one_still_to_go_is_woken_once_that_one_is_applied(self, warehouse: Warehouse, host: Host):
         warehouse.seal(1)
-        warehouse.claimed()  # the earlier delivery's task, claimed and not yet run
+        first = warehouse.claimed()  # the earlier delivery's task, claimed and not yet run
         warehouse.seal(1, 2)
         claimed = warehouse.claimed()
 
         deliver(warehouse, claimed, host)
 
-        assert 55 < warehouse.task(claimed.id).wait_s <= 60
+        assert warehouse.task(claimed.id).state == "waiting"
+        deliver(warehouse, first, host)
+        assert (warehouse.task(claimed.id).state, warehouse.task(claimed.id).wait_s <= 0) == ("queued", True)
+
+    def test_a_delivery_whose_wake_was_missed_is_woken_by_the_sweeper_once_nothing_holds_it_up(
+        self, warehouse: Warehouse, host: Host, force_task: Callable[..., None], force_delivery: Callable[..., None]
+    ):
+        failed = warehouse.seal(1)
+        warehouse.switch("refuse")
+        deliver(warehouse, warehouse.claimed(), host)
+        warehouse.seal(1, 2)
+        claimed = warehouse.claimed()
+        deliver(warehouse, claimed, host)
+        sweep = lambda: wake_missed_deliveries(warehouse.ledger.store, warehouse.tenant)
+
+        force_task(warehouse.tenant, claimed.id, updated_at=datetime.now(UTC) - timedelta(minutes=1))
+        sweep()
+        assert warehouse.task(claimed.id).state == "waiting"  # the failed one still holds it up
+        force_delivery(warehouse.tenant, failed, state="skipped")  # skipped by a way that woke nothing
+        sweep()
+        assert warehouse.task(claimed.id).state == "queued"
 
     def test_a_paused_route_waits_until_the_pause_ends_at_most_the_longest_wait(
         self, warehouse: Warehouse, host: Host, set_setting: Callable[[Context, UUID, str, str], None]

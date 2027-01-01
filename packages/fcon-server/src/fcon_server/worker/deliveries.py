@@ -63,6 +63,7 @@ from fcon_server.delivery.order import BeingDelivered, Paused, Started, WaitingB
 from fcon_server.delivery.recording import ErrorKind
 from fcon_server.delivery.routes import RouteNotInCodeError
 from fcon_server.delivery.routes import route as route_in_code
+from fcon_server.engine import waits
 from fcon_server.engine.attempts import (
     LastingError,
     PassingError,
@@ -103,7 +104,6 @@ log = logging.getLogger("fcon.worker")
 
 type Jitter = Callable[[], float]
 _ENDED_BY_ITS_SENDER = frozenset({"applied", "reversed"})  # a delivery that cannot start, ended meanwhile
-_FOR_A_PERSON = frozenset({"failed", "held"})  # an earlier delivery that waits for an operator or an approver
 GIVEN_UP = "given up"
 ATTEMPT_LEASE_LOST = "the delivery's attempt lease was lost"
 BLOCK_TIME_LIMIT_S = 900.0  # a block's, past which its host is stopped: the worker's setting overrides it
@@ -417,17 +417,17 @@ def _without_route(store: Store, context: Context, task: RunningTask, gone: UUID
 def _wait(
     store: Store, context: Context, task: RunningTask, answer: WaitingBehind | Paused | BeingDelivered, jitter: Jitter
 ) -> str:
-    """Queues the task again, spending no try: after the pause, or a lease, or behind an earlier delivery.
+    """Queues the task again, spending no try, after the pause or a lease; behind an earlier delivery, parks it.
 
-    Behind one that is failed or held, which waits for a person, it waits the longest wait;
-    behind one still to go, a minute.
+    Parked, it waits for its predecessor, taking no worker's place, until the delivery in front ends and
+    wakes it (`deliver_tasks.wake_next`), or the sweeper finds it first in line (#254).
     """
     with store.transaction(context) as tx:
         if isinstance(answer, WaitingBehind):
-            wait = task.settings.longest_wait if answer.state in _FOR_A_PERSON else None
-            reason = f"waiting behind delivery {answer.delivery_id}, {answer.state}"
-            error = PassingError(reason, wait, spends_try=False)
-        elif isinstance(answer, Paused):
+            waits.wait(tx, task.claimed, "predecessor")
+            log.info("delivery %s waits behind %s, %s", _delivery_of(task.claimed), answer.delivery_id, answer.state)
+            return "waiting"
+        if isinstance(answer, Paused):
             until = answer.until - tx.now()
             error = PassingError(f"the route is paused until {answer.until}", until, spends_try=False)
         else:

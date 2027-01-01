@@ -28,6 +28,7 @@ from fcon_server.engine.sweeper import (
     reclaim_expired_leases,
     remove_incomplete_uploads,
     set_aside_orphaned_children,
+    wake_missed_deliveries,
 )
 from fcon_server.events.readiness import check_readiness
 from fcon_server.store.context import Context
@@ -41,6 +42,7 @@ STOP_WAIT_S = 2.0  # a tick in progress may take longer; the thread is a daemon,
 _SWEEPER_JOBS = (
     reclaim_expired_leases,
     catch_missed_wakes,
+    wake_missed_deliveries,
     close_ended_day_runs,
     add_missing_seal_tasks,
     set_aside_orphaned_children,

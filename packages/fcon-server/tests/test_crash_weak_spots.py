@@ -218,7 +218,6 @@ def test_an_event_that_kills_its_worker_every_time_is_set_aside(opens: Opens):
         must(hub.states("event") != ["waiting"], f"it still waits, its seals {hub.states('task')}")
 
 
-@known_fault("#254", "nothing wakes a delivery when the one ahead of it is done: each look costs its queue a minute")
 def test_a_delivery_goes_as_soon_as_the_one_ahead_of_it_is_done(opens: Opens):
     with opens("orders-copy") as hub:
         for each in (1, 2):

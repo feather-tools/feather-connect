@@ -28,6 +28,7 @@ type AcrossTenants = Literal[
     "connection_test_claim",
     "readiness_flows",
     "missing_seal_tasks",
+    "missed_delivery_wakes",
     "children_waiting_for_parents",
     "due_budget_waits",
     "incomplete_versions",
@@ -351,6 +352,29 @@ _MISSING_SEAL_TASKS = """
         )
 """
 
+# The sweeper's safety net for a delivery's missed wake-up (#202 group 3, #254): a deliver task parked for its
+# predecessor for half a minute or more, whose delivery nothing holds up now, by `order.start`'s rule (an
+# earlier one of its route and slice not done, or another applying; one applying waits for none but another).
+# Params: `now`, the store's clock.
+_MISSED_DELIVERY_WAKES = """
+    SELECT task.tenant_id, task.id
+    FROM fcon.task AS task
+    JOIN fcon.delivery AS delivery ON delivery.tenant_id = task.tenant_id AND delivery.id = task.delivery_id
+    WHERE task.kind = 'deliver' AND task.state = 'waiting' AND task.waiting_reason = 'predecessor'
+        AND task.updated_at <= %(now)s - interval '30 seconds'
+        AND NOT EXISTS (
+            SELECT FROM fcon.delivery AS ahead
+            WHERE ahead.tenant_id = delivery.tenant_id AND ahead.route_id = delivery.route_id
+                AND ahead.partition_id = delivery.partition_id AND ahead.id <> delivery.id
+                AND (
+                    ((ahead.commit_number, ahead.id) < (delivery.commit_number, delivery.id)
+                        AND ahead.state NOT IN ('applied', 'skipped', 'superseded', 'reversed', 'lost')
+                        AND delivery.state <> 'applying')
+                    OR ahead.state = 'applying'
+                )
+        )
+"""
+
 # The leader's tick's scan for budgets with a waiter whose window has ended (call-budgets, design
 # decision 8): each tenant's budget once. `fcon_server.budgets.waits` wakes each budget's due waiters
 # in that tenant, rechecking each as still due. Params: none.
@@ -450,6 +474,7 @@ STATEMENTS: Mapping[AcrossTenants, LiteralString] = {
     "connection_test_claim": _CONNECTION_TEST_CLAIM,
     "readiness_flows": _READINESS_FLOWS,
     "missing_seal_tasks": _MISSING_SEAL_TASKS,
+    "missed_delivery_wakes": _MISSED_DELIVERY_WAKES,
     "children_waiting_for_parents": _CHILDREN_WAITING_FOR_PARENTS,
     "due_budget_waits": _DUE_BUDGET_WAITS,
     "incomplete_versions": _INCOMPLETE_VERSIONS,

@@ -26,10 +26,11 @@ from dataclasses import dataclass
 from typing import Literal
 from uuid import UUID
 
+from fcon_sdk.core.order import DONE_FOR_ORDERING
 from fcon_server.data import lookups
 from fcon_server.data.snapshot import unpin
 from fcon_server.delivery import kept
-from fcon_server.delivery.deliver_tasks import add_deliver_task
+from fcon_server.delivery.deliver_tasks import add_deliver_task, wake_next
 from fcon_server.delivery.set_aside import give_back
 from fcon_server.store.tables import DELIVERY, HOLD
 from fcon_server.store.transaction import Transaction
@@ -114,6 +115,7 @@ def read(tx: Transaction, delivery_id: UUID, *, held: bool = False) -> Delivery:
 def move(tx: Transaction, delivery: Delivery, to: DeliveryState, values: Mapping[str, object] | None = None) -> int:
     """Moves the delivery to `to` with `values`, at the row version read, and gives the row's new version.
 
+    A delivery that stops applying, or is done, wakes the next of its route and slice (`wake_next`).
     Raises `StateMoveError` for a move the table does not allow, and the store's
     `ChangedBySomeoneElseError` when the row moved since it was read.
     """
@@ -136,6 +138,8 @@ def move(tx: Transaction, delivery: Delivery, to: DeliveryState, values: Mapping
         unpin(tx, delivery.dataset_id, pin_id)
     if to in FINAL:
         _let_go(tx, delivery, to)
+    if delivery.state == "applying" or to in DONE_FOR_ORDERING:  # the next of its slice may go now (#254)
+        wake_next(tx, delivery.route_id, delivery.partition_id)
     return row_version
 
 
