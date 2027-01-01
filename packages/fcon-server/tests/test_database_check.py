@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 
 import psycopg
 import pytest
+from database_kit import upgraded_for_tests
 from psycopg import conninfo
 
 from fcon_server import database
@@ -17,8 +18,8 @@ from fcon_server.database import (
     open_connection,
     port_refuses,
 )
-from fcon_server.store.clock import FixedClock, SystemClock
-from fcon_server.store.migrate import MIGRATIONS, upgrade
+from fcon_server.store.clock import FixedClock
+from fcon_server.store.migrate import MIGRATIONS
 
 
 @pytest.mark.database
@@ -124,7 +125,7 @@ def check_database_result(url: str, reason: str):
 
 
 def upgraded(url: str) -> str:
-    upgrade(url, SystemClock())
+    upgraded_for_tests(url)
     return url
 
 

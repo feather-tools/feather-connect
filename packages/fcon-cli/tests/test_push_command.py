@@ -13,6 +13,7 @@ from typing import LiteralString
 
 import psycopg
 import pytest
+from database_kit import upgraded_for_tests
 from psycopg import sql
 
 from fcon_cli.main import main
@@ -21,7 +22,6 @@ from fcon_server.catalog.recording import record
 from fcon_server.store.clock import SystemClock
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
-from fcon_server.store.migrate import upgrade
 from fcon_server.store.pool import OneConnectionEach
 from fcon_server.store.transaction import Store
 from fcon_server.users.rights import Caller, Role
@@ -41,7 +41,7 @@ def a_dataset(name: str, event_kind: str | None) -> dict[str, object]:
 @pytest.fixture
 def database(empty_database_url: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[str]:
     """An upgraded database of the test's own with the datasets `FULL`, `TRIGGER` and `READ`, named by FCON_DATABASE_URL."""
-    upgrade(empty_database_url, SystemClock())
+    upgraded_for_tests(empty_database_url)
     datasets = [a_dataset(FULL, "full"), a_dataset(TRIGGER, "trigger"), a_dataset(READ, None)]
     definitions = read_definitions({"package": "shop-flows", "version": "1.0", "datasets": datasets})
     store = Store(OneConnectionEach(empty_database_url, "test"), SystemClock(), new_id)

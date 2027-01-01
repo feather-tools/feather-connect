@@ -11,12 +11,12 @@ from pathlib import Path
 
 import pytest
 from connector_packages_kit import TILL_ITEM, shop
+from database_kit import upgraded_for_tests
 
 from fcon_server.catalog.recording import record
 from fcon_server.store.clock import SystemClock
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
-from fcon_server.store.migrate import upgrade
 from fcon_server.store.pool import OneConnectionEach
 from fcon_server.store.transaction import Store
 from fcon_server.users.rights import Caller, Role
@@ -30,7 +30,7 @@ type Fcon = Callable[..., tuple[int, str]]  # the `fcon` fixture (conftest.py)
 @pytest.fixture
 def store(empty_database_url: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[Store]:
     """An upgraded database of the test's own, named by FCON_DATABASE_URL; its store, to record with."""
-    upgrade(empty_database_url, SystemClock())
+    upgraded_for_tests(empty_database_url)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("FCON_DATABASE_URL", empty_database_url)
     yield Store(OneConnectionEach(empty_database_url, "fcon-test"), SystemClock(), new_id)

@@ -73,7 +73,8 @@ def test_a_routes_deliveries_are_listed_with_why(fcon: Fcon, staging: Callable[[
 
     assert code == 0, output
     [line] = [each for each in output.splitlines() if str(waiting) in each]
-    assert output.splitlines()[output.splitlines().index(line) + 1].startswith("2026")  # nothing to say of it
+    following = output.splitlines()[output.splitlines().index(line) + 1]
+    assert not following.startswith(" "), following  # nothing to say of it: no indented reason follows
     assert str(first) in output and "  no answer" in output
     assert "  retrying: try 1 of 6, last error: timed out, next try at " in output
 

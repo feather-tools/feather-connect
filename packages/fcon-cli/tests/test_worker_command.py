@@ -20,6 +20,7 @@ from pathlib import Path
 from uuid import UUID
 
 import pytest
+from database_kit import upgraded_for_tests
 from psycopg.types.json import Jsonb
 
 from fcon_cli import worker as worker_command
@@ -31,7 +32,6 @@ from fcon_server.hosting.process import HostSetup
 from fcon_server.store.clock import FixedClock, SystemClock
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
-from fcon_server.store.migrate import upgrade
 from fcon_server.store.pool import OneConnectionEach
 from fcon_server.store.tables import CATALOG_ENTRY, PACKAGE_VERSION, PARTITION
 from fcon_server.store.transaction import Store
@@ -52,7 +52,7 @@ WITHIN_S = 60  # a worker's start: its code read in a process of its own
 @pytest.fixture
 def database(empty_database_url: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[str]:
     """An upgraded database of the test's own, named by FCON_DATABASE_URL; no .env."""
-    upgrade(empty_database_url, SystemClock())
+    upgraded_for_tests(empty_database_url)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("FCON_DATABASE_URL", empty_database_url)
     yield empty_database_url

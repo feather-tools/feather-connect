@@ -11,10 +11,9 @@ from pathlib import Path
 
 import psycopg
 import pytest
+from database_kit import upgraded_for_tests
 
 from fcon_cli.main import main
-from fcon_server.store.clock import SystemClock
-from fcon_server.store.migrate import upgrade
 
 pytestmark = pytest.mark.database
 
@@ -31,7 +30,7 @@ READY = {
 @pytest.fixture
 def database(empty_database_url: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[str]:
     """An upgraded database of the test's own, named by FCON_DATABASE_URL, where the report is recorded."""
-    upgrade(empty_database_url, SystemClock())
+    upgraded_for_tests(empty_database_url)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("FCON_DATABASE_URL", empty_database_url)
     package = {

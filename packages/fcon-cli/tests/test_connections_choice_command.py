@@ -13,12 +13,12 @@ import psycopg
 import pytest
 from choice_kit import ADDRESS, SHOP_API, SHOP_KEY, shop_api
 from connections_kit import KEY_TEXT
+from database_kit import upgraded_for_tests
 
 from fcon_server.catalog.recording import record
 from fcon_server.store.clock import SystemClock
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
-from fcon_server.store.migrate import upgrade
 from fcon_server.store.pool import OneConnectionEach
 from fcon_server.store.transaction import Store
 from fcon_server.users.rights import Caller, Role
@@ -33,7 +33,7 @@ REASON = ("--reason", "first setup")
 @pytest.fixture(autouse=True)
 def recorded(empty_database_url: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """A database of the test's own where shop-flows 1.0 is recorded, the settings of the command line pointing at it."""
-    upgrade(empty_database_url, SystemClock())
+    upgraded_for_tests(empty_database_url)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("FCON_DATABASE_URL", empty_database_url)
     monkeypatch.setenv("FCON_ENCRYPTION_KEY", KEY_TEXT)
