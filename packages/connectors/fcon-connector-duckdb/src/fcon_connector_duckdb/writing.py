@@ -241,6 +241,14 @@ class SliceReplacer(TableWriter):
         super().__init__(name, table=table, key=key, deletes=deletes, soft_column=soft_column)
         self.time_column = time_column
 
+    def _carried(self, change: Change, row: Mapping[str, object] | None) -> Record | None:
+        """Every column of the row, None for no row or one marked deleted: the replacement writes the whole row.
+
+        So the check before an approved replacement sees a column the replacement would clear (#202 item 13).
+        """
+        is_there = super()._carried(change, row) is not None
+        return dict(row) if is_there and row is not None else None
+
     def write(self, ctx: Context, block: ChangeBlock) -> Outcomes:
         """Writes the block as an upsert does, the slice's rows removed first with the delivery's first block.
 

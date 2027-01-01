@@ -79,7 +79,9 @@ make a child go before its parent.
 record the change does not send is cleared by the write, so every field the approver saw or the
 destination has now is compared, a missing one as empty. The server's approved sending and the
 engine's pass their route's `replaces_slices`. A change held again says what it always says,
-`CHANGED_SINCE`, with the destination's record now.
+`CHANGED_SINCE`, with the destination's record now. The DuckDB and Postgres slice replacers read back
+every column of a row, not only those the change sends (Codex's review): the replacement writes the
+whole row, so its columns are the route's to show.
 
 ### 7. Records behind a group are taken out before the block judged is shaped
 
