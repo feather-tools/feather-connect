@@ -5,11 +5,16 @@ judges a delivery as a worker does: its pieces as they would be sent, against wh
 and that a test approves or rejects what waits, as an approver would.
 """
 
+# pyarrow ships no type information, so pyright cannot follow its calls.
+# pyright: reportMissingTypeStubs=false, reportUnknownMemberType=false
+
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal
+from typing import Any
 
+import pyarrow as pa
 import pytest
 
 import fcon_sdk as fc
@@ -426,6 +431,26 @@ def test_a_later_change_of_a_waiting_group_waits_behind_it() -> None:
     result = shop.run()
     assert _sent(result) == [("upsert", "1003")]
     assert [(each.key, each.behind) for each in result.holds("tills")] == [("1001", 1)]
+
+
+def _rows_in_block(table: Any, ctx: fc.Context) -> Any:
+    """A table transform that writes on each row how many rows its block has."""
+    return table.append_column("rows", pa.array([table.num_rows] * table.num_rows))
+
+
+def test_a_table_transform_sees_only_what_is_sent_when_a_record_waits_behind_a_group() -> None:
+    items = _item(1001, department="dairy"), _item(1002, department="dairy"), _item(1003, department="bakery")
+    route = _route(fc.Approval(group="department", rules={"price-moves": "price change > 30%, hold group"}))
+
+    route.transform_table(_rows_in_block)
+    shop = Shop(route, *items)
+    shop.run()
+    shop.change(1001, "200.00", department="dairy")
+    shop.run()
+    shop.change(1002, "110.00", department="dairy")
+    shop.change(1003, "110.00", department="bakery")
+    result = shop.run()
+    assert [(each.key, (each.record or {}).get("rows")) for each in result.received("tills")] == [("1003", 1)]
 
 
 def test_a_change_behind_another_is_kept_when_the_rest_of_its_delivery_waits_whole() -> None:

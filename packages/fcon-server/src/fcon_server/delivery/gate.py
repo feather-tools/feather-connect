@@ -362,7 +362,11 @@ class Gate:
         return self._without_followers(looked) if self.waiting_groups else looked
 
     def _without_followers(self, looked: _Looked) -> _Looked:
-        """The block without the records that follow a waiting group: each is taken out whole, to be shaped again later."""
+        """The block without the records that follow a waiting group: each is taken out whole, to be shaped again later.
+
+        The rest is shaped again without them, so the block is judged as it is sent: a table transform sees the
+        same records both times (#202 item 14).
+        """
         read, shaped = looked.read, looked.shaped
         commits = {change.key: change.commit_number for change in read.changes}
         groups: dict[str, str] = {}
@@ -377,11 +381,12 @@ class Gate:
         with self._blocks.store.transaction(self._blocks.context) as tx:
             behind.take_out_followers(tx, self._blocks.attempt, read.changes, groups)
         going = [change for change in read.changes if change.key not in groups]
-        pieces = tuple(piece for piece in shaped.pieces if key_of(piece.change_id) not in groups)
         block = replace(
             read.block, changes=tuple(each for each in read.block.changes if key_of(each.change_id) not in groups)
         )
-        return replace(looked, read=replace(read, changes=going, block=block), shaped=replace(shaped, pieces=pieces))
+        left = replace(read, changes=going, block=block)
+        reshaped = self._shape(left)
+        return _Looked(left, reshaped, self._look_up(block, reshaped.pieces))
 
     def _shape(self, read: ReadBlock) -> ShapedBlock:
         """What the route's transforms make of the block."""
