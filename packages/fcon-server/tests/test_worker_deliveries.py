@@ -415,7 +415,9 @@ class TestTheLedgerSaysWait:
         warehouse.ledger.run(lambda tx: operating.skip(tx, failed, "checked at the warehouse"))
         assert (warehouse.task(claimed.id).state, warehouse.task(claimed.id).wait_s <= 0) == ("queued", True)
 
-    def test_a_delivery_behind_one_still_to_go_is_woken_once_that_one_is_applied(self, warehouse: Warehouse, host: Host):
+    def test_a_delivery_behind_one_still_to_go_is_woken_once_that_one_is_applied(
+        self, warehouse: Warehouse, host: Host
+    ):
         warehouse.seal(1)
         first = warehouse.claimed()  # the earlier delivery's task, claimed and not yet run
         warehouse.seal(1, 2)
