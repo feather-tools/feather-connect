@@ -6,6 +6,8 @@
 - [x] 2.2 oauth2-sign-in: And another operator has changed the read side's token address
 - [x] 2.3 oauth2-sign-in: When the first operator saves the client secret, with a reason
 - [ ] 2.4 oauth2-sign-in: Then the page says the addresses of the read side were changed by someone else, and to check them and enter the secret again (designs 1, 3 and 4)
+- [x] 2.4.1 (added) inner: a secret entered for addresses changed since is refused, and nothing is stored
+- [ ] 2.4.2 (added) inner: the page's form carries the addresses' fingerprint, and its save names it
 - [ ] 2.5 oauth2-sign-in: And the page shows the new token address
 - [ ] 2.6 oauth2-sign-in: And the read side's client secret stays not set
 

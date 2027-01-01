@@ -89,6 +89,20 @@ class ChangedSinceReadError(ConnectionRefusedError):
         )
 
 
+class AddressesChangedError(ChangedSinceReadError):
+    """The side's token or base address is no longer the one a sign-in secret was entered for (issue 159).
+
+    A kind of `ChangedSinceReadError`, so it is answered, audited and logged as one.
+    """
+
+    def __init__(self, connection: str, side: str) -> None:
+        ConnectionRefusedError.__init__(
+            self,
+            f"the addresses of {connection}'s {side} side were changed by someone else since you opened this form. "
+            "Nothing was saved. Check the addresses, then enter the secret again",
+        )
+
+
 class RefreshTokenInUseError(ConnectionRefusedError):
     """The refresh token is the one another side already signs in with (oauth2-tokens, B3): its value is never named.
 

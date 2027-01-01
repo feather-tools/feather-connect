@@ -9,6 +9,8 @@
 - A change may name the version it read (`Target.seen_version`): applied only at that version,
   else refused as changed since it was read; a first value racing another meets the unique
   constraint and gets the same refusal. Without one, the row is held (`FOR UPDATE`).
+- A change to a sign-in secret may name the addresses it was entered for (`Target.seen_addresses`):
+  refused when its side's have changed since, before its version is looked at (issue 159).
 - A refusal is rolled back, audited in a transaction of its own, then raised.
 - Each change, refusal and test writes one line on the logger `fcon.connections`, never a value
   of a secret. A test of a connector package's connection keeps its self-check's lines.
@@ -41,6 +43,7 @@ from fcon_server.connections.choice_edits import HeldChoice, hold_choice
 from fcon_server.connections.named import NamedConnection, as_text, settable_connections
 from fcon_server.connections.read_client import takes_read_client
 from fcon_server.connections.refusals import (
+    AddressesChangedError,
     BadValueError,
     ChangedSinceReadError,
     ConnectionRefusedError,
@@ -341,6 +344,15 @@ def clear_setting(store: Store, caller: Caller, target: Target, *, allow_http: b
     return run_change(store, caller, target, _CLEARED, work)
 
 
+def _check_addresses(target: Target, held: HeldSide | HeldChoice) -> None:
+    """Raises `AddressesChangedError` when the secret was entered for other addresses than its side's, whose row is locked.
+
+    A change that names none is not checked: the command line shows no address.
+    """
+    if target.seen_addresses is not None and target.seen_addresses != held.addresses:
+        raise AddressesChangedError(target.connection, target.name.partition(".")[0])
+
+
 def set_secret_in(tx: Transaction, target: Target, value: str, *, tenant_id: str, key: EncryptionKey | None) -> Changed:
     """Seals and stores the secret in `tx`; raises a refusal when it cannot be taken.
 
@@ -356,6 +368,7 @@ def set_secret_in(tx: Transaction, target: Target, value: str, *, tenant_id: str
         raise NoEncryptionKeyError
     held = _held_sign_in(tx, connection, target.name)
     if held is not None:
+        _check_addresses(target, held)
         held.secret_edited(tx, value, key)
     sealed = key.seal(value, Place(tenant_id, target.connection, target.name))
     addresses = None if held is None else held.addresses
