@@ -1,7 +1,8 @@
 """A project started from a template: the project-commands scenarios of `fcon new --template`, the
 scenarios of the two example templates, "erp-materials-to-pos" and "pos-sales-posting"
-(openspec/changes/light-simulator), and of the three generic ones, "table-to-warehouse",
-"api-to-warehouse" and "webhook-to-api" (openspec/changes/generic-templates).
+(openspec/changes/light-simulator), of the three generic ones, "table-to-warehouse",
+"api-to-warehouse" and "webhook-to-api" (openspec/changes/generic-templates), and of "currency-rates"
+(openspec/changes/currency-rates-example), whose public API support/rates_api.py stands in for.
 
 The project is started in the scenario's own empty folder (pages/project_commands.py) with
 `fcon new --template <name>`, checked with `fcon check` and its tests run with `fcon test`, each with
@@ -56,6 +57,7 @@ from pages.delivery_commands import DeliveryCommands
 from pages.scheduling import ENVIRONMENT
 from pages.shop_webhook import CALL_TIMEOUT_S, CONTENT_TYPE, HOOKS_PATH, SIGNATURE_HEADER, signature
 from support import stack
+from support.rates_api import DOLLAR, RUPEE, RatesApi
 
 TEMPLATE_FLAG = "--template"
 
@@ -79,6 +81,7 @@ REFRESH_TOKEN_SIGN_IN = "refresh_token"
 PG_HOST, PG_PORT, PG_DATABASE, PG_USER, PG_TLS = "host", "port", "database", "user", "tls_mode"
 NO_TLS = "disable"  # the shop's database server offers none
 DUCKDB_DATABASE = "database"
+NO_SIGN_IN = "none"
 CLIENT_SECRET, REFRESH_TOKEN, PASSWORD = "client-secret", "refresh-token", "password"
 READ, WRITE = "read", "write"
 
@@ -90,7 +93,9 @@ _POS_1 = {SIGN_IN: REFRESH_TOKEN_SIGN_IN, BASE_URL: "http://simulator:8131/syste
           TOKEN_URL: "http://simulator:8131/systems/pos-1/oauth/token", "client_id": "fcon-pos-1"}  # fmt: skip
 _SHOP_DB = {PG_HOST: "db", PG_PORT: 5432, PG_DATABASE: "shop", PG_USER: "shop_feed", PG_TLS: NO_TLS}
 EXAMPLE_VALUES = {("erp", READ): _ERP_1, ("erp", WRITE): _ERP_1, ("pos", READ): _POS_1, ("pos", WRITE): _POS_1,
-                  ("shop-db", READ): _SHOP_DB, ("shop-db", WRITE): _SHOP_DB}  # fmt: skip
+                  ("shop-db", READ): _SHOP_DB, ("shop-db", WRITE): _SHOP_DB,
+                  ("rates-api", READ): {SIGN_IN: NO_SIGN_IN, BASE_URL: "https://api.frankfurter.dev"},
+                  ("rates-db", WRITE): _SHOP_DB}  # fmt: skip
 
 # The simulator's made-up secrets, as the READMEs give them, by connection and side. The hub refuses one refresh
 # token for both sides of a connection, so the two templates that use "pos" give each side its own.
@@ -107,6 +112,9 @@ BILLS, BILL_LINES = "bills", "bill_lines"
 MATERIAL, NAME, AMOUNT, BILL, LINE, QUANTITY, PRICE = "material", "name", "amount", "bill", "line", "quantity", "price"
 SALES_BY_MATERIAL = "sales_by_material"  # the sales report
 ORDERS = "orders"  # the table template's sample table, and the warehouse's
+CURRENCY_RATE = "currency_rate"  # the table of the currency rates template
+RATE_DATE, BASE, QUOTE, RATE = "rate_date", "base", "quote", "rate"
+RATES_WRITTEN = "SELECT count(*) AS written FROM public.fcon_change WHERE op IN ('added', 'changed')"
 SOLD_AT_PRICE, ERP_PRICE = "sold_at_price", "erp_price"  # the price check's columns
 
 # The hub: a version's deliveries end, a hold appears, a sale or a row arrives, within these.
@@ -169,6 +177,11 @@ TEMPLATES = {
         shop_sql=None,
         webhook=("materials", "erp_webhook"),
     ),
+    "currency-rates": Template(
+        flows={"rates-to-postgres": ("rates-to-table",)},
+        sides={"rates": ("rates-api", READ), "rates-to-table": ("rates-db", WRITE)},
+        tables=(CURRENCY_RATE,),
+    ),
 }
 DUCKDB_CONNECTIONS = ("sales-report", "warehouse")  # whose file's path the operator gives
 SALES_TO_ERP = "sales-to-erp"  # the route a large sale waits on
@@ -211,6 +224,8 @@ class TemplateProject:
         self.copies = {}  # {template: Copy}, in the order started
         self.files_before = None  # the folder's files and their checksums, before the latest start
         self.price_check_rows = None
+        self.rates_api = RatesApi()
+        self.rates_written_before = 0  # how many rates were written before the latest run
 
     # -- starting it ------------------------------------------------------------------
 
@@ -274,9 +289,11 @@ class TemplateProject:
     # -- its settings, the simulator, the shop's database and the report ----------------------
 
     def _scenario_values(self, values):
-        """A connection side's example values as the scenario gives them: the simulator's addresses, the shop's
-        database; any other value as the example gives it."""
+        """A connection side's example values as the scenario gives them: the simulator's addresses, or the stand-in's
+        for the public rates API; the shop's database; any other value as the example gives it."""
         given = dict(values)
+        if given.get(SIGN_IN) == NO_SIGN_IN:
+            return given | {BASE_URL: self.rates_api.address()}
         address = self.simulator.start()
         for setting in (BASE_URL, TOKEN_URL):
             if setting in given:
@@ -368,6 +385,8 @@ class TemplateProject:
     @staticmethod
     def _secrets_of(values):
         """The secrets a connection side signs in with: by its kind of sign-in, or a database's."""
+        if values.get(SIGN_IN) == NO_SIGN_IN:
+            return ()
         if SIGN_IN in values:
             return (CLIENT_SECRET, REFRESH_TOKEN) if values[SIGN_IN] == REFRESH_TOKEN_SIGN_IN else (CLIENT_SECRET,)
         return (PASSWORD,) if PG_HOST in values else ()
@@ -548,6 +567,25 @@ class TemplateProject:
             rows = [dict(zip(columns, row, strict=True)) for row in cursor.fetchall()]
         return {str(row[key]): row for row in rows}
 
+    def run_rates(self, flow):
+        """The currency rates flow run on the hub, the rates written before it noted."""
+        self.ensure_settings()
+        self.rates_written_before = self._rates_written()
+        self.run(flow)
+
+    def _rates_written(self):
+        """How many rates have been added or changed, as the Postgres package's record of changes says."""
+        return self.shop.query(RATES_WRITTEN)[0]["written"]
+
+    def rates_written(self):
+        """How many rates the latest run added or changed."""
+        return self._rates_written() - self.rates_written_before
+
+    def rupee_rates(self):
+        """What the database says 1 dollar is worth in rupees, by day ("2026-12-30")."""
+        return {row[RATE_DATE].isoformat(): row[RATE] for row in self.shop.all_rows(CURRENCY_RATE)
+                if (row[BASE], row[QUOTE]) == (DOLLAR, RUPEE)}  # fmt: skip
+
     def run_price_check(self):
         """The price check, the sales template's `sql/price_check.sql`, run in the shop's database as the developer runs
         it; its rows kept."""
@@ -562,5 +600,6 @@ class TemplateProject:
                 for row in self.price_check_rows or []]  # fmt: skip
 
     def close(self):
-        """The scenario's shop database dropped, with its users."""
+        """The scenario's shop database dropped, with its users, and the rates API stopped."""
+        self.rates_api.close()
         self.shop.close()

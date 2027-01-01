@@ -30,6 +30,7 @@ COPY packages/templates/fcon-template-pos-sales-posting/pyproject.toml packages/
 COPY packages/templates/fcon-template-table-to-warehouse/pyproject.toml packages/templates/fcon-template-table-to-warehouse/README.md packages/templates/fcon-template-table-to-warehouse/
 COPY packages/templates/fcon-template-api-to-warehouse/pyproject.toml packages/templates/fcon-template-api-to-warehouse/README.md packages/templates/fcon-template-api-to-warehouse/
 COPY packages/templates/fcon-template-webhook-to-api/pyproject.toml packages/templates/fcon-template-webhook-to-api/README.md packages/templates/fcon-template-webhook-to-api/
+COPY packages/templates/fcon-template-currency-rates/pyproject.toml packages/templates/fcon-template-currency-rates/README.md packages/templates/fcon-template-currency-rates/
 RUN uv sync --locked --no-dev --no-editable --no-install-workspace
 
 # Then the three packages, installed as built wheels.

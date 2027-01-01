@@ -1,7 +1,7 @@
 """Steps of the templates' capabilities: the two example templates (openspec/changes/light-simulator),
 erp-materials-to-pos-template and pos-sales-posting-template, and the three generic ones
 (openspec/changes/generic-templates), table-to-warehouse-template, api-to-warehouse-template and
-webhook-to-api-template. A project started from a template, its example settings pointed at the
+webhook-to-api-template, and currency-rates-template (openspec/changes/currency-rates-example). A project started from a template, its example settings pointed at the
 scenario's simulator, shop database and DuckDB file, its flows run or a signed webhook sent, and what
 reached POS 1, ERP 1, the shop's tables, the report, the warehouse and the price check
 (pages/template_project.py).
@@ -35,7 +35,13 @@ def _text(text):
     return text
 
 
-register_type(TMoney=_money, TText=_text)
+@parse.with_pattern(r"\d{4}-\d{2}-\d{2}")
+def _day(text):
+    """A day, as the words give it: "2026-12-30"."""
+    return text
+
+
+register_type(TMoney=_money, TText=_text, TDay=_day)
 
 
 def _ok(problem):
@@ -51,6 +57,18 @@ def _ring_up(context, bill, quantity, material, price):
     """The user rings up the bill on POS 1's card of the control page, one line."""
     context.simulator.start()
     context.pos_page.add_bill(bill, [(quantity, material, "%.2f" % price)])
+
+
+def _give_rates(context, rates):
+    """The rates service gives each day's rupees for a dollar from now on."""
+    for day, rupees in rates.items():
+        _template(context).rates_api.give(day, rupees)
+
+
+def _holds_rates(context, rates):
+    """Fails unless the database holds each day's rupees for a dollar."""
+    held = _template(context).rupee_rates()
+    assert rates.items() <= held.items(), "the database's rupee rates are %r" % held
 
 
 # -- Given -----------------------------------------------------------------
@@ -142,6 +160,32 @@ def step_bills_reached_shop(context, count, bill, quantity, material, price, tem
     assert len(held) == count + 1 and bill in held, "the shop's bills are %r" % held
 
 
+@given("the project is pointed at a rates service and at a database whose table it has made")
+def step_rates_settings(context):
+    _template(context).keep_example_settings()
+
+
+@given("the rates service gives the dollar at {first:TMoney} rupees for {first_day:TDay} and at {second:TMoney} for "
+       "{second_day:TDay}")  # fmt: skip
+def step_rates_given(context, first, first_day, second, second_day):
+    _give_rates(context, {first_day: first, second_day: second})
+
+
+@given('the developer has run the flow "{flow:TText}", and the database holds the dollar at {first:TMoney} rupees for '
+       "{first_day:TDay} and at {second:TMoney} for {second_day:TDay}")  # fmt: skip
+def step_rates_run_before(context, flow, first, first_day, second, second_day):  # noqa: PLR0913 - the words' parts
+    _template(context).started("currency-rates", "my-rates")
+    _give_rates(context, {first_day: first, second_day: second})
+    _template(context).run_rates(flow)
+    _holds_rates(context, {first_day: first, second_day: second})
+
+
+@given("the rates service has since corrected {day:TDay} to {corrected:TMoney} rupees, and gives {new:TMoney} for "
+       "{new_day:TDay}")  # fmt: skip
+def step_rates_corrected(context, day, corrected, new, new_day):
+    _give_rates(context, {day: corrected, new_day: new})
+
+
 # -- When ------------------------------------------------------------------
 
 
@@ -153,6 +197,9 @@ def step_run_flows(context, first, second):
 @when('the developer runs the flow "{flow:TText}" again')
 def step_run_again(context, flow):
     project = _template(context)
+    if "currency-rates" in project.copies:
+        project.run_rates(flow)
+        return
     project.mark_pos_calls()  # what this run sends POS 1 is counted from here
     project.run(flow)
 
@@ -275,3 +322,24 @@ def step_price_check_lists(context, bill, material, price, erp_price):
 def step_price_check_not_lists(context, bill):
     lines = _template(context).price_check_lines()
     assert all(line[0] != bill for line in lines), "the price check lists %r" % lines
+
+
+# -- Then: the currency rates ------------------------------------------------------
+
+
+@then("the database holds the dollar at {first:TMoney} rupees for {first_day:TDay} and at {second:TMoney} for "
+      "{second_day:TDay}")  # fmt: skip
+def step_database_rates(context, first, first_day, second, second_day):
+    _holds_rates(context, {first_day: first, second_day: second})
+
+
+@then("that run wrote {count:d} rates")
+def step_rates_written(context, count):
+    written = _template(context).rates_written()
+    assert written == count, "the run wrote %d rates" % written
+
+
+@then("that run asked only for the rates since {day:TDay}")
+def step_rates_asked_since(context, day):
+    asked = _template(context).rates_api.asked_from
+    assert asked[-1] == day, "the runs asked for the rates since %r" % asked

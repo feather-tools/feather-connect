@@ -16,6 +16,7 @@ members = [
     "fcon-sdk",
     "fcon-server",
     "fcon-template-api-to-warehouse",
+    "fcon-template-currency-rates",
     "fcon-template-erp-materials-to-pos",
     "fcon-template-pos-sales-posting",
     "fcon-template-table-to-warehouse",
@@ -522,6 +523,11 @@ version = "0.1.0rc1"
 source = { editable = "packages/templates/fcon-template-api-to-warehouse" }
 
 [[package]]
+name = "fcon-template-currency-rates"
+version = "0.1.0rc1"
+source = { editable = "packages/templates/fcon-template-currency-rates" }
+
+[[package]]
 name = "fcon-template-erp-materials-to-pos"
 version = "0.1.0rc1"
 source = { editable = "packages/templates/fcon-template-erp-materials-to-pos" }
@@ -559,6 +565,7 @@ dev = [
     { name = "fcon-connector-http" },
     { name = "fcon-connector-postgres" },
     { name = "fcon-template-api-to-warehouse" },
+    { name = "fcon-template-currency-rates" },
     { name = "fcon-template-erp-materials-to-pos" },
     { name = "fcon-template-pos-sales-posting" },
     { name = "fcon-template-table-to-warehouse" },
@@ -586,6 +593,7 @@ dev = [
     { name = "fcon-connector-http", editable = "packages/connectors/fcon-connector-http" },
     { name = "fcon-connector-postgres", editable = "packages/connectors/fcon-connector-postgres" },
     { name = "fcon-template-api-to-warehouse", editable = "packages/templates/fcon-template-api-to-warehouse" },
+    { name = "fcon-template-currency-rates", editable = "packages/templates/fcon-template-currency-rates" },
     { name = "fcon-template-erp-materials-to-pos", editable = "packages/templates/fcon-template-erp-materials-to-pos" },
     { name = "fcon-template-pos-sales-posting", editable = "packages/templates/fcon-template-pos-sales-posting" },
     { name = "fcon-template-table-to-warehouse", editable = "packages/templates/fcon-template-table-to-warehouse" },

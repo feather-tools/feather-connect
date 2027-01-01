@@ -85,8 +85,9 @@ delivery.
 !!! note "Before the first release"
     A new project takes Feather Connect's packages from
     [its package index](https://feather-tools.github.io/feather-connect/simple/). The index has
-    nothing until the first release is published, so until then `fcon dev` and `fcon build` can't
-    find them. `fcon check` and `fcon test` work, as they use the checkout's.
+    nothing until the first release is published, so until then serve them from your checkout:
+    [Before the first release](../../project-commands.md#before-the-first-release) has the two steps.
+    `fcon check` and `fcon test` work without it, as they use the checkout's.
 
 ## 5. Put it on a server
 
@@ -112,6 +113,7 @@ A new flow starts switched off. Switch it on under **Flows** on the server's das
   [JSON web APIs](../../../packages/connectors/fcon-connector-http/README.md) and
   [DuckDB](../../../packages/connectors/fcon-connector-duckdb/README.md).
 - Start from a complete project: the templates, such as
-  [Table to warehouse](../../../packages/templates/fcon-template-table-to-warehouse/README.md).
+  [Currency rates](../../../packages/templates/fcon-template-currency-rates/README.md), which runs on live
+  data, or [Table to warehouse](../../../packages/templates/fcon-template-table-to-warehouse/README.md).
 - Write a connector of your own, and test a flow's harder cases:
   [the flow library](../../../packages/fcon-sdk/README.md).
