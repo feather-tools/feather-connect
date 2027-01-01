@@ -240,3 +240,26 @@ def test_building_on_a_stream_the_package_does_not_offer_is_refused(till: Connec
     refused = refusal(till.own_stream, Stream("refunds", Refunds, based_on="refunds"), connection="shop-till")
 
     assert (refused.code, refused.message) == ("no-such-stream", f"{TILL} offers no stream refunds")
+
+
+class SwitchingPrices(Prices):
+    """Prices that replace the price list whole when the flow asks, though the class says it upserts."""
+
+    def __init__(self, name: str, whole: bool = False) -> None:
+        super().__init__(name)
+        if whole:
+            self.write_mode = "replace_slice"
+
+
+def test_an_operation_bound_to_write_otherwise_than_its_class_says_is_refused():
+    package = ConnectorPackage(
+        TILL,
+        system="Till",
+        connection=TillConnection,
+        operations=[Operation("prices", SwitchingPrices, key="sku", overridable=("whole",))],
+    )
+
+    refused = refusal(package.operation, "prices", connection="shop-till", whole=True)
+
+    assert (refused.code, refused.where) == ("write-mode-changed", "operation prices")
+    assert refused.message == "it writes 'replace_slice', though its class says 'upsert'"

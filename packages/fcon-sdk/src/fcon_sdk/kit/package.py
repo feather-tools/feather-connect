@@ -211,10 +211,20 @@ class ConnectorPackage:
     def _bound_destination(
         self, operation: Operation, connection: str, options: Mapping[str, object], *, own: bool
     ) -> Destination:
-        """A destination made from `operation`, named after it, with its defaults and `options`, bound to `connection`."""
+        """A destination made from `operation`, named after it, with its defaults and `options`, bound to `connection`.
+
+        Refused when it writes otherwise than its class says, which is the mode the catalog lists (Codex's review).
+        """
         given = {**operation.defaults, **options}
         operation = self._made_general(operation, given)
         destination = operation.destination(operation.name, **given)
+        if destination.write_mode != operation.destination.write_mode:
+            raise FlowCodeError(
+                "write-mode-changed",
+                f"operation {operation.name}",
+                f"it writes {destination.write_mode!r}, though its class says {operation.destination.write_mode!r}",
+                "Give each write mode an operation of its own, whose class says it.",
+            )
         self._bind(destination, Binding(self, self._version(operation), operation, own), connection)
         return destination
 
