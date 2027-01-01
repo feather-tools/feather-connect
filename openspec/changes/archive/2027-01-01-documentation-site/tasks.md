@@ -20,6 +20,6 @@
 
 - [x] 4.1 Run the change's scenarios by name: every one passes
 - [x] 4.2 Every end-of-change check of the Python column passes for the files the change touches
-- [x] 4.3 The review, its findings triaged (one round, by a fresh Claude session of the same model: Codex and another model were not available)
-- [ ] 4.4 The owner accepts ADR 0069
+- [x] 4.3 The review, its findings triaged (one round, by a fresh Claude session of the same model; then, in the takeover, three rounds by Codex)
+- [x] 4.4 The owner accepts ADR 0069 (01-Jan-2027)
 - [ ] 4.5 Before the merge, the owner turns on GitHub Pages with "GitHub Actions" as its source

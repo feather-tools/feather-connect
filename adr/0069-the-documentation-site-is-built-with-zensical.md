@@ -1,6 +1,6 @@
 # 0069. The documentation site is built with Zensical, from pages our own script gathers
 
-- Status: proposed (waits for the owner)
+- Status: accepted (the owner, 01-Jan-2027)
 - Date: 2027-01-01
 - Decision-makers: the project owner
 - Decided in: issue #233 (`openspec/changes/documentation-site`); settles the documentation address of catalogue decision D-10
