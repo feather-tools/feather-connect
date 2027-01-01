@@ -206,6 +206,13 @@ def test_the_systems_own_python_is_refused_before_anything_is_measured(tmp_path:
         load_run.measure(SMALL, ["first-load", "day"], tmp_path)
 
 
+def test_the_systems_own_python_is_enough_without_the_day(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(sys, "base_prefix", "/usr")
+    monkeypatch.setattr(load_run, "processor", lambda: "4 x fast")
+
+    assert load_run.measure(SMALL, [], tmp_path).values == {}
+
+
 def test_a_process_that_stopped_by_itself_is_named(opened: ExitStack, tmp_path: Path):
     hub = _hub(opened, tmp_path)
     hub.processes["worker"] = subprocess.Popen([sys.executable, "-c", ""])
