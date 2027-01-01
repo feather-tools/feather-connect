@@ -395,23 +395,39 @@ _LIVE = """
 """
 
 
+STUCK = "the reverse is stuck: "  # how a reverse that used its tries says so (`recording.fail`, `fail_unstarted`)
+GAVE_UP = "the undo was given up, so the destination may be left half undone: "  # before the operator's reason
+
+
+def is_stuck_reverse(state: str, reason: str | None) -> bool:
+    """Whether a delivery in `state`, saying `reason`, is an undo that used its tries: no try of it is still to come."""
+    return state == "reversing" and (reason or "").startswith(STUCK)
+
+
 def _stuck(tx: Transaction, delivery_id: UUID) -> Delivery:
-    """A reversing delivery no sender holds, locked; refuses one being delivered."""
+    """A stuck reverse no sender holds, locked; refuses any other delivery, and one being delivered."""
     delivery = _locked(tx, delivery_id)
     found = tx.fetch_one(_Live, _LIVE, {"delivery_id": delivery.id})
     if found is not None and found.is_live:
         raise OperationRefusedError(f"delivery {delivery.id} is being delivered")
+    if not is_stuck_reverse(delivery.state, delivery.reason):
+        raise OperationRefusedError(
+            f"delivery {delivery.id} is no stuck undo: only an undo that used its tries is moved"
+        )
     return delivery
 
 
 def reverse_again(tx: Transaction, delivery_id: UUID, reason: str) -> None:
-    """Tries a stuck reverse again with fresh tries, saying why: reversing → reversing."""
+    """Tries a stuck reverse again with fresh tries, saying why: reversing → reversing, with a task to send it."""
     ledger.move(tx, _stuck(tx, delivery_id), "reversing", {"reason": reason})
 
 
 def give_up_reverse(tx: Transaction, delivery_id: UUID, reason: str) -> None:
-    """Gives up a stuck reverse, saying why: reversing → applied; its cross-references stay as they are."""
-    ledger.move(tx, _stuck(tx, delivery_id), "applied", {"reason": reason})
+    """Gives up a stuck reverse, saying why and that the destination may be half undone: reversing → applied.
+
+    Its cross-references stay as they are.
+    """
+    ledger.move(tx, _stuck(tx, delivery_id), "applied", {"reason": GAVE_UP + reason})
 
 
 # Only the references still the reversed delivery's own; a previous value from a delivery since

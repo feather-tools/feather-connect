@@ -13,6 +13,8 @@ reason, which the audit records keep.
   audited. One being tried again is skipped only between its tries (`operating.skip`); a replay
   is a new delivery of the version; a reverse has the next try undo the delivery at its
   destination.
+- `reverse_again` and `give_up_reverse` move an undo that used its tries, always with a reason: it
+  is tried again with fresh tries, or given up, leaving the delivery applied (#202 group 2 D).
 - `cross_reference` shows a record's id at the destination on a route, and
   `correct_cross_reference` corrects it in the row read, at its row version, always with a reason
   (build 3b).
@@ -177,6 +179,32 @@ def reverse(store: Store, caller: Caller, read: DeliveryRead) -> None:
             operating.reverse(tx, read.id, why)
         except RouteNotInCodeError:
             raise _route_gone("reversed") from None
+
+
+def reverse_again(store: Store, caller: Caller, read: DeliveryRead) -> None:
+    """Tries the stuck undo of the delivery again with fresh tries, saying why, for an operator or above.
+
+    Raises `NeedsWhyError` without a reason (audited), `NotFoundError`, `ChangedBySomeoneElseError`,
+    and `OperationRefusedError` for a delivery that is no stuck undo, or one being delivered.
+    """
+    require(store, caller, Action.ACT_ON_DELIVERIES)
+    why = _why(store, caller, (DELIVERY, str(read.id)), "trying an undo again")
+    with store.transaction(caller.context) as tx:
+        _held_as_read(tx, read)
+        operating.reverse_again(tx, read.id, why)
+
+
+def give_up_reverse(store: Store, caller: Caller, read: DeliveryRead) -> None:
+    """Gives up the stuck undo of the delivery, saying why, for an operator or above: it is applied again.
+
+    The destination may be left half undone, and the delivery's reason says so. Raises as
+    `reverse_again` does.
+    """
+    require(store, caller, Action.ACT_ON_DELIVERIES)
+    why = _why(store, caller, (DELIVERY, str(read.id)), "giving up an undo")
+    with store.transaction(caller.context) as tx:
+        _held_as_read(tx, read)
+        operating.give_up_reverse(tx, read.id, why)
 
 
 def _route_gone(done: str) -> OperationRefusedError:

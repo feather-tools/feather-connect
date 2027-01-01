@@ -19,7 +19,8 @@ from pages_kit import Site, a_site, alert_of, fact, form_of, page, press, row, s
 from server_kit import Ledger, a_catalog, an_order
 
 from fcon_server.delivery import ledger as states
-from fcon_server.delivery import listing, operating, sent_changes
+from fcon_server.delivery import listing, operating, recording, sent_changes
+from fcon_server.delivery_views import GIVE_UP_WARNING
 from fcon_server.store.transaction import Transaction
 
 pytestmark = pytest.mark.database
@@ -470,6 +471,74 @@ def test_a_delivery_being_tried_again_says_so_and_may_be_skipped_with_a_warning(
     assert "An earlier try may have sent part of it" in text_of(shown)
     assert done.status_code == 303
     assert fact(page(client, path), "State") == "skipped sent by hand (an earlier try may have sent part of it)"
+
+
+@pytest.fixture
+def stuck(site: Site) -> tuple[Ledger, str]:
+    """A delivery whose undo the destination refused for good, its task failed, as a worker leaves it; and its page."""
+    dataset_id, routes = a_catalog(site.store, site.context, {"erp": {"destination": {"can_reverse": True}}})
+    erp = Ledger(site.store, site.context, dataset_id, routes["erp"])
+    delivery_id = erp.seal(an_order(1001))
+    erp.apply(delivery_id)
+    erp.run(lambda tx: operating.reverse(tx, delivery_id, "posted twice"))
+    attempt = erp.started(delivery_id)
+    erp.run(lambda tx: recording.fail(tx, attempt, "lasting", "period closed"))
+
+    def end(tx: Transaction) -> None:
+        tx.execute(
+            "UPDATE fcon.task SET state = 'failed' WHERE tenant_id = %(tenant_id)s AND delivery_id = %(id)s",
+            {"id": delivery_id},
+        )
+
+    erp.run(end)
+    return erp, f"/deliveries/{delivery_id}"
+
+
+def test_a_stuck_undo_offers_to_be_tried_again_or_given_up_with_a_warning(
+    stuck: tuple[Ledger, str], client: TestClient
+):
+    shown = page(client, stuck[1])
+
+    assert fact(shown, "State") == "reversing the reverse is stuck: period closed"
+    assert words(shown, "main .actions button") == ["Try the undo again", "Give up the undo"]
+    assert GIVE_UP_WARNING in text_of(shown)
+
+
+def test_a_stuck_undo_is_tried_again_only_with_a_reason(stuck: tuple[Ledger, str], client: TestClient, site: Site):
+    read = page(client, stuck[1])
+
+    refused = press(client, read, "Try the undo again")
+    done = press(client, read, "Try the undo again", reason="period reopened")
+
+    assert alert_of(refused) == (400, "Trying an undo again needs a reason.")
+    assert (done.status_code, done.headers["location"]) == (303, stuck[1])
+    after = page(client, stuck[1])
+    assert fact(after, "State") == "reversing period reopened"
+    assert after.select("main .actions") == []
+    assert ("update", "period reopened") in [each[1:] for each in site.audited("fcon.delivery")]
+
+
+def test_a_stuck_undo_given_up_is_applied_saying_the_destination_may_be_half_undone(
+    stuck: tuple[Ledger, str], client: TestClient
+):
+    read = page(client, stuck[1])
+
+    refused = press(client, read, "Give up the undo")
+    done = press(client, read, "Give up the undo", reason="left as posted")
+
+    assert alert_of(refused) == (400, "Giving up an undo needs a reason.")
+    assert done.status_code == 303
+    assert fact(page(client, stuck[1]), "State") == f"applied {operating.GAVE_UP}left as posted"
+
+
+def test_an_undo_still_to_be_tried_offers_neither(site: Site, client: TestClient):
+    dataset_id, routes = a_catalog(site.store, site.context, {"erp": {"destination": {"can_reverse": True}}})
+    erp = Ledger(site.store, site.context, dataset_id, routes["erp"])
+    delivery_id = erp.seal(an_order(1001))
+    erp.apply(delivery_id)
+    erp.run(lambda tx: operating.reverse(tx, delivery_id, "posted twice"))
+
+    assert page(client, f"/deliveries/{delivery_id}").select("main .actions") == []
 
 
 def test_a_viewer_is_refused_skip_and_supersede(ledger: Ledger, client: TestClient, site: Site):

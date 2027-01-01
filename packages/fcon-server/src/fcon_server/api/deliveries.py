@@ -217,6 +217,32 @@ def _add_delivery_moves(routes: APIRouter, environment: Environment) -> None:
         moves.reverse(store_of(request), bodies.with_reason(caller, body), read)
         return show_delivery(store_of(request), caller, delivery_id)
 
+    @routes.post("/deliveries/{delivery_id}/undo-again")
+    def undo_again(
+        request: Request,
+        caller: Calling,
+        delivery_id: UUID,
+        _: Annotated[None, Depends(allowed(Action.ACT_ON_DELIVERIES))],
+        body: Body,
+    ) -> ShownDelivery:
+        """Tries the delivery's stuck undo again, at the row version the body names, saying its reason (#202 group 2 D)."""
+        read = DeliveryRead(delivery_id, bodies.row_version(body, DELIVERY_VERSION))
+        moves.reverse_again(store_of(request), bodies.with_reason(caller, body), read)
+        return show_delivery(store_of(request), caller, delivery_id)
+
+    @routes.post("/deliveries/{delivery_id}/give-up-undo")
+    def give_up_undo(
+        request: Request,
+        caller: Calling,
+        delivery_id: UUID,
+        _: Annotated[None, Depends(allowed(Action.ACT_ON_DELIVERIES))],
+        body: Body,
+    ) -> ShownDelivery:
+        """Gives up the delivery's stuck undo, at the row version the body names, saying its reason: it is applied again."""
+        read = DeliveryRead(delivery_id, bodies.row_version(body, DELIVERY_VERSION))
+        moves.give_up_reverse(store_of(request), bodies.with_reason(caller, body), read)
+        return show_delivery(store_of(request), caller, delivery_id)
+
     @routes.post("/routes/{route}/cross-references")
     def correct_cross_reference(
         request: Request,

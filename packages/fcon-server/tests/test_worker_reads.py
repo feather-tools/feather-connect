@@ -1315,6 +1315,27 @@ def test_a_read_of_a_slice_being_read_already_is_tried_again_later(
     assert tries == Tries("queued", 0)  # waiting for the other read spends no try
 
 
+def test_a_read_waiting_for_a_read_open_past_its_time_limit_spends_a_try_naming_it(
+    store: Store, tenant: Context, recorded: HostedCode, host: Host
+):
+    first = claimed_read(store, tenant, recorded.hosted.package, with_seal=True)
+    run_read(store, tenant, RunningTask(first, default_settings()), host, recorded)  # its versions open
+    second = claimed_read(store, tenant, recorded.hosted.package)
+
+    # a time limit of nothing: the open read has held the slice longer than a read may run (#264)
+    run_read(store, tenant, RunningTask(second, default_settings(), read_time_limit_s=0.0), host, recorded)
+
+    with store.transaction(tenant) as tx:
+        [attempt] = tx.fetch_all(Attempt, _ATTEMPTS, {"id": second.id})
+        tries = tx.fetch_one(
+            Tries,
+            "SELECT state, tries_spent FROM fcon.task WHERE tenant_id = %(tenant_id)s AND id = %(id)s",
+            {"id": second.id},
+        )
+    assert tries == Tries("queued", 1)
+    assert attempt.error_message is not None and "cancel it if it is stuck" in attempt.error_message
+
+
 @pytest.mark.parametrize("ended", ["failed", "cancelled"], ids=["seal-failed", "run-cancelled"])
 def test_a_slice_held_by_the_read_of_an_ended_run_is_cleaned_up_and_read(  # its fixtures
     store: Store,

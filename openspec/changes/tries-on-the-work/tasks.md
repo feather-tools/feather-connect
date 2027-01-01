@@ -16,15 +16,15 @@
 
 ## 4. #264: a read behind a stuck read
 
-- [ ] 4.1 The worker's read time limit reaches the read task
-- [ ] 4.2 A wait for a same-way read open longer than twice that limit spends a try, naming it; the last fails
+- [x] 4.1 The worker's read time limit reaches the read task
+- [x] 4.2 A wait for a same-way read open longer than twice that limit spends a try, naming it; the last fails
 
 ## 5. Build 9 D: a stuck undo tried again or given up (UI route)
 
 - [ ] 5.1 The acceptance scenarios of "A stuck undo is tried again or given up", red first
-- [ ] 5.2 `moves.reverse_again` and `moves.give_up_reverse`: operators and above, a reason, the version read
-- [ ] 5.3 The page's two forms, shown only for a stuck undo, and the warning line
-- [ ] 5.4 The API's two routes
+- [x] 5.2 `moves.reverse_again` and `moves.give_up_reverse`: operators and above, a reason, the version read
+- [x] 5.3 The page's two forms, shown only for a stuck undo, and the warning line
+- [x] 5.4 The API's two routes
 - [ ] 5.5 The independent verifier against the checklist on #202, at 1280 px; the differences fixed
 - [ ] 5.6 The review video of the two new scenarios, copied to the Demos folder
 
