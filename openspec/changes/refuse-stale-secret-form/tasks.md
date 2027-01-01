@@ -26,5 +26,5 @@
 - [x] 4.1 Run the change's scenario by name: it passes, with no pending or undefined step; the merge queue runs the full suite
 - [x] 4.2 Every end-of-change check of the Python column passes for the files the change touches
 - [x] 4.3 Docs: `docs/requirements.md` § 7 (R13.12: #159), and `docs/runbook.md` if an entry becomes untrue
-- [ ] 4.4 One local review, its findings triaged; a separate verifier checks the message on the real page at 1280 px or wider
+- [x] 4.4 One local review, its findings triaged; a separate verifier checks the message on the real page at 1280 px or wider
 - [ ] 4.5 Sync the specs and archive the change as the branch's last commit; no review video (owner's rule: only for new features), said in the PR body
