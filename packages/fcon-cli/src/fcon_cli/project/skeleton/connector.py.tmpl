@@ -39,6 +39,7 @@ class ${klass}Source(fc.Source):
 class ${klass}Destination(fc.Destination):
     """Writes records to $connector by their key, so a record sent twice is there once."""
 
+    write_mode = "upsert"  # how its routes write: "upsert", "replace_slice" or "append"
     repeat_safe = "update_by_key"
     settings = ${klass}Settings
 

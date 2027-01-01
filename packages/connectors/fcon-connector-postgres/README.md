@@ -36,8 +36,8 @@ Operations (the write side), each general: the flow names the table and its key.
 | Operation | Writes | Deletes | Options |
 |---|---|---|---|
 | `upsert` | by key: adds the row, or changes the one there | as the flow chose | `table`, `key`, `deletes`, `soft_column` |
-| `replace_slice` | makes a slice's rows exactly its records, for a route with `write_mode="replace_slice"` | as the flow chose | the same, and `time_column` |
-| `append` | a new row for each change, never changing one, for a route with `write_mode="append"` | skipped | `table`, `key` |
+| `replace_slice` | makes a slice's rows exactly its records; a route to it replaces slices | as the flow chose | the same, and `time_column` |
+| `append` | a new row for each change, never changing one | skipped | `table`, `key` |
 
 `deletes` is `apply` (the row is removed), `skip` (it is left) or `soft` (it is marked with the
 time of the delivery in `soft_column`, `deleted_at` unless named; a record that comes back

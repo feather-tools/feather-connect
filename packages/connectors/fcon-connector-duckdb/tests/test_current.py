@@ -59,6 +59,17 @@ def test_a_record_without_its_key_field_is_asked_for_by_the_hubs_key(shop: Shop,
     assert now == {"1001#0": {"total": Decimal("20.00")}}
 
 
+def test_a_table_replaced_by_the_slice_gives_every_column_of_a_row(shop: Shop, context: MakeContext):
+    shop.execute(ORDER_COPY)
+    shop.execute("INSERT INTO order_copy (order_id, total, note) VALUES (1001, 20, '\"by hand\"')")
+    replacer = SliceReplacer("replace_slice", table="order_copy", key="order_id")
+
+    now = replacer.current(context(shop.settings()), [upsert({"order_id": 1001, "total": 30})])
+
+    # Every column: a replacement clears the ones it doesn't send, so an approval is checked against them too.
+    assert now == {"1001#0": {"order_id": 1001, "total": Decimal("20.00"), "note": "by hand", "deleted_at": None}}
+
+
 def test_a_table_replaced_by_the_slice_is_read_too_and_one_appended_to_is_not(shop: Shop, context: MakeContext):
     shop.execute(ORDER_COPY)
     replacer = SliceReplacer("replace_slice", table="order_copy", key="order_id")

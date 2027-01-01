@@ -34,6 +34,7 @@ def _ctx() -> fc.Context:
 class Appends(fc.Destination):
     """A destination that adds a new copy of a record each time it is sent one, though it says it updates by key."""
 
+    write_mode = "upsert"
     repeat_safe = "update_by_key"
 
     def __init__(self, name: str) -> None:
@@ -48,6 +49,7 @@ class Appends(fc.Destination):
 class FindsByKey(fc.Destination):
     """A search-first destination whose `find()` looks a change up by its key, not its `change_id`."""
 
+    write_mode = "upsert"
     repeat_safe = "search_first"
 
     def __init__(self, name: str) -> None:

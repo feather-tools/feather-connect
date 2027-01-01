@@ -18,6 +18,7 @@ from fcon_sdk.core.sending import find_before_write, is_maybe_sent, outcomes_of,
 class SearchingApi(fc.Destination):
     """A destination that searches before it creates; `found` is what an earlier attempt sent."""
 
+    write_mode = "upsert"
     repeat_safe = "search_first"
 
     def __init__(self, found: dict[str, fc.Outcome]) -> None:
@@ -147,6 +148,7 @@ def test_find_is_asked_only_about_maybe_sent_changes_in_the_blocks_order(ctx: fc
 class Listening(fc.Destination):
     """A destination that keeps the size and kind of each block it is told to write."""
 
+    write_mode = "upsert"
     repeat_safe = "update_by_key"
 
     def __init__(self) -> None:

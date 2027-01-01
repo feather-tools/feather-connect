@@ -57,6 +57,7 @@ def test_implements_tells_a_connectors_own_methods(shop_api: fc.Source, crm: fc.
 
 def test_a_connector_describes_itself_by_its_plain_public_attributes():
     class Api(fc.Destination):
+        write_mode = "upsert"
         repeat_safe = "external_id"
 
         def __init__(self, name: str) -> None:
@@ -130,6 +131,8 @@ def test_implements_tells_a_connector_that_has_a_test():
 
 class EitherWay(fc.Destination):
     """A destination whose repeats are safe the way each one is told."""
+
+    write_mode = "upsert"
 
     def __init__(self, name: str, repeat_safe: RepeatSafe) -> None:
         super().__init__(name)

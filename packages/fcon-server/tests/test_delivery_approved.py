@@ -268,6 +268,24 @@ def test_an_approved_replacement_of_a_slice_is_sent_whole_with_what_is_there_alr
     assert shop.got == [("upsert", "1001"), ("upsert", "1002")]
 
 
+@pytest.mark.parametrize(
+    "now", [{"amount": "100.00", "note": "by hand"}, {"amount": "100.00", "note": None}], ids=["added", "as-it-was"]
+)
+def test_an_approved_replacement_waits_again_when_a_field_it_would_clear_changed(
+    route: NewRoute, now: Mapping[str, object]
+):
+    seen: Mapping[str, Record | None] = {"1001#0": {"amount": "100.00", "note": None}}
+    shop, price_list = Shop(has=seen), replacing(route, {**EVERY_DELIVERY, **NO_LIMITS})
+    delivery_id = deliver(price_list, shop, *prices(o1001="200.00"))
+    approve(price_list)
+    shop.has = {"1001#0": dict(now)}
+
+    state = send(price_list, shop, price_list.started(delivery_id))
+
+    changed = now["note"] is not None
+    assert (state == "held", bool(shop.got)) == (changed, not changed)
+
+
 def test_a_replacement_sent_back_still_shows_the_records_it_removes(route: NewRoute):
     shop, price_list = Shop(), replacing(route, OVER_TWO)
     deliver(price_list, shop, *(an_order(each) for each in range(1001, 1005)))

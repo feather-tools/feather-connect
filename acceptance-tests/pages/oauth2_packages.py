@@ -170,6 +170,7 @@ class Bills(fc.Source):
 class Prices(fc.Destination):
     """POS 1's selling prices: each record's amount put to its material's price."""
 
+    write_mode = "upsert"
     repeat_safe = "update_by_key"
 
     def write_each(self, ctx, change):
@@ -265,6 +266,7 @@ class Prices(fc.Source):
 class Sales(fc.Destination):
     """ERP 1's sales: each record put whole to its bill's sale."""
 
+    write_mode = "upsert"
     repeat_safe = "update_by_key"
 
     def write_each(self, ctx, change):

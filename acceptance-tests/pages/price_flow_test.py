@@ -16,6 +16,7 @@ class ShopDatabase(fc.Source):
 
 
 class Tills(fc.Destination):
+    write_mode = "upsert"
     repeat_safe = "update_by_key"
 
     def write_each(self, ctx, change):

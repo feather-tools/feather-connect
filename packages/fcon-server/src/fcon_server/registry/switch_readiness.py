@@ -16,7 +16,13 @@ from uuid import UUID
 
 from fcon_server.catalog.fetch_kept import GO_BACK_FIX, KEEP_FETCH, fetch_taken_away, taken_away
 from fcon_server.catalog.waiting import flows_in_code, flows_of_version, unready
-from fcon_server.registry.switch_checks import missing_values, needed_values, never_served, sides_not_ready
+from fcon_server.registry.switch_checks import (
+    missing_values,
+    needed_values,
+    never_served,
+    sides_not_ready,
+    slices_with_parent,
+)
 from fcon_server.registry.version_order import is_older
 from fcon_server.store.transaction import Transaction
 
@@ -92,6 +98,10 @@ _CONNECTED = """
         AND e.kind IN ('dataset', 'route')
     ORDER BY d.name
 """
+SLICES_WITH_PARENT_FIX = (
+    "Publish a new version whose route updates by key, or leaves out the parent: a child left out of a slice's "
+    "replacement would be removed from the destination."
+)
 _SETTINGS = "SELECT connection, setting AS name, value FROM fcon.connection_setting WHERE tenant_id = %(tenant_id)s AND value IS NOT NULL"
 _SECRETS = "SELECT connection, secret AS name, addresses_fingerprint AS value FROM fcon.connection_secret WHERE tenant_id = %(tenant_id)s"
 
@@ -111,6 +121,15 @@ def _value_problems(tx: Transaction, version_id: UUID) -> list[Problem]:
             is_command=True,
         )
         for each in missing
+    ]
+
+
+def _slices_problems(tx: Transaction, version_id: UUID) -> list[Problem]:
+    """A problem for each route of the version that replaces whole slices and waits for a parent (#202 item 12)."""
+    entries = [(each.name, each.definition) for each in tx.fetch_all(_Named, _CONNECTED, {"version_id": version_id})]
+    return [
+        Problem(f"the route {name} replaces whole slices and waits for a parent", SLICES_WITH_PARENT_FIX)
+        for name in slices_with_parent(entries)
     ]
 
 
@@ -167,5 +186,6 @@ def problems_of(tx: Transaction, row: AskedVersion, live: str | None) -> list[Pr
         )
     if kept is not None:
         problems += _value_problems(tx, kept.id) + _waiting_problems(tx, row.package, kept.id)
+        problems += _slices_problems(tx, kept.id)
         problems += _fetch_problems(tx, row, live, kept.id)
     return problems

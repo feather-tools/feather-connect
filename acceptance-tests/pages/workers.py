@@ -161,6 +161,7 @@ class ScenarioDestination(fc.Destination):
     record it writes what it finds in its environment.
     """
 
+    write_mode = "upsert"
     repeat_safe = "update_by_key"
 
     def write(self, ctx, block):

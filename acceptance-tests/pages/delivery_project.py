@@ -179,15 +179,18 @@ class Warehouse(fc.Destination):
     """A warehouse that posts each record, by the id it gives the posting.
 
     An idempotency key sent again replaces its posting, so a resend never posts twice; a change
-    the hub hands an id for updates that posting. With replaces_slices, a slice's postings are
-    replaced by each new delivery of that slice.
+    the hub hands an id for updates that posting. With replaces_slices, it replaces slices: a slice's
+    postings are replaced by each new delivery of that slice.
     """
 
+    write_mode = "upsert"
     repeat_safe = "idempotency_key"
 
     def __init__(self, name, replaces_slices=False):
         super().__init__(name)
         self.replaces_slices = replaces_slices
+        if replaces_slices:
+            self.write_mode = "replace_slice"
         self._blocks_written = 0
 
     def _folder(self):
@@ -316,7 +319,7 @@ orders_flow = fc.Flow("%(orders_flow)s", orders, to=[%(routes)s])
 # The module head with its warehouse, and the orders: what this page object writes.
 _MODULE = _MODULE_HEAD + _ORDERS
 
-_ROUTE = 'fc.Route(Warehouse("%(name)s"%(replaces)s), name="%(name)s"%(write_mode)s)'
+_ROUTE = 'fc.Route(Warehouse("%(name)s"%(replaces)s), name="%(name)s")'
 
 _LINES = '''
 order_lines = fc.Dataset("%(order_lines)s", source=MemorySource(key="%(line_key)s"), key="%(line_key)s", change=fc.Full())
@@ -374,7 +377,6 @@ def _route_code(name, replaces_slices=False):
     return _ROUTE % {
         "name": name,
         "replaces": ", replaces_slices=True" if replaces_slices else "",
-        "write_mode": ', write_mode="replace_slice"' if replaces_slices else "",
     }
 
 

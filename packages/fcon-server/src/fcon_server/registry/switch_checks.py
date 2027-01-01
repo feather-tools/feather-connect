@@ -4,7 +4,8 @@
 they mark as required with no default, by connection; `missing_values` keeps those with no value in
 the environment. `sides_not_ready` lists what keeps a side whose operator chooses how it signs in
 from signing in, by the rule the worker and the pages use (`sign_in_choices.unmet`). `never_served` refuses going back to an older version that has never served
-(R2.21). The switch (`switching`) reads the values and asks these; flows waiting for another
+(R2.21). `slices_with_parent` names a route that replaces whole slices and waits for a parent, which the
+flow library refuses since #202 item 12, in a version published before. The switch (`switching`) reads the values and asks these; flows waiting for another
 package's data are `fcon_server.catalog.waiting`'s.
 """
 
@@ -116,6 +117,15 @@ def missing_values(
 ) -> list[Needed]:
     """The needed values with no value: `settings` and `secrets` are the (connection, name) pairs the environment holds."""
     return [each for each in needed if (each.connection, each.name) not in (secrets if each.is_secret else settings)]
+
+
+def slices_with_parent(entries: Entries) -> list[str]:
+    """The routes that replace whole slices and wait for a parent, which the flow library refuses since #202 item 12."""
+    return [
+        name
+        for name, definition in entries
+        if definition.get("write_mode") == "replace_slice" and definition.get("parent")
+    ]
 
 
 def never_served(version: str, *, live: str | None, has_served: bool) -> bool:

@@ -14,6 +14,7 @@ import pytest
 from connections_kit import KEY_TEXT
 from connections_kit import operator as connections_operator
 from install_kit import a_version
+from server_kit import DATASET_DEFINITION
 from switch_kit import STOCK, WAITING, definitions_of, installed, operator, state_of, switch_on_flow, switched_on
 
 import fcon_sdk as fc
@@ -134,6 +135,24 @@ def test_a_switch_is_logged(store: Store, tenant: Context, caplog: pytest.LogCap
 
 
 # The checks.
+
+
+def test_a_version_whose_route_replaces_whole_slices_and_waits_for_a_parent_is_refused(store: Store, tenant: Context):
+    parent = {"dataset": "shop-flows.orders", "route": "shop-flows.orders-out", "link_field": "order_id"}
+    lines = {"name": "shop-flows.lines-out", "flow": "shop-flows.orders-sync", "dataset": "shop-flows.lines"}
+    answer = definitions_of(
+        "1.3",
+        datasets=[{"name": "shop-flows.lines", **DATASET_DEFINITION}],
+        routes=[lines | {"write_mode": "replace_slice", "parent": parent}],
+    )
+    installed(store, tenant, "1.3", answer)
+
+    with pytest.raises(
+        VersionActionRefusedError, match="the route shop-flows.lines-out replaces whole slices"
+    ) as refusal:
+        switch(store, operator(tenant), "shop-flows", "1.3")
+
+    assert refusal.value.fix.startswith("Publish a new version whose route updates by key, or leaves out the parent")
 
 
 def test_a_version_not_installed_is_refused(store: Store, tenant: Context, database_url: str):

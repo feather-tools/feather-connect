@@ -19,7 +19,7 @@ from dataclasses import dataclass, field, replace
 from typing import Literal, cast
 
 from fcon_sdk.change_detection import ChangeDetection, Cursor, Events, Full
-from fcon_sdk.connectors import DELETES, REPEAT_SAFE, Context, Deletes, Destination, RepeatSafe, Source
+from fcon_sdk.connectors import DELETES, REPEAT_SAFE, WRITE_MODES, Context, Deletes, Destination, RepeatSafe, Source
 from fcon_sdk.core.shape import read_shape, shape_json
 from fcon_sdk.declarations import check_name
 from fcon_sdk.errors import FlowCodeError
@@ -236,7 +236,8 @@ class Operation:
     `check_write`, when given, tries a write that changes nothing on the other system with the
     write side's settings (`ctx.settings`), and raises with why it could not; an operation
     without one is "not tried" by the self-check. `general`, `needs` and `why_needed` are as a `Stream`'s; an
-    operation's `General` gives only its key.
+    operation's `General` gives only its key. Its class says how it writes (`write_mode`), so the catalog lists the
+    mode its routes write with (Codex's review).
     """
 
     name: str
@@ -254,6 +255,13 @@ class Operation:
     def __post_init__(self) -> None:
         _check_part("operation", self, Destination)
         check_function("check-write-not-a-function", f"operation {self.name}", self.check_write)
+        if self.destination.write_mode not in WRITE_MODES:
+            raise FlowCodeError(
+                "no-write-mode",
+                f"operation {self.name}",
+                f"{self.destination.__name__} does not say how it writes",
+                f"Set write_mode on the class to one of {', '.join(WRITE_MODES)}.",
+            )
 
     @property
     def made_by(self) -> type[Destination]:
@@ -271,11 +279,12 @@ class Operation:
         )
 
     def as_json(self) -> dict[str, object]:
-        """The operation as the catalog lists it among its package's, with how its writes are safe to repeat."""
+        """The operation as the catalog lists it among its package's, with how it writes and how that is safe to repeat."""
         return {
             "name": self.name,
             "key": self.key,
             "shape": _shape_json(self.shape),
+            "write_mode": self.destination.write_mode,
             "repeat_safe": self.destination.repeat_safe,
             "deletes": self.destination.deletes,
             "overridable": list(self.overridable),

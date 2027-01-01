@@ -53,6 +53,7 @@ class Invoices(fc.Source):
 
 
 class Prices(fc.Destination):
+    write_mode = "upsert"
     repeat_safe = "update_by_key"
 
     def write_each(self, ctx, change):

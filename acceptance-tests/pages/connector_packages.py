@@ -179,6 +179,7 @@ class Invoices(fc.Source):
 class Prices(fc.Destination):
     """The till's prices, by SKU, in a price list."""
 
+    write_mode = "upsert"
     repeat_safe = "update_by_key"
 
     def __init__(self, name, price_list="Store", batch_size=100):
@@ -200,6 +201,7 @@ def check_price(ctx):
 class Stock(fc.Destination):
     """The till's stock counts, by SKU: it has no write that changes nothing."""
 
+    write_mode = "upsert"
     repeat_safe = "update_by_key"
 
     def write_each(self, ctx, change):
@@ -230,6 +232,7 @@ def report_general(options):
 class Sheet(fc.Destination):
     """One of the till's sheets, as the flow names it, written by the key the flow gives."""
 
+    write_mode = "upsert"
     repeat_safe = "update_by_key"
 
     def __init__(self, name, sheet, key):

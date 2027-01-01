@@ -40,6 +40,7 @@ class CrmSettings(fc.Settings):
 class Crm(fc.Destination):
     """A destination that applies each change, one at a time, and keys it by idempotency key."""
 
+    write_mode = "upsert"
     repeat_safe = "idempotency_key"
     settings = CrmSettings
 
@@ -50,6 +51,7 @@ class Crm(fc.Destination):
 class Warehouse(fc.Destination):
     """A destination that writes a whole block by key."""
 
+    write_mode = "upsert"
     repeat_safe = "update_by_key"
 
     def write(self, ctx: fc.Context, block: fc.ChangeBlock) -> fc.Outcomes:

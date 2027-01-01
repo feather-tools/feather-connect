@@ -54,6 +54,7 @@ class WarehouseSettings(fc.Settings):
     token: fc.Secret = fc.Secret("shop_token")
 
 class Warehouse(fc.Destination):
+    write_mode = "upsert"
     repeat_safe = "update_by_key"
     settings = WarehouseSettings
     # DELETES

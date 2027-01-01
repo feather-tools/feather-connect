@@ -87,3 +87,32 @@ def test_an_approved_delete_carrying_the_records_last_content_goes_while_the_rec
 
 def test_a_record_that_sends_no_field_changes_nothing_that_is_there():
     assert since_approved(Piece("upsert", {}, AT_100), AT_100) == "as seen"
+
+
+@pytest.mark.parametrize(
+    ("seen", "now", "since"),
+    [
+        (AT_100, AT_100, "as seen"),
+        (AT_100, {**AT_100, "stock": 3}, "changed"),
+        ({"price": Decimal("100.00")}, AT_100, "changed"),
+        (AT_100, {"price": Decimal("100.00")}, "changed"),
+        ({**AT_100, "stock": MASK}, {**AT_100, "stock": 3}, "as seen"),
+        (AT_100, {"price": Decimal("200.00")}, "already there"),
+        (AT_100, {"price": Decimal("200.00"), "stock": None}, "already there"),
+        (AT_100, {"price": Decimal("200.00"), "stock": 7}, "changed"),
+    ],
+    ids=[
+        "the-same",
+        "a-field-it-clears-moved",
+        "a-field-it-clears-added",
+        "a-field-it-clears-emptied",
+        "a-masked-field-it-clears",
+        "made-already",
+        "made-already-the-field-empty",
+        "its-field-there-and-another-not-cleared",
+    ],
+)
+def test_an_approved_replacement_is_compared_in_every_field_it_writes_or_clears(
+    seen: Record | NoRecord, now: Record | None, since: Since
+):
+    assert since_approved(Piece("upsert", TO_200, seen), now, clears_absent=True) == since

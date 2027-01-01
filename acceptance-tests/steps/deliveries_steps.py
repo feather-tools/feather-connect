@@ -502,10 +502,10 @@ def step_set_aside_state(context, order_id, route, state):
     assert record.get("state") == state, shown
 
 
-@then("order {order_id:d}'s set-aside record on the route \"{route:Name}\" is dismissed, saying \"{reason:Name}\"")
-def step_set_aside_dismissed(context, order_id, route, reason):
+@then("order {order_id:d}'s set-aside record on the route \"{route:Name}\" is {state:w}, saying \"{reason:Name}\"")
+def step_set_aside_closed_saying(context, order_id, route, state, reason):
     record, shown = context.deliveries.set_aside_of(order_id, _local(route))
-    assert (record.get("state"), record.get("reason")) == (dc.DISMISSED, reason), shown
+    assert (record.get("state"), record.get("reason")) == (state, reason), shown
 
 
 @given("order line {line_id:d} waits for order {order_id:d}")
