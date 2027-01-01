@@ -11,13 +11,12 @@ from typing import Any
 
 import psycopg
 import pytest
+from database_kit import upgraded_for_tests
 from psycopg.rows import dict_row
 
 from fcon_cli.main import main
 from fcon_cli.problems import ProblemError
 from fcon_cli.users import read_password
-from fcon_server.store.clock import SystemClock
-from fcon_server.store.migrate import upgrade
 
 PASSWORD = "blue-harbour-lamp"
 
@@ -30,7 +29,7 @@ class Terminal(io.StringIO):
 @pytest.fixture
 def database(empty_database_url: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[str]:
     """An upgraded database of the test's own, named by FCON_DATABASE_URL; no .env."""
-    upgrade(empty_database_url, SystemClock())
+    upgraded_for_tests(empty_database_url)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("FCON_DATABASE_URL", empty_database_url)
     yield empty_database_url

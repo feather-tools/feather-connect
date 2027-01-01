@@ -45,6 +45,10 @@ class Problem:
         """The message as printed: "level: what", then each thing to do on an indented line of its own."""
         return "\n".join([f"{self.level}: {self.what}", *(f"  {line}" for line in self.todo)])
 
+    def error_json(self) -> dict[str, dict[str, str]]:
+        """The problem as a command's JSON answer gives it: `{"error": {"what": ..., "do": ...}}`, a line each to do."""
+        return {"error": {"what": self.what.rstrip("."), "do": "\n".join(self.todo)}}
+
 
 class ProblemError(Exception):
     """A problem only a person can fix: the command stops and says it."""

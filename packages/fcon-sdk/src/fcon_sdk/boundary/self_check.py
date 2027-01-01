@@ -88,7 +88,7 @@ class CheckLine:
 
 @dataclass(frozen=True)
 class SideValues:
-    """What a side of the connection is given: its settings by layer ("project", "environment"), and its secrets.
+    """What a side of the connection is given: its settings by layer ("environment", the operator's), and its secrets.
 
     For a side that signs in, `sign_in` says how, and its base origin (`signing_in`), its access
     token, key or password among the secrets; or `sign_in_failed` says why it could not sign in.
@@ -280,8 +280,7 @@ def _side(package: ConnectorPackage, side: str, values: SideValues, run: _Run) -
         return _Side(CheckLine("side", side, "not_configured"), None)
     try:
         settings = package.connection.resolve(
-            project=values.settings.get("project", {}),
-            environment=cast(Mapping[str, str], values.settings.get("environment", {})),
+            environment=values.settings.get("environment", {}),
             secrets=values.secrets,
             worker_only=frozenset() if package.sign_in is None else package.sign_in.worker_only(),
         ).values

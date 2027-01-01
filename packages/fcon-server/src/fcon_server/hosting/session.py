@@ -62,13 +62,13 @@ from fcon_sdk.boundary.self_check import CheckLine, LineOutcome, Part, SideValue
 from fcon_sdk.boundary.signing_in import hidden_values
 from fcon_sdk.changes import ChangeBlock, Outcomes, Status
 from fcon_sdk.core.keys import key_of, record_key
-from fcon_sdk.core.partitions import slice_of
+from fcon_sdk.core.partitions import checked_labels, slice_of
 from fcon_sdk.core.shape import Shape, invalid_reasons
 from fcon_sdk.engine.results import SetAside
 from fcon_sdk.values import JsonValue, Partition, is_count
 from fcon_server.budgets import MustWait
 from fcon_server.data.lookups import LookupFailedError
-from fcon_server.data.reading import Read
+from fcon_server.data.reading import Read, SliceLabels
 from fcon_server.data.versions import AskAgainRefusedError, Dataset, OtherWayInProgressError, ReadInProgressError
 from fcon_server.engine.claims import ClaimedTask
 from fcon_server.engine.errors import LeaseLostError
@@ -387,6 +387,31 @@ def _keys(frame: Frame, name: str) -> list[str]:
     return cast(list[str], keys)
 
 
+def _labels(frame: Frame, dataset: Dataset, redactor: Redactor) -> list[SliceLabels]:
+    """The labels a block gives the slices it names, masked; none when it gives none (#209 candidate 4).
+
+    Raises `ProtocolError` for labels of another form than the package host sends, or that
+    `checked_labels` refuses: the host refuses those first, saying what to change.
+    """
+    given = frame.header.get("labels") or []
+    if not isinstance(given, list):
+        raise ProtocolError("a block's labels must be a list")
+    found: list[SliceLabels] = []
+    for each in cast(list[object], given):
+        named = cast(dict[str, object], each) if isinstance(each, dict) else {}
+        values = named.get("values")
+        if not isinstance(values, dict):
+            raise ProtocolError("a block's labels each name the values of a slice")
+        try:
+            labels = checked_labels(dataset.scheme, named.get("labels"))
+        except ValueError as err:
+            raise ProtocolError(f"a block's labels: {err}") from None
+        found.append(
+            SliceLabels(cast(dict[str, object], values), {name: redactor.text(text) for name, text in labels.items()})
+        )
+    return found
+
+
 def _closed_through(frame: Frame) -> datetime | None:
     """The time a block says its source closed through, None when it says none.
 
@@ -521,7 +546,8 @@ class _Session:
         those it asked about, a plain read's as `_check_reported` allows. An event seal's names the keys it
         answers too, kept on the ending (events-and-readiness, decision 4), with the fetch batch that
         raised, when one did (`FailedFetch`), and its records, each of a key its read asked about. A
-        block saying its source closed through a time has it kept on the read (`closed_through`). Raises `LeaseLostError` (nothing written), `_Lasting`, and `ProtocolError` for a
+        block saying its source closed through a time has it kept on the read (`closed_through`), and the
+        labels it gives the slices it names on those slices (`_labels`). Raises `LeaseLostError` (nothing written), `_Lasting`, and `ProtocolError` for a
         block that does not decode or names, or holds a record of, a key its read did not ask about.
         """
         _check_library(checks, frame)
@@ -558,7 +584,13 @@ class _Session:
             read_keys = [key for key in crossed + skipped if "\x00" not in key]
         position = cursor if self.moves_position else None
         refused = self.read.add_block(
-            passing, cursor, position, fence, closed_through=_closed_through(frame), read_keys=read_keys
+            passing,
+            cursor,
+            position,
+            fence,
+            closed_through=_closed_through(frame),
+            read_keys=read_keys,
+            labels=_labels(frame, dataset, self.redactor),
         )
         if self.asked is not None:
             self.read.add_deletes(deleted, fence)

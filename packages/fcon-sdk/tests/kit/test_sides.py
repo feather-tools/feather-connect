@@ -52,16 +52,15 @@ def test_the_refusal_says_how_to_set_a_setting_of_the_side(till: ConnectorPackag
     [
         ({"environment": {"address": "https://till.example.test"}}, {}),
         ({}, {"api-key": "k3y"}),
-        ({"project": {"x": 1}}, {}),
     ],
-    ids=["a setting", "a secret", "the project's"],
+    ids=["a setting", "a secret"],
 )
 def test_a_side_given_any_value_is_set(settings: dict[str, dict[str, object]], secrets: dict[str, str]):
     assert is_side_set(settings, secrets)
 
 
 def test_a_side_given_empty_layers_is_not_set():
-    assert not is_side_set({"environment": {}, "project": {}}, {})
+    assert not is_side_set({"environment": {}}, {})
 
 
 def test_a_connector_of_no_package_is_never_refused():

@@ -93,11 +93,6 @@ def step_for_contract(context, flow, contract):
     context.flow_code.targets_contract(contract)
 
 
-@given('the project sets the batch size of "crm" to {value:d}')
-def step_project_sets(context, value):
-    context.flow_code.project_sets("batch size", value)
-
-
 # -- When ------------------------------------------------------------------
 
 

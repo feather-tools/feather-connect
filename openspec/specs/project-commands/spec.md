@@ -4,7 +4,7 @@
 A developer works on a project, a folder holding one package of flows and connectors, from the
 command line, on their own machine and without the server: they start a new flow or a new
 connector, check the project, run its tests, and build the package. Running a flow takes a hub
-(`dev-loop`). The project's settings live in the project; the addresses and tokens of the developer's
+(`dev-loop`). The addresses and tokens of the developer's
 own servers live in a file git ignores, and a flow's secrets only on the hub. Every problem a command finds is a finding: how
 serious it is (an error, a warning, or a note), what kind it is, where it is, what is wrong and
 how to fix it. Only errors fail a command. Every answer can also be read by a program, such as CI
@@ -109,7 +109,7 @@ And it warns that a read by "updated_at" cannot see a record deleted at the sour
 ```
 
 ### Requirement: A program can read every answer
-The system SHALL give every project command's answer, when asked, as one JSON object of a documented form that later versions keep, and end each command with an exit code that says whether it was fine, found failing problems, or was used wrongly.
+The system SHALL give every command's answer, when asked, as one JSON object of a documented form that later versions keep, a command that fails saying in it what is wrong and what to do, and end each command with an exit code that says whether it was fine, found failing problems, or was used wrongly.
 
 #### Scenario: The program reads the finding and the exit code
 
@@ -137,6 +137,7 @@ And the exit code says the command was fine
 Given the developer has started the flow "orders-sync" in an empty folder named "shop-flows"
 When a program tries the flow "returns-sync" on the developer's hub
 Then the answer says the project has no flow "returns-sync", and lists "orders-sync"
+And the answer's error says what is wrong and what to do
 And the exit code says the command was used wrongly
 ```
 
@@ -173,30 +174,6 @@ And the developer has left the key out of the flow's dataset
 When the developer builds the package
 Then nothing is built
 And the check's finding is shown, saying the dataset "orders-sync-records" has no key
-```
-
-### Requirement: The check warns when a transform changed without a new version
-The system SHALL warn when a dataset's transform does something different from the last built package's while its transform version, the number its author raises to have stored records made again, is the same. A change to comments or layout alone is not a change.
-
-#### Scenario: A changed transform with the same version is named
-
-```gherkin
-Given the developer has started the flow "orders-sync" in an empty folder named "shop-flows"
-And the developer has built the package once
-And the developer has changed what the dataset's transform does, without changing its transform version
-When the developer checks the project
-Then the check passes with 1 warning
-And it warns that the transform changed but its transform version did not, so stored records are not made again
-```
-
-#### Scenario: A new transform version silences the warning
-
-```gherkin
-Given the developer has started the flow "orders-sync" in an empty folder named "shop-flows"
-And the developer has built the package once
-And the developer has changed what the dataset's transform does, and raised its transform version
-When the developer checks the project
-Then the check passes with no warning about the transform
 ```
 
 ### Requirement: A library every server can run

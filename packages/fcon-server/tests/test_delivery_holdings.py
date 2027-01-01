@@ -5,10 +5,10 @@ from uuid import UUID
 
 import psycopg
 import pytest
-from server_kit import Ledger, a_catalog, an_order, kept_of
+from server_kit import Ledger, a_catalog, an_order, kept_of, list_holds
 
 from fcon_sdk.core.gate_judging import Holdings
-from fcon_server.delivery import deciding, holdings, holds, operating, recording, sending
+from fcon_server.delivery import deciding, holdings, operating, recording, sending
 from fcon_server.delivery.holding import ToHold
 from fcon_server.delivery.holdings import SliceHoldings
 from fcon_server.store.context import Context
@@ -103,7 +103,7 @@ def test_a_record_deleted_since_the_last_replacement_is_not_there(archive: Ledge
     archive.take_out(attempt, ToHold(kept_of(changes[0], op="delete", record=None)))
     archive.finish_without(attempt)
     caller = Caller(replace(archive.tenant, reason="gone"), Role.OPERATOR, may_decide_holds=True)
-    [hold] = holds.list_holds(archive.store, caller)
+    [hold] = list_holds(archive.store, caller)
     released = deciding.decide(archive.store, caller, hold.id, approve=True, reason="gone").made
     assert released is not None
     archive.finish_without(archive.started(released))

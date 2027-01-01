@@ -54,7 +54,6 @@ ORDER_COPY, ORDER_LOG = "order-copy", "order-log"  # the routes, by their names 
 UPSERT, REPLACE_SLICE, APPEND = "upsert", "replace_slice", "append"
 OPERATIONS = (UPSERT, REPLACE_SLICE, APPEND)
 PAID_QUERY = "SELECT * FROM orders WHERE status = 'paid'"
-WHOLE_DELETE_CAP = 1.0  # a full read may delete every order: the scenarios delete one of two
 DELETES = {"remove the row": "apply", "leave the row": "skip", "mark it in": "soft"}  # by the words' choice
 
 # The hub's words and state for a reverse (the deliveries' ledger).
@@ -196,10 +195,10 @@ class PostgresProject(FlowRuns):
 
     # -- what the developer declares ----------------------------------------------------
 
-    def declare_orders(self, cursor=db.CHANGE_COLUMN, overlap=None, delete_cap=None, change=""):
+    def declare_orders(self, cursor=db.CHANGE_COLUMN, overlap=None, change=""):
         """The dataset "orders" reading the shop's table of orders, by the change column `cursor` with the look-back
         `overlap`, or whole when `cursor` is None; `change` is the dataset's own way, in the code's words."""
-        options = code_options(cursor=cursor, overlap=overlap, delete_cap=delete_cap)
+        options = code_options(cursor=cursor, overlap=overlap)
         names = {"variable": "orders", "dataset": ORDERS, "code": self.connector.code, "connection": self.source_connection,
                  "table": db.ORDERS, "key": db.ORDER_KEY, "options": options, "change": change}  # fmt: skip
         self.declared["orders"] = TABLE_DATASET % names

@@ -29,7 +29,7 @@ from fcon_connector_postgres.values import kept
 from fcon_sdk.changes import Block
 from fcon_sdk.connectors import Context, Source
 from fcon_sdk.errors import FlowCodeError
-from fcon_sdk.kit.tables import BLOCK_SIZE, DELETE_CAP, position_of, resumed_at
+from fcon_sdk.kit.tables import BLOCK_SIZE, position_of, resumed_at
 from fcon_sdk.values import Deleted, Partition, Position, is_count
 
 
@@ -42,7 +42,6 @@ class _RowSource(Source, ABC):
         key: str,
         cursor: str | None = None,
         overlap: timedelta | None = None,
-        delete_cap: float = DELETE_CAP,
         block_size: int = BLOCK_SIZE,
     ) -> None:
         if not is_count(block_size, least=1):
@@ -55,7 +54,6 @@ class _RowSource(Source, ABC):
         self.key = key
         self.cursor = cursor
         self.overlap = overlap
-        self.delete_cap = delete_cap  # the dataset's, for its full reads; the read itself does not use it
         self.block_size = block_size
 
     @abstractmethod
@@ -132,17 +130,16 @@ class _RowSource(Source, ABC):
 class TableSource(_RowSource):
     """A table's rows, by its name (`orders` or `shop.orders`), keyed by `key`, found changed by `cursor` or read whole."""
 
-    def __init__(  # noqa: PLR0913  # the flow's options, as the kit makes the source with them
+    def __init__(  # the flow's options, as the kit makes the source with them
         self,
         *,
         table: str,
         key: str,
         cursor: str | None = None,
         overlap: timedelta | None = None,
-        delete_cap: float = DELETE_CAP,
         block_size: int = BLOCK_SIZE,
     ) -> None:
-        super().__init__(key=key, cursor=cursor, overlap=overlap, delete_cap=delete_cap, block_size=block_size)
+        super().__init__(key=key, cursor=cursor, overlap=overlap, block_size=block_size)
         self.table = table
 
     def _rows(self) -> sql.Composable:
@@ -157,17 +154,16 @@ class TableSource(_RowSource):
 class QuerySource(_RowSource):
     """The rows a query gives (`sql`), keyed by `key`, found changed by `cursor` or read whole."""
 
-    def __init__(  # noqa: PLR0913  # the flow's options, as the kit makes the source with them
+    def __init__(  # the flow's options, as the kit makes the source with them
         self,
         *,
         sql: str,
         key: str,
         cursor: str | None = None,
         overlap: timedelta | None = None,
-        delete_cap: float = DELETE_CAP,
         block_size: int = BLOCK_SIZE,
     ) -> None:
-        super().__init__(key=key, cursor=cursor, overlap=overlap, delete_cap=delete_cap, block_size=block_size)
+        super().__init__(key=key, cursor=cursor, overlap=overlap, block_size=block_size)
         self.sql = sql
 
     def _rows(self) -> sql.Composable:

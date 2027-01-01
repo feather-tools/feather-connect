@@ -30,7 +30,7 @@ the template never changes it.
 
 ```
 pyproject.toml            the package; Feather Connect's packages from its package index
-fcon.toml                 the settings, in git: ERP 1's addresses, no secret
+fcon.toml                 the contract of the flow library, in git
 .env.example              copy it to .env (git-ignored): your own hub's address and token
 src/api_to_warehouse/     the flow and the route's transform (flows.py)
 tests/                    the tests, with simulated ERP records: fcon test

@@ -89,3 +89,39 @@ def step_hold_still_waiting(context, version):
 @then("the command fails, saying deciding holds needs the right to decide holds")
 def step_fails_needing_right(context):
     _ok(context.deliveries.holds_refused(dc.NEEDS_THE_RIGHT))
+
+
+# -- a page at a time ------------------------------------------------------------------
+
+
+@given('{count:d} holds wait on "{environment:Name}"')
+def step_holds_wait(context, count, environment):
+    context.server_commands.start(environment)
+    context.listed_holds = {"made": context.deliveries.holds_wait(count)}
+
+
+@when('a program lists the holds of "{environment:Name}" with that token, then the next page')
+def step_lists_two_pages(context, environment):
+    assert environment == context.server_commands.environment, "the scenario's environment is not %s" % environment
+    token = context.deliveries.scenario_token
+    first = context.deliveries.holds_page(token)
+    assert first[1], "the first page says no next page; %r" % (first,)
+    context.listed_holds.update(first=first, second=context.deliveries.holds_page(token, first[1]))
+
+
+def _ids(page):
+    return [each["id"] for each in page[0]]
+
+
+@then("the first answer gives the {count:d} oldest holds and where the next page starts")
+def step_first_page(context, count):
+    listed = context.listed_holds
+    assert _ids(listed["first"]) == listed["made"][:count], "expected the %d oldest; %r" % (count, listed["first"])
+    assert listed["first"][1], "the first page says no next page"
+
+
+@then("the second answer gives the other {count:d}, and no next page")
+def step_second_page(context, count):
+    listed = context.listed_holds
+    assert _ids(listed["second"]) == listed["made"][-count:], "expected the other %d; %r" % (count, listed["second"])
+    assert listed["second"][1] is None, "the second page names a next one: %r" % listed["second"][1]

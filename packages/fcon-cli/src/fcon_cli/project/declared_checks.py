@@ -1,8 +1,8 @@
 """The check's findings about what the package declares, read without running a flow (design decision 5).
 
-Settings: each connector's settings class resolved with the project's values (`fcon.toml`),
-secrets given placeholder values so none is read; a setting with no value anywhere is a warning,
-since each environment may give it. Then what the declarations alone cannot refuse: one name
+Settings: each connector's settings class resolved with the code's defaults alone, secrets given
+placeholder values so none is read; a setting with no default is a warning, since each
+environment may give it. Then what the declarations alone cannot refuse: one name
 used by two kinds, parent routes the parent dataset does not have and cycles of parents,
 personal fields against the shape, an approval rule about a number on a field that is none, a dataset two flows share, change-stamp reads,
 deletes a destination skips, pushed data compared on a schedule by a source that can't fetch, a full read
@@ -12,7 +12,6 @@ by one, which never deletes, and a polled dataset's webhooks or comparison its s
 
 from fcon_cli.problems import Level
 from fcon_cli.project.findings import Finding
-from fcon_cli.project.layout import PROJECT_FILE, Table
 from fcon_sdk import Cursor, Dataset, Declarations, Destination, Flow, FlowCodeError, Route, Secret, Source
 from fcon_sdk.core.fetch_rules import comparisons_without_fetch, full_reads_without_fetch, triggers_without_their_calls
 from fcon_sdk.core.gate import Moves, OutOfBounds
@@ -37,45 +36,22 @@ def secret_names(connector: Source | Destination) -> set[str]:
     return {each.default.name for each in fields if isinstance(each.default, Secret)}
 
 
-def _settings_finding(name: str, connector: Source | Destination, values: Table) -> Finding | None:
-    """What is wrong with the project's values for one connector's settings, if anything."""
+def _settings_finding(connector: Source | Destination) -> Finding | None:
+    """What is wrong with one connector's settings as the code declares them, if anything."""
     settings = connector.settings
     if settings is None:
-        if not values:
-            return None
-        return Finding(
-            Level.ERROR,
-            "connector-without-settings",
-            f"{PROJECT_FILE} [settings.{name}]",
-            f"{PROJECT_FILE} sets values for {name}, and its connector {type(connector).__name__} has no settings",
-            f"Remove [settings.{name}] from {PROJECT_FILE}.",
-        )
+        return None
     try:
-        settings.resolve(project=values, secrets=dict.fromkeys(secret_names(connector), ""))
+        settings.resolve(secrets=dict.fromkeys(secret_names(connector), ""))
     except FlowCodeError as err:
         level = Level.WARNING if err.code == "setting-without-value" else Level.ERROR
         return Finding.of(err, level)
     return None
 
 
-def settings_findings(declared: Declarations, tables: dict[str, Table]) -> list[Finding]:
-    """The project's settings against each connector's declared settings, and settings for names the package lacks."""
-    known = connectors(declared)
-    findings = [
-        Finding(
-            Level.ERROR,
-            "settings-for-unknown-name",
-            f"{PROJECT_FILE} [settings.{name}]",
-            f"{PROJECT_FILE} sets values for {name}, and the package has no dataset or route {name}",
-            f"Use the name of one of its datasets or routes ({', '.join(known) or 'none yet'}), or remove the table.",
-        )
-        for name in tables
-        if name not in known
-    ]
-    for name, connector in known.items():
-        if (finding := _settings_finding(name, connector, tables.get(name, {}))) is not None:
-            findings.append(finding)
-    return findings
+def settings_findings(declared: Declarations) -> list[Finding]:
+    """Each connector's declared settings, resolved with the code's defaults alone."""
+    return [finding for connector in connectors(declared).values() if (finding := _settings_finding(connector))]
 
 
 def shared_name_findings(declared: Declarations) -> list[Finding]:
@@ -265,11 +241,11 @@ def delete_findings(declared: Declarations) -> list[Finding]:
     ]
 
 
-def declared_findings(declared: Declarations, tables: dict[str, Table]) -> list[Finding]:
-    """Every finding about the declarations and the project's settings for them."""
+def declared_findings(declared: Declarations) -> list[Finding]:
+    """Every finding about the declarations."""
     return [
         *shared_name_findings(declared),
-        *settings_findings(declared, tables),
+        *settings_findings(declared),
         *parent_findings(declared),
         *rule_findings(declared),
         *dataset_findings(declared),

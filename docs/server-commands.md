@@ -325,7 +325,7 @@ delivery. Deciding needs the approver right on the user and on the token. The da
 pages show and decide the same holds.
 
 ```
-fcon holds --env <name>                                   the holds, waiting ones first
+fcon holds --env <name> [--from <place>]                  a page of the holds, waiting ones first
 fcon holds show <hold> --env <name> [--by reason|field] [--from <place>]
                                                           a page of what the hold would change
 fcon holds approve <hold> --env <name> [<part>] [--as-shown <row version>] [--reason <text>]
@@ -334,6 +334,9 @@ fcon holds reject <hold> --env <name> [<part>] [--as-shown <row version>] --reas
 <part>: [--rule <name>] [--group <group>] [--key <key>]... [--kind changes] [--kind deletes]
 ```
 
+- The list gives 25 holds a page: those that wait, oldest first, then those decided, newest first.
+  A longer list ends with the command for its next page, `--from <place>`; with `--json`, the
+  holds are `holds` and the place is `next`, null on the last page.
 - The list says how a hold decided in parts ended, such as `decided in parts: 2 approved, 1
   rejected`, and names the group of a hold of one group (`GROUP`), so two holds of one slice can be
   told apart: `department dairy`, or `department 2` without the personal-data right.
@@ -424,7 +427,9 @@ answer. A package that cannot be imported, or whose name the catalog cannot take
 With `--json` a command prints one JSON object on stdout, in the project commands' form
 (`docs/project-commands.md`): `schema`, `command`, `ok`, `exit_code` and `findings`, then the
 command's own fields. Later versions only add fields. A problem is one finding, `level` `error`,
-its `where` `environment <name>`, and the `code` below or the server's own.
+its `where` `environment <name>`, and the `code` below or the server's own. A command that stopped also
+gives `error`: `{"what", "do"}`, what is wrong and what to do. A command that is neither a project
+nor a server command, such as `fcon workers`, answers a problem with only `{"error": {"what", "do"}}`.
 
 | Field | In | Meaning |
 |---|---|---|

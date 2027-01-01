@@ -11,8 +11,8 @@ from decimal import Decimal
 from typing import cast
 
 from fcon_connector_duckdb.statements import Sql, filled
-from fcon_sdk.core.exact_json import exact_json, read_exact_json
 from fcon_sdk.kit import tables
+from fcon_sdk.kit.exact_json import exact_json, read_exact_json
 
 
 def text_of(value: object) -> str | None:

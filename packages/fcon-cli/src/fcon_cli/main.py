@@ -9,6 +9,7 @@ on stderr, with exit code 2; a connection's test that failed ends with 1. The pr
 """
 
 import argparse
+import json
 import os
 import sys
 import threading
@@ -581,9 +582,8 @@ def main(
         configure_logging(settings.log_format, sys.stderr)
         serve(settings)
     except ProblemError as err:
-        if "--json" in arguments:  # a project command used wrongly still answers in JSON
-            command = next((each for each in arguments if not each.startswith("-")), "")
-            return project_commands.usage_report(command, err.problem.what.rstrip("."), sys.stdout)
+        if "--json" in arguments:  # a command asked for JSON answers its problem in JSON too
+            return _json_problem(arguments, err.problem)
         print(err.problem.text(), file=sys.stderr)
         return PROBLEM_EXIT
     except Exception:  # noqa: BLE001 - any other failure is a bug, said as one
@@ -593,6 +593,19 @@ def main(
     # A stop signal ends the server with SystemExit(0) (fcon_cli.server), so
     # Uvicorn returns here only if it could not start the app.
     return BUG_EXIT  # pragma: no cover - no test makes Uvicorn fail to start on a bound socket
+
+
+def _json_problem(arguments: Sequence[str], problem: problems.Problem) -> int:
+    """Prints a problem that stopped a command asked for JSON, as its one JSON object on stdout; gives exit code 2.
+
+    A project or server command answers in the report form, its `error` beside its findings; any
+    other command answers `{"error": {"what": ..., "do": ...}}` (#209 candidate 5).
+    """
+    command = next((each for each in arguments if not each.startswith("-")), "")
+    if command in project_commands.COMMANDS or command in server_commands.COMMANDS:
+        return project_commands.usage_report(command, problem.what.rstrip("."), sys.stdout)
+    print(json.dumps(problem.error_json(), ensure_ascii=False), file=sys.stdout)
+    return PROBLEM_EXIT
 
 
 def entry() -> NoReturn:

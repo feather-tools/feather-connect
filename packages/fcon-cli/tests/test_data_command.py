@@ -15,6 +15,7 @@ from uuid import UUID
 
 import psycopg
 import pytest
+from database_kit import upgraded_for_tests
 from psycopg.types.json import Jsonb
 
 from fcon_cli.data import printable
@@ -27,7 +28,6 @@ from fcon_server.data.versions import Dataset
 from fcon_server.store.clock import SystemClock
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
-from fcon_server.store.migrate import upgrade
 from fcon_server.store.pool import OneConnectionEach
 from fcon_server.store.transaction import Store, Transaction
 from fcon_server.users.rights import Caller, Role
@@ -46,7 +46,7 @@ SHOP_12_SLICE = "shop=12,day=2026-10-18"
 @pytest.fixture
 def database(empty_database_url: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[str]:
     """An upgraded database of the test's own holding the dataset `DATASET`, named by FCON_DATABASE_URL; no .env."""
-    upgrade(empty_database_url, SystemClock())
+    upgraded_for_tests(empty_database_url)
     package = DATASET.rpartition(".")[0]
     definitions = read_definitions(
         {"package": package, "version": "1.0", "datasets": [{"name": DATASET, "key": ["order_id"]}]}

@@ -30,9 +30,8 @@ def test_a_stream_with_a_cursor_column_is_read_by_it_less_the_look_back():
     assert read_general(given) == General("order_id", Cursor("updated_at", timedelta(minutes=10)))
 
 
-def test_a_stream_without_a_cursor_column_is_read_whole_with_the_flows_delete_cap_or_a_fifth():
-    assert read_general({"key": "order_id", "delete_cap": 0.5}) == General("order_id", Full(0.5))
-    assert read_general({"key": "order_id"}) == General("order_id", Full(0.2))
+def test_a_stream_without_a_cursor_column_is_read_whole():
+    assert read_general({"key": "order_id"}) == General("order_id", Full())
 
 
 def test_an_operation_takes_its_key_from_the_flow():

@@ -14,13 +14,13 @@ found.
 
 | Stream | The flow gives | Reads |
 |---|---|---|
-| `table` | `table` (`orders` or `shop.orders`), `key`; optional `cursor`, `overlap`, `delete_cap`, `block_size` | the table's rows |
+| `table` | `table` (`orders` or `shop.orders`), `key`; optional `cursor`, `overlap`, `block_size` | the table's rows |
 | `query` | `sql`, `key`; the same options | the rows the query gives, read as `SELECT * FROM (<sql>) AS q` |
 
 With `cursor`, a column that grows with each change (such as `updated_at`), each read starts
 where the last one stopped, less `overlap`, so a row committed late is still read. Without it,
-each read reads every row, and a row no longer found becomes a delete (`delete_cap` holds too
-many). A read runs in a read-only, repeatable-read transaction through a server-side cursor,
+each read reads every row, and a row no longer found becomes a delete (a route's approval rules hold
+too many). A read runs in a read-only, repeatable-read transaction through a server-side cursor,
 `block_size` rows a block (500 unless set). Text, numbers, decimals, booleans, dates, times and
 JSON are read as they are; any other type (a UUID, an interval, bytes) as its text.
 

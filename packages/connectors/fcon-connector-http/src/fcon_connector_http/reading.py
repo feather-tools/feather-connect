@@ -24,11 +24,11 @@ from fcon_connector_http.listing import FindRecords, RecordList, checked_records
 from fcon_connector_http.pages import NextRequest, Pages, checked_pages
 from fcon_connector_http.refusals import SetAside, is_not_there, is_success, refused_call
 from fcon_connector_http.seen import Seen, is_marked
-from fcon_sdk.boundary.frames import DELETED_KEYS_CAP
-from fcon_sdk.boundary.signing_in import SignInFail
 from fcon_sdk.changes import Block, Fail, Record
 from fcon_sdk.connectors import CheckNote, Context, Source
 from fcon_sdk.errors import FlowCodeError
+from fcon_sdk.kit.frames import DELETED_KEYS_CAP
+from fcon_sdk.kit.signing_in import SignInFail
 from fcon_sdk.values import Deleted, Partition, Position
 
 BLOCK_RECORDS = 500  # records a block holds at most, however many an answer gives

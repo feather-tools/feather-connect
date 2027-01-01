@@ -68,13 +68,10 @@ type Readers = Callable[[Partition | None], tuple[Source, Context]]
 """The source a slice is read through, with its context."""
 
 
-def _slices(dataset: Dataset, readers: Readers) -> list[tuple[str, Partition | None]]:
-    """The slices to read, by their key: a row's each, the source's own for a `Full()` read it splits, else the whole dataset."""
+def _slices(dataset: Dataset) -> list[tuple[str, Partition | None]]:
+    """The slices to read, by their key: a row's each when the dataset is read from a table, else the whole dataset."""
     if (table := dataset.table) is not None:
         return [(values_key({table.field: row.name}), Partition({table.field: row.name})) for row in table.rows]
-    source, ctx = readers(None)
-    if isinstance(dataset.change, Full) and implements(source, "partitions"):
-        return [(values_key(each.values), each) for each in source.partitions(ctx)]
     return [(WHOLE, None)]
 
 
@@ -138,7 +135,7 @@ def _read_blocks(store: Store, dataset: Dataset, readers: Readers) -> OpenRead:
     blocks gave until then.
     """
     open_read = store.open_reads.setdefault(dataset.name, OpenRead())
-    for slice_key, partition in _slices(dataset, readers):
+    for slice_key, partition in _slices(dataset):
         if slice_key in open_read.finished:
             continue
         start = None if isinstance(dataset.change, Full) else store.positions.get((dataset.name, slice_key))
@@ -244,7 +241,7 @@ def _check_missing(
     read = {str(record.get(dataset.key_field)) for record in open_read.records} | {
         each.key for each in open_read.deletes
     }
-    slices = dict(_slices(dataset, readers))
+    slices = dict(_slices(dataset))
     lacked = {
         slice_key: [key for key in keys if key not in read]
         for slice_key, keys in _held_by_slice(store, dataset, slices).items()

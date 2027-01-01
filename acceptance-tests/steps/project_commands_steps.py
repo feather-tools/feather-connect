@@ -71,21 +71,6 @@ def step_library_without_arm(context):
     _project(context).use_library_without_arm_build()
 
 
-@given("the developer has built the package once")
-def step_built_once(context):
-    _project(context).built_with_transform()
-
-
-@given("the developer has changed what the dataset's transform does, without changing its transform version")
-def step_transform_changed_same_version(context):
-    _project(context).change_transform(raise_version=False)
-
-
-@given("the developer has changed what the dataset's transform does, and raised its transform version")
-def step_transform_changed_new_version(context):
-    _project(context).change_transform(raise_version=True)
-
-
 @given('the flow imports the module "{module:Code}", which is not installed')
 def step_missing_import(context, module):
     _project(context).import_missing(module)
@@ -284,18 +269,6 @@ def step_warns_deletes(context, field):
     _ok(_project(context).says("warning: ", pc.NO_DELETES % field))
 
 
-@then("it warns that the transform changed but its transform version did not, so stored records are not made again")
-def step_warns_transform_unversioned(context):
-    _ok(_project(context).says("warning: ", pc.TRANSFORM_UNVERSIONED, pc.TRANSFORM_UNVERSIONED_CODE))
-
-
-@then("the check passes with no warning about the transform")
-def step_no_transform_warning(context):
-    _ok(_project(context).exited(pc.FINE))
-    _ok(_project(context).says("the check passes"))
-    _ok(_project(context).no_transform_warning())
-
-
 @then('the answer lists one finding, an error of the kind "{code:Code}" at "{where:Code}", with what is wrong and how '
       "to fix it")  # fmt: skip
 def step_json_error(context, code, where):
@@ -338,6 +311,11 @@ def step_json_no_flow(context, flow, known):
     assert [each["code"] for each in findings] == ["no-such-flow"], findings
     assert pc.NO_SUCH_FLOW % flow in findings[0]["message"], findings
     assert known in findings[0]["fix"], findings
+
+
+@then("the answer's error says what is wrong and what to do")
+def step_json_error(context):
+    _ok(_project(context).says_what_and_do())
 
 
 @then('the answer says {count:d} test failed, naming "{name:Code}"')

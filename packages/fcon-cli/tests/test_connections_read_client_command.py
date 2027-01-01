@@ -12,12 +12,12 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from database_kit import upgraded_for_tests
 from read_client_kit import ERP, OTHER_TOKEN_URL, READ_CLIENT, WRITE_SECRET, given_erp, set_secret_value, set_value
 
 from fcon_server.store.clock import SystemClock
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
-from fcon_server.store.migrate import upgrade
 from fcon_server.store.pool import OneConnectionEach
 from fcon_server.store.transaction import Store
 
@@ -32,7 +32,7 @@ REASON = "one client again"
 @pytest.fixture
 def store(empty_database_url: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Store:
     """An upgraded database of the test's own where shop-flows 1.0 posts its sales through "shop-erp"."""
-    upgrade(empty_database_url, SystemClock())
+    upgraded_for_tests(empty_database_url)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("FCON_DATABASE_URL", empty_database_url)
     store = Store(OneConnectionEach(empty_database_url, "fcon-test"), SystemClock(), new_id)

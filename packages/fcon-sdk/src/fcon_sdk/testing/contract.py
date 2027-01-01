@@ -144,28 +144,14 @@ def a_source_delete_is_sent(make: EngineFactory) -> None:
 
 
 def a_full_read_deletes_what_it_no_longer_finds(make: EngineFactory) -> None:
-    """A complete read that no longer finds an order sends its delete, within the dataset's cap."""
+    """A complete read that no longer finds an order sends its delete."""
     source, dw = _whole(), MemoryDestination("dw")
-    flow, engine = _flow(source, Full(delete_cap=0.5)), make(ControlledClock())
+    flow, engine = _flow(source, Full()), make(ControlledClock())
     engine.run(flow, destinations={"dw": dw})
     source.remove("1002")
     result = engine.run(flow, destinations={"dw": dw})
     _expect("what dw took", _sent(result), [("delete", "1002")])
     _expect("orders deleted", result.counts.deleted, 1)
-
-
-def too_many_deletes_are_held(make: EngineFactory) -> None:
-    """Deletes above the cap wait for approval, once, and nothing is sent."""
-    source, dw = _whole(), MemoryDestination("dw")
-    flow, engine = _flow(source, Full()), make(ControlledClock())
-    engine.run(flow, destinations={"dw": dw})
-    source.remove("1002")
-    engine.run(flow, destinations={"dw": dw})
-    result = engine.run(flow, destinations={"dw": dw})
-    _expect("what dw took", _sent(result), [])
-    _expect(
-        "the holds' keys and operations", [(hold.key, hold.op) for hold in result.holds("dw")], [("1002", "delete")]
-    )
 
 
 def a_record_moving_slices_is_one_change(make: EngineFactory) -> None:
@@ -694,7 +680,6 @@ CONTRACT_SCENARIOS: tuple[Callable[[EngineFactory], None], ...] = (
     only_changes_are_sent_again,
     a_source_delete_is_sent,
     a_full_read_deletes_what_it_no_longer_finds,
-    too_many_deletes_are_held,
     a_record_moving_slices_is_one_change,
     a_record_moving_slices_leaves_its_old_slice,
     versions_wait_behind_a_failed_one,

@@ -54,7 +54,7 @@ know:
 
 ```
 pyproject.toml            the package; Feather Connect's packages from its package index
-fcon.toml                 the settings, in git: POS 1's, ERP 1's and a local Postgres's addresses, no secret
+fcon.toml                 the contract of the flow library, in git
 .env.example              copy it to .env (git-ignored): your own hub's address and token
 src/pos_sales_posting/    the flow, the approval rule and the routes' mappings (flows.py)
 tests/                    the tests, with simulated POS bills: fcon test
@@ -205,7 +205,7 @@ administrator, who publishes and installs it under **Packages**, then sets the c
 | `erp` | `write.base_url` | the ERP's address, such as `http://simulator:8131/systems/erp-1/` |
 | `erp` | `write.token_url` | its token address, such as `http://simulator:8131/systems/erp-1/oauth/token` |
 | `erp` | `write.client_id`, secret `write.client-secret` | the client's details |
-| `shop-db` | `write.host`, `write.port`, `write.database`, `write.user`, `write.tls_mode` | the database, as in fcon.toml |
+| `shop-db` | `write.host`, `write.port`, `write.database`, `write.user`, `write.tls_mode` | the database: `db`, `5432`, `shop`, `shop_feed` and `disable` for the checkout's Postgres |
 | `shop-db` | secret `write.password` | the database user's password |
 | `sales-report` | `write.database` | the DuckDB file's full path on the worker's machine (`docs/deploy.md`, "A DuckDB file"), or `md:<name>` |
 | `sales-report` | secret `write.motherduck-token` | MotherDuck's access token, for `md:` only |

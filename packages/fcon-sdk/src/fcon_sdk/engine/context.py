@@ -96,7 +96,7 @@ def _worker_only(connector: Source | Destination) -> frozenset[str]:
 def settings_for(
     connector: Source | Destination, values: Mapping[str, object], secrets: Mapping[str, str]
 ) -> Settings | None:
-    """The connector's settings in force: its settings class resolved with `values` as the project's layer and `secrets`.
+    """The connector's settings in force: its settings class resolved with `values` as the environment's and `secrets`.
 
     The fields its package's sign-in keeps from it are left out, whatever `values` and `secrets`
     hold. None when the connector declares no settings. Raises `FlowCodeError` from the resolving.
@@ -111,7 +111,7 @@ def settings_for(
         if each.name in kept and each.kind == "secret"
     }
     return settings_class.resolve(
-        project={field: value for field, value in values.items() if field not in kept},
+        environment={field: value for field, value in values.items() if field not in kept},
         secrets={secret: value for secret, value in secrets.items() if secret not in kept_secrets},
         worker_only=kept,
     ).values

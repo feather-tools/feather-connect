@@ -122,11 +122,6 @@ def test_the_key_cannot_be_left_out_of_the_fingerprint(shop: fc.Source):
     refused("key-not-fingerprinted", fc.Dataset, "orders", shop, **kwargs)
 
 
-@pytest.mark.parametrize("version", [0, True, "2"])
-def test_a_transform_version_below_one_is_refused(shop: fc.Source, version: object):
-    refused("bad-transform-version", fc.Dataset, "orders", shop, key="o", change=fc.Full(), transform_version=version)
-
-
 def test_dataset_transforms_are_kept_in_order(orders: fc.Dataset):
     @orders.transform
     def clean(change: fc.SourceChange, ctx: fc.Context) -> fc.SourceChange:
@@ -513,7 +508,7 @@ def test_a_route_over_a_table_becomes_a_route_per_row(orders: fc.Dataset, shop: 
 
 
 def test_the_routes_of_a_table_share_its_route_transforms(orders: fc.Dataset, shop: fc.Source, crm: fc.Destination):
-    fanned = fc.Route(stores(shop, crm), name="store-pos", write_mode="replace_slice", priority=2)
+    fanned = fc.Route(stores(shop, crm), name="store-pos", write_mode="replace_slice")
     flow = fc.Flow("prices", orders, to=[fanned])
 
     @fanned.transform
@@ -521,7 +516,7 @@ def test_the_routes_of_a_table_share_its_route_transforms(orders: fc.Dataset, sh
         return change
 
     assert all(route.transforms == [clean] for route in flow.routes)
-    assert {(route.write_mode, route.priority) for route in flow.routes} == {("replace_slice", 2)}
+    assert {route.write_mode for route in flow.routes} == {"replace_slice"}
 
 
 def test_the_routes_of_a_table_share_its_budget(orders: fc.Dataset, shop: fc.Source, crm: fc.Destination):

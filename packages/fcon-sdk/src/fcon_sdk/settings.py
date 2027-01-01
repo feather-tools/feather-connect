@@ -1,12 +1,12 @@
-"""A connector's settings and secrets: typed fields in code, values from three layers (#49 point 4; R1.9, R1.10).
+"""A connector's settings and secrets: typed fields in code, values from two layers (#49 point 4; R1.9, R1.10).
 
 A `Settings` subclass declares fields with annotations and defaults (`batch_size: int = 500`):
 `str`, `int`, `float`, `bool`, a `Literal` of texts or numbers, `Secret`, or any of them
 `| None`. The fields are read when the class is made, so a field of a type the hub cannot set is
-refused at import. `resolve` gives each field its value from the environment, else the project
-(`fcon.toml`), else the code's default, with the layer that set it; an environment's value is
-text and is converted to the field's type. A secret is a name: its value comes only from the
-environment's secrets, never from the code or the project, and it always prints masked. One
+refused at import. `resolve` gives each field its value from the environment (on a hub, the
+operator's), else the code's default, with the layer that set it; an environment's value given as
+text is converted to the field's type. A secret is a name: its value comes only from the
+environment's secrets, never from the code, and it always prints masked. One
 declared `Secret | None` may be left unset, and is then None; any other without a value is refused.
 `schema` describes the fields as JSON Schema, for the catalog. Design decision 4.
 """
@@ -38,14 +38,13 @@ _MASK = "****"
 
 
 class Layer(StrEnum):
-    """Who set a setting's value in force: the code's default, the project, or the environment."""
+    """Who set a setting's value in force: the code's default, or the environment."""
 
     CODE = "code"
-    PROJECT = "project"
     ENVIRONMENT = "environment"
 
 
-_SET_IN = {Layer.CODE: "in the code", Layer.PROJECT: "in the project", Layer.ENVIRONMENT: "for the environment"}
+_SET_IN = {Layer.CODE: "in the code", Layer.ENVIRONMENT: "for the environment"}
 
 
 @dataclass(frozen=True)
@@ -317,12 +316,11 @@ class Settings:
     def resolve(
         cls,
         *,
-        project: Mapping[str, object] | None = None,
-        environment: Mapping[str, str] | None = None,
+        environment: Mapping[str, object] | None = None,
         secrets: Mapping[str, str] | None = None,
         worker_only: Collection[str] = frozenset(),
     ) -> Resolved[Self]:
-        """Each field's value in force, from the environment, else the project, else the code; a secret from `secrets`.
+        """Each field's value in force, from the environment, else the code; a secret from `secrets`.
 
         A field named in `worker_only` is one a sign-in's worker alone is given (oauth2-tokens,
         design decision 6): with no value, a setting is left without one, and a secret holds none.
@@ -330,7 +328,7 @@ class Settings:
         does not have, a value of the wrong type, a secret's value set as a setting, or another
         setting or secret with no value.
         """
-        given = {Layer.ENVIRONMENT: environment or {}, Layer.PROJECT: project or {}}
+        given: dict[Layer, Mapping[str, object]] = {Layer.ENVIRONMENT: environment or {}}
         names = {each.name for each in cls.setting_fields}
         for layer, values in given.items():
             if unknown := sorted(set(values) - names):
@@ -425,5 +423,5 @@ def _without_value(cls: type[Settings], each: SettingField) -> FlowCodeError:
         "setting-without-value",
         f"{cls.__name__}.{each.name}",
         f"{each.name} has no value",
-        f"Give it a default in the code, a value in fcon.toml, or a value for the environment: {each.expected}.",
+        f"Give it a default in the code, or ask an operator to set it for the environment: {each.expected}.",
     )

@@ -36,19 +36,28 @@ flow = fc.Flow("orders-sync", orders, to=[Warehouse("dw"), Crm("crm")], schedule
 ```
 
 - **Declarations** (`Dataset`, `Flow`, `Route`) are plain data, checked when they are made: a
-  mistake raises `fc.FlowCodeError` with `code`, `where`, `message` and `fix`.
-- **Connectors** subclass `fc.Source` (`read`, optionally `partitions`, `fetch`, `list_all`) or
+  mistake raises `fc.FlowCodeError` with `code`, `where`, `message` and `fix`. A dataset's
+  `fingerprint_exclude=("read_at",)` names fields that change on every read, so a record read again
+  with only those different is unchanged; `partition_labels=fn` gives each slice the labels the hub
+  shows it by, `fn(values)` returning a text of at most 200 characters for a field of the split.
+- **Connectors** subclass `fc.Source` (`read`, optionally `fetch`, `list_all`) or
   `fc.Destination` (`write` or `write_each`, `find` when it searches first). What `fetch` must do
   is below, in "A source's `fetch`".
-- **Settings** resolve from the environment, else the project, else the code:
-  `CrmSettings.resolve(project=..., environment=..., secrets=...)` gives the values and the layer
-  that set each. A secret declared `token: fc.Secret | None = fc.Secret("crm_token")` may be left
+- **Settings** resolve from the environment (on a hub, the operator's values), else the code:
+  `CrmSettings.resolve(environment=..., secrets=...)` gives the values and the layer that set each. A secret declared `token: fc.Secret | None = fc.Secret("crm_token")` may be left
   unset: it is then `None`.
 - **The catalog:** `fc.write_catalog(path, fc.import_declarations("shop_flows"), package="shop-flows",
   version="1.0")` writes the file `fcon catalog record` takes.
 - **The shared core**, `fcon_sdk.core`: fingerprints, the shape check, a record's partition, keys
   and idempotency keys, order, split pieces, `maybe_sent` and the order of `find()` calls. The
-  server and the in-memory engine both run it (ADR 0025).
+  server and the in-memory engine both run it (ADR 0025). It is internal, as is the package host,
+  `fcon_sdk.boundary`: any release may change them.
+- **For connector authors** (ADR 0067), promised stable between versions: `fcon_sdk.kit` (a
+  connector package's declarations), `kit.web` (what `ctx.http` answers: `WebAnswer`,
+  `PassingAnswer`, `RedirectedElsewhere`), `kit.exact_json` (`exact_json`, `read_exact_json`),
+  `kit.signing_in` (`SignInFail`) and `kit.frames` (`DELETED_KEYS_CAP`). A connector or template
+  package of this workspace imports nothing else of the flow library's insides, checked by
+  `tests/test_import_rule.py`.
 
 ## A source's `fetch`
 
@@ -94,8 +103,8 @@ fcon build                     # the wheel and the catalog file, in dist/
 fcon dev orders-sync           # tries the flow on a hub of your own
 ```
 
-`fcon check` checks a connector's settings in `fcon.toml`'s `[settings.<dataset or route>]`. A hub
-uses the code's defaults and the values its operator sets, and secrets are set only there.
+A hub uses a connector's defaults from the code and the values its operator sets; secrets are set
+only there. `fcon check` warns of a setting with no default, which each environment has to give.
 
 ## Testing a flow
 

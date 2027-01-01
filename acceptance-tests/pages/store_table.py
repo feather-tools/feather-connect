@@ -136,9 +136,19 @@ stores = fc.Slices("%(field)s", [
 
 _ROW = '    fc.Slice("%(store)s"%(source)s%(destination)s%(schedule)s),\n'
 
-_SALES = '''
-sales = fc.Dataset("%(sales)s", source=stores, key="sale_id", change=fc.Full())
+_SALES = '''%(labelled)s
+sales = fc.Dataset("%(sales)s", source=stores, key="sale_id", change=fc.Full()%(labels)s)
 sales_flow = fc.Flow("%(sales_flow)s", sales, to=[MemoryDestination("sales-archive")])
+'''
+
+# The label each store's slice is shown by, from the flow's code (`partition_labels`).
+_LABELLED = '''
+LABELS = %(names)r
+
+
+def labelled(values):
+    """Each store's slice under the name the code gives it."""
+    return {"%(field)s": LABELS[values["%(field)s"]]}
 '''
 
 _PRICES = '''
@@ -173,6 +183,14 @@ _SLICE_VERSIONS = """
     JOIN fcon.catalog_entry AS dataset ON dataset.tenant_id = version.tenant_id AND dataset.id = version.dataset_id
     WHERE dataset.name = %(name)s AND dataset.kind = 'dataset' AND version.state = 'sealed'
     ORDER BY 1, version.number
+"""
+
+# The label each slice of the dataset is shown by, by its store.
+_SLICE_LABELS = """
+    SELECT part."values" ->> %(field)s, part.labels ->> %(field)s FROM fcon.partition AS part
+    JOIN fcon.catalog_entry AS dataset ON dataset.tenant_id = part.tenant_id AND dataset.id = part.dataset_id
+    WHERE dataset.name = %(name)s AND dataset.kind = 'dataset'
+    ORDER BY 1
 """
 
 _ROUTE_DELIVERIES = """
@@ -227,6 +245,7 @@ class StoreTable:
         self.without_source = set()
         self.schedules = {}  # store -> its row's schedule
         self.has_sales = False
+        self.labels = {}  # store -> the label the code gives its slice
         self.has_prices = False
         self.fan_out = FAN_OUT
         self.sales_held = 0
@@ -243,6 +262,10 @@ class StoreTable:
 
     def reads_sales(self):
         self.has_sales = True
+
+    def labelled(self, labels):
+        """The code labels each store's slice: {store: label}."""
+        self.labels = dict(labels)
 
     def sends_prices(self, route=FAN_OUT):
         self.has_prices = True
@@ -288,7 +311,9 @@ class StoreTable:
                  "price_records": [{"sku": "sku-%d" % n, "price": "%d.00" % n} for n in range(1, PRICE_COUNT + 1)]}
         module = _MODULE_HEAD % names
         if self.has_sales:
-            module += _SALES % {**names, "sales": SALES}
+            labelled = _LABELLED % {"names": self.labels, "field": FIELD} if self.labels else ""
+            module += _SALES % {**names, "sales": SALES, "labelled": labelled,
+                                "labels": ", partition_labels=labelled" if self.labels else ""}  # fmt: skip
         if self.has_prices:
             module += _PRICES % names
         code = root / "src" / MODULE
@@ -451,6 +476,12 @@ class StoreTable:
         missing = [store for store in self.stores if (store, number, added) not in rows]
         return "slices without version %d of %d added: %r; sealed (store, number, added): %r" % (
             number, added, missing, rows) if missing else None  # fmt: skip
+
+    def shows_slices_as(self, dataset, labels):
+        """Why the dataset's slices are not shown by these labels, in the stores' order, if they are not."""
+        rows = self.workers._select(_SLICE_LABELS, field=FIELD, name=full_name(dataset))  # noqa: SLF001
+        shown = [label for _, label in rows]
+        return None if shown == list(labels) else "the slices (store, label) are %r, not %r" % (rows, list(labels))
 
     # -- the stores' systems and the deliveries ---------------------------------------
 
