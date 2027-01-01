@@ -27,13 +27,13 @@ from fcon_server.connections.named import (
     named_connections,
     settable_connections,
 )
-from fcon_server.connections.read_client_shown import is_same_client, with_read_client
+from fcon_server.connections.read_client_shown import addresses_shown, is_same_client, with_read_client
 from fcon_server.connections.refusals import NoSuchConnectionError
 from fcon_server.connections.self_check import from_json
 from fcon_server.connections.shown_values import ShownSecret, ShownSetting, Source
 from fcon_server.connections.sides_shown import ShownSide, set_by_name, shown_sides
 from fcon_server.connections.sign_in_shown import ShownSignIn, side_sign_ins
-from fcon_server.connections.sign_in_values import SideSignIn, side_sign_in
+from fcon_server.connections.sign_in_values import SideSignIn, side_sign_in, stored_names
 from fcon_server.connections.test_requests import is_testing
 from fcon_server.store.transaction import Store, Transaction
 from fcon_server.users.names import names_of
@@ -220,6 +220,25 @@ def _to_set(settable: NamedConnection | None, coming: frozenset[str]) -> NamedCo
     return settable if settable is None or settable.name in coming else replace(settable, users=())
 
 
+def _with_addresses(
+    named: NamedConnection, settings: tuple[ShownSetting, ...], secrets: tuple[ShownSecret, ...]
+) -> tuple[ShownSecret, ...]:
+    """The secrets, each one of a side's sign-in with the fingerprint of the addresses that side is shown with.
+
+    Made from the settings read, never by a second query: the page's form carries it, so it must be
+    of the addresses the page shows (refuse-stale-secret-form design decision 3).
+    """
+    signs_in = None if named.sign_in is None else side_sign_in(named.sign_in)
+    if signs_in is None:
+        return secrets
+    by_setting = {each.setting: each for each in settings}
+    entered_for: dict[str, str] = {}
+    for side in (replace(signs_in, side=each) for each in SIDES):
+        addresses = addresses_shown(side, by_setting)
+        entered_for |= {stored: addresses for stored, is_secret in stored_names(side).values() if is_secret}
+    return tuple(replace(each, entered_for=entered_for.get(each.secret)) for each in secrets)
+
+
 def _shown(name: str, named: NamedConnection | None, stored: _Stored, is_in_code: bool) -> ShownConnection:
     """The connection `name` as shown: from the fields of what names it, else from what is stored."""
     test = stored.last_test
@@ -239,6 +258,7 @@ def _shown(name: str, named: NamedConnection | None, stored: _Stored, is_in_code
     write = _write_sign_in(named)
     if write is not None:
         settings, secrets = with_read_client(write, settings, secrets)
+    secrets = _with_addresses(named, settings, secrets)
     sides = shown_sides(named, settings, secrets)
     return ShownConnection(name, named.users, is_in_code, settings, secrets, last_test, sides=sides)
 

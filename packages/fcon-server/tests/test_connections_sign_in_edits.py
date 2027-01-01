@@ -24,7 +24,7 @@ from fcon_sdk.kit import OAuth2
 from fcon_server.catalog.definitions import PackageDefinitions, read_definitions
 from fcon_server.catalog.recording import record
 from fcon_server.connections.changing import Target, clear_setting, set_secret, set_setting
-from fcon_server.connections.refusals import RefreshTokenInUseError
+from fcon_server.connections.refusals import ChangedSinceReadError, RefreshTokenInUseError
 from fcon_server.connections.sealing import EncryptionKey
 from fcon_server.connections.sign_in_values import addresses_fingerprint, side_sign_in
 from fcon_server.connections.tokens import REFRESH_HASH, SignInFailed, SignInKit, get_side_token
@@ -461,6 +461,18 @@ def test_a_sign_in_secret_keeps_the_addresses_the_operator_set(store: Store, pos
     set_secret_value(store, pos, "read.client-secret", CLIENT_SECRET)
 
     assert secrets_of(database, pos)["read.client-secret"] == addresses_fingerprint(EU_TOKEN_URL, BASE_URL)
+
+
+def test_a_secret_entered_for_addresses_changed_since_is_refused(store: Store, pos: Context, database: Database):
+    seen = addresses_fingerprint(TOKEN_URL, BASE_URL)
+    set_value(store, pos, "read.token_url", EU_TOKEN_URL)
+
+    with pytest.raises(ChangedSinceReadError, match="the addresses of shop-pos's read side were changed"):
+        set_secret(
+            store, operator(pos), Target(POS, "read.client-secret", 0, seen_addresses=seen), CLIENT_SECRET, key=KEY
+        )
+
+    assert "read.client-secret" not in secrets_of(database, pos)
 
 
 def test_a_secret_no_sign_in_names_keeps_no_addresses(store: Store, tenant: Context, database: Database):

@@ -723,6 +723,47 @@ def step_write_refresh_token_not_set(context):
     _ok(context.connections.shows_side_secret(o2.POS_CONNECTION, op.WRITE, o2.REFRESH_TOKEN_NAME, is_set=False))
 
 
+# -- a secret's form open while an address changes (openspec/changes/refuse-stale-secret-form) ----------------------
+
+READ_CLIENT_SECRET = "%s.%s" % (op.READ, o2.CLIENT_SECRET_NAME)
+READ_TOKEN_URL = "%s.%s" % (op.READ, o2.TOKEN_URL)
+
+
+@given('the read side\'s client secret of "{name:AText}" is not set, and an operator has opened the form to set it')
+def step_secret_form_open(context, name):
+    _is(name, o2.POS_CONNECTION, "connection")
+    _project(context).ensure_recorded()
+    page = _open_connection_page(context, name)
+    _ok(page.shows_secret_problem(READ_CLIENT_SECRET, cpages.SECRET_NOT_SET))
+    page.start_set_secret(name, READ_CLIENT_SECRET)
+
+
+@given('another operator has changed the read side\'s token address, giving the reason "{reason:AText}"')
+def step_another_changed_token_address(context, reason):
+    step_changes_token_address(context, reason)
+
+
+@when('the first operator saves the client secret, giving the reason "{reason:AText}"')
+def step_saves_client_secret(context, reason):
+    context.connection_page.save_secret(READ_CLIENT_SECRET, NEW_CLIENT_SECRET, reason)
+
+
+@then("the page says the addresses of the read side were changed by someone else, and to check them and enter the "
+      "secret again")  # fmt: skip
+def step_page_says_addresses_changed(context):
+    _ok(context.connection_page.refused_as_addresses_changed(op.READ))
+
+
+@then("the page shows the new token address")
+def step_page_shows_new_token_address(context):
+    _ok(context.connection_page.shows_field_problem(READ_TOKEN_URL, _project(context).elsewhere().address()))
+
+
+@then("the read side's client secret stays not set")
+def step_read_client_secret_not_set(context):
+    _ok(context.connections.shows_side_secret(o2.POS_CONNECTION, op.READ, o2.CLIENT_SECRET_NAME, is_set=False))
+
+
 # -- 2.12 both sides with one client id ----------------------------------------------------------------------------
 
 

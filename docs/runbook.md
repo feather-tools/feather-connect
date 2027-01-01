@@ -430,9 +430,12 @@ machine, with an operator's token; one without runs in the server's container, a
   sign-in removes the old kind's secrets too. "Must be set again: its address changed" means the
   secret is still kept, for an address the side no longer uses, such as when a new version gives the
   side another address: its card then says "Set for another address", and a version that needs it
-  can't be switched on until it is set again.
+  can't be switched on until it is set again. "The addresses of shop-erp's write side were
+  changed by someone else since you opened this form" means the address changed while the secret was
+  being entered on the page, or the page was open since before an upgrade: nothing was saved.
 - **First checks:** the audit log has the secret's removal, with the reason "the address changed" or
   "another kind of sign-in was chosen", beside the change that caused it. No value is in it.
+  A secret that was never set has no removal: the log has the address's change and the refused save.
 - **What to do:** make sure the new address is the right one, then set the secret again, on the
   page or with `fcon connections set-secret <name> <side>.<secret> --reason "..."`. When the
   address was changed by mistake, put it back; the secret must be typed again all the same.
