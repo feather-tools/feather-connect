@@ -25,7 +25,7 @@ logger = logging.getLogger("fcon.scheduler")
 
 APPLICATION_NAME = "fcon-scheduler"
 SCHEDULER = "system:scheduler"  # who the leader row's changes are by
-LEASE = timedelta(seconds=20)  # four ticks: a leader that misses three still leads
+LEASE = timedelta(seconds=60)  # twelve ticks (the owner, ADR 0070): a leader that misses a few still leads
 STALLED_AFTER = timedelta(minutes=3)  # nothing scheduled for this long is logged as an error
 
 # Taken only once the lease has ended, or none was ever held, so two servers never both lead.

@@ -172,7 +172,7 @@ leadership = Leadership(sys.argv[1], "frozen:1", SystemClock())
 print(leadership.hold(), flush=True)
 time.sleep(600)
 """
-NOTICED_WITHIN_S = 30.0  # a frozen server's turn runs out in 20 seconds (`leader.LEASE`)
+NOTICED_WITHIN_S = 75.0  # a frozen server's turn runs out in 60 seconds (`leader.LEASE`)
 
 
 def leading_process(arguments: Sequence[str]) -> subprocess.Popen[bytes]:

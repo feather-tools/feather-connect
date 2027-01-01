@@ -175,7 +175,7 @@ def test_a_task_whose_renewal_never_comes_back_is_given_up_by_the_workers_own_cl
     gave_up = threading.Event()
     renewal = Renewal(store, tenant, claimed, QUICK, gave_up.set)
     renewal.start()
-    assert 0 < renewal.send_within() <= 0.25
+    assert 0 < renewal.send_within() <= 0.275  # the lease less half a renewal
 
     database.silent = True
 
@@ -183,3 +183,22 @@ def test_a_task_whose_renewal_never_comes_back_is_given_up_by_the_workers_own_cl
     assert renewal.send_within() == 0
     renewal.finish()  # the hung renewal is left behind, not waited for
     database.answer.set()
+
+
+def test_a_silence_shorter_than_half_the_lease_after_a_renewal_gives_nothing_up(
+    store_source: ConnectionSource, tenant: Context, flow_id: UUID, new_partition: Callable[[Context], UUID]
+):
+    database = Silent(store_source)
+    store = Store(database, SystemClock(), new_id)
+    claimed = claimed_task(store, tenant, flow_id, new_partition(tenant))
+    gave_up = threading.Event()
+    renewal = Renewal(store, tenant, claimed, QUICK, gave_up.set)
+    renewal.start()
+
+    database.silent = True
+    time.sleep(0.15)  # one renewal's turn comes and hangs: far under the lease
+    database.silent = False
+    database.answer.set()
+
+    assert not gave_up.wait(0.4)
+    renewal.finish()

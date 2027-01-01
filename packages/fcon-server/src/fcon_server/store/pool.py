@@ -23,7 +23,7 @@ OPTIONS = (
     "-c statement_timeout=30s -c lock_timeout=5s -c idle_in_transaction_session_timeout=60s -c TimeZone=UTC "
     + _LIVENESS
 )
-CONNECT_TIMEOUT_S = 5
+CONNECT_TIMEOUT_S = 15  # as long as a line may stay silent (tcp_user_timeout): a shorter silence is ridden out
 CLIENT_LIVENESS: dict[str, Any] = {
     "connect_timeout": CONNECT_TIMEOUT_S,
     "keepalives": 1,

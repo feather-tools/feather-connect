@@ -912,9 +912,9 @@ product doesn't know).
 When the clocks go back, a local time that happens twice starts once, at its first occurrence
 (#42): a schedule every minute or every hour has no starts during the repeated hour.
 
-The scheduler's turn is a lease of 20 seconds that the server scheduling renews at each tick (ADR
-0070). A server killed without stopping leaves it to run out: another server takes it over within 20
-seconds. One that froze and wakes finds its term passed, writes nothing, and logs "term N lost by
+The scheduler's turn is a lease of 60 seconds that the server scheduling renews at each tick (ADR
+0070). A server killed without stopping leaves it to run out: another server takes it over within a
+minute. One that froze and wakes finds its term passed, writes nothing, and logs "term N lost by
 <server>: its lease ran out, or another server took over".
 
 ### Nothing is scheduled

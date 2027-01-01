@@ -1,9 +1,10 @@
 """A running task's lease renewal, on a thread of its own (engine-workers, design decision 3).
 
 The task's lease is renewed every `renew_every` in a short transaction of its own (#42 round 3),
-keeping the time of the last good renewal by `time.monotonic()`, which no change of the system's
-clock moves. A renewal that fails is tried again at the next tick. Once the last good one is older
-than the lease less one renewal (20 s of a 30 s lease), told by a watchdog thread of its own, or at
+keeping the time the last good renewal was sent by `time.monotonic()`, which no change of the system's
+clock moves: the database's lease counts from a moment later than that. A renewal that fails is tried
+again a second later. Once the last good one was sent longer ago than the lease less half a renewal
+(25 s of a 30 s lease), told by a watchdog thread of its own, or at
 once when the claim is someone else's, the task is given up: `given_up` is set and `give_up` called (the supervisor stops the
 host), and nothing more is written for it; the sweeper returns the task to the queue. A cancel
 asked for is acted on by the renewal in each block's transaction (`fcon_server.hosting.session`).
@@ -26,6 +27,7 @@ log = logging.getLogger("fcon.worker")
 
 
 WATCH_EVERY_S = 0.5  # how often the watchdog looks at the last good renewal, at most
+RETRY_EVERY_S = 1.0  # how soon a renewal that failed is tried again, at most
 LINGER_S = 2.0  # how long `finish` waits for a renewal call that may hang, before leaving its thread behind
 
 
@@ -45,7 +47,7 @@ class Renewal:
         self._claimed = claimed
         self._settings = settings
         self._give_up = give_up
-        self._margin_s = (settings.lease - settings.renew_every).total_seconds()
+        self._margin_s = (settings.lease - settings.renew_every / 2).total_seconds()
         self._last_good = time.monotonic()
         self._lock = threading.Lock()
         self._finished = threading.Event()
@@ -72,16 +74,20 @@ class Renewal:
 
     def _renew(self) -> None:
         """The renewal thread's work: renews the lease every `renew_every` until finished or given up."""
-        while not self._finished.wait(self._settings.renew_every.total_seconds()) and not self.given_up.is_set():
+        wait_s = self._settings.renew_every.total_seconds()
+        while not self._finished.wait(wait_s) and not self.given_up.is_set():
+            wait_s = self._settings.renew_every.total_seconds()
+            sent = time.monotonic()  # before the call: the database's lease counts from later
             try:
                 with self._store.transaction(self._context) as tx:
                     renew(tx, self._claimed, self._settings)
-                self._last_good = time.monotonic()
+                self._last_good = sent
             except LeaseLostError:
                 self._give_up_once("its lease is someone else's")
                 return
             except StoreError as err:
-                log.warning("task %s: a lease renewal failed, tried again at the next: %s", self._claimed.id, err)
+                wait_s = min(RETRY_EVERY_S, wait_s)  # soon: the lease runs on meanwhile
+                log.warning("task %s: a lease renewal failed, tried again in %.0f s: %s", self._claimed.id, wait_s, err)
 
     def _watch(self) -> None:
         """The watchdog's work: gives the task up once its last good renewal is older than the lease allows."""
