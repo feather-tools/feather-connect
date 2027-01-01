@@ -113,8 +113,8 @@ def _line(name: str, run: Measured, earlier: Sequence[Measured]) -> Line:
         return Line(name, value, middle, "TOO SLOW: misses its target", True)
     if speed.target is None:
         return Line(name, value, middle, "reported only", False)
-    is_compared = middle is not None and (known is None or known.is_steady)
-    if is_compared and (worse := speed.worse_by(value, middle)) > WORSE:
+    is_steady = known is None or known.is_steady
+    if middle is not None and is_steady and (worse := speed.worse_by(value, middle)) > WORSE:
         return Line(name, value, middle, f"TOO SLOW: {worse:.0%} worse than usual", True)
     if known is None:
         return Line(name, value, middle, "ok", False)
