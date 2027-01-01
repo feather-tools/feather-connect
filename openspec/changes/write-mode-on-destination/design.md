@@ -98,9 +98,9 @@ make fragile, and no check can see.
 
 - When a block's answer takes a record at commit C, an open set-aside record of that key on the route,
   at commit C and set aside by another delivery, is closed `resolved`, with the reason "already
-  delivered"; one older than C is `replaced`, as today. A key a piece of which the same block refused is
-  left open, and a released delivery closes nothing this way, since it may carry only some pieces of a
-  record (an approved piece, say).
+  delivered"; one older than C is `replaced`, as today. Only a record the block sent whole closes it:
+  not one a piece of which the block refused or held for approval, and nothing a released delivery
+  takes, since it may carry only some pieces of a record (an approved piece, say).
 - So Send again is no longer offered for it: the page offers it only on an open entry. Send again
   itself asks nothing more; a check there would guard a state the close above already prevents.
 - A released delivery that ends applied with an entry still `retrying` closes it `resolved`, with the
