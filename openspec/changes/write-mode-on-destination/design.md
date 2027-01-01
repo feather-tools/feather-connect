@@ -97,11 +97,12 @@ make fragile, and no check can see.
   at commit C and set aside by another delivery, is closed `resolved`, with the reason "already
   delivered"; one older than C is `replaced`, as today. A key a piece of which the same block refused is
   left open.
-- Send again first asks the route's cross-references: when the route holds the record at the entry's
-  commit or a newer one, the entry is closed as above and no delivery is made; the page says so.
-- A released delivery that ends applied with an entry still `retrying` closes it: `replaced` when the
-  route holds the record newer, else `resolved` with the reason "the route sends nothing for it"
-  (transforms that skip it, say). Nothing is then left retrying (convention 19).
+- So Send again is no longer offered for it: the page offers it only on an open entry. Send again
+  itself asks nothing more; a check there would guard a state the close above already prevents.
+- A released delivery that ends applied with an entry still `retrying` closes it `resolved`, with the
+  reason "the route sends nothing for it" (transforms that skip it, say). Nothing is then left retrying
+  (convention 19). A newer version of the record can't have gone first: it waits behind the released
+  delivery, and one that went before the entry was sent again replaced it.
 
 Idempotency keys stay one per delivery, block and piece. The reason goes in the record's `reason`, as a
 dismissal's does; the audit record keeps the one before. No migration.

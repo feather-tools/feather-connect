@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: A set-aside record the route already has is closed
-The system SHALL close a record set aside on a route as already delivered once the route has taken that record at the same version, and SHALL close it so, sending nothing, when an operator sends it again then; a record sent again that the route sends nothing for is closed too, never left being sent again.
+The system SHALL close a record set aside on a route as already delivered once the route has taken that record at the same version, so it is not offered to be sent again; a record sent again that the route sends nothing for is closed too, never left being sent again.
 
 #### Scenario: A set-aside order the warehouse got since is closed as already delivered
 

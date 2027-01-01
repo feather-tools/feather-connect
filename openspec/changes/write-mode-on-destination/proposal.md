@@ -36,8 +36,8 @@ with what to add, instead of writing the wrong way.
 - **Build 11, judged as sent:** records that wait behind a group are taken out before the delivery is
   judged, so it is judged and sent as the same block (#202 item 14).
 - **Build 11, Send again:** a set-aside record the route got since, at the same version, is closed as
-  already delivered, and Send again closes it at once instead of sending it twice; a record sent again
-  that the route sends nothing for is closed, never left retrying (#202 item 10). Idempotency keys stay
+  already delivered, so Send again no longer offers to send it twice; a record sent again that the
+  route sends nothing for is closed, never left retrying (#202 item 10). Idempotency keys stay
   one per delivery, block and piece.
 
 ## Capabilities
