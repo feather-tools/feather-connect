@@ -140,6 +140,16 @@ def test_a_server_that_never_answers_holds_the_events_for_their_longest_wait_onl
     assert all(each.answered_s is None for each in events)
 
 
+def test_an_event_whose_longest_wait_is_over_before_it_is_sent_is_never_sent(opened: ExitStack, hook: int):
+    sender = Webhook(Load(events_per_s=10), _shop(opened), hook)
+
+    event = sender._send(time.time() - load_run.NOT_TAKEN_S)  # pyright: ignore[reportPrivateUsage]
+
+    assert (event.answered_s, event.is_sent) == (None, False)
+    assert sender.changes == []
+    assert _Hook.bodies == []
+
+
 def test_events_of_which_the_server_took_none_stop_the_run():
     load_run.taken([load_run.Event(1.0, None), load_run.Event(2.0, 0.5)], "a destination that answers")
 
