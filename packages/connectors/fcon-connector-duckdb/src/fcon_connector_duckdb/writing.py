@@ -26,7 +26,7 @@ from fcon_connector_duckdb.statements import Sql, filled, listed, quoted
 from fcon_connector_duckdb.table import Prepared, Rows, Table, key_text, prepared, rows_by_columns, table_of, waves
 from fcon_connector_duckdb.values import text_of
 from fcon_sdk.changes import Change, ChangeBlock, Fail, Outcome, Outcomes, Record
-from fcon_sdk.connectors import Context, Deletes, Destination, RepeatSafe
+from fcon_sdk.connectors import Context, Deletes, Destination, RepeatSafe, WriteMode
 from fcon_sdk.kit.tables import slice_columns
 
 APPLIED = Outcome("applied")
@@ -39,6 +39,7 @@ class TableWriter(Destination):
     The table needs no index on the key, but one row a key: a block fails when a key it writes has more.
     """
 
+    write_mode: WriteMode | None = "upsert"
     repeat_safe: RepeatSafe | None = "update_by_key"
 
     def __init__(
@@ -225,6 +226,8 @@ class SliceReplacer(TableWriter):
     the slice part written between two blocks.
     """
 
+    write_mode: WriteMode | None = "replace_slice"
+
     def __init__(  # noqa: PLR0913  # the flow's options, as the kit makes the destination with them
         self,
         name: str,
@@ -296,6 +299,7 @@ class Appender(TableWriter):
     nothing twice; a delete is skipped, writing nothing (already current).
     """
 
+    write_mode: WriteMode | None = "append"
     repeat_safe: RepeatSafe | None = "same_transaction"
     deletes: Deletes = "skip"  # the class's, so the catalog lists it too
     # Not read: a key may have many rows and nothing says which is the newest, so a change is

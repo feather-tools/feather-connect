@@ -115,6 +115,7 @@ class ChangedInShop(fc.Source):
 class Warehouse(fc.Destination):
     """A route of the warehouse outside, which updates its records by key."""
 
+    write_mode = "upsert"
     repeat_safe = "update_by_key"
 
     def write(self, ctx, block):

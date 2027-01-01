@@ -36,6 +36,7 @@ class Report(fc.Source):
 class Sheet(fc.Destination):
     """One of the till's sheets, written by the key the flow names."""
 
+    write_mode = "upsert"
     repeat_safe = "update_by_key"
 
     def __init__(self, name: str, sheet: str, key: str) -> None:

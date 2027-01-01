@@ -264,13 +264,15 @@ def test_a_rule_that_holds_a_group_holds_the_others_of_it_too() -> None:
 class Slices(MemoryDestination):
     """Tills that replace a store's prices whole; the test's flow has one store."""
 
+    write_mode = "replace_slice"
+
     def write(self, ctx: fc.Context, block: fc.ChangeBlock) -> fc.Outcomes:
         self.records.clear()
         return super().write(ctx, block)
 
 
 def _replacing(approval: fc.Approval | None = None) -> fc.Route:
-    return fc.Route(Slices("tills"), write_mode="replace_slice", approval=approval)
+    return fc.Route(Slices("tills"), approval=approval)
 
 
 def test_a_replaced_slice_waits_whole_for_the_records_it_would_lose() -> None:
@@ -691,7 +693,7 @@ class ReadableSlices(Readable, Slices):
 
 
 def test_a_replaced_slice_approved_goes_whole_though_the_destination_has_some_of_it() -> None:
-    route = fc.Route(ReadableSlices("tills"), write_mode="replace_slice", approval=fc.Approval(mode="every-delivery"))
+    route = fc.Route(ReadableSlices("tills"), approval=fc.Approval(mode="every-delivery"))
     shop = Shop(route)
     shop.run()
     _by_hand(shop, 1002, "100.00")

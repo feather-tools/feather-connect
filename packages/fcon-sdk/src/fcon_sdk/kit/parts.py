@@ -271,11 +271,12 @@ class Operation:
         )
 
     def as_json(self) -> dict[str, object]:
-        """The operation as the catalog lists it among its package's, with how its writes are safe to repeat."""
+        """The operation as the catalog lists it among its package's, with how it writes and how that is safe to repeat."""
         return {
             "name": self.name,
             "key": self.key,
             "shape": _shape_json(self.shape),
+            "write_mode": self.destination.write_mode,
             "repeat_safe": self.destination.repeat_safe,
             "deletes": self.destination.deletes,
             "overridable": list(self.overridable),

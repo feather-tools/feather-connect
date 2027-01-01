@@ -25,7 +25,7 @@ from fcon_connector_postgres.current import rows_now
 from fcon_connector_postgres.errors import Where, message
 from fcon_connector_postgres.values import written
 from fcon_sdk.changes import Change, ChangeBlock, Fail, Outcome, Outcomes, Record
-from fcon_sdk.connectors import Context, Deletes, Destination, RepeatSafe
+from fcon_sdk.connectors import Context, Deletes, Destination, RepeatSafe, WriteMode
 from fcon_sdk.kit.tables import removed_ref, slice_columns
 
 
@@ -35,6 +35,7 @@ class TableWriter(Destination):
     The key needs a unique index on the table; without one the block fails, saying so.
     """
 
+    write_mode: WriteMode | None = "upsert"
     repeat_safe: RepeatSafe | None = "update_by_key"
 
     def __init__(
@@ -211,6 +212,8 @@ class SliceReplacer(TableWriter):
     the slice part written while the delivery runs (the spec's Purpose).
     """
 
+    write_mode: WriteMode | None = "replace_slice"
+
     def __init__(  # noqa: PLR0913  # the flow's options, as the kit makes the destination with them
         self,
         name: str,
@@ -270,6 +273,7 @@ class Appender(TableWriter):
     sent again appends nothing twice; a delete is skipped, writing nothing (already current).
     """
 
+    write_mode: WriteMode | None = "append"
     repeat_safe: RepeatSafe | None = "same_transaction"
     deletes: Deletes = "skip"  # the class's, so the catalog lists it too
     # Not read: a key may have many rows and nothing says which is the newest, so a change is

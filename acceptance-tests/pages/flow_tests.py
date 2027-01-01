@@ -57,6 +57,7 @@ class ShopDatabase(fc.Source):
 
 
 class Warehouse(fc.Destination):
+    write_mode = "upsert"
     repeat_safe = "update_by_key"
 
     def write_each(self, ctx, change):
@@ -206,6 +207,7 @@ from fcon_sdk.testing import %(check)s
 
 
 class Crm(fc.Destination):
+    write_mode = "upsert"
     repeat_safe = "update_by_key"
 
     def __init__(self, name):

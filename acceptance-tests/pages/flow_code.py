@@ -35,6 +35,9 @@ ORDER_TOTAL = "12.00"
 # The phrases of the scenarios, as the flow library says them.
 NO_KEY = "the dataset %s has no key"
 NAME_THE_KEY = "Name the field that identifies a record"
+NO_WRITE_MODE = "does not say how it writes"
+SET_A_WRITE_MODE = "Set write_mode to one of %s."
+WRITE_MODES = ("upsert", "replace_slice", "append")
 NOT_A_WHOLE_NUMBER = "%s set for the environment is %r, not a whole number"
 GIVE_A_WHOLE_NUMBER = "Give a whole number, such as %d."
 MISSING = "%s is missing"
@@ -105,13 +108,14 @@ class ShopDatabase(fc.Source):
 
 
 %(settings_class)sclass Crm(fc.Destination):
-    repeat_safe = "idempotency_key"
+%(crm_write_mode)s    repeat_safe = "idempotency_key"
 %(settings_line)s
     def write_each(self, ctx, change):
         return fc.Outcome("applied")
 
 
 class Warehouse(fc.Destination):
+    write_mode = "upsert"
     repeat_safe = "update_by_key"
 
     def write_each(self, ctx, change):
@@ -176,6 +180,10 @@ class FlowCode:
     def without_key(self):
         self.dataset["key"] = None
 
+    def crm_says_no_write_mode(self):
+        """The destination "crm" says nothing of how it writes."""
+        self.crm["write_mode"] = None
+
     def crm_settings(self, batch_size=None, region=None, secret=None, secret_optional=False):
         """The settings of the destination "crm": a batch size's default, a
         region's (options, default), a secret's name and whether "crm" can do without it."""
@@ -227,6 +235,7 @@ class FlowCode:
         return _MODULE % {
             "settings_class": settings_class,
             "settings_line": settings_line,
+            "crm_write_mode": "" if self.crm.get("write_mode", "upsert") is None else '    write_mode = "upsert"\n',
             "dataset": self._dataset_text(),
             "flow": self.flow,
             "routes": routes,
@@ -343,11 +352,13 @@ class FlowCode:
             return "the secret's value was shown: %s" % printed
         return None if (secret in printed and MASK in printed) else "the secret is not shown masked: %s" % printed
 
-    def refused_with(self, message_part=None, fix_part=None):
-        """Why the latest run was not refused with those words, if it was not."""
+    def refused_with(self, message_part=None, fix_part=None, where=None):
+        """Why the latest run was not refused with those words, about `where`, if it was not."""
         error = self.result.error()
         if self.result.ended_well() or not error:
             return "expected a refusal: %r" % self.result
+        if where is not None and error.get("where") != where:
+            return "expected the refusal to be of %r: %r" % (where, error)
         if message_part is not None and message_part not in error.get("message", ""):
             return "expected the message to say %r: %r" % (message_part, error)
         if fix_part is not None and fix_part not in error.get("fix", ""):

@@ -72,6 +72,7 @@ def _received(block, op):
 
 
 class Warehouse(fc.Destination):
+    write_mode = "upsert"
     # Writes each change it gets to received.jsonl, unless a marker file says to misbehave.
 
     repeat_safe = "update_by_key"

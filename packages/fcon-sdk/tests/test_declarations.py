@@ -1,12 +1,13 @@
 """Declarations: `Dataset`, `Route`, `ParentRoute` and `Flow`, and every mistake they refuse (spec: flow-library; design decisions 3 and 5)."""
 
 import copy
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
 import fcon_sdk as fc
 from fcon_sdk.change_detection import ChangeDetection
+from fcon_sdk.connectors import WriteMode
 from fcon_sdk.core.partitions import Field
 from fcon_sdk.core.shape import ShapeField
 from fcon_sdk.partitioning import Split
@@ -246,6 +247,8 @@ def test_a_route_needs_a_destination():
 
 def test_a_destination_that_does_not_say_how_it_is_repeat_safe_is_refused():
     class Careless(fc.Destination):
+        write_mode = "upsert"
+
         def write_each(self, ctx: fc.Context, change: fc.Change) -> fc.Outcome:
             return fc.Outcome("applied")
 
@@ -256,6 +259,7 @@ def test_a_destination_that_does_not_say_how_it_is_repeat_safe_is_refused():
 
 def test_a_searching_destination_without_find_is_refused():
     class Searching(fc.Destination):
+        write_mode = "upsert"
         repeat_safe = "search_first"
 
         def write_each(self, ctx: fc.Context, change: fc.Change) -> fc.Outcome:
@@ -266,6 +270,7 @@ def test_a_searching_destination_without_find_is_refused():
 
 def test_a_destination_that_does_deletes_some_other_way_is_refused():
     class Erasing(fc.Destination):
+        write_mode = "upsert"
         repeat_safe = "update_by_key"
         deletes = "erase"  # pyright: ignore[reportAssignmentType] - what the test gives
 
@@ -283,6 +288,7 @@ def test_a_destination_whose_own_deletes_are_some_other_way_is_refused(crm: fc.D
 
 def test_a_destination_that_cannot_write_is_refused():
     class Silent(fc.Destination):
+        write_mode = "upsert"
         repeat_safe = "update_by_key"
 
     refused("cannot-write", fc.Route, Silent("silent"))
@@ -290,6 +296,7 @@ def test_a_destination_that_cannot_write_is_refused():
 
 def test_a_destination_without_a_name_is_refused():
     class Nameless(fc.Destination):
+        write_mode = "upsert"
         repeat_safe = "update_by_key"
 
         def __init__(self) -> None:
@@ -303,6 +310,7 @@ def test_a_destination_without_a_name_is_refused():
 
 def test_a_nameless_destination_may_still_have_a_named_route():
     class Nameless(fc.Destination):
+        write_mode = "upsert"
         repeat_safe = "update_by_key"
 
         def __init__(self) -> None:
@@ -314,20 +322,30 @@ def test_a_nameless_destination_may_still_have_a_named_route():
     assert fc.Route(Nameless(), name="erp").name == "erp"
 
 
-def test_an_unknown_write_mode_is_refused(crm: fc.Destination):
-    refused("bad-write-mode", fc.Route, crm, write_mode="merge")
+def test_a_destination_that_does_not_say_how_it_writes_is_refused_saying_what_to_set():
+    class Silent(fc.Destination):
+        repeat_safe = "update_by_key"
+
+        def write_each(self, ctx: fc.Context, change: fc.Change) -> fc.Outcome:
+            return fc.Outcome("applied")
+
+    error = refused("no-write-mode", fc.Route, Silent("silent"))
+
+    assert (error.where, error.message) == ("destination silent", "Silent does not say how it writes")
+    assert error.fix == "Set write_mode to one of upsert, replace_slice, append."
 
 
-def test_an_appending_route_needs_a_dedupe_key(crm: fc.Destination):
-    refused("dedupe-key", fc.Route, crm, write_mode="append")
+def test_a_destination_with_an_unknown_write_mode_is_refused(crm: fc.Destination):
+    crm.write_mode = cast(WriteMode, "merge")
+
+    refused("no-write-mode", fc.Route, crm)
 
 
-def test_only_an_appending_route_takes_a_dedupe_key(crm: fc.Destination):
-    refused("dedupe-key", fc.Route, crm, dedupe_key="event_id")
+@pytest.mark.parametrize("mode", ["upsert", "replace_slice", "append"])
+def test_a_route_writes_as_its_destination_says(crm: fc.Destination, mode: WriteMode):
+    crm.write_mode = mode
 
-
-def test_an_appending_route_keeps_its_dedupe_key(crm: fc.Destination):
-    assert fc.Route(crm, write_mode="append", dedupe_key="event_id").dedupe_key == "event_id"
+    assert fc.Route(crm).write_mode == mode
 
 
 def test_a_route_renamed_from_itself_is_refused(crm: fc.Destination):
@@ -378,7 +396,7 @@ def test_a_parent_route_names_the_parent_dataset_route_and_link(orders: fc.Datas
 
 
 def test_a_flow_wraps_each_destination_in_a_route(orders: fc.Dataset, crm: fc.Destination, warehouse: fc.Destination):
-    flow = fc.Flow("orders-sync", orders, to=[warehouse, fc.Route(crm, write_mode="upsert")], schedule="*/15 * * * *")
+    flow = fc.Flow("orders-sync", orders, to=[warehouse, fc.Route(crm)], schedule="*/15 * * * *")
 
     assert [route.name for route in flow.routes] == ["dw", "crm"]
     assert flow.route("crm").destination is crm
@@ -508,7 +526,8 @@ def test_a_route_over_a_table_becomes_a_route_per_row(orders: fc.Dataset, shop: 
 
 
 def test_the_routes_of_a_table_share_its_route_transforms(orders: fc.Dataset, shop: fc.Source, crm: fc.Destination):
-    fanned = fc.Route(stores(shop, crm), name="store-pos", write_mode="replace_slice")
+    crm.write_mode = "replace_slice"
+    fanned = fc.Route(stores(shop, crm), name="store-pos")
     flow = fc.Flow("prices", orders, to=[fanned])
 
     @fanned.transform

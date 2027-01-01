@@ -177,6 +177,7 @@ def test_the_flows_own_stream_is_bound_on_the_packages_connection(till: Connecto
 class Stock(fc.Destination):
     """The flow's own write of the till's stock counts."""
 
+    write_mode = "upsert"
     repeat_safe = "update_by_key"
 
     def write(self, ctx: fc.Context, block: fc.ChangeBlock) -> fc.Outcomes:

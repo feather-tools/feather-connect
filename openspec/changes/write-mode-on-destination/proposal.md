@@ -16,7 +16,8 @@ with what to add, instead of writing the wrong way.
   three operations of the DuckDB and Postgres connectors, the HTTP connector's and the flow library's
   test destinations say theirs; a connector package lists each operation's mode.
 - **BREAKING:** `Route` no longer takes `write_mode` or `dedupe_key`; a route writes as its destination
-  does.
+  does. `dedupe_key` goes altogether (the owner, 1-Jan-2027): an appending destination is repeat-safe in
+  its own way, as its `repeat_safe` says.
 - **Refused:** a destination that doesn't say how it writes, with what to add, when the code is
   checked (`fcon check`, a catalog written, a test run).
 - The hub is unchanged: it reads the route's mode from the catalog, which now takes it from the

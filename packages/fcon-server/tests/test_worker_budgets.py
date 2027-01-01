@@ -98,6 +98,7 @@ class Alternating(fc.Source):
 
 
 class Stock(fc.Destination):
+    write_mode = "upsert"
     # The shop's stock: each change posted by one call.
 
     repeat_safe = "update_by_key"

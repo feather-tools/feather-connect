@@ -44,16 +44,16 @@ check would write one way and be checked as another.
 The route's catalog item keeps its `write_mode` key, filled from the destination, so the server, which
 reads `definition ->> 'write_mode'`, and its tests need nothing. No migration.
 
-### 4. `dedupe_key`: as the owner answers on issue 209
+### 4. No `dedupe_key`: an appending destination is repeat-safe in its own way
 
-Nothing reads a route's `dedupe_key` today; the DuckDB and Postgres `append` skip a repeat by each
-change's idempotency key in their record of changes (ADR 0042). The question and its options are on
-issue 209; this decision records the answer.
+Nothing read a route's `dedupe_key`; the DuckDB and Postgres `append` skip a repeat by each change's
+idempotency key in their record of changes (ADR 0042). The owner chose on 1-Jan-2027 (issue 209, option
+A): `dedupe_key` goes, and an appending destination says only `write_mode = "append"`. A change that
+arrives twice is the connector's concern, as its `repeat_safe` says; one row per key is `upsert`.
 
-### 5. A slice replacer no longer checks the route at run time
-
-The DuckDB and Postgres slice replacers failed a block that was not the slice's whole state, "the route
-must replace slices". With the mode taken from the replacer itself that can't happen, so the check goes.
+Rejected (option B): skipping a record whose field value the table holds already, which would keep the
+oldest version and drop newer ones (convention 20); (option C) keeping it as a declaration nothing
+uses.
 
 ## Risks
 

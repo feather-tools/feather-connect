@@ -20,6 +20,7 @@ class Shop(fc.Source):
 
 
 class Crm(fc.Destination):
+    write_mode = "upsert"
     repeat_safe = "idempotency_key"
 
     def write_each(self, ctx, change):
