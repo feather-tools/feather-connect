@@ -172,17 +172,19 @@ class Gate:
         compares = needs_current(self._policy) or bool(self._waiting_groups)
         there = known(self._sending, self._slice_key, made.sent) if compares else {}
         judged_as = self._as_judged(made.sent, there)
-        if self._waiting_groups:
+        # Shaped again without them, a record may fall into a waiting group too: again until none does.
+        while self._waiting_groups:
             groups = {
                 each: waiting_group(self._policy, piece, self._waiting_groups) for each, piece in judged_as.items()
             }
             late = {key_of(each): group for each, group in groups.items() if group is not None}
+            if not late:
+                break
             behind |= {each.key: Behind(each, self._delivery, late[each.key]) for each in entries if each.key in late}
-            if late:
-                sources = [each for each in sources if key_of(each.change_id) not in late]
-                made = block_pieces(sources, self._sending.shaping, self._sending.ctx, key)
-                there = known(self._sending, self._slice_key, made.sent)
-                judged_as = self._as_judged(made.sent, there)
+            sources = [each for each in sources if key_of(each.change_id) not in late]
+            made = block_pieces(sources, self._sending.shaping, self._sending.ctx, key)
+            there = known(self._sending, self._slice_key, made.sent)
+            judged_as = self._as_judged(made.sent, there)
         pieces = tuple(each for each in made.sent if key_of(each.change_id) not in behind)
         judged_as = {each.change_id: judged_as[each.change_id] for each in pieces}
         self._shaped[number] = _Shaped(pieces, made.undeleted, judged_as, there, tuple(behind.values()))

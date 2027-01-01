@@ -201,3 +201,22 @@ def test_a_record_sent_again_that_the_route_sends_nothing_for_is_closed(warehous
     warehouse.run(sends_nothing)
 
     assert [(each.reason, each.state) for each in rows(warehouse)] == [(resending.SENDS_NOTHING, "resolved")]
+
+
+def test_a_released_delivery_that_takes_the_key_leaves_another_open_record_of_it_open(warehouse: Ledger):
+    row = refused_once(warehouse)
+    first = warehouse.deliveries()[0]
+    made = warehouse.run(lambda tx: resending.resend(tx, row.id))
+
+    def another_piece(tx: Transaction) -> None:  # refused at the same commit, say another piece of the record
+        values = {"dataset_id": warehouse.dataset_id, "route_id": warehouse.route_id, "block_number": 0}
+        piece = {**values, "row_index": 0, "key": "1001", "reason_kind": "refused", "reason": "piece 2 refused"}
+        tx.insert(SET_ASIDE_RECORD, {**piece, "state": "open", "delivery_id": first})
+
+    warehouse.run(another_piece)
+    answered(warehouse, warehouse.started(made), "applied")
+
+    assert [(each.reason, each.state) for each in rows(warehouse)] == [
+        ("unknown product", "resolved"),
+        ("piece 2 refused", "open"),
+    ]

@@ -84,8 +84,9 @@ engine's pass their route's `replaces_slices`. A change held again says what it 
 ### 7. Records behind a group are taken out before the block judged is shaped
 
 A record that follows a waiting group is found only once its block is shaped, since the group is
-matched on the shaped record. When any is found, the block is shaped again without them, and that
-shape is judged and its digest kept; the send shapes the same records, so a table transform sees the
+matched on the shaped record. When any is found, the block is shaped again without them, until no
+record more falls into a waiting group (each pass takes one out, so it ends), and that shape is judged
+and its digest kept; the send shapes the same records, so a table transform sees the
 same rows both times. The records taken out are judged when they are released, as today.
 
 Rejected: forbidding table transforms that look at other records, which blocks cut by size already
@@ -96,7 +97,8 @@ make fragile, and no check can see.
 - When a block's answer takes a record at commit C, an open set-aside record of that key on the route,
   at commit C and set aside by another delivery, is closed `resolved`, with the reason "already
   delivered"; one older than C is `replaced`, as today. A key a piece of which the same block refused is
-  left open.
+  left open, and a released delivery closes nothing this way, since it may carry only some pieces of a
+  record (an approved piece, say).
 - So Send again is no longer offered for it: the page offers it only on an open entry. Send again
   itself asks nothing more; a check there would guard a state the close above already prevents.
 - A released delivery that ends applied with an entry still `retrying` closes it `resolved`, with the

@@ -359,7 +359,10 @@ class Gate:
             compares = whole_needs_current(self._policy, replaces_slices=self._blocks.replaces_slice)
         is_compared = compares or bool(self.waiting_groups)
         looked = _Looked(read, shaped, self._look_up(read.block, shaped.pieces) if is_compared else {})
-        return self._without_followers(looked) if self.waiting_groups else looked
+        # Shaped again, a record may fall into a waiting group too: again until none does (Codex's review).
+        while self.waiting_groups and (left := self._without_followers(looked)) is not looked:
+            looked = left
+        return looked
 
     def _without_followers(self, looked: _Looked) -> _Looked:
         """The block without the records that follow a waiting group: each is taken out whole, to be shaped again later.

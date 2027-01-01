@@ -453,6 +453,28 @@ def test_a_table_transform_sees_only_what_is_sent_when_a_record_waits_behind_a_g
     assert [(each.key, (each.record or {}).get("rows")) for each in result.received("tills")] == [("1003", 1)]
 
 
+def _alone_in_dairy(table: Any, ctx: fc.Context) -> Any:
+    """A table transform that puts a record alone in its block in the department dairy."""
+    if table.num_rows != 1:
+        return table
+    column = table.schema.get_field_index("department")
+    return table.set_column(column, "department", pa.array(["dairy"]))
+
+
+def test_a_record_that_falls_into_a_waiting_group_once_shaped_again_waits_behind_it_too() -> None:
+    items = _item(1001, department="dairy"), _item(1002, department="dairy"), _item(1003, department="bakery")
+    route = _route(fc.Approval(group="department", rules={"price-moves": "price change > 30%, hold group"}))
+    route.transform_table(_alone_in_dairy)
+    shop = Shop(route, *items)
+    shop.run()
+    shop.change(1001, "200.00", department="dairy")
+    shop.run()
+    shop.change(1002, "110.00", department="dairy")
+    shop.change(1003, "110.00", department="bakery")
+    result = shop.run()
+    assert (_sent(result), [(each.key, each.behind) for each in result.holds("tills")]) == ([], [("1001", 2)])
+
+
 def test_a_change_behind_another_is_kept_when_the_rest_of_its_delivery_waits_whole() -> None:
     rules = {"price-moves": "price change > 30%", "no-free-items": "price < 1.00, hold delivery"}
     shop = Shop(_route(fc.Approval(rules=rules)))

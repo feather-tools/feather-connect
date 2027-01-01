@@ -185,6 +185,27 @@ def test_a_delivery_judged_whole_is_shaped_without_what_waits_behind_a_group(rou
     assert still_waiting(orders) == [("1001", "approval"), ("1002", "earlier")]
 
 
+class AloneInDairyShop(Shop):
+    """A shop whose route's table transform puts a record alone in its block under the note dairy."""
+
+    def shape(self, block: ChangeBlock, preconditions: frozenset[str]) -> ShapedBlock:
+        shaped = super().shape(block, preconditions)
+        if len(block.changes) != 1:
+            return shaped
+        dairy = tuple(replace(each, record={**(each.record or {}), "note": "dairy"}) for each in shaped.pieces)
+        return replace(shaped, pieces=dairy)
+
+
+def test_a_record_that_falls_into_a_waiting_group_once_shaped_again_waits_behind_it_too(route: NewRoute):
+    settings = {"approval-group": "note", "approval-rule.low": "amount < 2.00, hold group", **OVER_TWO}
+    shop, orders = AloneInDairyShop(), route(settings, table_transforms=[{"name": "alone-in-dairy"}])
+    deliver(orders, shop, noted(1001, "dairy", amount="1.00"))
+
+    deliver(orders, shop, noted(1002, "dairy"), noted(1003, "bakery"))
+
+    assert (shop.got, still_waiting(orders)) == ([], [("1001", "approval"), ("1002", "earlier"), ("1003", "earlier")])
+
+
 def test_a_later_change_of_a_record_behind_a_group_waits_with_it(route: NewRoute):
     shop, orders = by_note(route)
     deliver(orders, shop, noted(1002, "dairy"))
