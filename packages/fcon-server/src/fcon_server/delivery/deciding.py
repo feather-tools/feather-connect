@@ -24,8 +24,8 @@ from psycopg.types.json import Jsonb
 
 from fcon_sdk.core.gate_judging import NOT_KNOWN_HOW_MANY
 from fcon_server.delivery import behind, kept, ledger, verdicts
-from fcon_server.delivery.hold_changes import Totals, totals_of
-from fcon_server.delivery.hold_groups import MOST_READ, ChangeGroup, all_of, shown_group
+from fcon_server.delivery.hold_changes import Totals, held_changes, totals_of
+from fcon_server.delivery.hold_groups import MOST_READ, ChangeGroup, shown_group
 from fcon_server.delivery.operating import catch_up_after, superseded_another, was_partly_sent
 from fcon_server.delivery.order import lock_slices
 from fcon_server.delivery.parts import CHANGES, DELETES, Part, chosen, waiting_of
@@ -172,7 +172,7 @@ def covered(store: Store, caller: Caller, hold_id: UUID, part: Part, row_version
         found = replace(found, new=sum(each.change_kind == "new" for each in named.records))
         if part.group is None or len(waiting) > MOST_READ:
             return found
-        group, number = shown_group(all_of(tx, hold_id, None), part.group, may_see=caller.may_see_personal_data)
+        group, number = shown_group(held_changes(tx, hold_id, None), part.group, may_see=caller.may_see_personal_data)
         return replace(found, group=group, number=number)
 
 

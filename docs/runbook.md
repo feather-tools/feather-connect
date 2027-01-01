@@ -1053,8 +1053,6 @@ fewer than 10.
   symbols: after going back to one, set the rule again in words.
 - **To stop the gate at once:** `fcon settings set <route> approval never --reason "..."`, or the
   same mode on the What waits tab. A rule or limit the flow requires stays.
-- **Going back to the version before the gate:** decide every waiting hold first. That version
-  ignores the kept changes, so an undecided hold of records is never sent.
 - **When to escalate:** a hold that shows no changes while it waits, or a delivery held with a
   reason that names no rule.
 

@@ -38,7 +38,7 @@ from fcon_server.delivery.order import BeingDelivered, Paused, Started, WaitingB
 from fcon_server.delivery.verdicts import KeptVerdict
 from fcon_server.hosting.process import Crash, StopReason, crash_of
 from fcon_server.store.context import Context
-from fcon_server.store.tables import CATALOG_DEFINITION, CATALOG_ENTRY, DELIVERY, HOLD, PACKAGE_VERSION, PARTITION
+from fcon_server.store.tables import CATALOG_DEFINITION, CATALOG_ENTRY, DELIVERY, PACKAGE_VERSION, PARTITION
 from fcon_server.store.transaction import Store, Transaction
 from fcon_server.users.rights import Caller
 
@@ -325,16 +325,6 @@ class Ledger:
 
         self.run(hold)
         return attempt
-
-    def hold_unseen(self, delivery_id: UUID) -> None:
-        """Holds the delivery whole as a version before the approval gate did, as it was made: nothing of it is kept."""
-
-        def hold(tx: Transaction) -> None:
-            ledger.move(tx, ledger.read(tx, delivery_id, held=True), "held")
-            values = {"kind": "delivery", "route_id": self.route_id, "dataset_id": self.dataset_id}
-            tx.insert(HOLD, {**values, "delivery_id": delivery_id, "state": "waiting"})
-
-        self.run(hold)
 
     def take_out(self, attempt: Started, *held: ToHold, block: int = 0, per_group: bool = False) -> None:
         """Takes these changes of the delivery's block, of its version, out to wait for approval."""

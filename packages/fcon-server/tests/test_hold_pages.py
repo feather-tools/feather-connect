@@ -294,26 +294,6 @@ def test_a_hold_of_a_replaced_change_says_only_what_its_last_decision_covered(
     assert words(page(client, path), ".opening") == ["Approved: 3 changes by its last decision."]
 
 
-def test_a_hold_from_before_its_changes_were_kept_says_so_and_is_decided(
-    client: TestClient, route: NewRoute, site: Site
-):
-    records, (_, whole) = three_moves(route), a_whole_delivery_that_deletes(route)
-    with psycopg.connect(site.url) as connection:
-        connection.execute("DELETE FROM fcon.kept_change_block")
-
-    shown = [page(client, path_of(each)) for each in (records, whole)]
-
-    assert [words(each, ".opening")[0].partition(" to go")[0] for each in shown] == [
-        "3 changes wait",
-        "The delivery waits",
-    ]
-    assert [words(each, ".note")[0].partition(" was not kept")[0] for each in shown] == [
-        "What 3 changes would do",
-        "The delivery waits as a whole: every delivery needs approval.",
-    ]
-    assert "What the delivery would do was not kept" in " ".join(words(shown[1], ".note"))
-
-
 def test_an_address_the_database_could_not_hold_is_the_first_page_or_not_found(client: TestClient, route: NewRoute):
     path = path_of(three_moves(route))
 

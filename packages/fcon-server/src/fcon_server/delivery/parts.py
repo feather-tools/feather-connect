@@ -10,7 +10,7 @@ possible ones could be guessed (design decision 11).
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, cast
 from uuid import UUID
 
 from fcon_sdk.core.gate_judging import group_digest
@@ -82,16 +82,14 @@ class Held(Waiting):
     """A change waiting in a hold of records: with the rule that holds it, and its row in the block that keeps it."""
 
     rule: str | None
-    kept_row: int | None
-    kept_number: int | None
-    change_kind: ChangeKind | None
+    kept_row: int
+    kept_number: int
+    change_kind: ChangeKind
 
     @property
-    def place(self) -> Place | None:
-        """Where the change is kept; None for one held before changes were kept."""
-        if self.kept_number is None or self.kept_block_id is None or self.kept_row is None:
-            return None
-        return Place(self.kept_number, self.kept_block_id, self.kept_row)
+    def place(self) -> Place:
+        """Where the change is kept: `waiting_of` reads it joined to its kept block, so it has one."""
+        return Place(self.kept_number, cast(UUID, self.kept_block_id), self.kept_row)
 
 
 _WAITING_OF_HOLD = """
@@ -101,7 +99,7 @@ _WAITING_OF_HOLD = """
     FROM fcon.waiting_record w
     LEFT JOIN fcon.version v ON v.tenant_id = %(tenant_id)s AND v.id = w.version_id
     JOIN fcon.delivery d ON d.tenant_id = %(tenant_id)s AND d.id = coalesce(w.origin_delivery_id, w.delivery_id)
-    LEFT JOIN fcon.kept_change_block k ON k.tenant_id = %(tenant_id)s AND k.id = w.kept_block_id
+    JOIN fcon.kept_change_block k ON k.tenant_id = %(tenant_id)s AND k.id = w.kept_block_id
     WHERE w.tenant_id = %(tenant_id)s AND w.hold_id = %(hold_id)s AND w.state = 'waiting'
     ORDER BY w.id
 """
@@ -147,7 +145,7 @@ def chosen(tx: Transaction, waiting: Sequence[Held], part: Part, route_id: UUID 
     if missing:
         raise NothingOfItWaitsError(f"no change of these waits in it: {', '.join(sorted(missing))}")
     found = [each for each in found if not part.keys or each.key in part.keys]
-    return _of_kinds(found, _deletes_of(tx, found), part.kinds)
+    return _of_kinds(found, _deletes_of(found), part.kinds)
 
 
 def _of_kinds(found: list[Held], deletes: frozenset[UUID], kinds: frozenset[Kind] | None) -> Chosen:
@@ -181,15 +179,13 @@ def digest_of(change: KeptChange, field: str) -> str:
     return group_digest(group_value(change, field))
 
 
-def _deletes_of(tx: Transaction, found: Sequence[Held]) -> frozenset[UUID]:
-    """Which of the waiting changes delete their record: as counted when they were held, else as they are kept."""
-    counted = {each.id for each in found if each.change_kind == "delete"}
-    changes = kept_of(tx, [each for each in found if each.change_kind is None])
-    return frozenset(counted | {each for each, change in changes.items() if change.op == "delete"})
+def _deletes_of(found: Sequence[Held]) -> frozenset[UUID]:
+    """Which of the waiting changes delete their record, as counted when they were held."""
+    return frozenset(each.id for each in found if each.change_kind == "delete")
 
 
 def kept_of(tx: Transaction, found: Sequence[Held]) -> dict[UUID, KeptChange]:
     """What is kept of each of the waiting changes, by the row's id."""
-    places = {each.id: place for each in found if (place := each.place) is not None}
+    places = {each.id: each.place for each in found}
     blocks = kept.read(tx, {place.kept_block_id for place in places.values()}) if places else {}
     return {each: blocks[place.kept_block_id][place.row] for each, place in places.items()}

@@ -537,26 +537,6 @@ def test_an_approved_delivery_records_the_deletes_the_destination_skips(route: N
     assert [each[:2] for each in answers] == [("1001", "applied"), ("1002", "skipped")]
 
 
-def test_a_delivery_approved_before_its_changes_were_kept_waits_once_more(route: NewRoute):
-    shop, prices_out = Shop(), route({"approval": "every-delivery"})
-    delivery_id = prices_out.seal(an_order(1001))
-    prices_out.hold_unseen(delivery_id)
-    approve(prices_out)
-
-    state = send(prices_out, shop, prices_out.started(delivery_id))
-
-    assert (state, [each.key for each in kept_changes(prices_out)]) == ("held", ["1001"])
-
-
-def test_one_approved_before_the_gate_waits_once_more_even_if_nothing_holds_it_now(route: NewRoute):
-    shop, prices_out = Shop(), route({"approval": "never"})
-    delivery_id = prices_out.seal(an_order(1001))
-    prices_out.hold_unseen(delivery_id)
-    approve(prices_out)
-
-    assert send(prices_out, shop, prices_out.started(delivery_id)) == "held"
-
-
 # A route that replaces slices.
 
 

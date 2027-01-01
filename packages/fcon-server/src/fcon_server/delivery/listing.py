@@ -23,6 +23,7 @@ from fcon_server.data.blocks import decode_records
 from fcon_server.data.lookups import LookedUp
 from fcon_server.data.snapshot import SnapshotError, content_as_of
 from fcon_server.data.versions import Dataset
+from fcon_server.delivery import kept
 from fcon_server.delivery.routes import dataset_of
 from fcon_server.store.transaction import Transaction
 
@@ -170,21 +171,21 @@ class _DeliveryRow:
 
 # What of a delivery's records is set aside now, or waits, and for what: its own counts say how many ever were.
 # All that a delivery held whole keeps to be decided waits for approval, though none was taken out.
-OPEN_NOW: LiteralString = """
+OPEN_NOW: LiteralString = (
+    """
     (SELECT count(*) FROM fcon.set_aside_record s WHERE s.tenant_id = %(tenant_id)s AND s.delivery_id = d.id
         AND s.state = 'open') AS set_aside,
     (SELECT count(*) FROM fcon.waiting_record w WHERE w.tenant_id = %(tenant_id)s AND w.delivery_id = d.id
         AND w.state = 'waiting' AND w.waits_for = 'approval')
-    + CASE WHEN d.state <> 'held' THEN 0 ELSE (
-        SELECT coalesce(sum(k.new_count + k.update_count + k.delete_count), 0)::bigint FROM fcon.kept_change_block k
-        WHERE k.tenant_id = %(tenant_id)s AND k.delivery_id = d.id AND NOT EXISTS (
-            SELECT FROM fcon.waiting_record w WHERE w.tenant_id = %(tenant_id)s AND w.kept_block_id = k.id)
-    ) END AS waiting_for_approval,
+    + CASE WHEN d.state <> 'held' THEN 0 ELSE """  # noqa: S608  # the text put in is kept's own
+    + kept.whole_count("d.id")
+    + """ END AS waiting_for_approval,
     (SELECT count(*) FROM fcon.waiting_record w WHERE w.tenant_id = %(tenant_id)s AND w.delivery_id = d.id
         AND w.state = 'waiting' AND w.waits_for = 'parent') AS waiting_for_parent,
     (SELECT count(*) FROM fcon.waiting_record w WHERE w.tenant_id = %(tenant_id)s AND w.delivery_id = d.id
         AND w.state = 'waiting' AND w.waits_for = 'earlier') AS waiting_for_earlier
 """
+)
 _DELIVERIES_READ: LiteralString = """
     SELECT d.id, d.partition_id, p."values", p.labels, v.number AS version, d.commit_number, d.kind, d.content,
         d.state, CASE WHEN d.state = 'held' THEN coalesce(d.verdict ->> 'why', d.reason) ELSE d.reason END AS reason,

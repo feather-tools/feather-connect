@@ -68,7 +68,6 @@ from fcon_server.store.transaction import Store, Transaction
 
 HOLDS_A_SECRET = "it needs approval and holds a secret of the connection, so it can't be kept to wait"  # noqa: S105  # a reason
 REJECTED_BEFORE = "was rejected before, and sent again"
-NOT_SEEN = "it was approved before its changes could be shown"
 
 
 class CannotKeepError(Exception):
@@ -145,7 +144,7 @@ def judged(
         if delivery.state == "reversing":
             return None
         found = route(tx, delivery.route_id)
-        approval = "as kept" if delivery.content == "kept" else verdicts.approval_of(tx, delivery)
+        is_approved = delivery.content == "kept" or verdicts.is_approved(tx, delivery)
         blocks = AttemptBlocks(store, context, attempt, host, found, delivery)
         blocks.taken_out = sending.taken_out(tx, delivery.id)
         gate = Gate(blocks)
@@ -153,13 +152,10 @@ def judged(
         gate.waiting_groups = behind.waiting_groups(tx, delivery) if may_follow else {}
         gate.rejected_before = rejected_keys(tx, delivery.id)
         may_leave_out = bool(blocks.taken_out or gate.rejected_before) or may_follow
-        is_judged = approval == "none" and (gate.needs_whole(tx) or judges_pieces(found.policy) or may_leave_out)
-    if approval == "as kept":
+        is_judged = not is_approved and (gate.needs_whole(tx) or judges_pieces(found.policy) or may_leave_out)
+    if is_approved:
         approved = Approved(blocks)
         return "held" if delivery.content != "kept" and approved.waits_again(on_held) else approved
-    if approval == "not seen":
-        gate.hold_whole(gate.count(), on_held, because=NOT_SEEN)
-        return "held"
     if not is_judged:
         return None
     if gate.is_whole_needed and gate.waits_whole(on_held):
@@ -215,7 +211,7 @@ class Gate:
             return False
         counted = self.count()
         if counted.verdict.is_whole:
-            self.hold_whole(counted, on_held)
+            self._hold_whole(counted, on_held)
             return True
         self.verdict = counted.verdict
         with self._blocks.store.transaction(self._blocks.context) as tx:
@@ -247,11 +243,9 @@ class Gate:
         removed = {key_of(each) for each in counted.removed}
         return Counter({MASS_DELETE: len(removed)} if counted.verdict.mass_delete is not None and removed else {})
 
-    def hold_whole(
-        self, counted: _Counted, on_held: Callable[[Transaction], None], *, because: str = EVERY_DELIVERY
-    ) -> None:
-        """Keeps every change of the delivery still to send and holds it, for `because` when its policy gives no reason."""
-        verdict = replace(counted.verdict, is_whole=True, why=counted.verdict.why or because)
+    def _hold_whole(self, counted: _Counted, on_held: Callable[[Transaction], None]) -> None:
+        """Keeps every change of the delivery still to send and holds it, for every delivery's reason when its policy gives none."""
+        verdict = replace(counted.verdict, is_whole=True, why=counted.verdict.why or EVERY_DELIVERY)
         matched = self._matched_by_removal(counted)
         unkept: list[Answer] = []
         blocks: list[NewKeptBlock] = []

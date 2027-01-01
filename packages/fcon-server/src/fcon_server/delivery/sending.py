@@ -337,19 +337,26 @@ class _ApprovedBlock:
 
 
 def _approved_changes(tx: Transaction, delivery: Delivery, block: int, attempt: Started) -> _ApprovedBlock | None:
-    """The block's changes as they were kept, when an approver let them go; None for a delivery nobody had to approve."""
-    if delivery.content == "kept":
-        return _released_kept_changes(tx, delivery, block, attempt.block_size)
+    """The block's changes as they were kept, when an approver let them go; None for a delivery nobody had to approve.
+
+    Both sizes of hold come back the same way (`kept.approved_block`): a delivery released from a hold of
+    records, or one approved as a whole.
+    """
+    released = delivery.content == "kept"
     if "is approved" not in attempt.cache:  # it can't change while the attempt runs: only a held delivery is decided
-        attempt.cache["is approved"] = verdicts.approval_of(tx, delivery) == "as kept"
+        attempt.cache["is approved"] = released or verdicts.is_approved(tx, delivery)
     if not attempt.cache["is approved"]:
         return None
-    found = [each for stored in kept.of_whole_delivery(tx, delivery.id, block) for each in stored.changes]
+    found = kept.approved_block(tx, delivery.id, block, attempt.block_size, whole=not released)
     changes = {
-        role: [_as_change(each, Origin(each.version_id, delivery.id)) for each in found if each.role == role]
+        role: [
+            _as_change(each.change, Origin(each.change.version_id, each.from_delivery_id))
+            for each in found
+            if each.change.role == role
+        ]
         for role in ("sent", "undeleted")
     }
-    as_kept = {each.change_id: Approved(each) for each in found if each.role == "sent"}
+    as_kept = {each.change.change_id: Approved(each.change, each.group) for each in found if each.change.role == "sent"}
     return _ApprovedBlock(changes["sent"], as_kept, tuple(changes["undeleted"]))
 
 
@@ -358,41 +365,6 @@ def _as_change(change: KeptChange, origin: Origin) -> Change:
     where = (change.block_number, change.row_index, change.commit_number)
     record = dict(change.record or {})
     return Change(change.change_id, change.key, change.op, record, *where, origin, sent_key=change.sent_key)
-
-
-@dataclass(frozen=True)
-class _ReleasedKept:
-    """Where a change released as it was kept is: its kept block and row, and the delivery it was taken out of."""
-
-    kept_block_id: UUID
-    kept_row: int
-    from_delivery_id: UUID
-    group_digest: str | None
-
-
-# In the order they would have gone: of the delivery each was taken out of, its block, and the row in it.
-_RELEASED_KEPT = """
-    SELECT w.kept_block_id, w.kept_row, coalesce(w.origin_delivery_id, w.delivery_id) AS from_delivery_id, w.group_digest
-    FROM fcon.waiting_record w
-    JOIN fcon.kept_change_block k ON k.tenant_id = %(tenant_id)s AND k.id = w.kept_block_id
-    JOIN fcon.delivery d ON d.tenant_id = %(tenant_id)s AND d.id = w.delivery_id
-    WHERE w.tenant_id = %(tenant_id)s AND w.released_delivery_id = %(delivery_id)s
-    ORDER BY d.commit_number, d.id, k.block_number, k.id, w.kept_row
-"""
-
-
-def _released_kept(tx: Transaction, delivery: Delivery) -> list[_ReleasedKept]:
-    """The kept changes released into the delivery, in the order they would have gone without waiting."""
-    return tx.fetch_all(_ReleasedKept, _RELEASED_KEPT, {"delivery_id": delivery.id})
-
-
-def _released_kept_changes(tx: Transaction, delivery: Delivery, block: int, size: int) -> _ApprovedBlock:
-    """The kept changes in the released delivery's block `block` of `size` changes."""
-    rows = _released_kept(tx, delivery)[block * size : (block + 1) * size]
-    blocks = kept.read(tx, {row.kept_block_id for row in rows})
-    found = [(row, blocks[row.kept_block_id][row.kept_row]) for row in rows]
-    changes = [_as_change(change, Origin(change.version_id, row.from_delivery_id)) for row, change in found]
-    return _ApprovedBlock(changes, {change.change_id: Approved(change, row.group_digest) for row, change in found})
 
 
 @dataclass(frozen=True)
@@ -514,7 +486,7 @@ def _block_count(tx: Transaction, delivery: Delivery, attempt: Started) -> int:
     if delivery.block_count is not None:
         return delivery.block_count
     if delivery.content == "kept":
-        rows = len(_released_kept(tx, delivery))
+        rows = kept.released_count(tx, delivery.id)
     else:
         rows = (
             len(state_of(tx, delivery, attempt.cache)) if delivery.content == "state" else _record_count(tx, delivery)

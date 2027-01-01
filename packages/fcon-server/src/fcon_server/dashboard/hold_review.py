@@ -15,8 +15,8 @@ from uuid import UUID
 from fcon_sdk.review import Review
 from fcon_server.delivery import deciding, hold_changes, verdicts
 from fcon_server.delivery.deciding import NoSuchHoldError
-from fcon_server.delivery.hold_changes import Totals, kept_page, place_of, totals_of, unkept_of
-from fcon_server.delivery.hold_groups import MOST_READ, ChangeGroup, Kept, all_of, counted_by_reason, grouped, of_group
+from fcon_server.delivery.hold_changes import Held, Totals, held_changes, kept_page, place_of, totals_of
+from fcon_server.delivery.hold_groups import MOST_READ, ChangeGroup, counted_by_reason, grouped, of_group
 from fcon_server.delivery.holds import HOLDS, HoldShown, Listed, following_of, shown_of
 from fcon_server.delivery.kept import KeptChange
 from fcon_server.delivery.parts import group_field
@@ -51,8 +51,7 @@ class HoldReview:
     `shown` is how many changes the page is of, `asked.only` narrowed; `previous` and `next` are where the
     pages beside it start. `grouped_by` is the route's group field, None when it has none.
     `may_delete_unseen` marks a delivery held as one whose deletes could not be counted; `gone` names a
-    few of the records a mass delete would delete. `unkept` is how many of its changes were not kept, so
-    can't be shown; None for a whole delivery kept nothing of. Once decided it has no changes, and `totals`
+    few of the records a mass delete would delete. Once decided it has no changes, and `totals`
     are those of its last decision, which `last` holds while part of it still waits;
     `decided_by` is the name a page shows who took that one by.
     """
@@ -78,7 +77,6 @@ class HoldReview:
     gone: tuple[SeenChange, ...] = ()
     behind: int = 0
     sees_values: bool = True
-    unkept: int | None = 0
     last: Totals | None = None
     decided_by: str | None = None
     is_route_in_code: bool = True
@@ -160,7 +158,7 @@ def _waiting(  # noqa: PLR0913  # the hold as read so far, what is asked of it, 
         asked = Asked()
     review = review_of(tx, hold.route_id)
     if totals.changes <= MOST_READ:
-        page = _of_read(all_of(tx, hold.id, held_whole), asked, grouped_by, review, may_see=may_see)
+        page = _of_read(held_changes(tx, hold.id, held_whole), asked, grouped_by, review, may_see=may_see)
     else:
         page = _of_big(tx, hold.id, held_whole, asked, totals)
     following = following_of(tx, hold)
@@ -192,11 +190,10 @@ def _waiting(  # noqa: PLR0913  # the hold as read so far, what is asked of it, 
         gone=tuple(seen_changes[len(page.changes) :]),
         behind=following.count,
         sees_values=may_see,
-        unkept=unkept_of(tx, hold.id, held_whole),
     )
 
 
-def _of_read(kept: list[Kept], asked: Asked, grouped_by: str | None, review: Review | None, *, may_see: bool) -> _Page:
+def _of_read(kept: list[Held], asked: Asked, grouped_by: str | None, review: Review | None, *, may_see: bool) -> _Page:
     """A page of a hold read whole: narrowed to the group asked for, the biggest change first for one who may see values."""
     field_name = grouped_by if asked.by == "field" else None
     groups = [] if asked.by == "record" else grouped(kept, field_name, may_see=may_see)

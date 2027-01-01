@@ -13,6 +13,7 @@ from uuid import UUID
 
 from fcon_sdk.core.gate_judging import MASS_DELETE
 from fcon_server.dashboard.paging import Key, parse_key
+from fcon_server.delivery import kept
 from fcon_server.delivery.holds import HOLDS, HoldShown, Listed, shown_of
 from fcon_server.store.transaction import Store, Transaction
 from fcon_server.users.names import names_of
@@ -109,7 +110,8 @@ class _Said:
 
 
 # What still waits of a waiting hold; of a decided one, the rules of all it held and how much that was.
-_SAID = """
+_SAID = (
+    """
     SELECT h.id, h.decided_by, h.decided_at,
         CASE WHEN h.kind = 'delivery' THEN d.verdict ->> 'why' END AS whole_why,
         d.verdict ->> 'mass_delete' AS mass_delete,
@@ -118,10 +120,9 @@ _SAID = """
                 AND (h.state <> 'waiting' OR w.state = 'waiting')) AS rules,
         CASE WHEN h.state <> 'waiting' AND h.kind = 'delivery'
                 THEN coalesce((h.decided_totals ->> 'changes')::integer, 0)
-            WHEN h.kind = 'delivery' THEN (
-                SELECT coalesce(sum(k.new_count + k.update_count + k.delete_count), 0) FROM fcon.kept_change_block k
-                WHERE k.tenant_id = %(tenant_id)s AND k.delivery_id = h.delivery_id AND NOT EXISTS (
-                    SELECT FROM fcon.waiting_record w WHERE w.tenant_id = %(tenant_id)s AND w.kept_block_id = k.id))
+            WHEN h.kind = 'delivery' THEN """  # noqa: S608  # the text put in is kept's own
+    + kept.whole_count("h.delivery_id")
+    + """
             ELSE (SELECT count(*) FROM fcon.waiting_record w
                 WHERE w.tenant_id = %(tenant_id)s AND w.hold_id = h.id
                     AND (h.state <> 'waiting' OR w.state = 'waiting'))
@@ -130,6 +131,7 @@ _SAID = """
     LEFT JOIN fcon.delivery d ON d.tenant_id = %(tenant_id)s AND d.id = h.delivery_id
     WHERE h.tenant_id = %(tenant_id)s AND h.id = ANY(%(ids)s)
 """
+)
 
 
 @dataclass(frozen=True)

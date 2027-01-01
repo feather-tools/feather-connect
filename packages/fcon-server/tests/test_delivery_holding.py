@@ -501,21 +501,14 @@ def test_a_delivery_held_again_keeps_only_its_last_changes(warehouse: Ledger):
     assert (kept_blocks(warehouse), [hold.state for hold in hold_rows(warehouse)]) == (1, ["approved", "waiting"])
 
 
-@pytest.mark.parametrize(
-    ("decided", "is_kept", "expected"),
-    [(True, True, "as kept"), (True, False, "not seen"), (False, True, "none")],
-    ids=["approved", "held-by-an-earlier-version", "never-approved"],
-)
-def test_an_approval_is_of_what_was_kept(warehouse: Ledger, decided: bool, is_kept: bool, expected: str):
+@pytest.mark.parametrize("decided", [True, False], ids=["approved", "never-approved"])
+def test_an_approval_is_of_what_was_kept(warehouse: Ledger, decided: bool):
     delivery_id = warehouse.seal(an_order(1001))
-    if is_kept:
-        warehouse.hold_whole(delivery_id)
-    else:
-        warehouse.hold_unseen(delivery_id)
+    warehouse.hold_whole(delivery_id)
     if decided:
         decide(warehouse, approve=True)
 
-    assert warehouse.run(lambda tx: verdicts.approval_of(tx, ledger.read(tx, delivery_id))) == expected
+    assert warehouse.run(lambda tx: verdicts.is_approved(tx, ledger.read(tx, delivery_id))) is decided
 
 
 # What an operator does with a held delivery.
