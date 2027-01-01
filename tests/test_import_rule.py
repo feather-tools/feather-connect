@@ -10,6 +10,7 @@ change (the kit's modules say what is promised). Its own tests may.
 """
 
 import ast
+import importlib.util
 from collections.abc import Iterable
 from pathlib import Path
 from types import ModuleType
@@ -30,7 +31,18 @@ INTERNAL = ("fcon_sdk.boundary", "fcon_sdk.core")  # and every module inside the
 INTERNAL_INSIDE = ("fcon_sdk.engine",)  # the package itself is public (the test engine), what is inside it is not
 
 
+def is_library_module(name: str) -> bool:
+    """Whether `name` is a module of the flow library, not a name one of its modules gives."""
+    if not name.startswith("fcon_sdk."):
+        return False
+    try:
+        return importlib.util.find_spec(name) is not None
+    except ModuleNotFoundError:
+        return False
+
+
 def imported_modules(source: Path) -> set[str]:
+    """The modules a file imports, a flow library module named in `from <package> import <module>` included."""
     tree = ast.parse(source.read_text(encoding="utf-8"), filename=str(source))
     names: set[str] = set()
     for node in ast.walk(tree):
@@ -38,6 +50,7 @@ def imported_modules(source: Path) -> set[str]:
             names.update(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
             names.add(node.module)
+            names.update(each for alias in node.names if is_library_module(each := f"{node.module}.{alias.name}"))
     return names
 
 
@@ -153,3 +166,20 @@ def test_the_rule_sees_an_internal_import_in_a_connectors_code(tmp_path: Path):
     assert internal_imports(kit_code(tmp_path), tmp_path) == {
         "packages/connectors/fcon-connector-till/src/fcon_connector_till/calls.py: fcon_sdk.boundary.web"
     }
+
+
+@pytest.mark.parametrize(
+    ("line", "internal"),
+    [
+        ("from fcon_sdk import core\n", {"fcon_sdk.core"}),
+        ("from fcon_sdk.engine import clock\n", {"fcon_sdk.engine.clock"}),
+        ("from fcon_sdk.engine import MemoryEngine\n", set[str]()),
+        ("from fcon_sdk.kit import web\n", set[str]()),
+    ],
+    ids=["library-package", "engine-module", "engine-name", "kit-module"],
+)
+def test_the_rule_sees_an_internal_module_imported_from_its_package(tmp_path: Path, line: str, internal: set[str]):
+    source = tmp_path / "calls.py"
+    source.write_text(line, encoding="utf-8")
+
+    assert {each.split(": ")[1] for each in internal_imports([source], tmp_path)} == internal

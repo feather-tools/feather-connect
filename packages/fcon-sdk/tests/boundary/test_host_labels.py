@@ -160,3 +160,13 @@ def test_labels_past_the_block_s_share_of_the_header_wait_for_a_later_block() ->
 
 def test_a_record_that_names_no_slice_labels_nothing() -> None:
     assert SliceLabeller(_dataset({"shop": "North"})).of([CrossingRecord("3", {"order_id": 3})]) == []
+
+
+def test_a_split_dataset_without_a_label_function_drops_the_labels_its_slices_had() -> None:
+    split = fc.Dataset(
+        "orders", source=MemorySource(key="order_id"), key="order_id", partition=fc.ByValue("shop"), change=fc.Full()
+    )
+
+    given = SliceLabeller(split).of([CrossingRecord("1", {"order_id": 1, "shop": 1})])
+
+    assert given == [{"values": {"shop": 1}, "labels": {}}]
