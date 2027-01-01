@@ -152,10 +152,24 @@ def approvals(load: Load, folder: Path) -> Found:
                 hub.start_run(dataset)
                 until(hub, lambda: not hub.work_left(), f"{dataset}'s records to be sent")
             hub.count_up()
-        took = {name.rsplit("-", 1)[1]: seconds for name, seconds, _count in hub.rows(_SENT)}  # the last of each
+        took = changes_took(hub.rows(_SENT), load.sizes.approvals)
     return Found(
         {PLAIN: took[PLAIN], GATED: took[GATED]}, {GATED: f"{took[GATED] / took[PLAIN]:.1f} times as long as without"}
     )
+
+
+def changes_took(sent: Sequence[tuple[Any, ...]], size: int) -> dict[str, float]:
+    """How long each of the approvals' routes took to send its changes: its second delivery, the first brought the records.
+
+    Raises HubError unless each route sent twice, the second time every record: a number of another load says nothing.
+    """
+    took: dict[str, float] = {}
+    for dataset in (PLAIN, GATED):
+        mine = [(seconds, count) for name, seconds, count in sent if name.endswith(f"to-{dataset}")]
+        if len(mine) != 2 or mine[1][1] != size:  # the records, then their changes
+            raise HubError(f"{dataset} sent {[count for _seconds, count in mine]} records, not {size:,} twice")
+        took[dataset] = mine[1][0]
+    return took
 
 
 class Polls:
@@ -231,18 +245,24 @@ class Webhook:
             return [each.result() for each in sent]
 
     def _send(self, due: float) -> Event:
-        """Changes an order and tells the hub."""
+        """Changes an order and tells the hub; an event whose sender was free only after its longest wait is not sent.
+
+        So a server that takes events and never answers holds each sender for the rest of that wait at most, and the
+        events behind them do not pile up: every `send_for` ends within its time and one longest wait.
+        """
+        if (left_s := due + NOT_TAKEN_S - time.time()) <= 0:
+            return Event(due, None)
         with self._lock:
             key = self._dice.randint(1, self.load.orders)
             ((made),) = self.shop.change({"id": key, "price": 100})
             self.changes.append(Change(ROUTE, str(key), made["version"], due))
-        is_taken = self._post(json.dumps({"id": f"evt-{secrets.token_hex(8)}", "key": str(key)}).encode())
+        is_taken = self._post(json.dumps({"id": f"evt-{secrets.token_hex(8)}", "key": str(key)}).encode(), left_s)
         return Event(due, time.time() - due if is_taken else None)
 
-    def _post(self, body: bytes) -> bool:
-        """Whether the server answered that it has the event."""
+    def _post(self, body: bytes, within_s: float) -> bool:
+        """Whether the server answered, within so many seconds, that it has the event."""
         signed = "sha256=" + hmac.new(SECRET.encode(), body, hashlib.sha256).hexdigest()
-        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=NOT_TAKEN_S)
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=within_s)
         try:
             headers = {"Content-Type": "application/json", "X-Fcon-Signature": signed}
             connection.request("POST", f"/hooks/{LoadHub.package}.{ORDERS}", body=body, headers=headers)
@@ -251,6 +271,12 @@ class Webhook:
             return False
         finally:
             connection.close()
+
+
+def taken(events: Sequence[Event], case: str) -> None:
+    """Raises HubError when the server took none of the events: their wait then says the webhook is down, not slow."""
+    if all(each.answered_s is None for each in events):
+        raise HubError(f"the server took none of {len(events):,} events with {case}")
 
 
 def arrival_times(changes: Sequence[Change], shop: OutsideSystems, looked_at: float) -> tuple[list[float], int]:
@@ -280,6 +306,7 @@ def webhook(load: Load, folder: Path) -> Found:
         measured = sender.changes[warm:]
         time.sleep(load.arrive_within_s)
         check(hub, "the events to arrive")
+        taken(answering, "a destination that answers")
         times, arrived = arrival_times(measured, shop, time.time())
         if not arrived:
             raise HubError("no event arrived at the destination")
@@ -287,6 +314,7 @@ def webhook(load: Load, folder: Path) -> Found:
         shop.hold("write")
         silent = sender.send_for(load.silent_s)
         check_processes(hub, "the events of a silent destination")  # not its work, which fails here by design
+        taken(silent, "a destination that does not answer")
     slowest = max((answering, silent), key=lambda events: share(answer_times(events), 99))
     waits = answer_times(slowest)
     not_taken = sum(each.answered_s is None for each in [*answering, *silent])
@@ -365,13 +393,13 @@ def main(argv: Sequence[str], measures: Measures = measure) -> int:
             earlier = earlier_runs(args.earlier) if args.earlier else []
             folder = args.logs or Path(scratch)
             run = measures(Load(), args.only or list(MEASUREMENTS), folder.resolve())
+            lines = judged(run, earlier)
+            if args.out is not None:
+                args.out.write_text(report_json(run, lines) + "\n", encoding="utf-8")
         except Exception as problem:  # noqa: BLE001 - whatever stopped it says nothing about the speed: never exit code 1
             traceback.print_exc()
             print(f"load_run.py: {problem}", file=sys.stderr)
             return 2
-    lines = judged(run, earlier)
-    if args.out is not None:
-        args.out.write_text(report_json(run, lines) + "\n", encoding="utf-8")
     print(format_report(run, lines, earlier))
     return 1 if any(each.is_too_slow for each in lines) else 0
 

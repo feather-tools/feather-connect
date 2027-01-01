@@ -124,6 +124,61 @@ def test_an_event_with_no_server_was_not_taken(opened: ExitStack, free_port: int
     assert event.answered_s is None
 
 
+def test_a_server_that_never_answers_holds_the_events_for_their_longest_wait_only(
+    opened: ExitStack, hook: int, monkeypatch: pytest.MonkeyPatch
+):
+    _Hook.wait_s = 3.0  # far longer than the longest wait
+    monkeypatch.setattr(load_run, "NOT_TAKEN_S", 0.3)
+    monkeypatch.setattr(load_run, "SENDERS", 2)
+    sender = Webhook(Load(events_per_s=20, orders=5), _shop(opened), hook)
+
+    began = time.monotonic()
+    events = sender.send_for(1.0)
+
+    assert time.monotonic() - began < 2.0  # one after another, two at a time, they would take 3 s
+    assert len(events) == 20
+    assert all(each.answered_s is None for each in events)
+
+
+def test_events_of_which_the_server_took_none_stop_the_run():
+    load_run.taken([load_run.Event(1.0, None), load_run.Event(2.0, 0.5)], "a destination that answers")
+
+    with pytest.raises(HubError, match="the server took none of 2 events with a destination that answers"):
+        load_run.taken([load_run.Event(1.0, None), load_run.Event(2.0, None)], "a destination that answers")
+
+
+def test_the_approvals_take_the_time_of_their_changes_not_of_their_first_records():
+    sent = [
+        ("load-flows.to-plain", 9.0, 10),
+        ("load-flows.to-gated", 8.0, 10),
+        ("load-flows.to-plain", 2.0, 10),
+        ("load-flows.to-gated", 3.0, 10),
+    ]
+
+    assert load_run.changes_took(sent, 10) == {"plain": 2.0, "gated": 3.0}
+
+
+@pytest.mark.parametrize(
+    "sent",
+    [
+        [
+            ("load-flows.to-plain", 9.0, 10),
+            ("load-flows.to-gated", 8.0, 10),
+            ("load-flows.to-gated", 3.0, 10),
+        ],  # plain's changes never came
+        [
+            ("load-flows.to-plain", 9.0, 10),
+            ("load-flows.to-gated", 8.0, 10),
+            ("load-flows.to-plain", 2.0, 4),
+            ("load-flows.to-gated", 3.0, 10),
+        ],  # only some
+    ],
+)
+def test_approvals_of_another_load_stop_the_run(sent: list[tuple[str, float, int]]):
+    with pytest.raises(HubError, match="not 10 twice"):
+        load_run.changes_took(sent, 10)
+
+
 class _Warehouse(OutsideSystems):
     """A warehouse where order 1's second change arrived ten seconds after the epoch, and nothing else did."""
 
@@ -271,6 +326,10 @@ def test_a_run_that_could_not_finish_ends_with_2(capsys: pytest.CaptureFixture[s
     assert load_run.main([], stops) == 2
 
     assert "load_run.py: no hub" in capsys.readouterr().err
+
+
+def test_a_report_that_could_not_be_kept_ends_with_2(tmp_path: Path):
+    assert load_run.main(["--out", str(tmp_path / "missing" / "report.json")], _gives(20_000)) == 2
 
 
 def test_only_what_is_named_is_measured(tmp_path: Path):
