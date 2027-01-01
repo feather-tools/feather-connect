@@ -15,8 +15,10 @@ from fcon_server.store.clock import FixedClock
 from fcon_server.store.migrate import (
     LOCK_KEY,
     MIGRATIONS,
+    STARTING_SCHEMA,
     MigrationStatus,
     Ran,
+    UpgradeResult,
     checksum,
     migration_status,
     upgrade,
@@ -377,3 +379,34 @@ def test_an_upgrade_makes_the_inbox_days_beside_the_record_blocks(empty_database
     days = [name for (name,) in query(empty_database_url, INBOX_DAYS)]
 
     assert (len(days), days[0], days[-1]) == (91, "inbox_event_20261121", "inbox_event_20270219")
+
+
+# -- a database from before the starting schema (ADR 0068) -------------------------
+
+
+@pytest.fixture
+def old_url(empty_database_url: str, tmp_path: Path) -> str:
+    """A database upgraded by a version before the starting schema, by a migration this version has no file for."""
+    earlier = tmp_path / "earlier"
+    earlier.mkdir()
+    shutil.copy(MIGRATIONS / STARTING_SCHEMA, earlier / "20261121T1530Z_first_tables.sql")
+    upgrade(empty_database_url, FixedClock(NOW), directory=earlier)
+    return empty_database_url
+
+
+def test_a_database_from_before_the_starting_schema_is_not_upgraded(old_url: str, folder: Path):
+    before = query(old_url, "SELECT name FROM fcon.migration")
+
+    assert upgrade(old_url, FixedClock(NOW), directory=folder) == UpgradeResult(applied=(), is_too_old=True)
+    assert query(old_url, "SELECT name FROM fcon.migration") == before
+
+
+def test_a_new_database_is_not_from_before_the_starting_schema(empty_database_url: str, folder: Path):
+    assert not migration_status(empty_database_url, folder).is_too_old
+
+
+def test_a_newer_database_is_not_from_before_the_starting_schema(empty_database_url: str, folder: Path):
+    add(folder, "20991201T0000Z_newer.sql", "CREATE TABLE fcon.newer (n int);")
+    upgrade(empty_database_url, FixedClock(NOW), directory=folder)
+
+    assert not migration_status(empty_database_url).is_too_old

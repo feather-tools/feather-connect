@@ -10,6 +10,7 @@ from uuid import UUID
 
 import psycopg
 import pytest
+from psycopg.errors import NotNullViolation
 from psycopg.types.json import Jsonb
 
 from fcon_server.store.context import Context
@@ -130,7 +131,7 @@ def test_a_block_kept_in_the_database_has_its_data(store: Store, tenant: Context
     with pytest.raises(StoreError) as refused, store.transaction(tenant) as tx:
         tx.insert(RECORD_BLOCK, {"version_id": version["id"], "number": 1, "kind": "records", "row_count": 0})
 
-    assert broken_rule(refused.value) == "record_block_data_here"
+    assert isinstance(refused.value.__cause__, NotNullViolation)
 
 
 def test_a_block_made_today_goes_in_todays_partition(store: Store, tenant: Context):

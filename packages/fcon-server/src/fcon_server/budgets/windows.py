@@ -45,7 +45,7 @@ class Window:
     def used_now(self, *, is_urgent: bool) -> Used:
         """The calls used in the current window, in all and by urgent work, or by scheduled: none when the row's has passed.
 
-        An older release resets a row without its urgent calls, so they never count as more than all.
+        Urgent calls never count as more than all.
         """
         if self.window_start < self.current_start:
             return Used()

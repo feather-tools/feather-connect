@@ -108,7 +108,7 @@ def site(empty_database_url: str) -> Site:
     _force(url, "UPDATE fcon.task SET state = 'done' WHERE id = %s", plan_id)
     _force(url, "UPDATE fcon.run SET state = 'failed', created_at = %s WHERE id = %s", NOW - timedelta(hours=1), run_id)
     claimed = ClaimedTask(
-        context.tenant_id, read_id, "read", run_id, flow_id, "1.0", None, None, None, uuid4(), 1, 0, NOW, NOW
+        context.tenant_id, read_id, "read", run_id, flow_id, "1.0", None, None, uuid4(), 1, 0, NOW, NOW
     )
     TaskLogLines(store, context, claimed).keep(
         [

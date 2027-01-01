@@ -455,7 +455,7 @@ def step_still_administrator(context, name):
     assert still, why
 
 
-# -- the developer role is retired -------------------------------------------------
+# -- three roles ---------------------------------------------------------------------
 
 
 @when('the operator tries to add "{name}" as a developer from the command line')
@@ -463,7 +463,7 @@ def step_try_to_add_developer(context, name):
     context.user_commands.try_to_add_developer(name)
 
 
-@then("the command is refused, saying the developer role is retired and to give the operator role")
+@then("the command is refused, naming the three roles")
 def step_refused_as_developer(context):
     refused, why = context.user_commands.refused_as_developer()
     assert refused, why
@@ -473,30 +473,6 @@ def step_refused_as_developer(context):
 def step_no_user(context, name):
     none, why = context.user_commands.is_no_user(name)
     assert none, why
-
-
-@given("an install from before the developer role was retired")
-def step_install_from_before(context):
-    context.retired_role.install_from_before()
-
-
-@given('its user "{user}" and their token "{token}" have the developer role')
-def step_has_developer(context, user, token):
-    context.retired_role.has_developer(user, token)
-
-
-@then('"{user}" and the token "{token}" have the operator role')
-def step_are_operators(context, user, token):
-    upgrade = context.database_commands.result
-    assert upgrade.ended_well(), upgrade
-    problem = context.retired_role.operators_problem(user, token)
-    assert problem is None, problem
-
-
-@then("the audit log records both changes")
-def step_audit_both_changes(context):
-    problem = context.retired_role.recorded_problem()
-    assert problem is None, problem
 
 
 # -- every sign-in is recorded ----------------------------------------------------

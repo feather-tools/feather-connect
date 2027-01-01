@@ -36,7 +36,6 @@ def test_a_statement_other_than_the_engines_claim_and_scans_is_refused(store: St
 # costs what there is to sweep, not every task or run ever made.
 SCAN_INDEXES: dict[AcrossTenants, str] = {
     "expired_leases": "task_claimed",
-    "missed_task_wakes": "task_waiting_for_predecessor",
     "missed_run_wakes": "task_waiting_for_predecessor",
     "ended_day_runs": "run_day_running",
     "due_budget_waits": "task_waiting_for_budget",

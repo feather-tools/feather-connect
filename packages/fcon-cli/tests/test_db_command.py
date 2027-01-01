@@ -18,7 +18,7 @@ from fcon_cli.db import app_user, format_time, status_lines, upgrade_database, u
 from fcon_cli.main import main
 from fcon_cli.settings import DatabaseSettings
 from fcon_server.store.clock import FixedClock
-from fcon_server.store.migrate import LOCK_KEY, MIGRATIONS, MigrationStatus, Ran, UpgradeResult
+from fcon_server.store.migrate import LOCK_KEY, MIGRATIONS, STARTING_SCHEMA, MigrationStatus, Ran, UpgradeResult
 
 NOW = datetime(2026, 11, 21, 17, 30, 14, 666000, tzinfo=UTC)
 FILES = sorted(path.name for path in MIGRATIONS.glob("*.sql"))
@@ -47,9 +47,16 @@ def run(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, list[str],
 def test_an_upgrade_names_each_file_it_applied_then_how_many(database: str, capsys: pytest.CaptureFixture[str]):
     assert run(capsys, "db", "upgrade") == (
         0,
-        [*(f"applied {name}" for name in FILES), f"the database is up to date: {len(FILES)} upgrades applied."],
+        upgrade_lines(UpgradeResult(applied=tuple(FILES))),
         "",
     )
+
+
+def test_one_upgrade_applied_is_said_in_the_singular():
+    assert upgrade_lines(UpgradeResult(applied=("a.sql",))) == [
+        "applied a.sql",
+        "the database is up to date: 1 upgrade applied.",
+    ]
 
 
 def test_more_than_one_upgrade_applied_is_said_in_the_plural():
@@ -65,6 +72,42 @@ def test_an_upgrade_with_nothing_waiting_says_the_database_was_up_to_date(
     run(capsys, "db", "upgrade")
 
     assert run(capsys, "db", "upgrade") == (0, ["the database was already up to date."], "")
+
+
+@pytest.mark.database
+def test_an_upgrade_refuses_a_database_from_before_the_starting_schema(
+    database: str, capsys: pytest.CaptureFixture[str]
+):
+    run(capsys, "db", "upgrade")
+    with psycopg.connect(database) as connection:
+        _made_before_the_starting_schema(connection)
+
+    assert run(capsys, "db", "upgrade") == (
+        2,
+        [],
+        (
+            "error: the database was made by a version from before the first release, and can't be upgraded.\n"
+            "  Drop it, create it again empty, and run: fcon db upgrade. What it holds is lost.\n"
+        ),
+    )
+
+
+def _made_before_the_starting_schema(connection: psycopg.Connection) -> None:
+    """Makes an upgraded database read as one the replaced migrations made: the starting schema ran under an old name."""
+    connection.execute(
+        "UPDATE fcon.migration SET name = '20261121T1530Z_first_tables.sql' WHERE name = %s", [STARTING_SCHEMA]
+    )
+
+
+@pytest.mark.database
+def test_the_status_refuses_a_database_from_before_the_starting_schema(
+    database: str, capsys: pytest.CaptureFixture[str]
+):
+    run(capsys, "db", "upgrade")
+    with psycopg.connect(database) as connection:
+        _made_before_the_starting_schema(connection)
+
+    assert run(capsys, "db", "status") == (2, [], problems.database_too_old().text() + "\n")
 
 
 @pytest.mark.database

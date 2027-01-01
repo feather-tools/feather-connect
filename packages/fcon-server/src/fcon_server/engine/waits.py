@@ -33,7 +33,7 @@ class _Parked:
 # many times (for a budget, #46) is never failed by the sweeper's reclaim for it.
 _WAIT = """
     UPDATE fcon.task
-    SET state = 'waiting', waiting_reason = %(reason)s, waits_for_task_id = %(waits_for)s, claim_count = 0,
+    SET state = 'waiting', waiting_reason = %(reason)s, claim_count = 0,
         updated_at = %(now)s, updated_by = %(engine)s, row_version = row_version + 1
     WHERE tenant_id = %(tenant_id)s AND id = %(id)s AND state = 'claimed' AND claim_token = %(claim_token)s
     RETURNING id
@@ -42,7 +42,7 @@ _WAIT = """
 # A wait for a budget, fenced as `_WAIT` is: not before its full window ends, naming the budget.
 _WAIT_FOR_BUDGET = """
     UPDATE fcon.task
-    SET state = 'waiting', waiting_reason = 'budget', waits_for_task_id = NULL, waits_for_budget = %(budget)s,
+    SET state = 'waiting', waiting_reason = 'budget', waits_for_budget = %(budget)s,
         not_before = %(until)s, claim_count = 0,
         budget_waits_without_progress = CASE
             WHEN %(progressed)s THEN 0
@@ -62,7 +62,7 @@ _WAIT_FOR_BUDGET = """
 # next one), with that task's waits without progress counted on. A task waiting already keeps its wait.
 _HAND_BUDGET_WAIT = """
     UPDATE fcon.task
-    SET state = 'waiting', waiting_reason = 'budget', waits_for_task_id = NULL, waits_for_budget = %(budget)s,
+    SET state = 'waiting', waiting_reason = 'budget', waits_for_budget = %(budget)s,
         not_before = %(until)s,
         budget_waits_without_progress = CASE WHEN %(progressed)s THEN 0 ELSE (
             SELECT ran.budget_waits_without_progress
@@ -84,8 +84,8 @@ _WAKE = """
 """
 
 
-def wait(tx: Transaction, claimed: ClaimedTask, reason: WaitingReason, waits_for: UUID | None = None) -> None:
-    """Parks the claimed task as waiting for `reason`, and for the task `waits_for` when it names one.
+def wait(tx: Transaction, claimed: ClaimedTask, reason: WaitingReason) -> None:
+    """Parks the claimed task as waiting for `reason`.
 
     Spends no try and writes no attempt; clears the claim count, as a recorded end of the claim.
     Raises `LeaseLostError` when the claim's token is no longer the task's.
@@ -94,7 +94,6 @@ def wait(tx: Transaction, claimed: ClaimedTask, reason: WaitingReason, waits_for
         "id": claimed.id,
         "claim_token": claimed.claim_token,
         "reason": reason,
-        "waits_for": waits_for,
         "now": tx.now(),
         "engine": ENGINE,
     }

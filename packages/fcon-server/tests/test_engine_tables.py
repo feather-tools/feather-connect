@@ -124,7 +124,7 @@ def test_a_task_of_an_unknown_priority_is_refused(add_task: Insert):
     [
         {"kind": "plan"},
         {"kind": "read"},
-        {"kind": "read", "partition_id": A_PARTITION, "interval_at": AT},
+        {"kind": "read", "partition_id": A_PARTITION},
         {"kind": "seal", "partition_id": A_PARTITION},
         {"kind": "deliver", "delivery_id": A_DELIVERY},
         {"kind": "deliver", "delivery_id": A_DELIVERY, "partition_id": A_PARTITION, "run_id": None},
@@ -142,9 +142,7 @@ def test_a_task_with_the_references_its_kind_takes_goes_in(add_task: Insert, ref
         {"kind": "plan", "run_id": None},
         {"kind": "read", "delivery_id": A_DELIVERY},
         {"kind": "seal"},
-        {"kind": "seal", "partition_id": A_PARTITION, "interval_at": AT},
         {"kind": "deliver"},
-        {"kind": "deliver", "delivery_id": A_DELIVERY, "interval_at": AT},
     ],
     ids=repr,
 )
@@ -166,11 +164,6 @@ def test_a_waiting_task_of_an_unknown_reason_is_refused(add_task: Insert):
 def test_a_claimed_task_without_its_token_is_refused(add_task: Insert):
     with pytest.raises(psycopg.errors.CheckViolation):
         add_task(state="claimed", lease_ends_at=AT)
-
-
-def test_a_task_waiting_for_a_task_that_is_not_there_is_refused(add_task: Insert):
-    with pytest.raises(psycopg.errors.ForeignKeyViolation):
-        add_task(state="waiting", waiting_reason="predecessor", waits_for_task_id=new_id())
 
 
 def test_a_task_of_a_run_that_is_not_there_is_refused(add_task: Insert):
@@ -305,7 +298,6 @@ def test_every_reference_has_an_index_led_by_the_tenant(connection: Connection):
             ("task", "flow_id"),
             ("task", "partition_id"),
             ("task", "delivery_id"),
-            ("task", "waits_for_task_id"),
             ("task_attempt", "task_id"),
         }
     )

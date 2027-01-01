@@ -130,7 +130,7 @@ def test_a_route_started_twice_at_one_commit_reuses_its_open_start(warehouse: Le
 
 def test_a_route_needing_approval_starts_waiting_to_be_judged(warehouse: Ledger, set_setting: SetSetting):
     warehouse.seal(an_order(1001))
-    set_setting(warehouse.tenant, warehouse.route_id, "approval", "always")
+    set_setting(warehouse.tenant, warehouse.route_id, "approval", "every-delivery")
 
     warehouse.run(lambda tx: starting.start_route(tx, warehouse.route_id, "added"))
 

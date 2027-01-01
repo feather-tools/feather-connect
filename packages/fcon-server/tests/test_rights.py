@@ -3,7 +3,6 @@
 A table maps each action to the least role it needs, and a refusal is audited.
 """
 
-from collections.abc import Callable
 from dataclasses import replace
 
 import psycopg
@@ -21,12 +20,9 @@ from fcon_server.users.rights import (
     GrantMissingError,
     MayOnlyPublishError,
     NotAllowedError,
-    RetiredRoleError,
     Role,
     require,
     require_hold_approver,
-    role_given,
-    role_kept,
 )
 
 CONTEXT = Context(tenant_id="default", actor="user:1", request_id="r-1")
@@ -42,27 +38,6 @@ def test_the_roles_rise_from_viewer_to_administrator():
         Role.OPERATOR,
         Role.ADMINISTRATOR,
     ]
-
-
-@pytest.mark.parametrize("read", [role_given, role_kept])
-@pytest.mark.parametrize("role", list(Role))
-def test_a_role_is_read_as_itself(read: Callable[[str], Role], role: Role):
-    assert read(role.value) is role
-
-
-@pytest.mark.parametrize("read", [role_given, role_kept])
-def test_a_text_that_is_no_role_is_refused(read: Callable[[str], Role]):
-    with pytest.raises(ValueError, match="king"):
-        read("king")
-
-
-def test_the_developer_role_given_is_refused_saying_what_to_give():
-    with pytest.raises(RetiredRoleError, match="^the developer role is retired: give the operator role instead$"):
-        role_given("developer")
-
-
-def test_a_developer_the_database_keeps_is_an_operator():
-    assert role_kept("developer") is Role.OPERATOR
 
 
 def test_every_action_names_the_least_role_it_needs():

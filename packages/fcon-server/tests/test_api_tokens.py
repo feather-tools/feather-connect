@@ -267,14 +267,6 @@ def test_a_disabled_users_token_gives_no_caller(at_now: Store, tenant: Context, 
     assert token_caller(at_now, tenant, made.token) is None
 
 
-def test_a_token_without_a_user_gives_no_caller(at_now: Store, tenant: Context, database_url: str):
-    made = make_token(at_now, administrator(tenant), NewToken("ci", "build-bot", Role.OPERATOR))
-    with psycopg.connect(database_url) as connection:
-        connection.execute(b"UPDATE fcon.api_token SET user_id = NULL WHERE tenant_id = %s", [tenant.tenant_id])
-
-    assert token_caller(at_now, tenant, made.token) is None
-
-
 def test_personal_data_needs_the_users_grant_too(at_now: Store, tenant: Context, add_api_user: Callable[..., UUID]):
     add_api_user(administrator(tenant).context, "no-reader", may_see_personal_data=False)
     new = NewToken("ci", "no-reader", Role.OPERATOR, may_see_personal_data=True)

@@ -33,7 +33,7 @@ class ListedWorker:
     hosts: tuple[Hosted, ...]
     last_heard_at: datetime
     is_gone: bool
-    isolation: str | None = None  # isolated, unisolated or development; None for a worker of an earlier release
+    isolation: str  # isolated, unisolated or development
 
 
 @dataclass(frozen=True)
@@ -59,7 +59,7 @@ class _Worker:
     hosts: object
     last_heard_at: datetime
     is_gone: bool
-    isolation: str | None
+    isolation: str
 
 
 _WORKERS = """

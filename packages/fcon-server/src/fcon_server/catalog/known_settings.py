@@ -215,10 +215,10 @@ class Moment(ValueType):
 
 @dataclass(frozen=True, kw_only=True)
 class ApprovalMode(ValueType):
-    """What waits on a route: one of the gate's modes, an earlier version's `always` and `per-record` taken too."""
+    """What waits on a route: one of the gate's modes."""
 
     def _canonical(self, text: str) -> str | None:
-        """The mode, an earlier name given as the one it means."""
+        """The mode, when the text names one."""
         try:
             return read_mode(text)
         except ModeError:
