@@ -33,7 +33,7 @@
 
 ## 7. Build 11: approvals (#202 items 13 and 14)
 
-- [ ] 7.1 `since_approved(clears_absent=)`; the server's approved sending and the engine pass it
+- [x] 7.1 `since_approved(clears_absent=)`; the server's approved sending and the engine pass it
 - [ ] 7.2 A block with records behind a group is shaped again without them before it is judged, in the server's gate and the engine's
 
 ## 8. Build 11: Send again (#202 item 10)

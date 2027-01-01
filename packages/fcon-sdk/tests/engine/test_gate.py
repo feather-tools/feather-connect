@@ -701,6 +701,18 @@ def test_a_replaced_slice_approved_goes_whole_though_the_destination_has_some_of
     assert (_sent(shop.run()), len(shop.tills.records)) == ([("upsert", "1001"), ("upsert", "1002")], 2)
 
 
+def test_a_replaced_slice_approved_waits_again_when_a_field_it_would_clear_changed() -> None:
+    route = fc.Route(ReadableSlices("tills"), approval=fc.Approval(mode="every-delivery"))
+    shop = Shop(route)
+    shop.tills.records["1002#0"] = _item(1002)
+    shop.run()
+    shop.tills.records["1002#0"] = _item(1002, note="by hand")
+    shop.engine.approve(shop.flow, "tills")
+    result = shop.run()
+    assert (result.deliveries("tills")[0].state, _sent(result)) == ("held", [])
+    assert ("1002", "upsert", "changed at the destination since it was approved") in _waits(result)
+
+
 def test_an_approved_change_waits_until_the_destination_can_be_read() -> None:
     tills = Readable("tills")
     shop = _waiting_price(tills)
