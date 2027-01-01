@@ -12,7 +12,7 @@
 
 ## 3. Build 9 C: events of a dataset no longer in the code
 
-- [ ] 3.1 The sweeper's scan and the seal set them aside, saying the dataset is no longer in the code
+- [x] 3.1 The sweeper's scan and the seal set them aside, saying the dataset is no longer in the code
 
 ## 4. #264: a read behind a stuck read
 

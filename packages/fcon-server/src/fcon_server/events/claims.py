@@ -607,18 +607,24 @@ class _WaitingKey:
     key: str
 
 
-def set_aside_no_longer_pushed(tx: Transaction, partition_id: UUID) -> int:
+NO_LONGER_IN_CODE = (
+    "this dataset is no longer in the code: install a version that declares it and sync the record again, or leave it"
+)
+
+
+def set_aside_no_longer_pushed(tx: Transaction, partition_id: UUID, reason: str = NO_LONGER_PUSHED) -> int:
     """Sets aside the slice's waiting events, the dataset in force no longer taking events by key; gives how many.
 
     Nothing would ever fetch them, so they end with a lasting answer the sync's page and the
     set-aside records show, rather than wait forever (convention 19). A deployment took the
-    dataset's `pushes=` and `compare=` away since they were stored (#207).
+    dataset's `pushes=` and `compare=` away since they were stored (#207), or the dataset itself
+    (`NO_LONGER_IN_CODE`, #202 group 2 C): `reason` says which.
     """
     found = tx.fetch_all(
         _WaitingKey, _SET_ASIDE_WAITING, {"partition_id": partition_id, "now": tx.now(), "engine": ENGINE}
     )
     for each in {(row.dataset_id, row.key) for row in found}:
-        set_aside(tx, each[0], each[1], (FETCH_FAILED, NO_LONGER_PUSHED))
+        set_aside(tx, each[0], each[1], (FETCH_FAILED, reason))
     return len(found)
 
 

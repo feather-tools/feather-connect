@@ -19,6 +19,7 @@ from fcon_server.data.partitions import parse_scheme
 from fcon_server.data.reading import start_read
 from fcon_server.data.versions import Dataset
 from fcon_server.engine.sweeper import add_missing_seal_tasks
+from fcon_server.events.claims import NO_LONGER_IN_CODE
 from fcon_server.events.inbox import Event
 from fcon_server.store.context import Context
 from fcon_server.store.tables import CATALOG_DEFINITION, PACKAGE_VERSION
@@ -124,6 +125,23 @@ def test_an_event_waiting_when_the_dataset_stops_taking_events_is_set_aside_by_i
     shop.sealed()
 
     assert event_states(shop) == [EventState("set_aside", GONE_AWAY)]
+
+
+def test_events_still_waiting_after_a_seal_of_a_dataset_no_longer_in_the_code_are_set_aside_saying_so(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+):
+    shop.holds({"1001": order(1001, "A", "paid"), "1002": order(1002, "A", "paid")})
+    shop.push("orders", Event("evt-1", key="1001"), Event("evt-2", key="1002"))
+    monkeypatch.setattr("fcon_server.events.claims.SEAL_AT", 1)  # the seal takes one; the other still waits
+    with shop.store.transaction(shop.tenant) as tx:  # a version without the dataset was installed
+        tx.execute(
+            "UPDATE fcon.catalog_entry SET is_in_code = false WHERE tenant_id = %(tenant_id)s AND id = %(id)s",
+            {"id": shop.entry("orders")},
+        )
+
+    shop.sealed()
+
+    assert EventState("set_aside", NO_LONGER_IN_CODE) in event_states(shop)
 
 
 def test_an_event_waiting_with_no_seal_when_the_dataset_stops_taking_events_is_set_aside_by_the_sweeper(shop: Shop):
