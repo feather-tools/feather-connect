@@ -1568,7 +1568,7 @@ each route before the workers start, with the destination's owner when in doubt:
 
 - **When:** every Sunday, by the workflow "Load tests" (the report is in the run's summary), and before each release
   (the release checklist, in the `AGENTS.md` § Project). By hand, on Linux, with Docker and `postgres:18` pulled:
-  `uv run scripts/load_run.py`, about 45 minutes; `--only first-load` for one measurement, `--out <file>` to keep
+  `uv run scripts/load_run.py`, about 45 minutes, on a Python of uv's own (`UV_MANAGED_PYTHON=1` for `uv sync`); `--only first-load` for one measurement, `--out <file>` to keep
   the report as JSON, `--earlier <folder>` to compare with the reports in it, `--logs <folder>` to keep the hubs' logs.
 - **What fails the run**, with exit code 1: a number that misses its target, or one that is more than 20% worse than the
   middle of the last 4 runs on `main` on the same kind of processor. GitHub's machines differ, so the report names

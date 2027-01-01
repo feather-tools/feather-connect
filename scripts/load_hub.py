@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import ClassVar
 
 import psycopg
-from durability_hub import IMAGE, LABEL, SECRET, Hub
+from durability_hub import IMAGE, LABEL, SECRET, Hub, HubError
 from restore_drill import fcon_command, run_command
 
 NEVER = "2100-01-01T00:00:00+00:00"
@@ -149,6 +149,20 @@ class Machine:
         return [f"--cpus={self.processors}", f"--memory={self.memory_gb}g", f"--memory-swap={self.memory_gb}g"]
 
 
+def python_folders() -> list[str]:
+    """The folders this Python runs from, which a machine of a fixed size needs to run it too.
+
+    Raises HubError for the system's own Python: it needs the system's libraries, and the container has others.
+    """
+    if Path(sys.base_prefix) == Path("/usr"):
+        raise HubError(
+            "the day's hub needs a Python of uv's own, not the system's: set UV_MANAGED_PYTHON=1, uv sync again"
+        )
+    # uv links the environment's Python to a folder named 3.14, itself a link to the one named 3.14.x: both are needed.
+    linked = (Path(sys.prefix) / "bin" / "python").readlink().parents[1]
+    return sorted({sys.prefix, sys.base_prefix, str(linked)})
+
+
 @dataclass
 class LoadHub(Hub):
     """A hub under load: one server, one worker, on the whole of this machine or on two of a fixed size."""
@@ -215,9 +229,7 @@ class LoadHub(Hub):
         """
         words = ["docker", "run", "-d", "--pull=never", "--init", "--name", self.hub_machine, "--label", LABEL]
         words += [*machine.limits(), "--network=host", "--user", f"{os.getuid()}:{os.getgid()}"]
-        # uv links the environment's Python to a folder named 3.14, itself a link to the one named 3.14.x: both are needed
-        python = (Path(sys.prefix) / "bin" / "python").readlink().parents[1]
-        for folder in {str(REPOSITORY), sys.prefix, sys.base_prefix, str(python)}:
+        for folder in (str(REPOSITORY), *python_folders()):
             words += ["-v", f"{folder}:{folder}:ro"]
         words += ["-v", f"{self.folder}:{self.folder}", "-e", f"HOME={self.folder}", "-w", str(self.folder)]
         return [*words, "--entrypoint", "sleep", IMAGE, "infinity"]

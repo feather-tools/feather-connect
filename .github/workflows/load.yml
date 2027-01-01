@@ -21,6 +21,8 @@ jobs:
   run:
     runs-on: ubuntu-latest # 4 processors and 16 GB for a public repository; a run is compared only with those on the same kind of processor
     timeout-minutes: 120
+    env:
+      UV_MANAGED_PYTHON: "1" # the day's hub runs this Python in a container, where the runner's own finds no libraries
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

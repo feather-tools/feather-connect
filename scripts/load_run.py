@@ -42,7 +42,7 @@ from typing import Any, LiteralString
 
 from durability_hub import SECRET, HubError
 from durability_report import Change, Shop, arrivals
-from load_hub import DAY, FIRST, GATED, ORDERS, PLAIN, TURNS, LoadHub, Machine, Sizes
+from load_hub import DAY, FIRST, GATED, ORDERS, PLAIN, TURNS, LoadHub, Machine, Sizes, python_folders
 from load_report import Measured, earlier_runs, format_report, judged, report_json
 from outside_systems import OutsideSystems
 
@@ -331,9 +331,12 @@ def measure(load: Load, names: Sequence[str], folder: Path) -> Measured:
     began = datetime.now(UTC).isoformat(timespec="seconds")
     values: dict[str, float] = {}
     notes: dict[str, str] = {}
+    if "day" in names:
+        python_folders()  # a Python the day's hub can't run on is said now, not after the other measurements
     for name in names:
         say(f"measuring {name}")
         found = MEASUREMENTS[name](load, folder)
+        say(", ".join(f"{each} {value:,.1f}" for each, value in found.values.items()))
         values |= found.values
         notes |= found.notes
     as_json: dict[str, Any] = asdict(load)

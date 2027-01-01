@@ -199,6 +199,13 @@ def test_a_hub_on_the_whole_machine_has_no_limits(opened: ExitStack, tmp_path: P
     assert hub.process_command(["worker"])[0] == sys.executable
 
 
+def test_the_systems_own_python_is_refused_before_anything_is_measured(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(sys, "base_prefix", "/usr")
+
+    with pytest.raises(HubError, match="set UV_MANAGED_PYTHON=1"):
+        load_run.measure(SMALL, ["first-load", "day"], tmp_path)
+
+
 def test_a_process_that_stopped_by_itself_is_named(opened: ExitStack, tmp_path: Path):
     hub = _hub(opened, tmp_path)
     hub.processes["worker"] = subprocess.Popen([sys.executable, "-c", ""])
