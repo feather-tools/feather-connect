@@ -94,7 +94,7 @@ def test_a_name_off_the_pattern_fails(repo: Path, capsys: pytest.CaptureFixture[
 
     assert check(repo, capsys) == (
         1,
-        f"error: {name} is not named <UTC time>_<words>.sql, like 20261121T1530Z_first_tables.sql.\n",
+        f"error: {name} is not named <UTC time>_<words>.sql, like {check_migrations.EXAMPLE}.\n",
     )
 
 
@@ -129,3 +129,48 @@ def test_a_base_without_migrations_passes_every_new_file(tmp_path: Path, capsys:
     migration(tmp_path, FIRST).write_bytes(b"CREATE SCHEMA fcon;\n")
 
     assert check(tmp_path, capsys) == (0, "the migrations are fine: 1 files, none on base changed.\n")
+
+
+# -- the migrations the starting schema replaced (ADR 0068) ------------------------
+
+
+@pytest.fixture
+def replacing(repo: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The repository with the base's migration replaced by the starting schema, written from the branch `base`."""
+    git(repo, "branch", "written-from")
+    monkeypatch.setattr(check_migrations, "REPLACED_AT", "written-from")
+    migration(repo, FIRST).unlink()
+    migration(repo, check_migrations.STARTING_SCHEMA).write_bytes(b"CREATE SCHEMA fcon;\n")
+    return repo
+
+
+def test_the_starting_schema_may_replace_the_migrations_it_was_written_from(
+    replacing: Path, capsys: pytest.CaptureFixture[str]
+):
+    assert check(replacing, capsys)[0] == 0
+
+
+def test_a_migration_merged_since_the_starting_schema_was_written_may_not_go(
+    replacing: Path, capsys: pytest.CaptureFixture[str]
+):
+    late = "20261230T0900Z_late.sql"
+    git(replacing, "stash", "-u")
+    migration(replacing, late).write_bytes(b"CREATE TABLE fcon.late (n int);\n")
+    git(replacing, "add", ".")
+    git(replacing, "commit", "-q", "-m", "late")
+    migration(replacing, late).unlink()
+    git(replacing, "stash", "pop")
+
+    code, said = check(replacing, capsys)
+
+    assert (code, said) == (1, f"error: {late} is on base and was removed or renamed. Restore it under its name.\n")
+
+
+def test_once_the_starting_schema_is_on_the_base_nothing_is_replaced(
+    replacing: Path, capsys: pytest.CaptureFixture[str]
+):
+    git(replacing, "add", "-A")
+    git(replacing, "commit", "-q", "-m", "one starting schema")
+    migration(replacing, check_migrations.STARTING_SCHEMA).unlink()
+
+    assert check(replacing, capsys)[0] == 1

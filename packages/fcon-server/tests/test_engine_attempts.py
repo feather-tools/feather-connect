@@ -44,12 +44,11 @@ class TaskRow:
     claim_count: int
     not_before: datetime
     waiting_reason: str | None
-    waits_for_task_id: UUID | None
     row_version: int
 
 
 TASK_ROW = """
-    SELECT state, tries_spent, claim_count, not_before, waiting_reason, waits_for_task_id, row_version
+    SELECT state, tries_spent, claim_count, not_before, waiting_reason, row_version
     FROM fcon.task WHERE tenant_id = %(tenant_id)s AND id = %(id)s
 """
 
@@ -347,7 +346,7 @@ def test_a_wait_parks_the_task_with_its_reason(store: Store, tenant: Context, fl
         wait(tx, claimed, "budget")
 
     row = read(store, tenant, claimed.id)
-    assert (row.state, row.waiting_reason, row.waits_for_task_id) == ("waiting", "budget", None)
+    assert (row.state, row.waiting_reason) == ("waiting", "budget")
 
 
 def test_a_wait_spends_no_try(store: Store, tenant: Context, flow_id: UUID):
@@ -375,20 +374,6 @@ def test_a_wait_leaves_no_attempt(store: Store, tenant: Context, flow_id: UUID):
         wait(tx, claimed, "hours")
 
     assert attempts(store, tenant, claimed.id) == []
-
-
-def test_a_wait_names_the_task_it_waits_for(store: Store, tenant: Context, flow_id: UUID):
-    with store.transaction(tenant) as tx:
-        predecessor = add_task(
-            tx, NewTask(kind="deliver", flow_id=flow_id, package_version="1.0.0", delivery_id=a_delivery(tx))
-        )
-    claimed = claimed_task(store, tenant, flow_id)
-
-    with store.transaction(tenant) as tx:
-        wait(tx, claimed, "predecessor", waits_for=predecessor)
-
-    row = read(store, tenant, claimed.id)
-    assert (row.waiting_reason, row.waits_for_task_id) == ("predecessor", predecessor)
 
 
 def test_a_wake_puts_a_waiting_task_back_in_the_queue(store: Store, tenant: Context, flow_id: UUID):
