@@ -4,12 +4,17 @@ Only the package's process runs its code (R2.17), so the package host runs the f
 slice the block's records name, from the records as they cross, masked, so the slice is the one the
 supervisor sorts them into. A record that names no slice is set aside on the hub and labels nothing.
 The labels ride in the block's header; the supervisor checks them again and keeps them on the slice.
-Never imports the server or the command line.
+A read labels each slice once, with the first block whose header still has room for it: the
+header also carries the deleted and skipped keys, so a block's labels take at most `LABELS_CAP`.
+A slice the function gives no label is sent `{}`, so the slice drops a label it had. Never imports
+the server or the command line.
 """
 
+import json
 from collections.abc import Sequence
 
 from fcon_sdk.boundary.blocks import CrossingRecord
+from fcon_sdk.boundary.frames import HEADER_CAP
 from fcon_sdk.changes import Fail
 from fcon_sdk.core.keys import record_key
 from fcon_sdk.core.partitions import Values, checked_labels, slice_of, values_key
@@ -30,21 +35,43 @@ def _slices_named(dataset: Dataset, records: Sequence[CrossingRecord]) -> list[V
     return list(found.values())
 
 
-def slice_labels(dataset: Dataset, records: Sequence[CrossingRecord]) -> list[dict[str, object]]:
-    """The labels of each slice the records name, as `{"values": ..., "labels": ...}`; none without `partition_labels`.
+LABELS_CAP = HEADER_CAP // 8  # bytes of a block's header its labels take: deleted keys take half, skipped a quarter
 
-    A slice the function gives no label is left out. Raises `Fail`, saying what to change, for
-    labels `checked_labels` refuses; what the function itself raises goes on, as a transform's does.
-    """
-    labelled = dataset.partition_labels
-    if labelled is None:
-        return []
-    given: list[dict[str, object]] = []
-    for values in _slices_named(dataset, records):
-        try:
-            labels = checked_labels(dataset.scheme, labelled(values))
-        except ValueError as err:
-            raise Fail(f"partition_labels of the dataset {dataset.name}: {err}") from None
-        if labels:
-            given.append({"values": values, "labels": labels})
-    return given
+
+class SliceLabeller:
+    """The labels one read's blocks give the slices they name: each slice once a read, in a header with room for it."""
+
+    def __init__(self, dataset: Dataset) -> None:
+        """A labeller for one read of `dataset`, which has labelled no slice yet."""
+        self._dataset = dataset
+        self._labelled: set[str] = set()
+
+    def of(self, records: Sequence[CrossingRecord]) -> list[dict[str, object]]:
+        """The labels of the slices the records name that this read has not labelled, as `{"values", "labels"}`.
+
+        None without `partition_labels`. When the block's share of the header is full, the rest
+        wait for a later block that names them; a slice none names again keeps the labels it has.
+        Raises `Fail`, saying what to change, for labels `checked_labels` refuses; what the function
+        itself raises goes on, as a transform's does.
+        """
+        labelled = self._dataset.partition_labels
+        if labelled is None:
+            return []
+        given: list[dict[str, object]] = []
+        size = 2  # the list's brackets
+        for values in _slices_named(self._dataset, records):
+            key = values_key(values)
+            if key in self._labelled:
+                continue
+            try:
+                labels = checked_labels(self._dataset.scheme, labelled(values))
+            except ValueError as err:
+                raise Fail(f"partition_labels of the dataset {self._dataset.name}: {err}") from None
+            entry: dict[str, object] = {"values": values, "labels": labels}
+            more = len(json.dumps(entry, separators=(",", ":"))) + 1
+            if size + more > LABELS_CAP:
+                break
+            size += more
+            self._labelled.add(key)
+            given.append(entry)
+        return given

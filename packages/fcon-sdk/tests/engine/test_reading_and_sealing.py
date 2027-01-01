@@ -579,3 +579,32 @@ def test_the_last_a_read_says_of_a_record_counts(
     engine.run(flow)
     source.blocks = blocks
     assert _sent(engine.run(flow)) == sent
+
+
+class ReportsADelete(fc.Source):
+    """A source whose one block reports a record gone beside the one it lists."""
+
+    def read(
+        self, ctx: fc.Context, pos: fc.Position | None, partition: fc.Partition | None = None
+    ) -> Iterator[fc.Block]:
+        yield fc.Block([_order(1001)], deletes=[fc.Deleted("1002")], last=True)
+
+
+def test_deletes_a_source_reports_in_a_dataset_split_in_slices_fail_the_read() -> None:
+    result = MemoryEngine(ControlledClock()).run(_flow(ReportsADelete(), fc.Full(), partition=fc.ByValue("shop")))
+
+    assert "the read failed: the source reported deletes in a dataset split in slices" in (result.read_failure or "")
+    assert _sent(result) == []
+
+
+def test_a_read_resumed_after_an_error_in_one_slice_of_a_table_reads_the_others_no_more() -> None:
+    first, second = MemorySource([_order(1001)], key="order_id", cursor="updated_at"), FailsOnce()
+    table = fc.Slices("shop", [fc.Slice("shop-a", source=first), fc.Slice("shop-b", source=second)])
+    flow = fc.Flow("orders-sync", fc.Dataset("orders", source=table, key="order_id", change=fc.Cursor("updated_at")),
+                   to=[MemoryDestination("dw")])  # fmt: skip
+    engine = MemoryEngine(ControlledClock())
+
+    failed, resumed = engine.run(flow), engine.run(flow)
+
+    assert failed.read_failure is not None
+    assert (resumed.read_failure, second.reads) == (None, 2)

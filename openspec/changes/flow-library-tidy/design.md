@@ -21,6 +21,9 @@ not labelled yet in this read, and sends `labels` in the block's header; the sup
 the read writes them on the slice in the block's own transaction (`ensure_partition(..., labels=)`, which
 already keeps the last labels shown). An event seal's read does the same. A label is text of at most 200
 characters, for a field of the dataset's split; anything else fails the read lasting, saying so.
+A slice the function gives no label is sent `{}`, so it drops a label it had. A block's labels take at
+most an eighth of its header, beside the deleted and skipped keys; the rest wait for a later block that
+names those slices, and a slice none names again keeps its labels until the next read (Codex's review).
 
 Rejected: labels at the plan task, which runs no package code and knows only the slices it plans; and a
 separate "label these slices" request, a second round trip for what the block already carries.

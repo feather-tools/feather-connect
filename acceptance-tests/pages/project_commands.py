@@ -293,7 +293,7 @@ class ProjectCommands:
                    'MemoryDestination("orders-sync-destination", Faults(refuse={%r: %r}))' % (str(record), reason))  # fmt: skip
 
     def destination_needs_setting(self, setting):
-        """The flow's destination needs `setting`, with no default in the code and no value in fcon.toml."""
+        """The flow's destination needs `setting`, with no default in the code."""
         self._edit(FLOW_MODULE, "\nSAMPLE", _NEEDS_SETTING % setting + "\n\nSAMPLE")
         self._edit(FLOW_MODULE, _DESTINATION, 'Regional("orders-sync-destination")')
 

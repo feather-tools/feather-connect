@@ -55,7 +55,7 @@ from fcon_sdk.boundary.endings import ended
 from fcon_sdk.boundary.event_reads import EventRecord, events_of, read_events, read_fetched
 from fcon_sdk.boundary.frames import BLOCK_CAP, DELETED_KEYS_CAP, Frame, ProtocolError, read_frame
 from fcon_sdk.boundary.judging import ShapedBlock, encode_current, encode_shaped
-from fcon_sdk.boundary.labels import slice_labels
+from fcon_sdk.boundary.labels import SliceLabeller
 from fcon_sdk.boundary.secrets import Redactor
 from fcon_sdk.boundary.self_check import CheckTask, run_check
 from fcon_sdk.boundary.signing_in import hidden_values, sign_in_of_task
@@ -265,11 +265,11 @@ def _last_of_each_key(dataset: Dataset, records: Sequence[Record]) -> Sequence[R
 
 def _block_body(
     task: ReadTask, dataset: Dataset, block: Block, ctx: HostContext, redactor: Redactor
-) -> tuple[bytes, list[str], list[dict[str, object]]]:
+) -> tuple[bytes, list[str], list[CrossingRecord]]:
     """The block's records as they cross: the slice's when listed, their row's, transformed, checked, masked.
 
     And the keys of those a transform skipped, masked: read all the same, so a complete read keeps them;
-    and the labels of the slices the records name (`labels.slice_labels`).
+    and the records that crossed, masked, whose slices the read labels (`labels.SliceLabeller`).
     """
     listed = _of_slice(dataset, task.partition, block.records) if task.list_all else block.records
     records = _last_of_each_key(dataset, _owned(dataset, task.partition, listed))
@@ -282,7 +282,7 @@ def _block_body(
         else:
             crossed.append(each)
     masked_records = [masked_record(redactor, each) for each in crossed]
-    return encode_block(masked_records), skipped, slice_labels(dataset, masked_records)
+    return encode_block(masked_records), skipped, masked_records
 
 
 def _deleted_keys(dataset: Dataset, block: Block) -> list[str]:
@@ -351,9 +351,11 @@ def _read(task: ReadTask, dataset: Dataset, ctx: HostContext, wire: Wire) -> dic
     """
     source = dataset.source_of(task.partition)
     blocks: Iterator[Block] = source.list_all(ctx) if task.list_all else source.read(ctx, task.position, task.partition)
+    labeller = SliceLabeller(dataset)
     try:
         for block in blocks:
-            body, skipped, labels = _block_body(task, dataset, block, ctx, wire.redactor)
+            body, skipped, crossed = _block_body(task, dataset, block, ctx, wire.redactor)
+            labels = labeller.of(crossed)
             if len(body) > task.block_cap:
                 raise Fail(f"a block of {len(body)} bytes is over the cap of {task.block_cap}: yield smaller blocks")
             deleted_keys = _deleted_keys(dataset, block)

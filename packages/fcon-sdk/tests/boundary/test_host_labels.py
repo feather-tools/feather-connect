@@ -1,6 +1,7 @@
 """The labels a read's blocks give their slices, from the flow's `partition_labels` (`boundary/labels.py`; #209)."""
 
 import io
+import json
 import textwrap
 import uuid
 from collections.abc import Callable
@@ -12,7 +13,7 @@ import fcon_sdk as fc
 from fcon_sdk.boundary.blocks import CrossingRecord
 from fcon_sdk.boundary.frames import Frame, read_frame, write_frame
 from fcon_sdk.boundary.host import serve
-from fcon_sdk.boundary.labels import slice_labels
+from fcon_sdk.boundary.labels import LABELS_CAP, SliceLabeller
 from fcon_sdk.core.partitions import LABEL_MOST
 from fcon_sdk.testing import MemorySource
 
@@ -74,10 +75,13 @@ def test_a_block_gives_each_slice_it_names_its_labels_once(package: WritePackage
     ]
 
 
-def test_a_slice_the_function_gives_no_label_is_left_out(package: WritePackage) -> None:
+def test_a_slice_the_function_gives_no_label_is_sent_none_so_it_drops_the_one_it_had(package: WritePackage) -> None:
     block, _ = host_read(package(NAMED | {"label_two": "False"}))
 
-    assert block.header["labels"] == [{"values": {"shop": 1}, "labels": {"shop": "North"}}]
+    assert block.header["labels"] == [
+        {"values": {"shop": 1}, "labels": {"shop": "North"}},
+        {"values": {"shop": 2}, "labels": {}},
+    ]
 
 
 @pytest.mark.parametrize(
@@ -96,15 +100,20 @@ def test_a_label_the_hub_cannot_take_fails_the_read_saying_why(package: WritePac
     assert said in str(end.header["reason"])
 
 
-def _dataset(labels: object) -> fc.Dataset:
-    """Orders split by shop, whose label function gives `labels` for every slice."""
+def _dataset(labels: object, asked: list[object] | None = None) -> fc.Dataset:
+    """Orders split by shop, whose label function gives `labels` for every slice, noting in `asked` each it is asked."""
+
+    def labelled(values: object) -> object:
+        (asked if asked is not None else []).append(values)
+        return labels
+
     return fc.Dataset(
         "orders",
         source=MemorySource(key="order_id"),
         key="order_id",
         partition=fc.ByValue("shop"),
         change=fc.Full(),
-        partition_labels=lambda _values: labels,  # pyright: ignore[reportArgumentType]  # what the test gives
+        partition_labels=labelled,  # pyright: ignore[reportArgumentType]  # what the test gives
     )
 
 
@@ -117,7 +126,7 @@ def test_labels_of_another_form_are_refused(labels: object, said: str) -> None:
     records = [CrossingRecord("1", {"order_id": 1, "shop": 1})]
 
     with pytest.raises(fc.Fail) as refused:
-        slice_labels(_dataset(labels), records)
+        SliceLabeller(_dataset(labels)).of(records)
 
     assert said in refused.value.reason
 
@@ -125,4 +134,29 @@ def test_labels_of_another_form_are_refused(labels: object, said: str) -> None:
 def test_a_dataset_without_a_label_function_labels_nothing() -> None:
     plain = fc.Dataset("orders", source=MemorySource(key="order_id"), key="order_id", change=fc.Full())
 
-    assert slice_labels(plain, [CrossingRecord("1", {"order_id": 1})]) == []
+    assert SliceLabeller(plain).of([CrossingRecord("1", {"order_id": 1})]) == []
+
+
+def test_a_read_labels_each_slice_once_whatever_the_blocks_that_name_it() -> None:
+    asked: list[object] = []
+    labeller = SliceLabeller(_dataset({"shop": "North"}, asked))
+    block = [CrossingRecord("1", {"order_id": 1, "shop": 1})]
+
+    first, second = labeller.of(block), labeller.of(block)
+
+    assert (len(first), second, len(asked)) == (1, [], 1)
+
+
+def test_labels_past_the_block_s_share_of_the_header_wait_for_a_later_block() -> None:
+    labeller = SliceLabeller(_dataset({"shop": "x" * LABEL_MOST}))
+    block = [CrossingRecord(str(n), {"order_id": n, "shop": n}) for n in range(200)]
+
+    first, second = labeller.of(block), labeller.of(block)
+
+    assert 0 < len(first) < 200
+    assert [each["values"] for each in first + second] == [{"shop": n} for n in range(len(first) + len(second))]
+    assert len(json.dumps(first, separators=(",", ":"))) <= LABELS_CAP
+
+
+def test_a_record_that_names_no_slice_labels_nothing() -> None:
+    assert SliceLabeller(_dataset({"shop": "North"})).of([CrossingRecord("3", {"order_id": 3})]) == []

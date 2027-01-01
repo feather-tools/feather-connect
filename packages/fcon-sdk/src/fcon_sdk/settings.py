@@ -423,5 +423,5 @@ def _without_value(cls: type[Settings], each: SettingField) -> FlowCodeError:
         "setting-without-value",
         f"{cls.__name__}.{each.name}",
         f"{each.name} has no value",
-        f"Give it a default in the code, a value in fcon.toml, or a value for the environment: {each.expected}.",
+        f"Give it a default in the code, or ask an operator to set it for the environment: {each.expected}.",
     )
