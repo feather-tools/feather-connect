@@ -3,10 +3,10 @@
 # when given `db upgrade`. Base images by tag and digest (Dependabot moves the
 # digests, never off Python 3.14: ADR 0001).
 
-FROM ghcr.io/astral-sh/uv:0.13.15@sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027 AS uv
+FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
 
 # --- build: the virtual environment, in /app/.venv ---------------------------
-FROM python:3.14-slim-trixie@sha256:9aaa474097d094040649f2162a627c0049b408f52138d980916788d80f04802f AS build
+FROM python:3.14-slim-trixie@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0 AS build
 COPY --from=uv /uv /usr/local/bin/uv
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
@@ -43,7 +43,7 @@ RUN uv sync --locked --no-dev --no-editable
 # host as a user of a fixed pool: fcon-host-1 to fcon-host-N, each with a group of its own, no
 # shell and no home, made here; N is the build argument FCON_HOST_USERS, and the image says it in
 # the setting of the same name (host-isolation, design decisions 2 and 4).
-FROM python:3.14-slim-trixie@sha256:9aaa474097d094040649f2162a627c0049b408f52138d980916788d80f04802f
+FROM python:3.14-slim-trixie@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0
 
 ARG FCON_HOST_USERS=8
 
