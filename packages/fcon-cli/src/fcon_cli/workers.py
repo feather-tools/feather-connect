@@ -26,7 +26,7 @@ def listing_json(listing: WorkerListing) -> dict[str, object]:
     """The list as `fcon workers --json` answers it.
 
     {"workers": [...], "unhosted": [...], "waiting": {kind: n}, "scheduler": {"server", "since", "term"} or null};
-    each worker's "isolation" is isolated, unisolated, development, or null for one of an earlier release.
+    each worker's "isolation" is isolated, unisolated or development.
     """
     workers = [
         {
@@ -63,7 +63,7 @@ def _print_workers(listing: WorkerListing, out: TextIO) -> None:
             str(worker.id),
             worker.code_version,
             ", ".join(f"{each.package} {each.version}" for each in worker.hosts),
-            worker.isolation or "-",
+            worker.isolation,
             worker.last_heard_at.isoformat(timespec="seconds"),
             "gone" if worker.is_gone else "running",
         )

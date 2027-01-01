@@ -26,13 +26,10 @@ def a_slice(definition: dict[str, object], values: dict[str, JsonValue] | None =
     )
 
 
-def a_table(*, fetches_by_row: bool | None) -> dict[str, object]:
-    """A dataset read from a table of two stores, the second's source fetching, written by a library that says so or not."""
+def a_table() -> dict[str, object]:
+    """A dataset read from a table of two stores, the second's source fetching."""
     rows: list[dict[str, object]] = [{"name": "store-01", "source": LISTS}, {"name": "store-02", "source": FETCHES}]
-    table: dict[str, object] = {"field": "store", "rows": rows}
-    if fetches_by_row is not None:
-        table["fetches_by_row"] = fetches_by_row
-    return {"source": None, "slices": table}
+    return {"source": None, "slices": {"field": "store", "rows": rows}}
 
 
 SOURCES: list[tuple[object, bool]] = [(FETCHES, True), (LISTS, False), (None, False)]
@@ -45,11 +42,7 @@ def test_a_dataset_fetches_when_its_source_does(source: object, fetches: bool):
 
 @pytest.mark.parametrize(("store", "fetches"), [("store-01", False), ("store-02", True)])
 def test_a_slice_of_a_table_fetches_when_its_rows_source_does(store: str, fetches: bool):
-    assert can_fetch(a_slice(a_table(fetches_by_row=True), {"store": store})) is fetches
-
-
-def test_a_slice_of_a_table_of_a_package_built_earlier_fetches_none():
-    assert can_fetch(a_slice(a_table(fetches_by_row=None), {"store": "store-02"})) is False
+    assert can_fetch(a_slice(a_table(), {"store": store})) is fetches
 
 
 @pytest.mark.parametrize(

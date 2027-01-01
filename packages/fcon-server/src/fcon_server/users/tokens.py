@@ -37,7 +37,7 @@ from fcon_server.store.tables import API_TOKEN
 from fcon_server.store.transaction import Store
 from fcon_server.users.accounts import ACTIVE as USER_ACTIVE
 from fcon_server.users.managing import NoSuchUserError
-from fcon_server.users.rights import RIGHTS, Action, Caller, Role, require, role_kept
+from fcon_server.users.rights import RIGHTS, Action, Caller, Role, require
 from fcon_server.users.rules import normal_name
 
 PREFIX = "fcon_"
@@ -80,13 +80,10 @@ class MadeToken:
 
 @dataclass(frozen=True)
 class ListedToken:
-    """A token as the list shows it, never the token itself: `user` is None for one made before tokens had users.
-
-    `last_used_at` is to the hour, and None for one never used.
-    """
+    """A token as the list shows it, never the token itself; `last_used_at` is to the hour, and None for one never used."""
 
     name: str
-    user: str | None
+    user: str
     role: Role
     may_see_personal_data: bool
     expires_at: datetime
@@ -192,7 +189,7 @@ def make_token(store: Store, caller: Caller, new: NewToken) -> MadeToken:
                 raise NoSuchUserError(user_name)
             if user.state != USER_ACTIVE:
                 raise UserDisabledError(user_name)
-            user_role = role_kept(user.role)
+            user_role = Role(user.role)
             if new.may_only_publish and user_role.rank < RIGHTS[Action.PUBLISH].rank:
                 raise PublishingNeedsAnOperatorError(f"the user {user_name} is {_with_article(user_role)}")
             expires_at = tx.now() + timedelta(days=new.expires_in_days)
@@ -276,7 +273,7 @@ class _Presented:
         """The caller the token acts as at `now`: the lower role, both grants and its scope; None unless both are live."""
         if self.revoked_at is not None or self.expires_at <= now or self.user_state != USER_ACTIVE:
             return None
-        role = min(role_kept(self.role), role_kept(self.user_role), key=lambda each: each.rank)
+        role = min(Role(self.role), Role(self.user_role), key=lambda each: each.rank)
         may_see = self.is_personal_data_allowed and self.is_personal_data_reader
         may_decide = self.is_hold_approver and self.user_is_hold_approver
         return Caller(
@@ -302,7 +299,7 @@ _BY_HASH = """
 class _Listed(_Token):
     """A token's row as the list reads it, with its user's name."""
 
-    user_name: str | None
+    user_name: str
     created_at: datetime
     last_used_at: datetime | None
 
@@ -311,7 +308,7 @@ class _Listed(_Token):
         return ListedToken(
             self.name,
             self.user_name,
-            role_kept(self.role),
+            Role(self.role),
             self.is_personal_data_allowed,
             self.expires_at,
             self.state(now),
@@ -326,7 +323,7 @@ _TOKENS: LiteralString = """
     SELECT t.id, t.name, t.role, t.is_personal_data_allowed, t.is_hold_approver, t.expires_at, t.revoked_at,
         t.row_version, t.scope, u.name AS user_name, t.created_at, t.last_used_at
     FROM fcon.api_token t
-    LEFT JOIN fcon.user u ON u.tenant_id = %(tenant_id)s AND u.id = t.user_id
+    JOIN fcon.user u ON u.tenant_id = %(tenant_id)s AND u.id = t.user_id
     WHERE t.tenant_id = %(tenant_id)s
 """
 _ALL = _TOKENS + ' ORDER BY t.name COLLATE "und-x-icu"'

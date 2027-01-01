@@ -113,15 +113,6 @@ def test_an_administrators_token_is_not_offered(database: str, capsys: pytest.Ca
     assert (code, "invalid choice" in err) == (2, True)
 
 
-def test_a_developers_token_is_refused_saying_to_give_the_operator_role(
-    database: str, capsys: pytest.CaptureFixture[str]
-):
-    said = run(capsys, "add", "ci", "--user", "build-bot", "--role", "developer")
-
-    assert said == (2, "", "error: the developer role is retired: give the operator role instead.\n")
-    assert run(capsys, "list")[1] == "no tokens yet.\n"
-
-
 def test_the_help_offers_a_token_the_two_roles(capsys: pytest.CaptureFixture[str]):
     with pytest.raises(SystemExit):
         main(["tokens", "add", "--help"])

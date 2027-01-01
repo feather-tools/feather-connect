@@ -114,7 +114,7 @@ def _token_line(token: ListedToken) -> TokenLine:
     is_live = token.state == ACTIVE
     return TokenLine(
         token.name,
-        Link("none", "") if token.user is None else Link(token.user, user_path(token.user)),
+        Link(token.user, user_path(token.user)),
         token.role.value,
         _scope(token),
         when(token.made_at),

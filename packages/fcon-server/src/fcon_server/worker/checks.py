@@ -69,14 +69,7 @@ def _records(count: int) -> str:
 
 
 def can_fetch(partition: PartitionDefinition) -> bool:
-    """Whether the read's source fetches a record by its key: for a dataset read from a table, its row's source.
-
-    A table's row fetches only where the package's library says its host fetches through a row's
-    source (`fetches_by_row`): a package built with an earlier library counts as having no fetch.
-    """
-    table = cast(dict[str, object] | None, partition.definition.get("slices"))
-    if table is not None and table.get("fetches_by_row") is not True:
-        return False
+    """Whether the read's source fetches a record by its key: for a dataset read from a table, its row's source."""
     source = cast(dict[str, object] | None, of_slice(partition.definition, partition.values).get("source"))
     return source is not None and "fetch" in cast(list[str], source.get("implements", []))
 
