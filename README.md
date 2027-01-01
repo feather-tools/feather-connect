@@ -85,6 +85,7 @@ Who decides what, and a developer's change step by step:
 
 | What | Where |
 |---|---|
+| Using it: getting started, guides, reference | [The documentation site](https://feather-tools.github.io/feather-connect/), made from this repository ([`docs/site/`](docs/site/README.md)) |
 | What the product must do, by milestone | [`docs/requirements.md`](docs/requirements.md) |
 | What it does today | [`openspec/specs/`](openspec/specs/) |
 | Why it is built this way | [`adr/`](adr/) |

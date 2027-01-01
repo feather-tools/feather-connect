@@ -138,6 +138,11 @@ release, its report on the release's pull request (`docs/runbook.md`, How durabl
    workflow needs a new version, since a tag is never moved. When only "Package index" failed, the
    release is out: run "Pages site" (`pages.yml`) again.
 
+**The documentation site** (owner, 28-Dec-2026, #233; ADR 0069) is made from the repository at each merge:
+`docs/`, the packages' READMEs, and a reference taken from the code. Link to a file as GitHub follows it;
+code in a page is a file in `docs/examples/` that a test runs. Checks builds it and stops at a broken link.
+How to see it, and to add a page: [`docs/site/README.md`](docs/site/README.md).
+
 **Conventions** (one line each; the reasons are in [`adr/`](adr/)):
 
 1. Settings come only from `FCON_*` environment variables, and from `.env` in development.
