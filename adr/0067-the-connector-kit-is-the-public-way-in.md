@@ -1,6 +1,6 @@
 # 0067. The connector kit is a connector's public way into the flow library
 
-- Status: proposed (needs the owner's acceptance)
+- Status: accepted (the owner, 01-Jan-2027)
 - Date: 2027-01-01
 - Decision-makers: the project owner
 - Decided in: issue #209, candidate 4 (the owner, 29-Dec-2026; `openspec/changes/flow-library-tidy`)

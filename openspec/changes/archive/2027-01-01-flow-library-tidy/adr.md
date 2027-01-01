@@ -6,8 +6,8 @@
 ## Review Summary
 
 One new decision, ADR 0067: the connector kit's public modules, promised stable, and an import rule that
-refuses the flow library's internal modules in a connector's or a template's code. It amends ADR 0041 and
-needs the owner's acceptance.
+refuses the flow library's internal modules in a connector's or a template's code. It amends ADR 0041; the
+owner accepted it on 01-Jan-2027.
 
 ## In-Force ADRs Reviewed
 
