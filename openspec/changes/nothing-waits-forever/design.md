@@ -1,0 +1,92 @@
+## Context
+
+The owner agreed the designs on issue 202 on 29-Dec-2026: group 3, a waiting delivery is woken when its
+turn comes (#254, build 7), and group 1, every wait gets a time limit (#256, #255, #257 and #202's item
+1, build 8). The crash tests of #47 (`test_crash_weak_spots.py`) show each fault; they pass once it is
+fixed. This change's own choices are below.
+
+```mermaid
+flowchart LR
+  subgraph server["Server"]
+    leader["Scheduler<br/>(lease row, term)"]
+    sweep["Sweeper<br/>(missed wake-ups)"]
+  end
+  subgraph worker["Worker"]
+    renew["Renewal<br/>+ its own clock"]
+    deliver["Deliver task"]
+  end
+  host["Package process<br/>(dies with its worker;<br/>send-before deadline)"]
+  db[("Postgres<br/>connect limit, keep-alives")]
+  leader --> db
+  sweep --> db
+  renew --> db
+  deliver -- "a block, with its deadline" --> host
+  deliver -- "ends: wakes the next" --> db
+```
+
+## Decisions
+
+### 1. A delivery behind another waits for its predecessor, and the one in front wakes it
+
+A deliver task that finds an earlier delivery of its route and slice still to go is parked, waiting
+for its predecessor, as a plan task waits for an earlier run. It takes no worker's place and spends no
+try. Every move that ends a delivery's turn, out of applying or into a done state, queues again, in its
+own transaction, the task of the slice's first delivery not done. The sweep, every half minute, wakes a
+task parked for half a minute or more that nothing holds up: the safety net for a wake-up missed while
+the two transactions crossed. The order is unchanged.
+
+Rejected: removing the tasks of the deliveries behind and making one when its turn comes. Urgency is
+lent through those tasks (ADR 0056), and a delivery without a task needs a backstop that makes one.
+
+### 2. A worker judges by its own clock that its claim ran out
+
+The renewal keeps the time of its last renewal that came back, on the process's monotonic clock. A timer
+of its own, apart from the renewal's call, gives the task up once the lease, less a margin, has passed
+since then, and stops the task's package at once. So a call to a database that never answers can't keep
+a worker sending. Every connection also gets a connect time limit and keep-alive checks, as the
+scheduler's already has, so a silent connection fails in seconds rather than never.
+
+Rejected: a time limit on each statement alone. It is the database's own, and a silent network never
+lets it answer.
+
+### 3. A package's process dies with its worker, and checks a deadline before each send
+
+On Linux the package's process asks to be killed when its parent ends, once it has locked itself down,
+and ends at once if its parent is already gone. On Windows the worker puts it in a job that is killed
+when the worker's handle to it closes, however the worker ends. The worker gives each block a "send
+within" time: what is left of its lease, less the margin. The package compares that with its own clock
+right before it hands a block, or each change of one, to the destination, and before each request its
+web client sends; past it, it sends nothing more and says why. What's left, a freeze between the check
+and the send, is closed only by a version check at the destination (#250).
+
+Rejected: an absolute "send before" time, which needs the hub's and the package's clocks to agree; and a
+thread in the package that polls its parent, which still leaves a gap of its interval.
+
+### 4. The scheduling server's turn is a lease in the database
+
+The row that names the scheduling server gets the time its turn ends. It takes its turn, or another
+server takes it over, only when that time has passed, raising the term; it renews it at each tick, at
+its term. Writes that need the turn check the term and that its lease has not ended, so a frozen server
+that wakes writes nothing. Its tick records when it last scheduled. Any server that finds nothing
+scheduled for three minutes logs it as an error, and the workers' list says so. The product has no
+alerts yet (#127), so this log line is the alert the design asks for until it does.
+
+Rejected: keeping the advisory lock and adding keep-alives. A frozen process's connection stays alive,
+so its lock never goes.
+
+### 5. A database error that never clears fails after a limit in time, not in tries
+
+A task records when its database errors began, cleared when it next gets through. It waits longer each
+time, as a retry does, and spends no try, so a short outage is still ridden out. Once the errors have
+lasted longer than the limit (`FCON_WORKER_DATABASE_RETRY_FOR`, 15 minutes by default), the work fails
+for good, saying what is wrong and what to do. This covers reads, deliveries before their attempt, and
+event seals.
+
+Rejected: counting the errors as tries, which a short outage would use up.
+
+## Risks
+
+- A wake-up missed between two transactions costs at most half a minute, not a queue's throughput.
+- The Windows job and the Linux signal change how a package process is started. The tests of the
+  hosting and the crash tests cover both ways a worker ends.
+- Undone by reverting the PR: the migration only adds columns, so the previous version still runs.
