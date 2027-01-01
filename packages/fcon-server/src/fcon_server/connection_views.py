@@ -113,8 +113,9 @@ def list_view(who: Who, connections: list[ShownConnection]) -> ListView:
 class Asked:
     """What a connection's page was asked for: the form open, the value just changed.
 
-    When a refused form is opened again, `typed` is the setting's value that was typed and
-    `version` the version first read; otherwise the form takes the value and version in force.
+    When a refused form is opened again, `typed` is the setting's value that was typed, and
+    `version` and `addresses` (of a sign-in secret) what was first read; otherwise the form takes
+    the value, version and addresses in force.
     `saved` is the side whose sign-in was just saved, and `sign_in` what the Sign-in part opens.
     """
 
@@ -123,6 +124,7 @@ class Asked:
     changed: str = ""
     typed: str | None = None
     version: int | None = None
+    addresses: str | None = None
     saved: str = ""
     sign_in: SideAsked = field(default_factory=SideAsked)
 
@@ -282,7 +284,8 @@ def _secret_line(name: str, secret: ShownSecret, asked: Asked) -> SecretLine:
     editing = None
     if asked.secret == secret.secret:
         version = secret.version if asked.version is None else asked.version
-        editing = SecretForm(secret_path(name, secret.secret), version, secret.entered_for or "", connection_path(name))
+        addresses = (secret.entered_for or "") if asked.addresses is None else asked.addresses
+        editing = SecretForm(secret_path(name, secret.secret), version, addresses, connection_path(name))
     changed = f"{secret.changed_by}, {when(secret.changed_at)}" if secret.changed_at is not None else ""
     state, detail = _secret_state(secret)
     clear = None

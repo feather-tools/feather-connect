@@ -98,7 +98,7 @@ def _secret_change(request: Request, target: Target, change: str, value: str, re
         request,
         target,
         reason,
-        views.Asked(secret=target.name, version=target.seen_version),
+        views.Asked(secret=target.name, version=target.seen_version, addresses=target.seen_addresses),
         lambda caller: changing.set_secret(store_of(request), caller, target, value, key=_encryption_key(request)),
     )
 
