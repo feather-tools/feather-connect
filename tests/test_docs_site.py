@@ -39,6 +39,8 @@ def moved(text: str, root: Path) -> str:
         ("https://example.com/b.md", "https://example.com/b.md"),
         ("../adr/0001.md#why", "https://github.com/feather-tools/feather-connect/blob/main/adr/0001.md#why"),
         ("../adr/", "https://github.com/feather-tools/feather-connect/tree/main/adr"),
+        ("/docs/b.md#a-part", "b.md#a-part"),  # from the repository's root, as GitHub also reads it
+        ("/adr/0001.md", "https://github.com/feather-tools/feather-connect/blob/main/adr/0001.md"),
     ],
 )
 def test_a_link_leads_to_the_files_page_or_to_github(tmp_path: Path, link: str, becomes: str):

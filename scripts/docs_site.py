@@ -85,7 +85,8 @@ def with_site_links(text: str, file: str, page: str, pages: dict[str, str], root
         target, hash_mark, place = link[1].partition("#")
         if not target or ":" in target:
             return link[0]
-        named = posixpath.normpath(posixpath.join(posixpath.dirname(file), target))
+        beside = "" if target.startswith("/") else posixpath.dirname(file)  # "/docs/a.md" is from the root
+        named = posixpath.normpath(posixpath.join(beside, target.lstrip("/")))
         if named.startswith("..") or not (root / named).exists():
             raise SiteError(f"{file} links to {link[1]}, and there is no {named}. Correct the link.")
         if named in pages:
