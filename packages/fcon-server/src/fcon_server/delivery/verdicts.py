@@ -3,13 +3,13 @@
 A delivery judged as a whole keeps its verdict with the fingerprint of the policy it was judged
 under, so a resumed attempt judges it again only when the policy changed since. Its row also counts
 how many of its changes each rule matched, held or only watched. A delivery an approver let go
-sends what was kept and is never judged again (`approval_of`). All of it is audited with the row,
+sends what was kept and is never judged again (`is_approved`). All of it is audited with the row,
 so none of it holds a record's key or value. Read by `gate`, `sending` and `holding`.
 """
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any, Literal, cast
+from typing import Any, cast
 from uuid import UUID
 
 from psycopg.types.json import Jsonb
@@ -93,11 +93,6 @@ def add_matched(tx: Transaction, delivery_id: UUID, matched: Mapping[str, int]) 
         tx.update(DELIVERY, {"id": delivery_id}, values, _row(tx, delivery_id).row_version)
 
 
-type Approval = Literal["none", "as kept", "not seen"]
-"""What an approver let go of a delivery: nothing yet; what was kept of it; or, before the approval gate, the
-delivery with nothing kept to look at."""
-
-
 @dataclass(frozen=True)
 class _Id:
     """A row's id."""
@@ -112,13 +107,6 @@ _APPROVED = """
 """
 
 
-def approval_of(tx: Transaction, delivery: Delivery) -> Approval:
-    """What an approver let go of the delivery, waited for as a whole.
-
-    One approved with nothing kept, held by a version before the gate, is to be held once more, now
-    with its changes to see (design decision 3).
-    """
-    if tx.fetch_one(_Id, _APPROVED, {"delivery_id": delivery.id}) is None:
-        return "none"
-    judged = kept_verdict(tx, delivery.id)
-    return "as kept" if judged is not None and judged.verdict.is_whole else "not seen"
+def is_approved(tx: Transaction, delivery: Delivery) -> bool:
+    """Whether an approver let the delivery go, waited for as a whole: what was kept of it is then sent."""
+    return tx.fetch_one(_Id, _APPROVED, {"delivery_id": delivery.id}) is not None

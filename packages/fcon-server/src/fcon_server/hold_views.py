@@ -46,7 +46,6 @@ SELECTED = "selected"
 NAMES_SHOWN = 10
 DONE_FIELD = "done"
 _DONE = {APPROVE: "Approved", REJECT: "Rejected"}
-NOT_KEPT = "{} would do was not kept when it was held, so it can't be shown here; it can still be decided."
 EVERY_CHANGE = "Every change waits for a person"
 WITH_THE_DELIVERY = "Waits with the rest of its delivery"
 _STATES = {  # each state's name, and its badge's style
@@ -270,9 +269,6 @@ def _opening(review: HoldReview) -> str:
     hold, totals = review.hold, review.totals
     if hold.state != "waiting":
         return f"{_was_decided(review)}."
-    if not totals.changes and review.unkept != 0:
-        waits = "The delivery waits" if review.unkept is None else _count(review.unkept, "change waits", "changes wait")
-        return f"{waits} to go to {hold.route}."
     waits = _count(totals.changes, "change waits", "changes wait")
     whole = ", all together as one delivery" if hold.kind == "delivery" else ""
     return f"{waits} to go to {hold.route}{whole}."
@@ -324,10 +320,6 @@ def _notes(review: HoldReview) -> tuple[str, ...]:
     notes: list[str] = []
     if review.whole_why is not None and review.whole_why != review.mass_delete:
         notes.append(f"The delivery waits as a whole: {review.whole_why}.")
-    if review.unkept is None:
-        notes.append(NOT_KEPT.format("What the delivery"))
-    elif review.unkept:
-        notes.append(NOT_KEPT.format(f"What {_count(review.unkept, 'change')}"))
     if review.behind:
         notes.append(f"{_count(review.behind, 'later change waits', 'later changes wait')} behind it.")
     if review.order == "too many":

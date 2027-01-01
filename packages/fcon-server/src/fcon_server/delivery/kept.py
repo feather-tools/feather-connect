@@ -19,7 +19,7 @@ paused or retried delivery still sends from it. Whoever ends any of these calls 
 from collections import Counter
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, Literal, LiteralString
 from uuid import UUID
 
 import pyarrow as pa
@@ -213,22 +213,95 @@ class _Stored:
     data: bytes
 
 
-# Of a delivery that waits as one, no waiting record names a block; those that do keep the records
-# taken out of it. A `number` of null reads every block.
-_OF_WHOLE = """
+# Which of a delivery's kept blocks, `k`, keep it as one: those no waiting record names. Those that do keep the
+# records taken out of it to wait alone. Every reader and count of a delivery held whole says it with this.
+WHOLE_BLOCK: LiteralString = (
+    "NOT EXISTS (SELECT FROM fcon.waiting_record w WHERE w.tenant_id = %(tenant_id)s AND w.kept_block_id = k.id)"
+)
+
+
+def whole_count(delivery: LiteralString) -> LiteralString:
+    """An SQL expression: how many changes the delivery that `delivery` names keeps as one, deletes it skips left out."""
+    return (
+        "(SELECT coalesce(sum(k.new_count + k.update_count + k.delete_count), 0) FROM fcon.kept_change_block k"  # noqa: S608  # a column the caller names, never input
+        " WHERE k.tenant_id = %(tenant_id)s AND k.delivery_id = " + delivery + " AND " + WHOLE_BLOCK + ")"
+    )
+
+
+# A `number` of null reads every block.
+_OF_WHOLE = (
+    """
     SELECT k.id, k.block_number AS number, k.data FROM fcon.kept_change_block k
     WHERE k.tenant_id = %(tenant_id)s AND k.delivery_id = %(delivery_id)s
-        AND (%(number)s::integer IS NULL OR k.block_number = %(number)s)
-        AND NOT EXISTS (
-            SELECT FROM fcon.waiting_record w WHERE w.tenant_id = %(tenant_id)s AND w.kept_block_id = k.id)
+        AND (%(number)s::integer IS NULL OR k.block_number = %(number)s) AND """  # noqa: S608  # the text put in is the module's own
+    + WHOLE_BLOCK
+    + """
     ORDER BY k.block_number, k.id
 """
+)
 
 
 def of_whole_delivery(tx: Transaction, delivery_id: UUID, number: int | None = None) -> list[KeptBlock]:
     """What is kept of a delivery that waits, or was approved, as one: every block, or only block `number`."""
     found = tx.fetch_all(_Stored, _OF_WHOLE, {"delivery_id": delivery_id, "number": number})
     return [KeptBlock(block.id, block.number, decode_kept(block.data)) for block in found]
+
+
+@dataclass(frozen=True)
+class ApprovedChange:
+    """A kept change an approver let go: the delivery it was taken out of, and the digest of the group it waited with."""
+
+    change: KeptChange
+    from_delivery_id: UUID
+    group: str | None = None
+
+
+@dataclass(frozen=True)
+class _ReleasedKept:
+    """Where a change released as it was kept is: its kept block and row, and the delivery it was taken out of."""
+
+    kept_block_id: UUID
+    kept_row: int
+    from_delivery_id: UUID
+    group_digest: str | None
+
+
+# In the order they would have gone: of the delivery each was taken out of, its block, and the row in it.
+_RELEASED_KEPT = """
+    SELECT w.kept_block_id, w.kept_row, coalesce(w.origin_delivery_id, w.delivery_id) AS from_delivery_id, w.group_digest
+    FROM fcon.waiting_record w
+    JOIN fcon.kept_change_block k ON k.tenant_id = %(tenant_id)s AND k.id = w.kept_block_id
+    JOIN fcon.delivery d ON d.tenant_id = %(tenant_id)s AND d.id = w.delivery_id
+    WHERE w.tenant_id = %(tenant_id)s AND w.released_delivery_id = %(delivery_id)s
+    ORDER BY d.commit_number, d.id, k.block_number, k.id, w.kept_row
+"""
+
+
+def _released(tx: Transaction, delivery_id: UUID) -> list[_ReleasedKept]:
+    """The kept changes released into the delivery, in the order they would have gone without waiting."""
+    return tx.fetch_all(_ReleasedKept, _RELEASED_KEPT, {"delivery_id": delivery_id})
+
+
+def released_count(tx: Transaction, delivery_id: UUID) -> int:
+    """How many kept changes were released into the delivery."""
+    return len(_released(tx, delivery_id))
+
+
+def approved_block(tx: Transaction, delivery_id: UUID, number: int, size: int, *, whole: bool) -> list[ApprovedChange]:
+    """The changes of block `number` of a delivery an approver let go, as they were kept, in the order they go.
+
+    The one reader of what an approval sends, whichever the size of its hold. Of a delivery approved as a whole
+    (`whole`), its kept block `number`, the deletes its destination skips among them; of one released from a hold
+    of records, the `size` changes of that block among those released into it.
+    """
+    if whole:
+        found = of_whole_delivery(tx, delivery_id, number)
+        return [ApprovedChange(each, delivery_id) for block in found for each in block.changes]
+    rows = _released(tx, delivery_id)[number * size : (number + 1) * size]
+    blocks = read(tx, {row.kept_block_id for row in rows})
+    return [
+        ApprovedChange(blocks[row.kept_block_id][row.kept_row], row.from_delivery_id, row.group_digest) for row in rows
+    ]
 
 
 @dataclass(frozen=True)
@@ -239,14 +312,16 @@ class BlockPlace:
     number: int
 
 
-_WHOLE_FROM = """
+_WHOLE_FROM = (
+    """
     SELECT k.id, k.block_number AS number FROM fcon.kept_change_block k
     WHERE k.tenant_id = %(tenant_id)s AND k.delivery_id = %(delivery_id)s
-        AND (k.block_number, k.id) >= (%(number)s, %(id)s)
-        AND NOT EXISTS (
-            SELECT FROM fcon.waiting_record w WHERE w.tenant_id = %(tenant_id)s AND w.kept_block_id = k.id)
+        AND (k.block_number, k.id) >= (%(number)s, %(id)s) AND """  # noqa: S608  # the text put in is the module's own
+    + WHOLE_BLOCK
+    + """
     ORDER BY k.block_number, k.id
 """
+)
 
 
 def whole_blocks_from(tx: Transaction, delivery_id: UUID, number: int, block_id: UUID) -> list[BlockPlace]:
@@ -316,8 +391,7 @@ def drop_whole(tx: Transaction, delivery_id: UUID) -> None:
     tx.execute(_DROP_WHOLE, {"delivery_id": delivery_id})
 
 
-_DROP_WHOLE = """
-    DELETE FROM fcon.kept_change_block k
-    WHERE k.tenant_id = %(tenant_id)s AND k.delivery_id = %(delivery_id)s AND NOT EXISTS (
-        SELECT FROM fcon.waiting_record w WHERE w.tenant_id = %(tenant_id)s AND w.kept_block_id = k.id)
-"""
+_DROP_WHOLE = (
+    "DELETE FROM fcon.kept_change_block k WHERE k.tenant_id = %(tenant_id)s AND k.delivery_id = %(delivery_id)s AND "  # noqa: S608  # the text put in is the module's own
+    + WHOLE_BLOCK
+)

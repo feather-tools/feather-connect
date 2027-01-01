@@ -92,22 +92,6 @@ def test_a_decided_hold_says_what_its_decisions_came_to(decided: DecidedInAll | 
 
 
 @pytest.mark.parametrize(
-    ("unkept", "opening", "note"),
-    [
-        (2, "2 changes wait to go to shop-flows.tills.", "What 2 changes would do was not kept"),
-        (None, "The delivery waits to go to shop-flows.tills.", "What the delivery would do was not kept"),
-    ],
-)
-def test_a_hold_whose_changes_were_not_kept_says_so(unkept: int | None, opening: str, note: str):
-    review = HoldReview(a_hold(), UUID(int=2), NOW, None, 0, Totals(0, 0, 0, 0, 0), unkept=unkept)
-
-    view = hold_view(OPERATOR, review, NOW)
-
-    assert view.opening == opening
-    assert view.notes[0].startswith(note)
-
-
-@pytest.mark.parametrize(
     ("part", "covered", "facts"),
     [
         (
