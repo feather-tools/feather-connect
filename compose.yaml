@@ -25,7 +25,7 @@ x-hub: &hub
 
 services:
   db:
-    image: postgres:18
+    image: postgres:19
     # Without it Postgres is the container's first process, takes a health check that timed out for a
     # crashed child of its own, and restarts under every test running then.
     init: true
@@ -51,7 +51,7 @@ services:
   # checkout's server and no test ever meets its data.
   hub-database:
     profiles: ["hub"]
-    image: postgres:18
+    image: postgres:19
     environment:
       PGHOST: db
       PGUSER: feather
