@@ -119,11 +119,11 @@ def test_a_skip_names_its_catch_up_and_the_token(
     assert code == 0, output
     assert output.startswith(f"delivery {delivery_id} is skipped; catch-up ")
     with psycopg.connect(database_url) as connection:
-        audited = connection.execute(
-            "SELECT created_by, reason FROM fcon.audit WHERE row_key = %s AND action = 'update'", [str(delivery_id)]
+        [(by,)] = connection.execute(  # the skip's own row: the setup's moves before it have no reason
+            "SELECT created_by FROM fcon.audit WHERE row_key = %s AND action = 'update' AND reason = 'sent by hand'",
+            [str(delivery_id)],
         ).fetchall()
-    by, reason = audited[-1]  # the setup's moves before it are the test's own
-    assert (str(by).startswith("token:"), reason) == (True, "sent by hand")
+    assert str(by).startswith("token:"), by
 
 
 def test_a_retry_and_a_supersede(fcon: Fcon, staging: Callable[[Role], None], erp: Ledger):
