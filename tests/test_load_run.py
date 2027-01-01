@@ -172,6 +172,12 @@ def test_the_approvals_take_the_time_of_their_changes_not_of_their_first_records
             ("load-flows.to-plain", 2.0, 4),
             ("load-flows.to-gated", 3.0, 10),
         ],  # only some
+        [
+            ("load-flows.to-plain", 9.0, 4),
+            ("load-flows.to-gated", 8.0, 10),
+            ("load-flows.to-plain", 2.0, 10),
+            ("load-flows.to-gated", 3.0, 10),
+        ],  # only some the first time, so not every one later is a change
     ],
 )
 def test_approvals_of_another_load_stop_the_run(sent: list[tuple[str, float, int]]):
@@ -192,6 +198,22 @@ def test_a_change_arrives_with_a_newer_one_of_its_order_and_one_that_never_did_c
     warehouse = opened.enter_context(_Warehouse().running())
 
     assert arrival_times(changes, warehouse, 100.0) == ([6.0, 2.0, 91.0], 2)
+
+
+def test_an_event_never_sent_counts_as_not_arrived(opened: ExitStack):
+    changes = [Change("orders", "1", 2, 8.0)]
+    events = [load_run.Event(8.0, 0.1), load_run.Event(9.0, None, is_sent=False)]
+
+    warehouse = opened.enter_context(_Warehouse().running())
+
+    assert arrival_times(changes, warehouse, 100.0, events) == ([2.0, 91.0], 1)
+
+
+def test_the_first_load_counts_only_when_every_record_was_sealed():
+    assert load_run.sealed_rate([(4.0, 1_000)], 1_000) == 250
+
+    with pytest.raises(HubError, match="sealed 900 records, not 1,000"):
+        load_run.sealed_rate([(4.0, 900)], 1_000)
 
 
 # Waiting for the hub

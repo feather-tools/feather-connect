@@ -127,6 +127,14 @@ def until(hub: LoadHub, is_done: Callable[[], bool], what: str) -> None:
         time.sleep(LOOK_EVERY_S)
 
 
+def sealed_rate(sealed: Sequence[tuple[Any, ...]], size: int) -> float:
+    """Records a second of the one version sealed; raises HubError unless it has every record, as a shorter load says nothing."""
+    ((seconds, records),) = sealed
+    if records != size:
+        raise HubError(f"the first load sealed {records:,} records, not {size:,}")
+    return records / seconds
+
+
 def first_load(load: Load, folder: Path) -> Found:
     """New records read into an empty hub until they are sealed, each time in a new one; nothing is sent."""
     rates: list[float] = []
@@ -136,8 +144,7 @@ def first_load(load: Load, folder: Path) -> Found:
             hub.pause(FIRST)
             hub.start_run(FIRST)
             until(hub, lambda hub=hub: bool(hub.rows(_SEALED)), "the first load's seal")
-            ((seconds, records),) = hub.rows(_SEALED)
-        rates.append(records / seconds)
+            rates.append(sealed_rate(hub.rows(_SEALED), load.sizes.first))
         say(f"first load {number}: {rates[-1]:,.0f} records a second")
     each = ", ".join(f"{rate:,.0f}" for rate in rates)
     return Found({"first-load": statistics.median(rates)}, {"first-load": f"each time: {each}"})
@@ -166,7 +173,7 @@ def changes_took(sent: Sequence[tuple[Any, ...]], size: int) -> dict[str, float]
     took: dict[str, float] = {}
     for dataset in (PLAIN, GATED):
         mine = [(seconds, count) for name, seconds, count in sent if name.endswith(f"to-{dataset}")]
-        if len(mine) != 2 or mine[1][1] != size:  # the records, then their changes
+        if [count for _seconds, count in mine] != [size, size]:  # the records, then their changes
             raise HubError(f"{dataset} sent {[count for _seconds, count in mine]} records, not {size:,} twice")
         took[dataset] = mine[1][0]
     return took
@@ -218,10 +225,14 @@ def day(load: Load, folder: Path) -> Found:
 
 @dataclass(frozen=True)
 class Event:
-    """One event the shop sent: when it was due, and how long its answer took from then; None when it was not taken."""
+    """One event the shop sent: when it was due, and how long its answer took from then; None when it was not taken.
+
+    One the shop never got to send, its longest wait over before a sender was free, is not sent: nor is its change made.
+    """
 
     due: float
     answered_s: float | None
+    is_sent: bool = True
 
 
 class Webhook:
@@ -251,7 +262,7 @@ class Webhook:
         events behind them do not pile up: every `send_for` ends within its time and one longest wait.
         """
         if (left_s := due + NOT_TAKEN_S - time.time()) <= 0:
-            return Event(due, None)
+            return Event(due, None, is_sent=False)
         with self._lock:
             key = self._dice.randint(1, self.load.orders)
             ((made),) = self.shop.change({"id": key, "price": 100})
@@ -279,10 +290,16 @@ def taken(events: Sequence[Event], case: str) -> None:
         raise HubError(f"the server took none of {len(events):,} events with {case}")
 
 
-def arrival_times(changes: Sequence[Change], shop: OutsideSystems, looked_at: float) -> tuple[list[float], int]:
-    """How long each change took to arrive, and how many did; one that did not counts as arriving when it was looked at."""
+def arrival_times(
+    changes: Sequence[Change], shop: OutsideSystems, looked_at: float, events: Sequence[Event] = ()
+) -> tuple[list[float], int]:
+    """How long each change took to arrive, and how many did; one that did not counts as arriving when it was looked at.
+
+    So does each of the events that was never sent: the hub, too slow to answer, held back the load it was measured at.
+    """
     arrived = arrivals(Shop(changes, shop.effects(ROUTE), {}, {}, ()))
     times = [arrived.get((each.key, each.version), looked_at) - each.at for each in changes]
+    times += [looked_at - each.due for each in events if not each.is_sent]
     return times, len(arrived)
 
 
@@ -307,7 +324,7 @@ def webhook(load: Load, folder: Path) -> Found:
         time.sleep(load.arrive_within_s)
         check(hub, "the events to arrive")
         taken(answering, "a destination that answers")
-        times, arrived = arrival_times(measured, shop, time.time())
+        times, arrived = arrival_times(measured, shop, time.time(), answering)
         if not arrived:
             raise HubError("no event arrived at the destination")
         say(f"{arrived:,} of {len(measured):,} events arrived; now the destination stops answering")
