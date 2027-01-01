@@ -122,6 +122,7 @@ jobs:
           --health-timeout 5s
           --health-retries 30
     env:
+      UV_MANAGED_PYTHON: "1" # the load tests' small run puts this Python in a container (scripts/load_hub.py)
       # The service container; the tests make a throwaway database on it.
       FCON_DATABASE_URL: postgresql://feather:feather@localhost:5432/feather
     steps:
