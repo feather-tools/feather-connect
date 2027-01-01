@@ -29,7 +29,7 @@ def _side(shop: Shop, **given: str) -> SideValues:
         "tls_mode": settings.tls_mode,
         "change_table": settings.change_table,
     }
-    return SideValues({"project": values}, {"password": settings.password.reveal()})
+    return SideValues({"environment": values}, {"password": settings.password.reveal()})
 
 
 def _lines(shop: Shop, **given: str) -> list[CheckLine]:

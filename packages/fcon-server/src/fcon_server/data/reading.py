@@ -67,6 +67,14 @@ SEAL_EVERY = 200_000  # candidates per changes-only version (decision 6a)
 
 
 @dataclass(frozen=True)
+class SliceLabels:
+    """The labels a flow's `partition_labels` gave the slice of `values`, checked (`checked_labels`)."""
+
+    values: Values
+    labels: Mapping[str, str]
+
+
+@dataclass(frozen=True)
 class ReadSettings:
     """How a read goes: records per block, the lease's length, and candidates per changes-only seal."""
 
@@ -280,6 +288,7 @@ class Read:
         self._dataset = dataset
         self._settings = settings
         self._partitions: dict[str, Partition] = {}
+        self._labels_waiting: dict[str, dict[str, str]] = {}  # given ahead of the block whose records meet the slice
         self._candidates: dict[str, Values] = {}  # the keys of the unsealed part's candidates, each with its slice
         self._held: dict[UUID, Partition] = {}  # the versions this read opened and has not sealed, by id
         self._blocks = 0
@@ -316,7 +325,7 @@ class Read:
         for block in batched(records, self._settings.block_size, strict=False):
             self.add_block(block)
 
-    def add_block(  # noqa: PLR0913  # what one block brings: records, cursor, position, closure, keys read; and its fence
+    def add_block(  # noqa: PLR0913  # what one block brings: records, cursor, position, closure, keys read, labels; its fence
         self,
         records: Sequence[Mapping[str, object]],
         cursor: object = None,
@@ -324,6 +333,7 @@ class Read:
         fence: Callable[[Transaction], object] | None = None,
         closed_through: datetime | None = None,
         read_keys: Sequence[str] = (),
+        labels: Sequence[SliceLabels] = (),
     ) -> list[Refused]:
         """Adds one block of records in one short transaction, with the read cursor and a renewed lease.
 
@@ -333,7 +343,9 @@ class Read:
         `closed_through`, the time the source said it closed through, kept on each open version,
         the latest of the read, until its seal closes the dataset through it (webhooks decision 7);
         `read_keys`, every key the block read, those set aside included, which a complete read keeps
-        in its key lists so a record it read but set aside is not taken as gone. A
+        in its key lists so a record it read but set aside is not taken as gone; `labels`, those the
+        flow's code gives the slices the block names, kept on each slice this read met (others are
+        no slice of its: left alone). A
         changes-only read whose candidates reach the settings' `seal_every` seals there.
         `fence`, when given, is called first in the block's transaction: a read task's lease
         renewal (host-boundary decision 6), whose raise rolls the block back.
@@ -354,6 +366,7 @@ class Read:
             brings_more = closed_through is not None or position is not None  # than records
             self._take_over(tx, self._may_open(tx, rows, read_keys, home=brings_more))
             partition_ids = [self._version_for(tx, row.values, slices).version.partition_id for row in rows]
+            self._label(tx, labels)
             if brings_more and not slices and self.home is not None:
                 self._version_for(tx, self.home, slices)
             states = self._look_up(tx, rows)
@@ -591,7 +604,8 @@ class Read:
         """One record's key, fingerprint and slice values."""
         key = record_key(fields, self._dataset.key_field)
         values = slice_of(self._dataset.scheme, key, fields)
-        return _Record(fields, key, record_fingerprint(fields, self._dataset.shape), values)
+        fingerprint = record_fingerprint(fields, self._dataset.shape, self._dataset.fingerprint_exclude)
+        return _Record(fields, key, fingerprint, values)
 
     def _look_up(self, tx: Transaction, rows: Sequence[_Record]) -> dict[str, _State]:
         """The state of the block's keys, by key: looked up by dataset and key alone, without a lock."""
@@ -768,6 +782,18 @@ class Read:
             met += [slice_of(self._dataset.scheme, key) for key in read_keys]
         unique = {values_key(values): values for values in met}
         return [self._partition(tx, values) for values in unique.values()]
+
+    def _label(self, tx: Transaction, labels: Sequence[SliceLabels]) -> None:
+        """Keeps on each slice this read met the labels given for it, when they differ from those it has.
+
+        Labels of a slice not met yet wait for the block that meets it: the host sends what its
+        block's header has no room for in empty blocks ahead of it.
+        """
+        self._labels_waiting |= {values_key(each.values): dict(each.labels) for each in labels}
+        for key in [each for each in self._labels_waiting if each in self._partitions]:
+            given, met = self._labels_waiting.pop(key), self._partitions[key]
+            if met.labels != given:
+                self._partitions[key] = ensure_partition(tx, self._dataset.id, self._dataset.scheme, met.values, given)
 
     def _partition(self, tx: Transaction, values: Values) -> Partition:
         """The slice's row for `values`, made the first time any read sees them, then kept by the read."""

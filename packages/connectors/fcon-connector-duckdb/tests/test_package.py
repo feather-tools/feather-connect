@@ -52,11 +52,11 @@ def test_the_table_stream_takes_its_key_and_cursor_from_the_flow():
     assert (source.binding.key, source.binding.change) == ("order_id", Cursor("updated_at", timedelta(minutes=10)))
 
 
-def test_a_stream_without_a_cursor_is_read_whole_with_the_flows_delete_cap():
-    source = package.stream("query", connection="shop-file", sql="SELECT 1 AS id", key="id", delete_cap=0.5)
+def test_a_stream_without_a_cursor_is_read_whole():
+    source = package.stream("query", connection="shop-file", sql="SELECT 1 AS id", key="id")
 
     assert isinstance(source, QuerySource) and source.binding is not None
-    assert source.binding.change == Full(0.5)
+    assert source.binding.change == Full()
 
 
 def test_both_streams_can_fetch_a_record_by_its_key():

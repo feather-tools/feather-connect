@@ -28,7 +28,7 @@ from fcon_connector_postgres.errors import Where, reported
 from fcon_connector_postgres.settings import PostgresSettings
 from fcon_sdk.changes import Fail
 from fcon_sdk.connectors import Context
-from fcon_sdk.core.exact_json import exact_json
+from fcon_sdk.kit.exact_json import exact_json
 
 CONNECT_TIMEOUT_S = 10  # design decision 6
 APPLICATION_NAME = "fcon"  # what Postgres shows for Feather Connect's sessions (convention 10)

@@ -1,7 +1,6 @@
 """Writing a package version's catalog: the definitions file, with each connector's settings schema (spec: flow-library; design decision 2)."""
 
 import hashlib
-import importlib.util
 import json
 from collections.abc import Mapping, Sequence
 from datetime import timedelta
@@ -41,9 +40,10 @@ def test_the_catalog_names_everything_in_the_package(
     assert [each["name"] for each in written["routes"]] == ["shop-flows.dw", "shop-flows.crm"]
 
 
-# The SHA-256 of the definitions below as the catalog's file held them before connector packages (#118), spelled as
-# the server spells them for its checksum: code that binds no connector package records exactly as before.
-_BEFORE_CONNECTOR_PACKAGES = "db451103aa3cb6b4e2c6cbfe7d58b2a81a3158b01c08243f894241af5df6b464"
+# The SHA-256 of the definitions below as the catalog's file holds them, spelled as the server spells them for its
+# checksum: code that binds no connector package records exactly as without packages (#118). Changed once since, by
+# #209's removal of the options the hub ignored (delete_cap, priority, key_memory, transform_version, partitions).
+_BEFORE_CONNECTOR_PACKAGES = "464389bf58e79ddc31debd222030271830041b90bd12d82c94e9cd37a229bfd7"
 
 
 def test_the_definitions_of_code_that_binds_no_connector_package_are_unchanged(
@@ -96,7 +96,7 @@ def test_a_route_item_holds_its_destination_with_its_settings_schema(orders: fc.
     destination = route["destination"]
     assert destination["class"] == f"{type(crm).__module__}.Crm"
     assert destination["repeat_safe"] == "idempotency_key"
-    assert (destination["deletes"], destination["key_memory"]) == ("apply", None)
+    assert destination["deletes"] == "apply"
     properties = destination["settings_schema"]["properties"]
     assert properties["batch_size"] == {"type": "integer", "default": 500}
     assert properties["token"] == {"type": "string", "writeOnly": True, "x-fcon-secret": "crm_token"}
@@ -105,7 +105,7 @@ def test_a_route_item_holds_its_destination_with_its_settings_schema(orders: fc.
         "shop-flows.orders",
         "upsert",
     )
-    assert (route["parent"], route["priority"], route["dedupe_key"], route["transforms"]) == (None, None, None, [])
+    assert (route["parent"], route["dedupe_key"], route["transforms"]) == (None, None, [])
     assert "renamed_from" not in route
 
 
@@ -179,11 +179,10 @@ def test_a_route_that_says_nothing_about_approval_leaves_its_definition_as_it_wa
     assert "approval_required" not in written
 
 
-class Remembering(fc.Destination):
-    """A destination that remembers an idempotency key for a day."""
+class KeyedApi(fc.Destination):
+    """A destination that takes each change with its idempotency key."""
 
     repeat_safe = "idempotency_key"
-    key_memory = timedelta(days=1)
 
     def write_each(self, ctx: fc.Context, change: fc.Change) -> fc.Outcome:
         return fc.Outcome("applied")
@@ -199,11 +198,11 @@ def to_api(change: fc.Change, ctx: fc.Context) -> fc.Change:
     return change
 
 
-def test_renames_parents_transforms_and_a_key_memory_are_written(shop: fc.Source, warehouse: fc.Destination):
+def test_renames_parents_transforms_and_labels_are_written(shop: fc.Source, warehouse: fc.Destination):
     orders = fc.Dataset("sales", shop, key="order_id", change=fc.Full(), renamed_from="orders", shape={"order_id": int})
     lines = fc.Dataset("lines", shop, key="line_id", change=fc.Full(), partition_labels=label_shop)
     parent = fc.ParentRoute(orders, "dw", "order_id")
-    child = fc.Route(Remembering("api"), name="lines-api", parent=parent, priority=2, renamed_from="lines-crm")
+    child = fc.Route(KeyedApi("api"), name="lines-api", parent=parent, renamed_from="lines-crm")
     child.transform(to_api)
 
     written = catalog(fc.Flow("sales-sync", orders, to=[warehouse]), fc.Flow("lines-sync", lines, to=[child]))
@@ -215,8 +214,6 @@ def test_renames_parents_transforms_and_a_key_memory_are_written(shop: fc.Source
     route = item(written, "routes", "shop-flows.lines-api")
     assert route["renamed_from"] == "shop-flows.lines-crm"
     assert route["parent"] == {"dataset": "shop-flows.sales", "route": "shop-flows.dw", "link_field": "order_id"}
-    assert route["priority"] == 2
-    assert route["destination"]["key_memory"] == "1d"
     assert route["transforms"] == [f"{to_api.__module__}.to_api"]
 
 
@@ -272,60 +269,6 @@ def test_a_destination_item_says_whether_it_can_reverse(orders: fc.Dataset, crm:
 
     assert item(catalog(flow), "routes", "shop-flows.crm")["destination"]["can_reverse"] is False
     assert item(catalog(flow), "routes", "shop-flows.dw")["destination"]["can_reverse"] is True
-
-
-# A dataset transform written three ways: as first built, with only comments and layout changed, doing something else.
-_CLEAN = '''
-def clean(change, ctx):
-    """Each name without the spaces around it."""
-    return change.record["name"].strip()
-'''
-_CLEAN_RELAID = '''
-def clean(change, ctx):
-    """Each name without the spaces around it."""
-    # the spaces are the source's, never meant
-    return change.record[ "name" ].strip(  )
-'''
-_CLEAN_CHANGED = '''
-def clean(change, ctx):
-    """Each name without the spaces around it."""
-    return change.record["name"].strip().title()
-'''
-
-
-def fingerprints(tmp_path: Path, shop: fc.Source, crm: fc.Destination, text: str) -> Any:
-    """The catalog's transform fingerprints of a dataset whose transform is the function `clean` in `text`."""
-    module = tmp_path / "shop_transforms.py"
-    module.write_text(text, encoding="utf-8")
-    spec = importlib.util.spec_from_file_location("shop_transforms", module)
-    assert spec is not None and spec.loader is not None
-    loaded = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(loaded)
-    orders = fc.Dataset("orders", shop, key="order_id", change=fc.Full())
-    orders.transform(loaded.clean)
-    return item(catalog(fc.Flow("f", orders, to=[crm])), "datasets", "shop-flows.orders")["transform_fingerprints"]
-
-
-def test_a_dataset_transform_has_a_fingerprint_of_its_code(tmp_path: Path, shop: fc.Source, crm: fc.Destination):
-    written = fingerprints(tmp_path, shop, crm, _CLEAN)
-
-    assert list(written) == ["shop_transforms.clean"]
-    assert (
-        written["shop_transforms.clean"] != fingerprints(tmp_path, shop, crm, _CLEAN_CHANGED)["shop_transforms.clean"]
-    )
-
-
-def test_comments_and_layout_leave_the_fingerprint_alone(tmp_path: Path, shop: fc.Source, crm: fc.Destination):
-    assert fingerprints(tmp_path, shop, crm, _CLEAN) == fingerprints(tmp_path, shop, crm, _CLEAN_RELAID)
-
-
-def test_a_transform_whose_code_cannot_be_read_has_no_fingerprint(shop: fc.Source, crm: fc.Destination):
-    orders = fc.Dataset("orders", shop, key="order_id", change=fc.Full())
-    orders.transform(print)  # a builtin: no Python source to read
-
-    assert (
-        item(catalog(fc.Flow("f", orders, to=[crm])), "datasets", "shop-flows.orders")["transform_fingerprints"] == {}
-    )
 
 
 # -- slice tables (issue 94, design decisions 1 and 5) -----------------------------------------------

@@ -10,12 +10,12 @@ from typing import Any
 
 import psycopg
 import pytest
+from database_kit import upgraded_for_tests
 
 from fcon_cli.main import main
 from fcon_server.store.clock import SystemClock
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
-from fcon_server.store.migrate import upgrade
 from fcon_server.store.pool import OneConnectionEach
 from fcon_server.store.tables import OPERATOR_SETTING
 from fcon_server.store.transaction import Store
@@ -28,7 +28,7 @@ ORDERS = "shop-flows.orders"
 @pytest.fixture
 def database(empty_database_url: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[str]:
     """An upgraded database of the test's own, named by FCON_DATABASE_URL; no .env."""
-    upgrade(empty_database_url, SystemClock())
+    upgraded_for_tests(empty_database_url)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("FCON_DATABASE_URL", empty_database_url)
     yield empty_database_url

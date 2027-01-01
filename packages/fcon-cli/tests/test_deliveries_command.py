@@ -84,7 +84,7 @@ def test_a_record_is_followed_to_the_destination(fcon: Fcon, erp: Ledger):
 def test_a_refused_record_is_listed_as_set_aside_saying_why(fcon: Fcon, erp: Ledger):
     answer(erp, erp.seal(an_order(1001)), "1001")
 
-    [record] = as_json(fcon("data", "set-aside", name_of(erp), "--json")[1])
+    [record] = as_json(fcon("data", "set-aside", name_of(erp), "--json")[1])["set_aside"]
     code, output = fcon("data", "set-aside", name_of(erp))
 
     assert (record["key"], record["reason"], record["state"]) == ("1001", UNKNOWN, "open")
@@ -94,11 +94,18 @@ def test_a_refused_record_is_listed_as_set_aside_saying_why(fcon: Fcon, erp: Led
 def test_a_record_taken_out_for_approval_is_listed_as_waiting(fcon: Fcon, erp: Ledger):
     remove_held(erp, "1001")
 
-    [record] = as_json(fcon("data", "waiting", name_of(erp), "--json")[1])
+    [record] = as_json(fcon("data", "waiting", name_of(erp), "--json")[1])["waiting"]
     code, output = fcon("data", "waiting", name_of(erp))
 
     assert (record["key"], record["waits_for"]) == ("1001", "approval")
     assert code == 0 and f"{record['id']}  1001  approval  {record['state']}" in output
+
+
+def test_a_route_the_catalog_has_not_is_answered_as_a_json_error_when_asked_for_json(fcon: Fcon, erp: Ledger):
+    code, output = fcon("data", "set-aside", f"{name_of(erp)}-nowhere", "--json")
+
+    assert code == 2
+    assert as_json(output)["error"]["what"] == f"no route named {name_of(erp)}-nowhere"
 
 
 def test_an_unknown_route_is_not_found(fcon: Fcon, erp: Ledger):

@@ -248,7 +248,7 @@ class TestAHostThatBreaksTheRules:
     def test_the_block_crosses_with_its_description_and_changes(self, claimed: ClaimedTask, package: Package) -> None:
         host = ScriptedHost(outcomes(*BOTH))
 
-        run_deliver(host, claimed, package.request(reverse=True, settings={"project": {"region": "in"}}), BLOCK)
+        run_deliver(host, claimed, package.request(reverse=True, settings={"environment": {"region": "in"}}), BLOCK)
 
         (sent,) = host.told()
         assert {key: value for key, value in sent.header.items() if key not in ("modules", "secrets")} == {
@@ -256,7 +256,7 @@ class TestAHostThatBreaksTheRules:
             "package": "shop-flows",
             "contract": 1,
             "route": "warehouse",
-            "settings": {"project": {"region": "in"}},
+            "settings": {"environment": {"region": "in"}},
             "block_cap": 32 * 1024 * 1024,
             "delivery_id": "d-1",
             "block_no": 0,

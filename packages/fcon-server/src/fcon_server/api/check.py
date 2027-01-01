@@ -1,17 +1,15 @@
 """Checking a project against an environment (server-commands, design decision 6): for `fcon check --env`.
 
-The command line sends what the project declares (its catalog, as `fcon build` writes it) and,
-for each dataset and route, the names of the settings the project's `fcon.toml` gives values.
-The server answers what only it can know, as findings in the project commands' form:
+The command line sends what the project declares (its catalog, as `fcon build` writes it). The
+server answers what only it can know, as findings in the project commands' form:
 `setting-without-value`, an error, for a setting a source or destination declares with no
-default (its schema's `required`), no value in the project, and no operator's value there. The
+default (its schema's `required`) and no operator's value there. The
 command line adds them to the offline findings, in one report.
 
 Names shared with another package need no check here: recording accepts only names prefixed
 with the package's own (R2.6), and a package's own duplicates are found offline.
 """
 
-from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import cast
 
@@ -34,14 +32,6 @@ class CheckFinding:
     where: str
     message: str
     fix: str
-
-
-@dataclass(frozen=True)
-class ProjectToCheck:
-    """What the project declares, and the names of the settings its `fcon.toml` gives values, by full name."""
-
-    definitions: PackageDefinitions
-    project_settings: Mapping[str, frozenset[str]]
 
 
 @dataclass(frozen=True)
@@ -73,30 +63,29 @@ def _required(definition: Definition) -> tuple[str, list[str]]:
     return str(schema.get("title", definition.name)), names
 
 
-def _without_value(tx: Transaction, project: ProjectToCheck, environment: str) -> list[CheckFinding]:
-    """A finding for each required setting with no value in the project and no operator's value in the environment."""
-    names = [each.name for each in project.definitions.definitions]
+def _without_value(tx: Transaction, project: PackageDefinitions, environment: str) -> list[CheckFinding]:
+    """A finding for each required setting with no operator's value in the environment."""
+    names = [each.name for each in project.definitions]
     operators = {(each.name, each.setting) for each in tx.fetch_all(_Set, _SET, {"names": names})}
     findings: list[CheckFinding] = []
-    for definition in project.definitions.definitions:
+    for definition in project.definitions:
         title, required = _required(definition)
-        given = project.project_settings.get(definition.name, frozenset())
         findings += [
             CheckFinding(
                 ERROR,
                 "setting-without-value",
                 f"{title}.{setting}",
                 f"{setting} has no value on {environment}",
-                f"Give it a default in the code or a value in fcon.toml, or ask an operator of {environment} to set it.",
+                f"Give it a default in the code, or ask an operator of {environment} to set it.",
             )
             for setting in required
-            if setting not in given and (definition.name, setting) not in operators
+            if (definition.name, setting) not in operators
         ]
     return findings
 
 
 def check_project(
-    store: Store, caller: Caller, environment: Environment, project: ProjectToCheck
+    store: Store, caller: Caller, environment: Environment, project: PackageDefinitions
 ) -> list[CheckFinding]:
     """What the environment finds wrong with the project, for an operator: settings without a value."""
     require(store, caller, Action.CHECK_PROJECT)

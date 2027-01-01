@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from database_kit import upgraded_for_tests
 
 from fcon_cli import problems
 from fcon_cli.connections import read_secret
@@ -26,7 +27,6 @@ from fcon_server.catalog.recording import record as recorded
 from fcon_server.store.clock import SystemClock
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
-from fcon_server.store.migrate import upgrade
 from fcon_server.store.pool import OneConnectionEach
 from fcon_server.store.transaction import Store
 from fcon_server.users.rights import Caller, Role
@@ -111,7 +111,7 @@ def record(database_url: str, folder: Path, version: str) -> None:
 @pytest.fixture
 def package(empty_database_url: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[Path]:
     """An upgraded database of the test's own where shop-flows 1.0 is recorded; the package's folder."""
-    upgrade(empty_database_url, SystemClock())
+    upgraded_for_tests(empty_database_url)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("FCON_DATABASE_URL", empty_database_url)
     monkeypatch.setenv("FCON_ENCRYPTION_KEY", ENCRYPTION_KEY)

@@ -16,6 +16,7 @@ from uuid import UUID
 import psycopg
 import pytest
 from bs4 import BeautifulSoup, Tag
+from database_kit import upgraded_for_tests
 from fastapi.testclient import TestClient
 from install_kit import a_version
 from psycopg.types.json import Jsonb
@@ -29,7 +30,6 @@ from fcon_server.signing import SecretKeys
 from fcon_server.store.clock import SystemClock
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
-from fcon_server.store.migrate import upgrade
 from fcon_server.store.pool import OneConnectionEach
 from fcon_server.store.tables import CATALOG_DEFINITION, CATALOG_ENTRY, PACKAGE_VERSION
 from fcon_server.store.transaction import Store
@@ -85,7 +85,7 @@ def _flow(store: Store, context: Context, name: str, version: str, slices: list[
 @pytest.fixture
 def site(empty_database_url: str) -> Site:
     url = empty_database_url
-    upgrade(url, SystemClock())
+    upgraded_for_tests(url)
     store = Store(OneConnectionEach(url, "fcon-test"), SystemClock(), new_id)
     context = Context(tenant_id=request_tenant(), actor="system:test", request_id="test-setup")
     admin = Caller(context, Role.ADMINISTRATOR)

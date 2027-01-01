@@ -125,7 +125,6 @@ change as one call, with its idempotency key.
 """
 
 import json
-from datetime import timedelta
 
 import fcon_sdk as fc
 from fcon_sdk.testing import MemoryDestination, MemorySource
@@ -181,7 +180,6 @@ class ShopStock(fc.Destination):
     """The shop's stock: each change posted as one call, with its idempotency key."""
 
     repeat_safe = "idempotency_key"
-    key_memory = timedelta(days=1)
 
     def write_each(self, ctx, change):
         """Posts the change to /stock/<sku>; a refusal fails the block."""

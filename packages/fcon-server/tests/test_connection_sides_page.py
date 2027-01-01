@@ -27,6 +27,7 @@ from choice_kit import (
     shop_api,
 )
 from connections_kit import KEY_TEXT, recorder
+from database_kit import upgraded_for_tests
 from fastapi.testclient import TestClient
 from httpx2 import Response
 
@@ -38,7 +39,6 @@ from fcon_server.signing import SecretKeys
 from fcon_server.store.clock import SystemClock
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
-from fcon_server.store.migrate import upgrade
 from fcon_server.store.pool import OneConnectionEach
 from fcon_server.store.tables import CONNECTION_TEST_REQUEST
 from fcon_server.store.transaction import Store
@@ -76,7 +76,7 @@ class Site:
 
 @pytest.fixture
 def site(empty_database_url: str) -> Site:
-    upgrade(empty_database_url, SystemClock())
+    upgraded_for_tests(empty_database_url)
     store = Store(OneConnectionEach(empty_database_url, "fcon-test"), SystemClock(), new_id)
     context = Context(tenant_id=request_tenant(), actor="system:test", request_id="test-setup")
     admin = Caller(context, Role.ADMINISTRATOR)

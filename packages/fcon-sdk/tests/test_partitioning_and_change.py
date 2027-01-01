@@ -88,16 +88,8 @@ def test_an_overlap_that_is_not_whole_seconds_from_0_is_refused(overlap: timedel
     assert caught.value.code == "bad-overlap"
 
 
-def test_a_full_comparison_holds_deletes_above_a_fifth_by_default():
-    assert fc.Full().as_json() == {"kind": "full", "delete_cap": 0.2}
-
-
-@pytest.mark.parametrize("cap", [0, 1.5, True])
-def test_a_delete_cap_outside_0_to_1_is_refused(cap: object):
-    with pytest.raises(fc.FlowCodeError) as caught:
-        fc.Full(cap)  # pyright: ignore[reportArgumentType] - what the test gives
-
-    assert caught.value.code == "bad-delete-cap"
+def test_a_full_comparison_is_kept_by_its_kind():
+    assert fc.Full().as_json() == {"kind": "full"}
 
 
 def test_events_name_their_secret_never_its_value():

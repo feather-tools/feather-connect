@@ -208,6 +208,19 @@ class TestAnEventsRead:
         assert [len(each.header["answered"]) for each in blocks(frames)] == [100, 100, 50]  # type: ignore[arg-type]
         assert ending(frames)["outcome"] == "done"
 
+    def test_an_events_block_gives_its_slices_labels(self, package: WritePackage) -> None:
+        labelled = PUSHED.replace(
+            'orders = fc.Dataset("orders", source=Shop(), key="order_id", change=fc.Events())',
+            'orders = fc.Dataset("orders", source=Shop(), key="order_id", change=fc.Events(), partition=fc.ByKeyHash(2),'
+            ' partition_labels=lambda values: {"bucket": "Half %s" % values["bucket"]})',
+        )
+        events = [EventRecord("1", {"order_id": 1, "status": "paid"})]
+
+        (block,) = blocks(host(events_read(package(labelled), events), ACK))
+
+        [given] = cast(list[dict[str, dict[str, object]]], block.header["labels"])  # the frame's JSON
+        assert given["labels"] == {"bucket": f"Half {given['values']['bucket']}"}
+
 
 class TestAFetchRead:
     def test_the_source_fetches_the_keys_in_batches_of_the_batch_size(self, package: WritePackage) -> None:

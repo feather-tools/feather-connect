@@ -52,13 +52,11 @@ def test_the_codes_defaults_are_in_force_when_no_layer_sets_a_value():
     assert resolved.layers["batch_size"] is fc.Layer.CODE
 
 
-def test_the_environment_wins_over_the_project_and_the_project_over_the_code():
-    resolved = Every.resolve(
-        project={"batch_size": 200, "region": "eu"}, environment={"batch_size": "100"}, secrets=SECRETS
-    )
+def test_the_environment_wins_over_the_code():
+    resolved = Every.resolve(environment={"batch_size": "100", "region": "eu"}, secrets=SECRETS)
 
     assert (resolved.values.batch_size, resolved.layers["batch_size"]) == (100, fc.Layer.ENVIRONMENT)
-    assert (resolved.values.region, resolved.layers["region"]) == ("eu", fc.Layer.PROJECT)
+    assert (resolved.values.region, resolved.layers["region"]) == ("eu", fc.Layer.ENVIRONMENT)
     assert (resolved.values.share, resolved.layers["share"]) == (0.5, fc.Layer.CODE)
 
 
@@ -111,7 +109,6 @@ def test_a_wrong_number_says_what_is_expected_and_gives_the_default_as_an_exampl
     ("name", "value"),
     [
         ("batch_size", True),
-        ("batch_size", "200"),
         ("share", False),
         ("strict", 1),
         ("region", "us"),
@@ -119,20 +116,20 @@ def test_a_wrong_number_says_what_is_expected_and_gives_the_default_as_an_exampl
         ("level", True),
     ],
 )
-def test_a_projects_value_must_be_of_the_fields_type(name: str, value: object):
-    error = refused("setting-wrong-type", Every.resolve, project={name: value}, secrets=SECRETS)
+def test_a_value_given_typed_must_be_of_the_fields_type(name: str, value: object):
+    error = refused("setting-wrong-type", Every.resolve, environment={name: value}, secrets=SECRETS)
 
-    assert "set in the project" in error.message
+    assert "set for the environment" in error.message
 
 
 def test_a_whole_number_is_a_number_too():
-    assert Every.resolve(project={"share": 1}, secrets=SECRETS).values.share == 1.0
+    assert Every.resolve(environment={"share": 1}, secrets=SECRETS).values.share == 1.0
 
 
 def test_a_setting_the_class_does_not_have_is_refused_with_the_ones_it_has():
-    error = refused("unknown-setting", Every.resolve, project={"batch": 3})
+    error = refused("unknown-setting", Every.resolve, environment={"batch": 3})
 
-    assert error.message == "batch is set in the project, and Every has no such setting"
+    assert error.message == "batch is set for the environment, and Every has no such setting"
     assert "batch_size" in error.fix
 
 
@@ -160,9 +157,10 @@ def test_a_secret_with_no_value_is_refused_saying_where_to_set_it():
     assert error.fix == "Set the value of crm_token for the environment."
 
 
-@pytest.mark.parametrize("layer", ["project", "environment"])
-def test_a_secrets_value_given_as_a_setting_is_refused(layer: str):
-    error = refused("secret-set-as-setting", Every.resolve, **{layer: {"token": "value-of-the-token"}}, secrets=SECRETS)
+def test_a_secrets_value_given_as_a_setting_is_refused():
+    error = refused(
+        "secret-set-as-setting", Every.resolve, environment={"token": "value-of-the-token"}, secrets=SECRETS
+    )
 
     assert "Never write a secret's value in a setting" in error.fix
 

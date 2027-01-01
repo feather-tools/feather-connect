@@ -21,10 +21,9 @@ from fcon_sdk.core.keys import block_key
 from fcon_sdk.kit.parts import General
 from fcon_sdk.values import JsonValue, Partition, Position
 
-READ_OPTIONS = ("key", "cursor", "overlap", "delete_cap", "block_size")  # what a flow may set on a stream of rows
+READ_OPTIONS = ("key", "cursor", "overlap", "block_size")  # what a flow may set on a stream of rows
 WRITE_NEEDS = ("table", "key")  # what an operation on a table can't do without
 WRITE_OPTIONS = (*WRITE_NEEDS, "deletes", "soft_column")  # what a flow may set on one that writes by key
-DELETE_CAP = 0.2  # the share of a dataset a full read may delete, unless the flow says
 BLOCK_SIZE = 500  # rows a read gives per block, unless the flow says (connector-postgres, design decision 5)
 KEPT_FOR = timedelta(days=30)  # how long a delivery can be reversed (ADR 0042)
 # The slice values a time field gives its slice (`ByDay`, `ByMonth`): matched by the slice's time range, not by a column.
@@ -39,7 +38,7 @@ def read_general(options: Mapping[str, object]) -> General:
     """A stream's key and how change is found, from the flow's options: by its cursor column, else full reads."""
     cursor = cast(str | None, options.get("cursor"))
     if cursor is None:
-        return General(str(options["key"]), Full(cast(float, options.get("delete_cap", DELETE_CAP))))
+        return General(str(options["key"]), Full())
     return General(str(options["key"]), Cursor(cursor, cast(timedelta | None, options.get("overlap"))))
 
 

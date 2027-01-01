@@ -179,7 +179,6 @@ class Store:
     partitions: dict[tuple[str, str], Partition] = field(default_factory=dict[tuple[str, str], Partition])
     versions: dict[str, list[Version]] = field(default_factory=dict[str, list[Version]])
     deliveries: dict[RouteId, list[Delivery]] = field(default_factory=dict[RouteId, list[Delivery]])
-    holds: dict[RouteId, list[Hold]] = field(default_factory=dict[RouteId, list[Hold]])
     cross_references: dict[tuple[RouteId, str], dict[str, str | None]] = field(
         default_factory=dict[tuple[RouteId, str], dict[str, str | None]]
     )

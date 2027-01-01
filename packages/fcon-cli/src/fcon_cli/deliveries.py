@@ -1,6 +1,6 @@
 """The read-only `fcon data` commands of the delivery ledger: what a developer sees of a route's deliveries (#36).
 
-`deliveries`, `follow`, `set-aside` and `waiting`, as text or `--json`. Like `fcon data read`, they
+`deliveries`, `follow`, `set-aside` and `waiting`, as text or `--json` (one object each, a list under its name). Like `fcon data read`, they
 read the database directly, as `system:fcon-data` in the request's tenant; they change nothing.
 Every move of a delivery or a set-aside record, and correcting a record's id at the destination,
 is the server's, audited under the person or token who asked: the dashboard, and
@@ -57,11 +57,12 @@ def _run[T](settings: DatabaseSettings, work: Callable[[Transaction], T]) -> T:
         raise ProblemError(problems.not_found(str(err))) from None
 
 
-def _show(value: object, out: TextIO, *, as_json: bool, lines: Callable[[Any], list[str]]) -> None:
-    """Prints the value as JSON, or as the lines given."""
+def _show(value: object, out: TextIO, *, as_json: bool, lines: Callable[[Any], list[str]], named: str = "") -> None:
+    """Prints the value as one JSON object, a list under the field `named`, or as the lines given."""
     printable(out)
     if as_json:
-        print(json.dumps(_plain(value), ensure_ascii=False, default=str), file=out)
+        plain = _plain(value)
+        print(json.dumps({named: plain} if named else plain, ensure_ascii=False, default=str), file=out)
         return
     for line in lines(value):
         print(line, file=out)
@@ -95,10 +96,22 @@ def follow(settings: DatabaseSettings, name: str, key: str, out: TextIO, *, as_j
 def show_set_aside(settings: DatabaseSettings, name: str, out: TextIO, *, as_json: bool) -> None:
     """`fcon data set-aside <route>`: the records set aside on the route."""
     found = _run(settings, lambda tx: listing.set_aside(tx, name))
-    _show(found, out, as_json=as_json, lines=lambda rows: [f"{r.id}  {r.key}  {r.state}  {r.reason}" for r in rows])
+    _show(
+        found,
+        out,
+        as_json=as_json,
+        lines=lambda rows: [f"{r.id}  {r.key}  {r.state}  {r.reason}" for r in rows],
+        named="set_aside",
+    )
 
 
 def show_waiting(settings: DatabaseSettings, name: str, out: TextIO, *, as_json: bool) -> None:
     """`fcon data waiting <route>`: the records waiting for approval or a parent."""
     found = _run(settings, lambda tx: listing.waiting(tx, name))
-    _show(found, out, as_json=as_json, lines=lambda rows: [f"{r.id}  {r.key}  {r.waits_for}  {r.state}" for r in rows])
+    _show(
+        found,
+        out,
+        as_json=as_json,
+        lines=lambda rows: [f"{r.id}  {r.key}  {r.waits_for}  {r.state}" for r in rows],
+        named="waiting",
+    )
