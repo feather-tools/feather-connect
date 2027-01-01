@@ -40,6 +40,7 @@ TEMPLATES = (
     "fcon-template-table-to-warehouse",
     "fcon-template-api-to-warehouse",
     "fcon-template-webhook-to-api",
+    "fcon-template-currency-rates",
 )
 RELEASED = (*PRODUCT, *CONNECTORS, *TEMPLATES)
 IMAGE = "ghcr.io/feather-tools/fcon"

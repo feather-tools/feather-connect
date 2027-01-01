@@ -26,6 +26,7 @@ fcon-template-pos-sales-posting = { workspace = true }
 fcon-template-table-to-warehouse = { workspace = true }
 fcon-template-api-to-warehouse = { workspace = true }
 fcon-template-webhook-to-api = { workspace = true }
+fcon-template-currency-rates = { workspace = true }
 
 [dependency-groups]
 # The built-in connector packages are in development's environment only, for their tests: the
@@ -39,6 +40,7 @@ dev = [
     "fcon-template-table-to-warehouse",
     "fcon-template-api-to-warehouse",
     "fcon-template-webhook-to-api",
+    "fcon-template-currency-rates",
     "pytest",
     "pytest-cov",
     "ruff",
@@ -138,6 +140,7 @@ extraPaths = [
     "packages/templates/fcon-template-table-to-warehouse/src/fcon_template_table_to_warehouse/project/src",
     "packages/templates/fcon-template-api-to-warehouse/src/fcon_template_api_to_warehouse/project/src",
     "packages/templates/fcon-template-webhook-to-api/src/fcon_template_webhook_to_api/project/src",
+    "packages/templates/fcon-template-currency-rates/src/fcon_template_currency_rates/project/src",
 ]
 
 [tool.vulture]

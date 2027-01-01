@@ -1,0 +1,5 @@
+# Feather Connect's settings of this project, kept in git: the contract of the flow library the
+# package is written for. A connector's values are set on the hub, the operator's for each
+# environment, and a secret's on its connection: never here.
+
+contract = 1

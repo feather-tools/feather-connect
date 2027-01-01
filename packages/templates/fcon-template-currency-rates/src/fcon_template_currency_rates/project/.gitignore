@@ -1,0 +1,6 @@
+# The developer's own server addresses and tokens: never in git.
+.env
+dist/
+__pycache__/
+.pytest_cache/
+.venv/
