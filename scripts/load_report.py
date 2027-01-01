@@ -81,12 +81,14 @@ def earlier_runs(folder: Path) -> list[Measured]:
     return sorted((Measured(**{name: each[name] for name in fields}) for each in found), key=lambda each: each.at)
 
 
+def alike(run: Measured, earlier: Sequence[Measured]) -> list[Measured]:
+    """The earlier runs this one can be compared with: the same load on the same kind of processor."""
+    return [each for each in earlier if (each.processor, each.load) == (run.processor, run.load)]
+
+
 def usual(name: str, run: Measured, earlier: Sequence[Measured]) -> float | None:
     """The middle of the number in the last runs like this one; None with too few of them."""
-    alike = [
-        each for each in earlier if (each.processor, each.load) == (run.processor, run.load) and name in each.values
-    ]
-    last = [each.values[name] for each in alike[-COMPARED:]]
+    last = [each.values[name] for each in alike(run, earlier) if name in each.values][-COMPARED:]
     return statistics.median(last) if len(last) >= LEAST else None
 
 
@@ -119,10 +121,11 @@ def _written(value: float | None) -> str:
     return f"{value:,.0f}" if abs(value) >= 100 else f"{value:,.1f}"
 
 
-def format_report(run: Measured, lines: Sequence[Line]) -> str:
+def format_report(run: Measured, lines: Sequence[Line], earlier: Sequence[Measured]) -> str:
     """The report as text a person reads."""
     verdict = "FAIL" if any(each.is_too_slow for each in lines) else "PASS"
     text = [f"Load run of {run.at} on {run.processor}: {verdict}"]
+    text.append(f"  earlier runs: {len(earlier)}, of which {len(alike(run, earlier))} can be compared with this one")
     for each in lines:
         speed = SPEEDS[each.name]
         text.append(f"  {speed.requirement:<5} {speed.title}: {_written(each.value)} {speed.unit}  {each.verdict}")

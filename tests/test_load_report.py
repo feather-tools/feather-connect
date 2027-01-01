@@ -83,15 +83,16 @@ def test_a_number_without_a_target_is_only_reported():
 def test_the_report_shows_each_number_with_its_target_the_usual_one_and_its_note():
     run = Measured("4 x fast", {"size": 1}, {"first-load": 12_345.6, "answer": 42.25}, {"answer": "2 not taken"}, "now")
 
-    assert format_report(run, judged(run, [])).splitlines() == [
+    assert format_report(run, judged(run, []), [_run()]).splitlines() == [
         "Load run of now on 4 x fast: FAIL",
+        "  earlier runs: 1, of which 1 can be compared with this one",
         "  Q-02  First load of new records, until sealed: 12,346 records a second  TOO SLOW: misses its target",
         "        target 15,000, usual -",
         "  Q-18  Webhook answered, 99 in 100 within: 42.2 ms  ok",
         "        target 200, usual -",
         "        2 not taken",
     ]
-    assert format_report(_run(answer=1), judged(_run(answer=1), [])).splitlines()[0].endswith("PASS")
+    assert format_report(_run(answer=1), judged(_run(answer=1), []), []).splitlines()[0].endswith("PASS")
 
 
 def test_a_run_kept_as_json_is_read_back_the_newest_last(tmp_path: Path):

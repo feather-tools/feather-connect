@@ -38,12 +38,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p earlier reports
-          gh run list --repo "$GITHUB_REPOSITORY" --workflow load.yml --branch main --status completed --limit 20 \
-            --json databaseId --jq '.[].databaseId' |
-            while read -r id; do
-              gh run download "$id" --repo "$GITHUB_REPOSITORY" --name load-report --dir "earlier/$id" ||
-                echo "run $id has no report"
-            done
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/load.yml/runs?branch=main&status=completed&per_page=20" \
+            --jq '.workflow_runs[].id' > runs.txt
+          while read -r id; do
+            kept=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/artifacts" \
+              --jq '[.artifacts[] | select(.name == "load-report" and (.expired | not))] | length')
+            if [ "$kept" -gt 0 ]; then
+              gh run download "$id" --repo "$GITHUB_REPOSITORY" --name load-report --dir "earlier/$id"
+            fi
+          done < runs.txt
       - name: Load run
         run: |
           uv run scripts/load_run.py --earlier earlier --out reports/load.json --logs logs | tee reports/load.txt

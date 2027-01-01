@@ -1561,8 +1561,8 @@ each route before the workers start, with the destination's owner when in doubt:
   | Number | How it is measured | Too slow |
   |---|---|---|
   | First load (Q-02) | A million new records read by one worker, until their version is sealed. Three times; the middle one counts | Under 15,000 records a second |
-  | Webhook to destination (Q-01) | 50 events a second for 5 minutes, after a minute to warm up | 95 in 100 take more than 30 s |
-  | Webhook answered (Q-18) | The same 5 minutes, and 5 more with a destination that does not answer | 99 in 100 take more than 200 ms |
+  | Webhook to destination (Q-01) | 50 events a second for 5 minutes, after a minute to warm up | More than 5 in 100 take over 30 s |
+  | Webhook answered (Q-18) | The same 5 minutes, and 5 more with a destination that does not answer | More than 1 in 100 take over 200 ms, in the slower of the two |
   | Records a day (Q-03) | Changed records for 20 minutes, as fast as they are sent, scaled to a day. The server and the worker share 2 processors and 4 GB, and Postgres has as much | Under 5 million |
   | The cost of an approval rule (#185) | 100,000 changed records sent without a rule, then with one that lets them through | Reported only |
 
@@ -1572,7 +1572,7 @@ each route before the workers start, with the destination's owner when in doubt:
   the report as JSON, `--earlier <folder>` to compare with the reports in it, `--logs <folder>` to keep the hubs' logs.
 - **What fails the run**, with exit code 1: a number that misses its target, or one that is more than 20% worse than the
   middle of the last 4 runs on `main` on the same kind of processor. GitHub's machines differ, so the report names
-  the processor. With fewer than 3 such runs, only the target counts. Exit code 2: the run could not finish.
+  the processor, and how many runs it could compare with. With fewer than 3 such runs, only the target counts. Exit code 2: the run could not finish.
 - **A known miss** is a target the product is known not to reach yet. Its issue is in `KNOWN_MISSES`
   (`scripts/load_report.py`); the report says so first, and the run does not fail for it. The change that
   closes the issue takes the mark out. Releasing with one is the owner's decision.

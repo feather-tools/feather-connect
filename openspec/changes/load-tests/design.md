@@ -42,7 +42,7 @@ says it first. Rejected: leaving the number out until its issue is fixed, which 
 ### 4. Each measurement has a hub of its own
 
 A second million records in one database loads slower than the first, as the tables have grown. A fresh, empty hub
-each time makes the three loads alike. For the day and the approvals the run asks Postgres to count its tables once the
+each time makes the three loads alike. For the webhook, the day and the approvals the run asks Postgres to count its tables once the
 first records are in, as it does by itself on a hub that has run for some minutes; for the first load it does not,
 since that is the case #282 broke.
 

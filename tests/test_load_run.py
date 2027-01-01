@@ -145,8 +145,12 @@ def test_a_change_arrives_with_a_newer_one_of_its_order_and_one_that_never_did_c
 class _Hub:
     """A hub whose work failed, or never ends."""
 
-    def __init__(self, failed: int) -> None:
+    def __init__(self, failed: int, ended: Sequence[str] = ()) -> None:
         self.failed = failed
+        self._ended = ended
+
+    def ended(self) -> Sequence[str]:
+        return self._ended
 
     def rows(self, query: object) -> list[tuple[int]]:
         return [(self.failed,)]
@@ -158,6 +162,11 @@ class _Hub:
 def test_work_that_fails_ends_the_wait_at_once():
     with pytest.raises(HubError, match="work failed while the run waited for the seal"):
         until(_Hub(1), lambda: False, "the seal")  # pyright: ignore[reportArgumentType] - it has what `until` reads
+
+
+def test_a_process_that_ended_ends_the_wait_at_once():
+    with pytest.raises(HubError, match="worker ended while the run waited for the seal"):
+        until(_Hub(0, ["worker"]), lambda: False, "the seal")  # pyright: ignore[reportArgumentType] - as above
 
 
 def test_a_wait_that_never_ends_is_given_up(monkeypatch: pytest.MonkeyPatch):
@@ -188,6 +197,25 @@ def test_a_hub_on_the_whole_machine_has_no_limits(opened: ExitStack, tmp_path: P
 
     assert not any(word.startswith("--cpus") for word in hub.database())
     assert hub.process_command(["worker"])[0] == sys.executable
+
+
+def test_a_process_that_stopped_by_itself_is_named(opened: ExitStack, tmp_path: Path):
+    hub = _hub(opened, tmp_path)
+    hub.processes["worker"] = subprocess.Popen([sys.executable, "-c", ""])
+    hub.processes["worker"].wait()
+
+    assert hub.ended() == ["worker"]
+
+
+@pytest.mark.docker
+def test_a_webhook_that_nothing_comes_of_stops_the_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    def nothing(hub: LoadHub) -> None:
+        """The hub's flow stays off, so its events wait for ever."""
+
+    monkeypatch.setattr(LoadHub, "turn_on", nothing)
+
+    with pytest.raises(HubError, match="no event arrived at the destination"):
+        load_run.webhook(SMALL, tmp_path)
 
 
 # The report and the exit codes
@@ -273,6 +301,7 @@ def test_a_small_run_measures_every_number(tmp_path: Path):
     assert set(run.values) == {"first-load", "arrival", "answer", "day", "plain", "gated"}
     assert all(value > 0 for value in run.values.values())
     assert "0 of 50 not taken" in run.notes["answer"]
+    assert run.notes["arrival"].startswith("30 of 30 had arrived")
     assert run.commit
     assert _containers() <= before  # its own are gone
 

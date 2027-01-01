@@ -15,7 +15,7 @@
 
 - [x] 3.1 `load.yml`: weekly and by hand, compared with the last runs on `main`
 - [ ] 3.2 A full run on GitHub's runner
-- [ ] 3.3 With #285's fix taken out of a scratch copy, the first load fails the run
+- [x] 3.3 With #285's fix taken out of a scratch copy, the first load fails the run (its seal never ended: exit code 2)
 
 ## 4. Completion
 

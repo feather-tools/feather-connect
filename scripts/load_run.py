@@ -42,7 +42,7 @@ from typing import Any, LiteralString
 
 from durability_hub import SECRET, HubError
 from durability_report import Change, Shop, arrivals
-from load_hub import DAY, FIRST, GATED, ORDERS, PLAIN, LoadHub, Machine, Sizes
+from load_hub import DAY, FIRST, GATED, ORDERS, PLAIN, TURNS, LoadHub, Machine, Sizes
 from load_report import Measured, earlier_runs, format_report, judged, report_json
 from outside_systems import OutsideSystems
 
@@ -104,12 +104,19 @@ _SENT: LiteralString = """
 _FAILED: LiteralString = "SELECT count(*) FROM fcon.task WHERE state = 'failed'"
 
 
+def check(hub: LoadHub, what: str) -> None:
+    """Raises HubError when a process of the hub has ended, or a piece of its work failed: its speed then says nothing."""
+    if ended := hub.ended():
+        raise HubError(f"{' and '.join(ended)} ended while the run waited for {what}")
+    if hub.rows(_FAILED) != [(0,)]:
+        raise HubError(f"work failed while the run waited for {what}: {hub.work_left()}")
+
+
 def until(hub: LoadHub, is_done: Callable[[], bool], what: str) -> None:
-    """Returns once it is done; raises HubError when a piece of work failed meanwhile, or after the longest time."""
+    """Returns once it is done; raises HubError when the hub is not well meanwhile, or after the longest time."""
     deadline = time.monotonic() + FINISH_WITHIN_S
     while not is_done():
-        if hub.rows(_FAILED) != [(0,)]:
-            raise HubError(f"work failed while the run waited for {what}: {hub.work_left()}")
+        check(hub, what)
         if time.monotonic() > deadline:
             raise HubError(f"gave up after {FINISH_WITHIN_S:.0f} s waiting for {what}: {hub.work_left()}")
         time.sleep(LOOK_EVERY_S)
@@ -146,26 +153,44 @@ def approvals(load: Load, folder: Path) -> Found:
     )
 
 
+class Polls:
+    """The day's flows, each polled again as soon as its last changes were sent."""
+
+    def __init__(self, hub: LoadHub) -> None:
+        self._hub = hub
+        self.started = dict.fromkeys(DAY, 0)
+
+    def go_on(self) -> int:
+        """Starts the next poll of each flow that has sent its last one's; how many records have arrived so far."""
+        sent = self._hub.rows(_SENT)
+        for dataset in DAY:
+            if sum(name.endswith(f"to-{dataset}") for name, _seconds, _count in sent) == self.started[dataset]:
+                self._hub.start_run(dataset)
+                self.started[dataset] += 1
+        return sum(count for _name, _seconds, count in sent)
+
+
 def day(load: Load, folder: Path) -> Found:
-    """Changed records from several flows at once, each polled again as soon as its last changes were sent."""
+    """Changed records from several flows at once, as fast as the smallest setup sends them."""
     hub = new_hub(load, folder / "day", load.smallest)
     with hub.running():
-        rounds = dict.fromkeys(DAY, 0)
+        polls = Polls(hub)
 
-        def keep_going() -> int:
-            """Starts again what has been sent; how many records have arrived so far."""
-            sent = hub.rows(_SENT)
-            for dataset in DAY:
-                if sum(name.endswith(f"to-{dataset}") for name, _seconds, _count in sent) == rounds[dataset]:
-                    hub.start_run(dataset)
-                    rounds[dataset] += 1
-            return sum(count for _name, _seconds, count in sent)
+        def has_every_record() -> bool:
+            """Whether each flow has sent all its records once, so every later one is a change."""
+            polls.go_on()
+            return min(polls.started.values()) > TURNS
 
-        until(hub, lambda: keep_going() >= 2 * len(DAY) * load.sizes.turn, "the day's first records to be sent")
+        def is_over() -> bool:
+            """Whether the measured time is up; the polls go on until then."""
+            polls.go_on()
+            return time.monotonic() - began >= load.day_s
+
+        until(hub, has_every_record, "the day's records to be sent once")
         hub.count_up()
-        began, before = time.monotonic(), keep_going()
-        until(hub, lambda: keep_going() >= 0 and time.monotonic() - began >= load.day_s, "the day's records")
-        arrived, seconds = keep_going() - before, time.monotonic() - began
+        began, before = time.monotonic(), polls.go_on()
+        until(hub, is_over, "the day's changes")
+        arrived, seconds = polls.go_on() - before, time.monotonic() - began
     return Found({"day": arrived / seconds * DAY_S}, {"day": f"{arrived:,} arrived in {seconds / 60:.0f} minutes"})
 
 
@@ -230,6 +255,11 @@ def arrival_times(changes: Sequence[Change], shop: OutsideSystems, looked_at: fl
     return times, len(arrived)
 
 
+def answer_times(events: Sequence[Event]) -> list[float]:
+    """How long each event waited for its answer; one that was not taken counts as the longest wait."""
+    return [NOT_TAKEN_S if each.answered_s is None else each.answered_s for each in events]
+
+
 def webhook(load: Load, folder: Path) -> Found:
     """Events at a steady pace: how long until each is answered, and until each has arrived."""
     with ExitStack[bool | None]() as running:
@@ -241,21 +271,27 @@ def webhook(load: Load, folder: Path) -> Found:
         sender.send_for(load.warm_up_s)
         hub.count_up()
         warm = len(sender.changes)
-        events = sender.send_for(load.answering_s)
+        answering = sender.send_for(load.answering_s)
         measured = sender.changes[warm:]
         time.sleep(load.arrive_within_s)
+        check(hub, "the events to arrive")
         times, arrived = arrival_times(measured, shop, time.time())
+        if not arrived:
+            raise HubError("no event arrived at the destination")
         say(f"{arrived:,} of {len(measured):,} events arrived; now the destination stops answering")
         shop.hold("write")
-        events += sender.send_for(load.silent_s)
-    waits = [NOT_TAKEN_S if each.answered_s is None else each.answered_s for each in events]
-    not_taken = sum(each.answered_s is None for each in events)
+        silent = sender.send_for(load.silent_s)
+    slowest = max((answering, silent), key=lambda events: share(answer_times(events), 99))
+    waits = answer_times(slowest)
+    not_taken = sum(each.answered_s is None for each in [*answering, *silent])
     return Found(
         {"arrival": share(times, 95), "answer": share(waits, 99) * 1_000},
         {
             "arrival": f"{arrived:,} of {len(times):,} had arrived {load.arrive_within_s:.0f} s after the last; "
             f"the middle one took {statistics.median(times):,.1f} s",
-            "answer": f"the middle one took {statistics.median(waits) * 1_000:,.0f} ms; {not_taken} of {len(waits):,} not taken",
+            "answer": f"with a destination that {'answers' if slowest is answering else 'does not answer'}, the slower case; "
+            f"the middle one took {statistics.median(waits) * 1_000:,.0f} ms; "
+            f"{not_taken} of {len(answering) + len(silent):,} not taken",
         },
     )
 
@@ -327,7 +363,7 @@ def main(argv: Sequence[str], measures: Measures = measure) -> int:
     lines = judged(run, earlier)
     if args.out is not None:
         args.out.write_text(report_json(run, lines) + "\n", encoding="utf-8")
-    print(format_report(run, lines))
+    print(format_report(run, lines, earlier))
     return 1 if any(each.is_too_slow for each in lines) else 0
 
 

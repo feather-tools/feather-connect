@@ -22,6 +22,7 @@ NEVER = "2100-01-01T00:00:00+00:00"
 FIRST, ORDERS = "first", "orders"  # a first load of new records; the orders a webhook names
 PLAIN, GATED = "plain", "gated"  # the same records, sent without and with an approval rule
 DAY = ("day-1", "day-2", "day-3", "day-4")  # changed records without end, as many at once as the worker has places
+TURNS = 5  # so many polls of the day's bring each of its records once; the next ones change them
 REPOSITORY = Path(__file__).resolve().parents[1]
 
 CODE = '''"""The load tests' package: records it makes itself, and the orders of a shop's webhook."""
@@ -120,10 +121,10 @@ first, first_out = bulk("first", %(first)d, change=fc.Full())
 plain, plain_out = bulk("plain", %(approvals)d)
 gated, gated_out = bulk("gated", %(approvals)d, approval=fc.Approval(rules={"price-moves": "price change > 50%%"}))
 
-day_1, day_1_out = bulk("day-1", %(turn)d, keys=%(turn)d * 10)
-day_2, day_2_out = bulk("day-2", %(turn)d, keys=%(turn)d * 10)
-day_3, day_3_out = bulk("day-3", %(turn)d, keys=%(turn)d * 10)
-day_4, day_4_out = bulk("day-4", %(turn)d, keys=%(turn)d * 10)
+day_1, day_1_out = bulk("day-1", %(turn)d, keys=%(keys)d)
+day_2, day_2_out = bulk("day-2", %(turn)d, keys=%(keys)d)
+day_3, day_3_out = bulk("day-3", %(turn)d, keys=%(keys)d)
+day_4, day_4_out = bulk("day-4", %(turn)d, keys=%(keys)d)
 '''
 
 
@@ -168,18 +169,32 @@ class LoadHub(Hub):
     def code(self) -> str:
         """The code of the load tests' package."""
         sizes = self.sizes
-        return CODE % {"url": self.urls[ORDERS], "first": sizes.first, "approvals": sizes.approvals, "turn": sizes.turn}
+        return CODE % {
+            "url": self.urls[ORDERS],
+            "first": sizes.first,
+            "approvals": sizes.approvals,
+            "turn": sizes.turn,
+            "keys": sizes.turn * TURNS,
+        }
 
     def prepare(self) -> None:
         """Gives the webhook its secret and turns its flow on; the bulk loads are started by hand, one at a time."""
         self.fcon("connections", "set-secret", "shop", f"{ORDERS}_webhook", "--reason", "load", stdin=SECRET + "\n")
-        self.set(f"{ORDERS}-out", "on", "on")
+        self.turn_on()
         if self.machine is not None:
             run_command(self._machine_command(self.machine))
+
+    def turn_on(self) -> None:
+        """The webhook's flow runs from now on."""
+        self.set(f"{ORDERS}-out", "on", "on")
 
     def pause(self, dataset: str) -> None:
         """Nothing of the dataset is sent from now on."""
         self.set(f"to-{dataset}", "paused-until", NEVER)
+
+    def ended(self) -> list[str]:
+        """The names of its processes that have stopped by themselves."""
+        return [name for name, process in self.processes.items() if process.poll() is not None]
 
     def count_up(self) -> None:
         """Has the database count its tables now, as it does by itself once a hub has run for a few minutes."""
@@ -200,9 +215,8 @@ class LoadHub(Hub):
         """
         words = ["docker", "run", "-d", "--pull=never", "--init", "--name", self.hub_machine, "--label", LABEL]
         words += [*machine.limits(), "--network=host", "--user", f"{os.getuid()}:{os.getgid()}"]
-        python = (
-            (Path(sys.prefix) / "bin" / "python").readlink().parents[1]
-        )  # named without its last number: a link too
+        # uv links the environment's Python to a folder named 3.14, itself a link to the one named 3.14.x: both are needed
+        python = (Path(sys.prefix) / "bin" / "python").readlink().parents[1]
         for folder in {str(REPOSITORY), sys.prefix, sys.base_prefix, str(python)}:
             words += ["-v", f"{folder}:{folder}:ro"]
         words += ["-v", f"{self.folder}:{self.folder}", "-e", f"HOME={self.folder}", "-w", str(self.folder)]
@@ -217,6 +231,8 @@ class LoadHub(Hub):
 
     def remove(self) -> None:
         """Removes its containers, and what runs in them."""
-        super().remove()
-        if self.machine is not None:
-            run_command(["docker", "rm", "-f", "-v", self.hub_machine])
+        try:
+            super().remove()
+        finally:
+            if self.machine is not None:
+                run_command(["docker", "rm", "-f", "-v", self.hub_machine])
