@@ -1,5 +1,6 @@
 """The relay between two programs (scripts/relay.py): it passes on, slows, cuts, refuses, silences and keeps back answers."""
 
+import contextlib
 import socket
 import threading
 import time
@@ -33,7 +34,9 @@ def echo() -> Iterator[tuple[str, int]]:
     thread = threading.Thread(target=serve, daemon=True)
     thread.start()
     yield listener.getsockname()
-    listener.shutdown(socket.SHUT_RDWR)
+    # The shutdown wakes the accept on Linux; Windows refuses it on a listener, and the close wakes it there.
+    with contextlib.suppress(OSError):
+        listener.shutdown(socket.SHUT_RDWR)
     listener.close()
     thread.join()
 
