@@ -25,4 +25,4 @@
 - [ ] 4.2 Every end-of-change check of the Python column passes for the files the change touches
 - [ ] 4.3 Docs: `docs/requirements.md` § 7 (R13.12: #159), and `docs/runbook.md` if an entry becomes untrue
 - [ ] 4.4 One local review, its findings triaged; a separate verifier checks the message on the real page at 1280 px or wider
-- [ ] 4.5 The owner watches the review video; then sync the specs and archive the change as the branch's last commit
+- [ ] 4.5 Sync the specs and archive the change as the branch's last commit; no review video (owner's rule: only for new features), said in the PR body
