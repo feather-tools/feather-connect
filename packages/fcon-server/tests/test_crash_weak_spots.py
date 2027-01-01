@@ -172,7 +172,7 @@ leadership = Leadership(sys.argv[1], "frozen:1", SystemClock())
 print(leadership.hold(), flush=True)
 time.sleep(600)
 """
-NOTICED_WITHIN_S = 30.0  # a server whose machine is gone is noticed in 25 seconds (`pool.CLIENT_LIVENESS`)
+NOTICED_WITHIN_S = 30.0  # a frozen server's turn runs out in 20 seconds (`leader.LEASE`)
 
 
 def leading_process(arguments: Sequence[str]) -> subprocess.Popen[bytes]:
@@ -183,7 +183,6 @@ def leading_process(arguments: Sequence[str]) -> subprocess.Popen[bytes]:
     return process
 
 
-@known_fault("#257", "a frozen server's database session lives on, so its lock stays and no other server schedules")
 def test_another_server_schedules_once_the_one_that_did_is_frozen(empty_database_url: str):
     upgraded_for_tests(empty_database_url)
     with leading_process([empty_database_url]) as frozen:

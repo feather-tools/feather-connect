@@ -17,6 +17,7 @@ from uuid import UUID
 
 import psycopg
 import pytest
+from database_kit import free_the_scheduler
 from psycopg.types.json import Jsonb
 
 from fcon_sdk.core.partitions import Field, Scheme
@@ -187,6 +188,7 @@ def timed_store(store_source: ConnectionSource, clock: FixedClock) -> Store:
 
 @pytest.fixture
 def term(database_url: str, clock: FixedClock) -> Iterator[int]:
+    free_the_scheduler(database_url)
     leadership = Leadership(database_url, "test-readiness:1", clock)
     held = leadership.hold()
     assert held is not None

@@ -6,6 +6,7 @@ for an operator only, the waiting work by kind, and a version waiting work needs
 
 import psycopg
 import pytest
+from database_kit import free_the_scheduler
 from pages_kit import Site, a_site, fact, page, row, signed_in, words
 
 from fcon_server.catalog.definitions import read_definitions
@@ -85,6 +86,7 @@ def test_with_no_worker_the_page_says_so_and_who_schedules(site: Site):
             "no server schedules",
         )
 
+        free_the_scheduler(site.url)
         leadership = Leadership(site.url, "server-1", SystemClock())
         assert leadership.hold() is not None
         try:

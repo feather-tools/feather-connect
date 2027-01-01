@@ -135,7 +135,7 @@ def run_server(settings: Settings) -> None:
             prepare=settings.prepare,
             trusted_proxies=settings.trusted_proxies,
             on_untrusted_forwarding=lambda: log_problem(log, problems.untrusted_forwarding()),
-            scheduler=True,  # every server takes its turn at scheduling: the leader lock picks one (#44)
+            scheduler=True,  # every server takes its turn at scheduling: the leader's lease picks one (#44, ADR 0070)
             encryption_key=settings.encryption_key,
             sign_in_allow_http=settings.sign_in_allow_http,
         ),

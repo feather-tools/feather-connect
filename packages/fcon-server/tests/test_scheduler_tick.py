@@ -16,6 +16,7 @@ from uuid import UUID
 
 import psycopg
 import pytest
+from database_kit import free_the_scheduler
 from psycopg.types.json import Jsonb
 
 from fcon_server.engine.leader import Leadership, LostLeadershipError
@@ -51,6 +52,7 @@ def timed_store(store_source: ConnectionSource, clock: FixedClock) -> Store:
 @pytest.fixture
 def term(database_url: str, clock: FixedClock) -> Iterator[int]:
     """The term of a leadership this test holds, stepped down at its end."""
+    free_the_scheduler(database_url)
     leadership = Leadership(database_url, "test-tick:1", clock)
     held = leadership.hold()
     assert held is not None

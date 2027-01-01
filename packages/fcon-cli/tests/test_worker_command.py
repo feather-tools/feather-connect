@@ -20,7 +20,7 @@ from pathlib import Path
 from uuid import UUID
 
 import pytest
-from database_kit import upgraded_for_tests
+from database_kit import free_the_scheduler, upgraded_for_tests
 from psycopg.types.json import Jsonb
 
 from fcon_cli import worker as worker_command
@@ -168,6 +168,7 @@ def test_the_list_says_when_there_are_no_workers(database: str, fcon: Fcon):
 @pytest.fixture
 def leading(database: str) -> Iterator[Leadership]:
     """The server host-a:1 scheduling on the test's database, since noon on 8 December 2026, until the test ends."""
+    free_the_scheduler(database)
     leadership = Leadership(database, "host-a:1", FixedClock(datetime(2026, 12, 8, 12, tzinfo=UTC)))
     leadership.hold()
     yield leadership

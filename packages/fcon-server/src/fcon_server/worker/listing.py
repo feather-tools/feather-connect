@@ -4,7 +4,7 @@ Workers not stopped, each shown as gone once silent for `GONE_AFTER` by the data
 (ADR 0029); the work waiting to run, counted by kind (engine-tasks, decision 1); and the package
 versions that waiting reads, deliveries and hosted seals need and no live worker hosts, so an operator sees
 why that work waits. A task's package is its flow's, from the catalog: a deliver task's flow is
-its route's. And the server scheduling, if one holds the leader lock (scheduler design decision 1).
+its route's. And the server scheduling, if one holds the scheduler's turn (ADR 0070).
 Each worker says how it runs its package hosts (host-isolation, decision 7); `hosts_unisolated`
 tells the dashboard's shell whether a live worker runs them unisolated (decision 8).
 """

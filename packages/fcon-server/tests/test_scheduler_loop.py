@@ -13,7 +13,9 @@ from uuid import UUID
 
 import psycopg
 import pytest
+from database_kit import free_the_scheduler
 from fastapi.testclient import TestClient
+from psycopg import conninfo
 from psycopg.types.json import Jsonb
 
 from fcon_server.app import build_app, create_app
@@ -25,6 +27,7 @@ from fcon_server.signing import SecretKeys
 from fcon_server.store.clock import SystemClock
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
+from fcon_server.store.pool import OneConnectionEach
 from fcon_server.store.tables import (
     CATALOG_DEFINITION,
     CATALOG_ENTRY,
@@ -53,7 +56,9 @@ class Timer:
 
 @pytest.fixture
 def leaderships(database_url: str) -> Iterator[Callable[[str], Leadership]]:
+    """A maker of leaderships, each stepped down at the end; the lease is ended before and after, as its running out does."""
     made: list[Leadership] = []
+    free_the_scheduler(database_url)
 
     def make(server: str) -> Leadership:
         leadership = Leadership(database_url, server, SystemClock())
@@ -63,6 +68,7 @@ def leaderships(database_url: str) -> Iterator[Callable[[str], Leadership]]:
     yield make
     for leadership in made:
         leadership.step_down()
+    free_the_scheduler(database_url)
 
 
 @pytest.fixture
@@ -205,7 +211,36 @@ def test_a_leader_whose_term_has_passed_steps_down(
         SchedulerLoop(store, leadership, LOOP).step()
 
     assert f"term {term} lost by host-a:1" in caplog.text
+    assert leadership.hold() is None  # the other server's lease lasts
+    free_the_scheduler(database_url)
     assert leadership.hold() == (term or 0) + 2
+
+
+class Frozen(Leadership):
+    """A leader that froze just after renewing: it goes on with the term it had."""
+
+    def __init__(self, leadership: Leadership, term: int) -> None:
+        self._leadership, self._frozen_term = leadership, term
+
+    def hold(self) -> int | None:
+        return self._frozen_term
+
+    def step_down(self) -> None:
+        self._leadership.step_down()
+
+
+def test_a_leader_that_finds_its_term_passed_as_it_decides_steps_down(
+    store: Store, leaderships: Callable[[str], Leadership], switched_on: UUID, database_url: str
+):
+    leadership = leaderships("host-a:1")
+    term = leadership.hold()
+    assert term is not None
+    with psycopg.connect(database_url, autocommit=True) as connection:  # its lease ran out meanwhile
+        connection.execute("UPDATE fcon.scheduler_leader SET lease_ends_at = statement_timestamp()")
+
+    SchedulerLoop(store, Frozen(leadership, term), LOOP).step()
+
+    assert leaderships("host-b:2").hold() == term + 1
 
 
 def test_a_leader_checks_readiness(
@@ -345,6 +380,7 @@ def test_each_sweeper_job_runs_whatever_the_tick_and_the_other_jobs_did(
         for job in (
             "reclaim_expired_leases",
             "catch_missed_wakes",
+            "wake_missed_deliveries",
             "close_ended_day_runs",
             "add_missing_seal_tasks",
             "set_aside_orphaned_children",
@@ -375,3 +411,54 @@ def test_a_step_that_fails_unexpectedly_frees_the_lock_and_the_loop_goes_on(
 
     assert (failed_twice, still_running) == (True, True)
     assert leaderships("host-b:2").hold() is not None
+
+
+class Following(Leadership):
+    """A server that never gets the scheduler's turn, whatever the row says."""
+
+    def hold(self) -> int | None:
+        return None
+
+
+def test_nothing_scheduled_for_minutes_is_said_once_as_an_error_while_it_lasts(
+    store: Store, leaderships: Callable[[str], Leadership], database_url: str, caplog: pytest.LogCaptureFixture
+):
+    leaderships("host-a:1").hold()
+    with psycopg.connect(database_url, autocommit=True) as connection:  # its server froze 4 minutes ago
+        connection.execute(
+            "UPDATE fcon.scheduler_leader SET lease_ends_at = statement_timestamp() - interval '4 minutes'"
+        )
+    follower = SchedulerLoop(store, Following(database_url, "host-b:2", SystemClock()), LOOP)
+
+    with caplog.at_level(logging.ERROR, logger="fcon.scheduler"):
+        follower.step()
+        follower.step()
+
+    said = [record.getMessage() for record in caplog.records if "nothing has been scheduled" in record.getMessage()]
+    assert len(said) == 1
+    assert "docs/runbook.md, Nothing is scheduled" in said[0]
+
+
+def test_nothing_is_said_while_a_server_schedules(
+    store: Store, leaderships: Callable[[str], Leadership], database_url: str, caplog: pytest.LogCaptureFixture
+):
+    leaderships("host-a:1").hold()
+    follower = SchedulerLoop(store, Following(database_url, "host-b:2", SystemClock()), LOOP)
+
+    with caplog.at_level(logging.ERROR, logger="fcon.scheduler"):
+        follower.step()
+
+    assert "nothing has been scheduled" not in caplog.text
+
+
+def test_a_follower_that_cannot_reach_the_database_says_nothing_of_the_schedule(
+    leaderships: Callable[[str], Leadership], database_url: str, caplog: pytest.LogCaptureFixture
+):
+    missing = conninfo.make_conninfo(database_url, dbname="fcon_no_such_database")
+    unreachable = Store(OneConnectionEach(missing, "fcon-test"), SystemClock(), new_id)
+    follower = SchedulerLoop(unreachable, Following(database_url, "host-b:2", SystemClock()), LOOP)
+
+    with caplog.at_level(logging.ERROR, logger="fcon.scheduler"):
+        follower.step()
+
+    assert "nothing has been scheduled" not in caplog.text

@@ -18,7 +18,7 @@ import time
 from collections.abc import Callable
 
 from fcon_server.budgets.waits import wake_due
-from fcon_server.engine.leader import Leadership, LostLeadershipError
+from fcon_server.engine.leader import Leadership, LostLeadershipError, stalled_since
 from fcon_server.engine.scheduler import tick
 from fcon_server.engine.sweeper import (
     add_missing_seal_tasks,
@@ -32,6 +32,7 @@ from fcon_server.engine.sweeper import (
 )
 from fcon_server.events.readiness import check_readiness
 from fcon_server.store.context import Context
+from fcon_server.store.errors import StoreError
 from fcon_server.store.transaction import Store
 
 logger = logging.getLogger("fcon.scheduler")
@@ -73,8 +74,26 @@ class SchedulerLoop:
         self._tick_every_s = tick_every_s
         self._timer = timer
         self._swept_at: float | None = None
+        self._said_stalled = False  # nothing scheduled said once while it lasts, again after it came back
         self._stopped = threading.Event()
         self._thread: threading.Thread | None = None
+
+    def _say_if_stalled(self) -> None:
+        """Logs it as an error, once while it lasts, when no server has scheduled for `STALLED_AFTER` (#257)."""
+        try:
+            with self._store.transaction(self._context) as tx:
+                since = stalled_since(tx)
+        except StoreError:
+            return  # the database out of reach is said by the leadership itself
+        if since is None:
+            self._said_stalled = False
+        elif not self._said_stalled:
+            logger.error(
+                "nothing has been scheduled since %s: no server holds the scheduler's turn. Check that a server"
+                " runs and reaches the database (docs/runbook.md, Nothing is scheduled)",
+                since.isoformat(),
+            )
+            self._said_stalled = True
 
     def step(self) -> None:
         """Leads or follows once: a leader ticks, checks readiness, wakes due budget waiters, then sweeps every 30 seconds.
@@ -84,7 +103,9 @@ class SchedulerLoop:
         """
         term = self._leadership.hold()
         if term is None:
+            self._say_if_stalled()
             return
+        self._said_stalled = False
         for decide, named in ((tick, "the scheduler's tick"), (check_readiness, "the readiness check")):
             try:
                 decide(self._store, self._context, term, should_stop=self._stopped.is_set)

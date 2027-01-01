@@ -12,6 +12,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 import pytest
+from database_kit import free_the_scheduler
 from server_kit import Ledger, a_catalog, an_order
 
 from fcon_server.engine.leader import Leadership, Scheduling
@@ -148,6 +149,7 @@ def test_the_list_says_no_server_schedules_while_none_leads(store: Store, tenant
 
 
 def test_the_list_names_the_server_scheduling_with_its_term(store: Store, tenant: Context, database_url: str):
+    free_the_scheduler(database_url)
     leadership = Leadership(database_url, "host-a:1", FixedClock(datetime(2026, 12, 8, 12, tzinfo=UTC)))
     term = leadership.hold()
     try:
