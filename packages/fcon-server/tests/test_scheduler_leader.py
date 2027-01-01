@@ -365,3 +365,15 @@ def test_each_decisions_check_renews_the_lease_so_a_long_step_keeps_its_turn(
             "SELECT lease_ends_at - statement_timestamp() > interval '15 seconds' FROM fcon.scheduler_leader"
         ).fetchone()
     assert row == (True,)
+
+
+def test_a_leader_whose_lease_ran_out_renews_nothing_and_takes_the_turn_again_in_a_new_term(
+    database_url: str, new_leadership: NewLeadership
+):
+    leader = new_leadership("host-a:1")
+    term = leader.hold()
+    assert term is not None
+    run_out_lease(database_url)  # it froze past its lease, and no other server took over
+
+    assert leader.hold() is None
+    assert leader.hold() == term + 1

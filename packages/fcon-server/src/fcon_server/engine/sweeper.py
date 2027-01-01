@@ -26,7 +26,7 @@ from zoneinfo import ZoneInfoNotFoundError
 from fcon_server.delivery.parents import expire_waiting_children
 from fcon_server.engine import ENGINE
 from fcon_server.engine.runs import close_day_run, finish_run, lock_run, run_held_open
-from fcon_server.engine.waits import wake
+from fcon_server.engine.waits import wake_unchanged
 from fcon_server.events.claims import set_aside_no_longer_pushed
 from fcon_server.events.inbox import NotPushedError, ensure_seal_tasks, pushed_dataset
 from fcon_server.registry.installing import finish_install
@@ -236,6 +236,7 @@ class _ParkedTask:
 
     tenant_id: str
     id: UUID
+    row_version: int
 
 
 def wake_missed_deliveries(store: Store, sweeper: Context) -> None:
@@ -247,7 +248,7 @@ def wake_missed_deliveries(store: Store, sweeper: Context) -> None:
     for parked in _scan(store, sweeper, _ParkedTask, "missed_delivery_wakes"):
         row = f"tenant {parked.tenant_id}: deliver task {parked.id}"
         with _logged_and_skipped(row), _in_tenant(store, sweeper, parked.tenant_id) as tx:
-            wake(tx, parked.id)
+            wake_unchanged(tx, parked.id, parked.row_version)  # one that ran and parked again since is left
         logger.info("%s: missed wake caught, queued again", row)
 
 

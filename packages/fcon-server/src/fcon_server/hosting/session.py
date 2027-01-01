@@ -1154,10 +1154,11 @@ def ask_host[Answer](  # noqa: PLR0913  # the question and its task, and what lo
     host.redactor = host.redactor.joined(request.hidden_values())
     header = {"type": question.kind, **question.fields, **_budget_field(calls)}
     if question.kind == "deliver" and request.send_within is not None:
+        asked_at = time.monotonic()  # read first, so a pause while the time left is measured counts
         left = request.send_within()
         if left <= 0:  # the task is given up: another worker sends the block
             return DeliverEnding("passing", reason=TOO_LATE)
-        header["send_by"] = time.monotonic() + left
+        header["send_by"] = asked_at + left
     try:
         write_frame(host.outgoing, header, question.body, request.block_cap)
         return _answer(host, request, question, package_log or PackageLog(claimed, redactor), lookups, calls)

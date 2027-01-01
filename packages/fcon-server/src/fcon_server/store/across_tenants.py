@@ -357,7 +357,7 @@ _MISSING_SEAL_TASKS = """
 # earlier one of its route and slice not done, or another applying; one applying waits for none but another).
 # Params: `now`, the store's clock.
 _MISSED_DELIVERY_WAKES = """
-    SELECT task.tenant_id, task.id
+    SELECT task.tenant_id, task.id, task.row_version
     FROM fcon.task AS task
     JOIN fcon.delivery AS delivery ON delivery.tenant_id = task.tenant_id AND delivery.id = task.delivery_id
     WHERE task.kind = 'deliver' AND task.state = 'waiting' AND task.waiting_reason = 'predecessor'

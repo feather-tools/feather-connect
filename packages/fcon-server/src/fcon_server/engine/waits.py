@@ -162,6 +162,20 @@ def wake_budget_waiters(
     return len(tx.fetch_all(_Parked, _WAKE_BUDGET, params))
 
 
+# Fenced by the row version the sweep read: a task that ran and parked again since is left as it is.
+_WAKE_UNCHANGED = """
+    UPDATE fcon.task
+    SET state = 'queued', waiting_reason = NULL,
+        updated_at = %(now)s, updated_by = %(engine)s, row_version = row_version + 1
+    WHERE tenant_id = %(tenant_id)s AND id = %(id)s AND state = 'waiting' AND row_version = %(row_version)s
+"""
+
+
+def wake_unchanged(tx: Transaction, task_id: UUID, row_version: int) -> None:
+    """Queues the task `task_id` again if it is still waiting at `row_version`, as a scan found it; else leaves it."""
+    tx.execute(_WAKE_UNCHANGED, {"id": task_id, "row_version": row_version, "now": tx.now(), "engine": ENGINE})
+
+
 def wake(tx: Transaction, task_id: UUID) -> None:
     """Queues the task `task_id` again if it is waiting; a task in any other state is left as it is."""
     tx.execute(_WAKE, {"id": task_id, "now": tx.now(), "engine": ENGINE})

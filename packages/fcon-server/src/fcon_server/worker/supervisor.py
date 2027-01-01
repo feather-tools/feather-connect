@@ -243,9 +243,10 @@ def _after_database_error(
     """Ends a task its run left on a database error: queued again spending no try, or failed past the limit in time.
 
     A claim lost, or a database still failing, gives it up instead: the sweeper returns it once its
-    lease has run out (#202 group 1 D).
+    lease has run out (#202 group 1 D). So does a deliver task: its own run ends it with its delivery
+    (`deliveries._after_store_error`), and one that gets here could not.
     """
-    if isinstance(err, LeaseLostError):  # another worker's now: nothing is written
+    if isinstance(err, LeaseLostError) or claimed.kind == "deliver":  # another worker's now, or a delivery's own to end
         log.warning("task %s: given up: %s", claimed.id, err)
         return
     try:

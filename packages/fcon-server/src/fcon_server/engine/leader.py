@@ -40,7 +40,7 @@ _TAKE_OVER = """
 # Only the lease's end moves, as a task's renewal (convention 13): no edit a person makes.
 _RENEW = """
     UPDATE fcon.scheduler_leader SET lease_ends_at = statement_timestamp() + %(lease)s
-    WHERE id = 1 AND term = %(term)s
+    WHERE id = 1 AND term = %(term)s AND lease_ends_at > statement_timestamp()
     RETURNING term
 """
 _END = "UPDATE fcon.scheduler_leader SET lease_ends_at = NULL WHERE id = 1 AND term = %(term)s"
@@ -192,10 +192,12 @@ class Leadership:
         logger.info("term %d taken by %s", self._term, self._server)
 
     def _renew(self) -> None:
-        """Renews this server's lease at its term; a term taken over since ends here."""
+        """Renews this server's lease at its term; a term taken over since, or whose lease ran out, ends here."""
         renewed = self._session().execute(_RENEW, {"term": self._term, "lease": LEASE}).fetchone()
         if renewed is None:
-            logger.warning("term %s lost by %s: another server took over", self._term, self._server)
+            logger.warning(
+                "term %s lost by %s: its lease ran out, or another server took over", self._term, self._server
+            )
             self._term = None
 
     def _session(self) -> psycopg.Connection[Any]:

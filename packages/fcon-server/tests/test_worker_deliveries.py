@@ -32,6 +32,7 @@ from fcon_server.delivery.order import Started
 from fcon_server.delivery.routes import RouteNotInCodeError
 from fcon_server.delivery.sending import LeaseLostError as LeaseLostAttemptError
 from fcon_server.delivery.sending import RecordsGoneError
+from fcon_server.engine import sweeper
 from fcon_server.engine.claims import ClaimedTask, claim
 from fcon_server.engine.errors import LeaseLostError
 from fcon_server.engine.settings import default_settings
@@ -40,6 +41,7 @@ from fcon_server.store.context import Context
 from fcon_server.store.errors import BusyError
 from fcon_server.store.ids import new_id
 from fcon_server.store.transaction import Store, Transaction
+from fcon_server.worker import supervisor
 from fcon_server.worker.deliveries import ATTEMPT_LEASE_LOST, run_deliver
 from fcon_server.worker.hosts import Host, HostedCode, start_host
 from fcon_server.worker.reads import RunningTask
@@ -126,6 +128,7 @@ class TaskRow:
     tries_spent: int
     host_crash_count: int
     wait_s: float
+    row_version: int
 
 
 @dataclass(frozen=True)
@@ -137,7 +140,7 @@ class Attempt:
 _ENTRY = "SELECT id FROM fcon.catalog_entry WHERE tenant_id = %(tenant_id)s AND name = %(name)s"
 _TASK = """
     SELECT state, tries_spent, host_crash_count,
-        extract(epoch FROM not_before - statement_timestamp())::float AS wait_s
+        extract(epoch FROM not_before - statement_timestamp())::float AS wait_s, row_version
     FROM fcon.task WHERE tenant_id = %(tenant_id)s AND id = %(id)s
 """
 _TASK_ERRORS = """
@@ -446,6 +449,25 @@ class TestTheLedgerSaysWait:
         force_delivery(warehouse.tenant, failed, state="skipped")  # skipped by a way that woke nothing
         sweep()
         assert warehouse.task(claimed.id).state == "queued"
+
+    def test_a_sweep_leaves_a_task_that_ran_and_waits_again_since_it_looked(
+        self, warehouse: Warehouse, host: Host, monkeypatch: pytest.MonkeyPatch, force_task: Callable[..., None]
+    ):
+        warehouse.seal(1)
+        warehouse.claimed()  # the earlier delivery's task, claimed and not yet run
+        warehouse.seal(1, 2)
+        claimed = warehouse.claimed()
+        deliver(warehouse, claimed, host)
+        looked = warehouse.task(claimed.id).row_version
+
+        def stale_scan(*_: object) -> list[object]:  # it ran, and parked for a budget, after the sweep looked
+            force_task(warehouse.tenant, claimed.id, waiting_reason="budget", row_version=looked + 2)
+            return [sweeper._ParkedTask(warehouse.tenant.tenant_id, claimed.id, looked)]  # pyright: ignore[reportPrivateUsage]
+
+        monkeypatch.setattr(sweeper, "_scan", stale_scan)
+        sweeper.wake_missed_deliveries(warehouse.ledger.store, warehouse.tenant)
+
+        assert warehouse.task(claimed.id).state == "waiting"
 
     def test_a_paused_route_waits_until_the_pause_ends_at_most_the_longest_wait(
         self, warehouse: Warehouse, host: Host, set_setting: Callable[[Context, UUID, str, str], None]
@@ -944,6 +966,19 @@ def test_a_database_that_kept_failing_past_the_limit_fails_the_task_and_its_deli
 
     assert (warehouse.task(claimed.id).state, warehouse.state(delivery_id)) == ("failed", "failed")
     assert "the database kept failing for 20 minutes" in str(warehouse.attempts(delivery_id)[-1].error_message)
+
+
+def test_a_deliver_task_the_supervisor_sees_end_on_a_database_error_is_given_up_to_the_sweeper(
+    warehouse: Warehouse, caplog: pytest.LogCaptureFixture
+):
+    warehouse.seal(1)
+    claimed = warehouse.claimed()
+
+    with caplog.at_level(logging.WARNING, logger="fcon.worker"):
+        supervisor._after_database_error(warehouse.store, warehouse.tenant, claimed, ENGINE, BusyError())  # pyright: ignore[reportPrivateUsage]
+
+    assert warehouse.task(claimed.id).state == "claimed"  # its delivery is ended with it by its own run
+    assert f"task {claimed.id}: given up" in caplog.text
 
 
 def test_a_database_that_kept_failing_as_the_delivery_moved_queues_the_task(
