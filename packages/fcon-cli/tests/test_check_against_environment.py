@@ -106,14 +106,6 @@ def test_a_value_an_operator_set_on_the_environment_passes(fcon: Fcon, package: 
 
 
 @pytest.mark.usefixtures("staging")
-def test_a_value_in_the_project_passes(fcon: Fcon, package: str):
-    with Path("fcon.toml").open("a", encoding="utf-8") as file:
-        file.write('\n[settings.orders]\nregion = "eu"\n')
-
-    assert fcon("check", "--env", "staging")[0] == 0
-
-
-@pytest.mark.usefixtures("staging")
 def test_the_answer_names_the_environment_checked(fcon: Fcon, package: str):
     assert json.loads(fcon("check", "--env", "staging", "--json")[1])["environment"] == "staging"
 

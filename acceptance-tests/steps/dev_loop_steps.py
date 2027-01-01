@@ -29,6 +29,12 @@ def step_tried(context, flow, folder):
     _loop(context).tried(flow, folder)
 
 
+@given('the developer has tried the flow "{flow}" of the project "{folder}" on their hub, each record saying when it '
+       "was read, which the dataset leaves out of what makes a change")  # fmt: skip
+def step_tried_with_read_times(context, flow, folder):
+    _loop(context).tried_with_read_times(flow, folder)
+
+
 @given('the project\'s ".env" file gives the hub\'s address and token')
 def step_hub_in_file(context):
     _loop(context).hub_in_project_file()
@@ -61,6 +67,12 @@ def step_try_from_file(context, flow):
 @when('the developer adds a fourth order and tries the flow "{flow}" again')
 def step_try_again(context, flow):
     _loop(context).add_fourth_order()
+    _loop(context).try_flow(flow)
+
+
+@when('the developer changes only when each record was read and tries the flow "{flow}" again')
+def step_read_again_later(context, flow):
+    _loop(context).read_again_later()
     _loop(context).try_flow(flow)
 
 

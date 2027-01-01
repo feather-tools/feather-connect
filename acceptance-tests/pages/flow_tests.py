@@ -283,7 +283,6 @@ class FlowTests:
         self.orders = []  # each order's arguments, as the test's order() takes them
         self.items = {}  # each order's items, by order number, when it has some
         self.whole = False
-        self.delete_cap = None
         self.lookups = {}  # other datasets' records the test gives the run: {dataset: {key: record}}
         self.faults = []
         self.steps = []  # the test's lines before it writes what it saw
@@ -293,12 +292,12 @@ class FlowTests:
 
     # -- what the developer's test does ---------------------------------------
 
-    def gives_orders(self, flow, orders, destinations, whole=False, delete_cap=None):
+    def gives_orders(self, flow, orders, destinations, whole=False):
         """The flow, its orders (numbers, or from `an_order`) and its destinations (one name, or several)."""
         names = [destinations] if isinstance(destinations, str) else list(destinations)
         self.flow, self.destinations, self.destination = flow, names, names[0]
         self.orders = [each if isinstance(each, str) else "%d" % each for each in orders]
-        self.whole, self.delete_cap = whole, delete_cap
+        self.whole = whole
 
     def gives_prices(self, flow, destination):
         """A flow of prices instead of orders, sent to the destination; gives what its test is written from."""
@@ -419,9 +418,7 @@ class FlowTests:
     def _flow_test(self):
         change = 'fc.Cursor("updated_at")'
         if self.whole:
-            change = "fc.Full(delete_cap=%s)" % self.delete_cap if self.delete_cap is not None else "fc.Full()"
-        if self.delete_cap == 1:
-            change += ", allow_empty=True"  # deleting up to all of them: a read may find none left
+            change = "fc.Full(), allow_empty=True"  # read whole each time: a read may find none left
         routes = ", ".join('Warehouse("%s")' % each for each in self.destinations)
         flows = {"change": change, "flow": self.flow, "routes": routes, "transforms": "".join(self.transforms)}
         self._write_flows(_FLOWS % flows)

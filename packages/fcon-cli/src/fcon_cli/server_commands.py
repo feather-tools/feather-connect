@@ -125,7 +125,12 @@ def add_parsers(commands: Any) -> None:
         help="decide it only as fcon holds show showed it, at the row version it gave: refused if it changed since",
     )
     holds.add_argument("--reason", help="why (needed to reject, to approve a delete, and in a protected environment)")
-    holds.add_argument("--from", dest="start", metavar="PLACE", help="show the page of the hold that starts here")
+    holds.add_argument(
+        "--from",
+        dest="start",
+        metavar="PLACE",
+        help="give the page of the holds, or of the hold shown, that starts here",
+    )
     budget_command.add_parser(commands)
     dataset_command.add_parser(commands)
     server_deliveries.add_parser(commands)
@@ -212,9 +217,10 @@ def retry(env: Environment, report: Report, task_id: UUID, reason: str | None, *
     report.closing = f"the {task.get('kind')} task {task.get('id')} is queued to run again{where}."
 
 
-def _listed_holds(env: Environment) -> list[Json]:
-    """The environment's holds, as its server lists them."""
-    return cast(list[Json], call(env, "GET", "/api/v1/holds").get("holds", []))
+def _listed_holds(env: Environment, start: str | None) -> tuple[list[Json], str | None]:
+    """A page of the environment's holds from `start` (else the first), and where the next page starts, None on the last."""
+    answer = call(env, "GET", "/api/v1/holds" + ("" if start is None else f"?from={quote(start, safe='')}"))
+    return cast(list[Json], answer["holds"]), cast(str | None, answer["next"])
 
 
 @dataclass(frozen=True)
@@ -228,14 +234,15 @@ class ShownBy:
 def holds(  # noqa: PLR0913  # the command's own arguments, as the parser gives them
     env: Environment, report: Report, decision: str | None, hold: UUID | None, asked: Json, shown: ShownBy
 ) -> None:
-    """`fcon holds`: the holds, waiting ones first; or one shown, or approved or rejected, whole or in part.
+    """`fcon holds`: a page of the holds, waiting ones first; or one shown, or approved or rejected, whole or in part.
 
     `asked` is what a decision says besides: its `rule`, `group`, `keys`, `kinds` and `reason`, and the
-    `row_version` the hold was shown at, None to decide what waits now. `shown` is which page `show` gives, and its groups.
+    `row_version` the hold was shown at, None to decide what waits now. `shown` is which page the list
+    or `show` gives (`--from`), and the groups `show` gives.
     """
     if decision is None:
-        listed = _listed_holds(env)
-        report.data = {"holds": listed}
+        listed, following = _listed_holds(env, shown.start)
+        report.data = {"holds": listed, "next": following}
         rows = [
             (
                 *(h["id"], h["kind"], h["route"] or "", h["slice"] or "", h.get("group") or ""),
@@ -244,7 +251,8 @@ def holds(  # noqa: PLR0913  # the command's own arguments, as the parser gives 
             for h in listed
         ]
         report.lines += _table([("HOLD", "KIND", "ROUTE", "SLICE", "GROUP", "VERSION", "STATE"), *rows]) if rows else []
-        report.closing = None if rows else "no holds."
+        more = None if following is None else f"more holds: fcon holds --from {following} --env {env.name}"
+        report.closing = more if rows else "no holds."
         return
     if decision == "show":
         _show_hold(env, report, hold, shown)
@@ -279,8 +287,8 @@ def _decide(env: Environment, decision: str, hold: UUID, asked: Json) -> Json:
     if as_shown and decision == "approve" and not asked["kinds"]:
         asked = {**asked, "kinds": ["changes", "deletes"]}  # it was shown with how many deletes it holds
     if not as_shown:
-        found = next((each for each in _listed_holds(env) if each["id"] == str(hold)), None)
-        asked = {**asked, "row_version": 0 if found is None else found["row_version"]}  # not listed: the server says so
+        found = cast(Json, call(env, "GET", f"/api/v1/holds/{quote(str(hold))}")["hold"])
+        asked = {**asked, "row_version": found["row_version"]}  # what waits now
     try:
         return call(env, "POST", f"/api/v1/holds/{quote(str(hold))}/{decision}", asked)
     except UsedWronglyError as err:
@@ -432,8 +440,5 @@ def run_command(args: argparse.Namespace, *, cwd: Path, environ: Mapping[str, st
             raise unexpected_answer(env) from None
     except UsedWronglyError as err:
         report.stop(err)
-    if args.command == "holds" and args.json and report.ok and "holds" in report.data:
-        print(json.dumps(report.data["holds"], ensure_ascii=False), file=out)  # the list itself, as the contract says
-        return report.exit_code
     report.print(out, as_json=args.json)
     return report.exit_code

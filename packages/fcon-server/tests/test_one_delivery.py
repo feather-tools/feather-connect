@@ -8,9 +8,9 @@ import pytest
 from data_kit import define_also
 from delivery_kit import answer, fail, try_again
 from gate_kit import Shop, approve, deliver, new_route, reject
-from server_kit import Ledger, an_order
+from server_kit import Ledger, an_order, list_holds
 
-from fcon_server.delivery import holds, listing, one_delivery, operating, resending
+from fcon_server.delivery import listing, one_delivery, operating, resending
 from fcon_server.delivery.one_delivery import AnswersWanted, Place, WaitingHolds, place_of
 from fcon_server.store.context import Context
 from fcon_server.store.errors import NotFoundError
@@ -284,7 +284,7 @@ def test_a_delivery_held_whole_counts_what_its_hold_holds_and_names_it_to_an_app
     shown = one_delivery.show_delivery(store, approver, held)
     others = one_delivery.show_delivery(store, operator(orders), held)
 
-    [hold] = holds.list_holds(store, approver)
+    [hold] = list_holds(store, approver)
     assert (shown.state, shown.counts.waiting_approval, shown.holds) == ("held", 2, WaitingHolds(1, hold.id))
     assert (others.counts.waiting_approval, others.holds, others.decision) == (2, None, None)
 

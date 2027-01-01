@@ -7,9 +7,9 @@ fails the block. Pure rules: nothing here calls the API, and no key or record re
 """
 
 from fcon_connector_http.answers import api_message, is_json_or_empty
-from fcon_sdk.boundary.signing_in import SignInFail
-from fcon_sdk.boundary.web import WebAnswer
 from fcon_sdk.changes import Fail
+from fcon_sdk.kit.signing_in import SignInFail
+from fcon_sdk.kit.web import WebAnswer
 
 UNAUTHORIZED = 401  # reaches a connector only from a side with no sign-in: the kit raises for the others
 CONFLICT = 409  # the API has such a record already, or still works on an earlier try

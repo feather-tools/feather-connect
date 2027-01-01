@@ -9,6 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from database_kit import upgraded_for_tests
 
 from fcon_cli import stored_secrets
 from fcon_cli.main import main
@@ -21,7 +22,6 @@ from fcon_server.store.clock import SystemClock
 from fcon_server.store.context import Context
 from fcon_server.store.errors import StoreError
 from fcon_server.store.ids import new_id
-from fcon_server.store.migrate import upgrade
 from fcon_server.store.pool import OneConnectionEach
 from fcon_server.store.transaction import Store
 from fcon_server.users.accounts import NewUser, add_user
@@ -173,7 +173,7 @@ def test_a_run_that_cannot_end_is_a_problem_said(
 def test_a_password_sealed_under_the_previous_key_is_sealed_under_the_new_one(
     empty_database_url: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ):
-    upgrade(empty_database_url, SystemClock())
+    upgraded_for_tests(empty_database_url)
     old = new_key_text()
     store = Store(OneConnectionEach(empty_database_url, "fcon-test"), SystemClock(), new_id)
     index = NewIndex("https://packages.example.com/simple/", "team", "1nd3x-passw0rd")

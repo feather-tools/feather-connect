@@ -13,7 +13,7 @@ from uuid import UUID
 
 import pytest
 from data_kit import define_also
-from server_kit import Ledger, an_order, kept_of
+from server_kit import Ledger, an_order, kept_of, list_holds
 
 from fcon_sdk.core.gate_judging import EVERY_DELIVERY
 from fcon_server.catalog import operator_settings
@@ -186,7 +186,7 @@ def test_another_tenants_hold_is_not_found(warehouse: Ledger, new_tenant: Callab
         deciding.decide(warehouse.store, other, hold.id, approve=True, reason="fine")
 
     assert hold_rows(warehouse)[0].state == "waiting"
-    assert holds.list_holds(warehouse.store, other) == []
+    assert list_holds(warehouse.store, other) == []
 
 
 @dataclass(frozen=True)
@@ -203,7 +203,7 @@ def test_an_operator_without_the_approver_grant_is_refused_and_audited(warehouse
     with pytest.raises(GrantMissingError, match="deciding holds needs the right to decide holds"):
         deciding.decide(warehouse.store, operator, hold.id, approve=True, reason="fine")
     with pytest.raises(NotAllowedError):
-        holds.list_holds(warehouse.store, Caller(warehouse.tenant, Role.VIEWER, may_decide_holds=True))
+        list_holds(warehouse.store, Caller(warehouse.tenant, Role.VIEWER, may_decide_holds=True))
 
     refusals = warehouse.run(
         lambda tx: tx.fetch_all(
@@ -467,7 +467,7 @@ def test_holds_are_listed_waiting_first_with_their_route_slice_and_version(wareh
     warehouse.finish_without(warehouse.started(first_delivery))
     held_whole(warehouse, amount="20.00")
 
-    listed = holds.list_holds(warehouse.store, approver(warehouse))
+    listed = list_holds(warehouse.store, approver(warehouse))
 
     assert [(each.kind, each.route, each.slice, each.version, each.state) for each in listed] == [
         ("delivery", name_of(warehouse), "18 Oct 2026", 2, "waiting"),
@@ -477,7 +477,7 @@ def test_holds_are_listed_waiting_first_with_their_route_slice_and_version(wareh
 
 
 def waiting_too_long(route: Ledger) -> bool:
-    [hold] = holds.list_holds(route.store, approver(route))
+    [hold] = list_holds(route.store, approver(route))
     return hold.waiting_too_long
 
 
@@ -604,8 +604,8 @@ def test_a_holds_slice_hides_its_personal_part_from_one_without_the_right(wareho
     define_also(warehouse, personal=["ordered_at"])
     reader = replace(approver(warehouse), may_see_personal_data=True)
 
-    [hidden] = holds.list_holds(warehouse.store, approver(warehouse))
-    [whole] = holds.list_holds(warehouse.store, reader)
+    [hidden] = list_holds(warehouse.store, approver(warehouse))
+    [whole] = list_holds(warehouse.store, reader)
 
     assert (hidden.slice, whole.slice) == ("****", "18 Oct 2026")
     for show in (holds.one_hold, holds.show_hold):

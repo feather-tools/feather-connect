@@ -13,7 +13,7 @@ import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
-from typing import Any, Literal
+from typing import Any, Literal, cast
 from zoneinfo import ZoneInfo
 
 from fcon_sdk.values import Partition
@@ -153,6 +153,31 @@ def _part_name(field: Field, value: object) -> str:
             return f"Bucket {value} of {field.buckets}"
         case _:  # a plain value
             return f"{field.name.replace('_', ' ').capitalize()} {value}"
+
+
+LABEL_MOST = 200  # characters a slice's label may have: it is shown in a page's line, never searched (#209)
+
+
+def checked_labels(scheme: Scheme, labels: object) -> dict[str, str]:
+    """A slice's labels as a flow's `partition_labels` gave them: a text of at most `LABEL_MOST` characters per field.
+
+    Raises `ValueError`, saying what to change, for labels that are no mapping, a name that is no
+    field of the split, or a label that is no text or is too long. The package's code gives them,
+    so the package host and the server both check them.
+    """
+    if not isinstance(labels, Mapping):
+        raise ValueError(  # noqa: TRY004  # one error for every way labels are wrong: each caller refuses them alike
+            f"the labels are {type(labels).__name__}, not a mapping of a field's name to its label"
+        )
+    fields = {field.name for field in scheme.fields}
+    checked: dict[str, str] = {}
+    for name, label in cast(Mapping[object, object], labels).items():
+        if name not in fields:
+            raise ValueError(f"{name!r} is no field of the split: label one of {', '.join(sorted(fields)) or 'none'}")
+        if not isinstance(label, str) or len(label) > LABEL_MOST or "\x00" in label:
+            raise ValueError(f"the label of {name} is not a text of at most {LABEL_MOST} characters, without NUL")
+        checked[str(name)] = label
+    return checked
 
 
 def business_name(scheme: Scheme, values: Mapping[str, object], labels: Mapping[str, str] | None = None) -> str:

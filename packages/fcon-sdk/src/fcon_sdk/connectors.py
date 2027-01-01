@@ -14,7 +14,7 @@ carries its `binding` (ADR 0041).
 import re
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 from logging import Logger
 from typing import TYPE_CHECKING, ClassVar, Literal, Protocol
 
@@ -126,7 +126,7 @@ class CheckNote:
 
 
 class Source(_Connector):
-    """A source: `read` is required; `partitions`, `fetch` and `list_all` only where a dataset needs them.
+    """A source: `read` is required; `fetch` and `list_all` only where a dataset needs them.
 
     `check_read`, where a source has it, is how the connection's self-check tries a flow's
     dataset with the read side, as `check_write` tries an operation (http-connector).
@@ -140,13 +140,9 @@ class Source(_Connector):
     def read(self, ctx: Context, pos: Position | None, partition: Partition | None = None) -> Iterator[Block]:
         """The blocks of a read from `pos`, the dataset's position (None the first time).
 
-        `partition` is None for the whole dataset, a slice only for `Full()` reads split by
-        slice. The last block has `last=True`, even for an empty read.
+        `partition` is None for the whole dataset, a row's slice for a dataset read from a table.
+        The last block has `last=True`, even for an empty read.
         """
-        raise NotImplementedError
-
-    def partitions(self, ctx: Context) -> list[Partition]:
-        """The slices a `Full()` read is split into, in agreement with the dataset's partitions."""
         raise NotImplementedError
 
     def fetch(self, ctx: Context, keys: Sequence[str]) -> Iterator[Block]:
@@ -172,8 +168,7 @@ class Destination(_Connector):
     `repeat_safe` is how sending a change twice does no harm (#49 round 1, fix 2); `deletes`
     what it does with a delete. Each is the class's value, unless an instance sets its own, as an
     operation does from the flow's choice (connector-postgres, design decision 2; http-connector,
-    design decision 6); `key_memory`
-    how long it remembers an idempotency key. `records_per_block` is how many records a block holds unless
+    design decision 6). `records_per_block` is how many records a block holds unless
     an operator sets the route's `batch-size`: a block's outcomes are kept only when it is done, so
     one that makes a call for each record gives a small number, and what the other system took is
     not sent again after a later call fails. None leaves the hub's own default.
@@ -181,7 +176,6 @@ class Destination(_Connector):
 
     repeat_safe: RepeatSafe | None = None
     deletes: Deletes = "apply"
-    key_memory: ClassVar[timedelta | None] = None
     records_per_block: ClassVar[int | None] = None
 
     def __init__(self, name: str) -> None:

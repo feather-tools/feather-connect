@@ -27,10 +27,12 @@ from fcon_sdk.boundary.secrets import Redactor
 from fcon_sdk.core.gate_judging import EVERY_DELIVERY, Verdict
 from fcon_sdk.core.partitions import Field, Scheme, Values
 from fcon_server.budgets import Block, Granted, MustWait, NeverFits
+from fcon_server.dashboard.hold_list import HoldsFilter, holds_page
 from fcon_server.data.reading import ReadSettings, start_read
 from fcon_server.data.versions import Dataset
 from fcon_server.delivery import holding, ledger, order, recording, sending
 from fcon_server.delivery.holding import ToHold
+from fcon_server.delivery.holds import HoldShown
 from fcon_server.delivery.kept import KeptChange, NewKeptBlock
 from fcon_server.delivery.order import BeingDelivered, Paused, Started, WaitingBehind
 from fcon_server.delivery.verdicts import KeptVerdict
@@ -38,6 +40,7 @@ from fcon_server.hosting.process import Crash, StopReason, crash_of
 from fcon_server.store.context import Context
 from fcon_server.store.tables import CATALOG_DEFINITION, CATALOG_ENTRY, DELIVERY, HOLD, PACKAGE_VERSION, PARTITION
 from fcon_server.store.transaction import Store, Transaction
+from fcon_server.users.rights import Caller
 
 BY_DAY = Scheme((Field("day", "day", "ordered_at"),))
 DATASET_DEFINITION = {"key": "order_id", "partition": [vars(field) for field in BY_DAY.fields], "time_zone": "UTC"}
@@ -410,3 +413,8 @@ class BudgetService:
     def give_back(self, block: Block, unused: int) -> None:
         """Keeps what was given back."""
         self.given_back.append((block, unused))
+
+
+def list_holds(store: Store, caller: Caller) -> list[HoldShown]:
+    """The tenant's first page of holds, as the API lists them: waiting ones first, oldest first."""
+    return [line.hold for line in holds_page(store, caller, HoldsFilter()).holds]

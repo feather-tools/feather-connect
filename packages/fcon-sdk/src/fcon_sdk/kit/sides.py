@@ -1,8 +1,8 @@
 """A connection's side, checked before a bound connector's first call (connector-packages, design decision 4; R13.20).
 
 A stream's source reads through its connection's read side, an operation's destination writes
-through its write side. When no value of that side is given (no setting by an operator, the
-project or the environment, no secret), the call fails before anything is called, as
+through its write side. When no value of that side is given (no setting by an operator for the
+environment, no secret), the call fails before anything is called, as
 `read-not-configured` or `write-not-configured`, naming the connection and how to set the side.
 A connector bound from no package is never refused here. The package host checks it; the
 self-check uses `is_side_set` to say a side is not configured. Never imports the server or the
@@ -16,7 +16,7 @@ from fcon_sdk.errors import FlowCodeError
 
 
 def is_side_set(settings: Mapping[str, Mapping[str, object]], secrets: Mapping[str, str]) -> bool:
-    """Whether a side is given any value: a setting in a layer of `settings` ("project", "environment"), or a secret."""
+    """Whether a side is given any value: a setting in a layer of `settings` ("environment"), or a secret."""
     return bool(secrets) or any(values for values in settings.values())
 
 

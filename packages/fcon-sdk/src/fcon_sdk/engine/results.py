@@ -25,7 +25,7 @@ type CurrentIs = Literal["read", "last sent"]
 
 @dataclass(frozen=True)
 class Counts:
-    """How many records the run read, and what it found: added, changed, unchanged, deleted, set aside, held."""
+    """How many records the run read, and what it found: added, changed, unchanged, deleted, set aside."""
 
     read: int = 0
     added: int = 0
@@ -33,7 +33,6 @@ class Counts:
     unchanged: int = 0
     deleted: int = 0
     set_aside: int = 0
-    held: int = 0
 
 
 @dataclass(frozen=True)
@@ -53,7 +52,7 @@ class Hold:
     does. `change_id` tells the pieces of a split record apart. `record` is what would be sent, None
     for a delete; `current` what the destination has, None when it lacks it, and `current_is` how
     that is known. `behind` counts the later changes of its record, its group or its slice that
-    wait behind it. A delete held as the dataset was read, over its `delete_cap`, has only the first three.
+    wait behind it.
     """
 
     key: str

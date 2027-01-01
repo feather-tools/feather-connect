@@ -21,16 +21,11 @@ when the package's connection signs in with OAuth2, its `sign_in` as names, its 
 marking each sign-in field `x-fcon-sign-in` (oauth2-tokens, design decision 1); the
 top-level `connector_packages` lists each package bound, with its version, capabilities, streams
 and operations. Both are written only when the code binds a package, so the definitions (and their
-checksum) of code that binds none are unchanged (ADR 0041). No secret's value is ever written. Each dataset transform has a fingerprint of its code, a hash of
-its parsed source, which `fcon check` compares with the last build's (design decision 6).
+checksum) of code that binds none are unchanged (ADR 0041). No secret's value is ever written.
 """
 
-import ast
-import hashlib
-import inspect
 import json
 import re
-import textwrap
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import cast
@@ -52,15 +47,6 @@ _PACKAGE = re.compile(r"[a-z][a-z0-9-]{0,63}")  # the catalog's rule for a packa
 def _qualified(function: Callable[..., object] | type) -> str:
     """A function's or class's importable name: `shop_flows.flows.clean`."""
     return f"{function.__module__}.{function.__qualname__}"
-
-
-def _fingerprint(function: Callable[..., object]) -> str | None:
-    """A hash of the function's parsed source, so comments and layout do not count; None when it cannot be read."""
-    try:
-        tree = ast.parse(textwrap.dedent(inspect.getsource(function)))
-    except OSError, TypeError, SyntaxError:  # a builtin, code with no file, or a lambda's partial line
-        return None
-    return hashlib.sha256(ast.dump(tree).encode()).hexdigest()
 
 
 def _connection(connector: Source | Destination) -> Item:
@@ -120,18 +106,16 @@ def _connector(connector: Source | Destination) -> Item:
 
 def _source(source: Source) -> Item:
     """A dataset's source, with the optional reads it implements."""
-    optional = [method for method in ("partitions", "fetch", "list_all") if implements(source, method)]
+    optional = [method for method in ("fetch", "list_all") if implements(source, method)]
     return {**_connector(source), "implements": optional}
 
 
 def _destination(destination: Destination) -> Item:
-    """A route's destination: how it is repeat-safe, its deletes, how long it remembers a key, whether it reverses."""
-    memory = destination.key_memory
+    """A route's destination: how it is repeat-safe, its deletes, whether it reverses."""
     return {
         **_connector(destination),
         "repeat_safe": destination.repeat_safe,
         "deletes": destination.deletes,
-        "key_memory": None if memory is None else length_setting(memory),
         "can_reverse": implements(destination, "reverse"),
     }
 
@@ -253,11 +237,7 @@ def _dataset(full: Callable[[str], str], dataset: Dataset) -> Item:
         "personal": list(dataset.personal),
         "person_key": dataset.person_key,
         "budget": dataset.budget,
-        "transform_version": dataset.transform_version,
         "transforms": [_qualified(each) for each in dataset.transforms],
-        "transform_fingerprints": {
-            _qualified(each): found for each in dataset.transforms if (found := _fingerprint(each)) is not None
-        },
         "fingerprint_exclude": list(dataset.fingerprint_exclude),
         "allow_empty": dataset.allow_empty,
         "partition_labels": None if dataset.partition_labels is None else _qualified(dataset.partition_labels),
@@ -287,7 +267,6 @@ def _route(full: Callable[[str], str], flow: Flow, route: Route) -> Item:
             "parent": None
             if parent is None
             else {"dataset": full(parent.dataset.name), "route": full(parent.route), "link_field": parent.link_field},
-            "priority": route.priority,
             "transforms": [_qualified(each) for each in route.transforms],
             "table_transforms": [_qualified(each) for each in route.table_transforms],
         }

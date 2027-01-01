@@ -7,6 +7,7 @@ from collections.abc import Iterator
 
 import pytest
 from bs4 import BeautifulSoup, Tag
+from database_kit import upgraded_for_tests
 from fastapi.testclient import TestClient
 
 from fcon_server.app import create_app
@@ -15,7 +16,6 @@ from fcon_server.signing import SecretKeys
 from fcon_server.store.clock import SystemClock
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
-from fcon_server.store.migrate import upgrade
 from fcon_server.store.pool import OneConnectionEach
 from fcon_server.store.transaction import Store
 from fcon_server.users.accounts import NewUser, add_user
@@ -32,7 +32,7 @@ CHOSEN = "ben-own-password-1"
 @pytest.fixture
 def client(empty_database_url: str) -> Iterator[TestClient]:
     """The app on a database with "ann", whose password is her own, and "ben", with one given him."""
-    upgrade(empty_database_url, SystemClock())
+    upgraded_for_tests(empty_database_url)
     store = Store(OneConnectionEach(empty_database_url, "fcon-test"), SystemClock(), new_id)
     context = Context(tenant_id=request_tenant(), actor="system:test", request_id="test-setup")
     admin = Caller(context, Role.ADMINISTRATOR)

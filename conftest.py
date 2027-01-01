@@ -3,7 +3,8 @@
 `database_url`: a throwaway database, made once per test session on the
 Postgres server FCON_DATABASE_URL names (from the environment, else from
 .env at the repo root), upgraded once by the runner, so the migrations are
-tested on every run, and dropped at the end. `empty_database_url`: one more,
+tested on every run, and dropped at the end. It is upgraded for the tests' fixed
+clocks too (packages/fcon-server/tests/database_kit.py). `empty_database_url`: one more,
 new for each test that asks, for tests of the upgrades themselves. A test that
 needs either carries the `database` mark. With no database running it fails,
 and says how to start one: it never skips.
@@ -36,13 +37,13 @@ from pathlib import Path
 
 import psycopg
 import pytest
+from database_kit import upgraded_for_tests  # pytest's `pythonpath`
 from psycopg import conninfo, sql
 
 from fcon_cli.settings import ENV_FILE, read_env_file
 from fcon_server.store.clock import SystemClock
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
-from fcon_server.store.migrate import upgrade
 from fcon_server.store.tables import TENANT, USER
 from fcon_server.store.transaction import ConnectionSource, Store
 from fcon_server.users.rights import Caller, Role
@@ -89,9 +90,9 @@ def _throwaway_database() -> Generator[str]:
 
 @pytest.fixture(scope="session")
 def database_url() -> Iterator[str]:
-    """The address of this session's own database, upgraded."""
+    """The address of this session's own database, upgraded for the tests' fixed clocks too."""
     with _throwaway_database() as url:
-        upgrade(url, SystemClock())
+        upgraded_for_tests(url)
         yield url
 
 
