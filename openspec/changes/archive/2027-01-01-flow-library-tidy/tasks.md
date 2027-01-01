@@ -29,5 +29,5 @@
 
 - [x] 6.1 Docs, `docs/requirements.md` § 7, ADR 0067
 - [x] 6.2 The checks for the files touched
-- [ ] 6.3 The code review; every finding triaged
-- [ ] 6.4 The specs synced by hand and the change archived
+- [x] 6.3 The code review; every finding triaged
+- [x] 6.4 The specs synced by hand and the change archived

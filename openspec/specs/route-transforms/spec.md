@@ -98,7 +98,7 @@ The system SHALL show a route's transform a deleted record as it was last stored
 #### Scenario: The CRM deletes by its own customer key
 
 ```gherkin
-Given the developer's test gives the flow "orders-sync" the order 1001 of customer 7 from memory, read whole each time and deleting up to all of them without approval, sent to the destination "crm"
+Given the developer's test gives the flow "orders-sync" the order 1001 of customer 7 from memory, read whole each time, sent to the destination "crm"
 And the route "crm" sends each order under the key "7-1001", made from its customer and number
 And the test has run the flow once
 When order 1001 is gone from the source and the test runs the flow again
@@ -111,7 +111,7 @@ The system SHALL delete every piece a deleted record was split into, each with i
 #### Scenario: Deleting an order deletes all its lines
 
 ```gherkin
-Given the developer's test gives the flow "orders-sync" the order 1001 with the items "pen" and "ink" from memory, read whole each time and deleting up to all of them without approval, sent to the destination "ledger"
+Given the developer's test gives the flow "orders-sync" the order 1001 with the items "pen" and "ink" from memory, read whole each time, sent to the destination "ledger"
 And the route "ledger" splits each order into one line per item
 And the test has run the flow once
 When order 1001 is gone from the source and the test runs the flow again
@@ -124,7 +124,7 @@ The system SHALL send no delete to a route whose transform leaves the delete out
 #### Scenario: A ledger that keeps history gets no delete
 
 ```gherkin
-Given the developer's test gives the flow "orders-sync" the order 1001 with the items "pen" and "ink" from memory, read whole each time and deleting up to all of them without approval, sent to the destination "ledger"
+Given the developer's test gives the flow "orders-sync" the order 1001 with the items "pen" and "ink" from memory, read whole each time, sent to the destination "ledger"
 And the route "ledger" splits each order into one line per item, and leaves out every delete
 And the test has run the flow once
 When order 1001 is gone from the source and the test runs the flow again
@@ -137,7 +137,7 @@ The system SHALL fail the delivery, saying a delete cannot be split, when a rout
 #### Scenario: Splitting a delete fails the delivery
 
 ```gherkin
-Given the developer's test gives the flow "orders-sync" the order 1001 with the items "pen" and "ink" from memory, read whole each time and deleting up to all of them without approval, sent to the destination "ledger"
+Given the developer's test gives the flow "orders-sync" the order 1001 with the items "pen" and "ink" from memory, read whole each time, sent to the destination "ledger"
 And the route "ledger" splits every order into one line per item, deletes included
 And the test has run the flow once
 When order 1001 is gone from the source and the test runs the flow again
