@@ -1,6 +1,6 @@
 # 0068. One starting schema, once, and nothing kept for versions never released
 
-- Status: proposed (it needs the owner's acceptance before the pull request merges)
+- Status: accepted (the owner, 01-Jan-2027)
 - Date: 2027-01-01
 - Decision-makers: the project owner
 - Decided in: issue #266; #209, candidates 3 and 6 and part of 4 (the owner, 29-Dec-2026)

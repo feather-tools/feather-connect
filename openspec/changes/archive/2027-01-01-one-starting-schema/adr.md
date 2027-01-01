@@ -6,7 +6,7 @@
 ## Review Summary
 
 One new decision, ADR 0068: one starting schema, once, and nothing kept for versions never released. It amends
-ADR 0052 and ADR 0059. It needs the owner's acceptance.
+ADR 0052 and ADR 0059. The owner accepted it on 01-Jan-2027.
 
 ## In-Force ADRs Reviewed
 
