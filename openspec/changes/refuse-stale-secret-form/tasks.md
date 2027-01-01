@@ -2,9 +2,9 @@
 
 ## 2. Step definitions — one task per pending step; each = fails for the right reason → implement → passes → commit
 
-- [ ] 2.1 oauth2-sign-in: Given the read side's client secret of "shop-pos" is not set, and an operator has opened the form to set it
-- [ ] 2.2 oauth2-sign-in: And another operator has changed the read side's token address
-- [ ] 2.3 oauth2-sign-in: When the first operator saves the client secret, with a reason
+- [x] 2.1 oauth2-sign-in: Given the read side's client secret of "shop-pos" is not set, and an operator has opened the form to set it
+- [x] 2.2 oauth2-sign-in: And another operator has changed the read side's token address
+- [x] 2.3 oauth2-sign-in: When the first operator saves the client secret, with a reason
 - [ ] 2.4 oauth2-sign-in: Then the page says the addresses of the read side were changed by someone else, and to check them and enter the secret again (designs 1, 3 and 4)
 - [ ] 2.5 oauth2-sign-in: And the page shows the new token address
 - [ ] 2.6 oauth2-sign-in: And the read side's client secret stays not set

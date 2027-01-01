@@ -130,6 +130,7 @@ SET_ITS_OWN = "Set its own"
 # What a refusal says, lower case, by what it refuses (as the command's error line names it).
 NEEDS_A_REASON = ("reason",)
 CHANGED_SINCE_READ = ("someone else", "since it was read")
+ADDRESSES_CHANGED = ("addresses", "changed by someone else", "check the addresses", "enter the secret again")
 
 # The people of the dashboard, by who the words name: (user name, role).
 VIEWER = ("vera", "viewer")
@@ -426,11 +427,14 @@ class ConnectionPage(DashboardScreen):
         self.open(name)
         self._clear_in(self._row(SECRETS_CAPTION, secret), "the secret %s" % secret, reason)
 
-    def set_secret(self, name, secret, value, reason):
-        """The operator's Set (or Replace) of the secret on the connection's page, saved."""
+    def start_set_secret(self, name, secret):
+        """Opens the connection's page and the secret's Set (or Replace): the form reads what is in force."""
         self.open(name)
         row = self._row(SECRETS_CAPTION, secret)
         self._follow(row.get_by_role("link", name=SET_OR_REPLACE), "Set or Replace links of %s" % secret)
+
+    def save_secret(self, secret, value, reason):
+        """Fills the secret's open form and presses Save."""
         form = self._row(SECRETS_CAPTION, secret).locator("form").filter(
             has=self.page.get_by_label(NEW_VALUE_FIELD, exact=True))  # fmt: skip
         if form.count() != 1:
@@ -438,6 +442,11 @@ class ConnectionPage(DashboardScreen):
         form.get_by_label(NEW_VALUE_FIELD, exact=True).fill(value)
         form.get_by_label(REASON_FIELD, exact=True).fill(reason)
         self._follow(form.get_by_role("button", name=SAVE, exact=True), "Save buttons of %s" % secret)
+
+    def set_secret(self, name, secret, value, reason):
+        """The operator's Set (or Replace) of the secret on the connection's page, saved."""
+        self.start_set_secret(name, secret)
+        self.save_secret(secret, value, reason)
 
     # -- a slow server and a double click ------------------------------------------------
 
@@ -573,6 +582,13 @@ class ConnectionPage(DashboardScreen):
             return "expected a source naming the operator and the time; %s" % shown
         return self._when_problem(found["at"], shown)
 
+    def shows_field_problem(self, field, value):
+        """Why the page does not show that value of a setting named as the page names it (`read.token_url`)."""
+        rows = self._rows(SETTINGS_CAPTION, SETTING_COLUMNS) or []
+        if not any((row["setting"], row["value"]) == (field, value) for row in rows):
+            return "expected %s %r; the settings shown: %r at %s" % (field, value, rows, self.where())
+        return None
+
     def _secret_shown(self, secret):
         rows = self._rows(SECRETS_CAPTION, SECRET_COLUMNS)
         if rows is None:
@@ -664,6 +680,11 @@ class ConnectionPage(DashboardScreen):
     def refused_as_changed_since_read(self, setting):
         return self._refused_saying(REFUSED_STATUSES["changed since read"],
                                     (*CHANGED_SINCE_READ, cp.SETTING_FIELDS[setting]))  # fmt: skip
+
+    def refused_as_addresses_changed(self, side):
+        """Why the last save was not refused as the side's addresses having changed since its form was opened."""
+        return self._refused_saying(REFUSED_STATUSES["changed since read"],
+                                    ("%s side" % side, *ADDRESSES_CHANGED))  # fmt: skip
 
 
 def sources_holding(value, *screens):
