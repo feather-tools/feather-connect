@@ -124,14 +124,21 @@ def drop_database(server_url: str, name: str) -> bool:
 def upgrade_database(server_url: str, name: str) -> str | None:
     """Applies the waiting upgrades to database `name` and says what it did.
 
-    Gives back None, after printing why to stderr, when an upgrade that ran has changed; nothing is
-    applied then.
+    Gives back None, after printing why to stderr, when an upgrade that ran has changed, or when
+    the database was made before the starting schema; nothing is applied then.
     """
     result = upgrade(conninfo.make_conninfo(server_url, dbname=name), SystemClock())
     if result.changed:
         print(
             f"worktree_env.py: upgrade {result.changed[0]} has changed since it ran. "
             "Restore it; never edit a migration that ran.",
+            file=sys.stderr,
+        )
+        return None
+    if result.is_too_old:
+        print(
+            f"worktree_env.py: database {name} was made before the starting schema (ADR 0068). Make it again: "
+            f"uv run scripts/worktree_env.py {name.removeprefix('feather_issue_')} --drop, then the same without --drop.",
             file=sys.stderr,
         )
         return None

@@ -49,7 +49,6 @@ CLAIMED = ClaimedTask(
     package_version="1.0.0",
     partition_id=uuid4(),
     delivery_id=None,
-    interval_at=None,
     claim_token=uuid4(),
     claim_count=1,
     tries_spent=0,

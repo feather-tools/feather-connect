@@ -1,6 +1,7 @@
 # 0052. Three roles: the developer role is retired (amends ADR 0016 and ADR 0032)
 
-- Status: accepted (the owner, 25-Dec-2026)
+- Status: accepted (the owner, 25-Dec-2026); amended by [0068](0068-one-starting-schema.md) (a stored developer role is
+  no longer read)
 - Date: 2026-12-25
 - Decision-makers: the project owner
 - Decided in: issue #190

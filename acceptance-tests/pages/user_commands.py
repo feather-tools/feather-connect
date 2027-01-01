@@ -28,7 +28,7 @@ WORKS_ONCE = "Their password works for one sign-in; then they choose their own."
 # change would leave no active administrator (design point 10).
 REFUSED_EXIT = 2
 DEVELOPER = "developer"  # a role the product no longer has
-DEVELOPER_RETIRED = "the developer role is retired: give the operator role instead"
+THREE_ROLES = ("viewer", "operator", "administrator")
 ONLY_ADMINISTRATOR = "%s is the only administrator; make another one first."
 # `fcon users list`: a line of headings, then one line per user, the columns
 # apart by two spaces or more.
@@ -214,17 +214,17 @@ class UserCommands:
         return self.add(name, "given-%s" % SAMPLE_PASSWORD, role=DEVELOPER)
 
     def refused_as_developer(self):
-        """(yes?, why): the last command was refused, exit REFUSED_EXIT, saying the developer role is retired
-        and to give the operator role, with no stack trace."""
+        """(yes?, why): the last command was refused, exit REFUSED_EXIT, naming the three roles, with no
+        stack trace."""
         result = self.result
         said = result.output + result.errors
         refused = (
             not result.timed_out
             and result.exit_code == REFUSED_EXIT
-            and DEVELOPER_RETIRED in said
+            and all(role in said for role in THREE_ROLES)
             and TRACEBACK not in said
         )
-        return refused, "expected exit %d saying %r; %r" % (REFUSED_EXIT, DEVELOPER_RETIRED, result)
+        return refused, "expected exit %d naming %s; %r" % (REFUSED_EXIT, ", ".join(THREE_ROLES), result)
 
     def is_no_user(self, name):
         """(yes?, why): `fcon users list` does not show `name`."""

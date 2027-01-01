@@ -597,7 +597,6 @@
   "packages/fcon-server/tests/test_delivery_tasks.py": 1.0,
   "packages/fcon-server/tests/test_delivery_triggers.py": 3.0,
   "packages/fcon-server/tests/test_delivery_trying.py": 19.0,
-  "packages/fcon-server/tests/test_developers_become_operators.py": 18.0,
   "packages/fcon-server/tests/test_engine_adding.py": 2.0,
   "packages/fcon-server/tests/test_engine_attempts.py": 2.0,
   "packages/fcon-server/tests/test_engine_claim.py": 1.0,

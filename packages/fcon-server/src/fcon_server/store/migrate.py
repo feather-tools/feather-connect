@@ -7,6 +7,9 @@ command line words them.
   than the newest applied (expand-only files do not depend on their order).
 - A recorded file whose checksum differs is changed: the upgrade applies
   nothing. A recorded name with no file is newer than this version.
+- A database that has upgrades but not the starting schema was made by a
+  version before it (ADR 0068): the upgrade applies nothing, since the
+  database must be made again.
 - One upgrade at a time: a session advisory lock on a connection of its own.
 - Each file runs in its own transaction, with `fcon.now` set from the clock,
   unless its first line is `-- fcon: no-transaction`: such a file holds one
@@ -32,6 +35,9 @@ from psycopg import sql
 from fcon_server.store.clock import Clock
 
 MIGRATIONS = Path(__file__).parent / "migrations"
+# The first file, every table in one (ADR 0068). Its time is just after the last migration it replaced, so
+# every later file comes after it.
+STARTING_SCHEMA = "20261228T1201Z_starting_schema.sql"
 NO_TRANSACTION = "-- fcon: no-transaction"
 ACTOR = "system:migration"
 MONTHS_AHEAD = 24
@@ -100,16 +106,23 @@ class MigrationStatus:
     newer: tuple[str, ...]
     changed: tuple[Ran, ...]
 
+    @property
+    def is_too_old(self) -> bool:
+        """Whether the database was made before the starting schema: upgrades ran, but the starting schema waits."""
+        return STARTING_SCHEMA in self.waiting and bool(self.applied or self.newer)
+
 
 @dataclass(frozen=True)
 class UpgradeResult:
     """What one upgrade did.
 
-    The files it applied, or, when a file changed since it ran, those files and nothing applied.
+    The files it applied, or nothing applied: when a file changed since it ran, with those files in
+    `changed`, and when the database `is_too_old`, made before the starting schema.
     """
 
     applied: tuple[str, ...]
     changed: tuple[str, ...] = ()
+    is_too_old: bool = False
 
 
 def _connect(url: str) -> Connection:
@@ -263,7 +276,7 @@ def upgrade(
     on_wait: Callable[[], None] = lambda: None,
     app_user: str | None = None,
 ) -> UpgradeResult:
-    """Applies every waiting upgrade file, unless one that ran has changed.
+    """Applies every waiting upgrade file, unless one that ran has changed or the database is from before the starting schema.
 
     `on_wait` is called once when another upgrade holds the lock, before waiting for it.
     `app_user`, when it is not the owner `url` signs in as, is granted the app's rights. A file
@@ -282,6 +295,8 @@ def upgrade(
         status = read_status(connection, migrations)
         if status.changed:
             return UpgradeResult(applied=(), changed=tuple(ran.name for ran in status.changed))
+        if status.is_too_old:
+            return UpgradeResult(applied=(), is_too_old=True)
         waiting = [migration for migration in migrations if migration.name in status.waiting]
         for migration in waiting:
             _apply(connection, migration, clock.now())

@@ -668,12 +668,6 @@ def test_a_rule_made_is_named_after_its_column_and_condition_not_one_taken(shop:
     assert row(page(client, shop.path), "amount-below-2")[1] == "amount < 2.50"
 
 
-def test_a_rule_saved_in_words_is_shown_with_symbols(site: Site, client: TestClient):
-    shown = page(client, Shop(site, {"approval-rule.dear": "amount above 150"}).path)
-
-    assert row(shown, "dear")[1] == "amount > 150"
-
-
 def test_a_rule_switched_off_whose_flows_is_about_a_column_stays_in_the_rules(shop: Shop, client: TestClient):
     shop.set("approval-rule.price-moves", "off")
 

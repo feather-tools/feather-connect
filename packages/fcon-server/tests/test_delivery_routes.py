@@ -80,7 +80,7 @@ def test_a_route_that_replaces_whole_slices_waits_whole(tills: Tills, mode: str,
 
 def test_two_routes_of_one_policy_have_one_fingerprint(tills: Tills):
     flows = tills(settings={"approval": "every-delivery"})
-    operators = tills({"approval": "always"})
+    operators = tills({"approval": "every-delivery"})
 
     assert flows.policy.fingerprint == operators.policy.fingerprint != tills().policy.fingerprint
 

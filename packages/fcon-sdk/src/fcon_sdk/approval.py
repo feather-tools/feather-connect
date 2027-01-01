@@ -100,7 +100,7 @@ class Approval:
         Approval(rules={"price-moves": "price change > 30%", "no-free-items": Rule("price < 1.00", required=True)})
     """
 
-    mode: Mode | Literal["always", "per-record"] | None = None
+    mode: Mode | None = None
     group: str | None = None
     mass_delete: MassDelete | None = None
     rules: Mapping[str, str | Rule] = field(default_factory=dict[str, str | Rule])
@@ -135,7 +135,7 @@ class Approval:
 
 
 def _checked_mode(mode: object) -> Mode:
-    """The mode a value names, an earlier version's included; refused when it names none."""
+    """The mode a value names; refused when it names none."""
     try:
         return read_mode(cast(str, mode))
     except ModeError:

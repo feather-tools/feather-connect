@@ -115,22 +115,8 @@ _RECLAIM = """
     RETURNING state, is_cancel_requested
 """
 
-# The missed wakes, each rechecking its scan's condition (`across_tenants`) in the task's tenant,
-# so a task woken, or waiting for something else, since the scan is left as it is.
-_WAKE_TASK = """
-    UPDATE fcon.task AS task
-    SET state = 'queued', waiting_reason = NULL,
-        updated_at = %(now)s, updated_by = %(engine)s, row_version = task.row_version + 1
-    WHERE task.tenant_id = %(tenant_id)s AND task.id = %(id)s AND task.state = 'waiting'
-        AND task.waiting_reason = 'predecessor'
-        AND EXISTS (
-            SELECT FROM fcon.task AS predecessor
-            WHERE predecessor.tenant_id = %(tenant_id)s AND predecessor.id = task.waits_for_task_id
-                AND predecessor.state = 'done'
-        )
-    RETURNING task.state
-"""
-
+# A missed wake, rechecking its scan's condition (`across_tenants`) in the task's tenant, so a task
+# woken, or waiting for something else, since the scan is left as it is.
 _WAKE_RUN = """
     UPDATE fcon.task AS plan
     SET state = 'queued', waiting_reason = NULL,
@@ -150,11 +136,6 @@ _WAKE_RUN = """
         )
     RETURNING plan.state
 """
-
-_WAKES: tuple[tuple[AcrossTenants, LiteralString], ...] = (
-    ("missed_task_wakes", _WAKE_TASK),
-    ("missed_run_wakes", _WAKE_RUN),
-)
 
 
 @contextmanager
@@ -234,19 +215,18 @@ def _reclaim(tx: Transaction, lease: _ExpiredLease) -> None:
 
 
 def catch_missed_wakes(store: Store, sweeper: Context) -> None:
-    """Wakes every task waiting for a predecessor that is done, and each flow's oldest queued run with none before it.
+    """Wakes each flow's oldest queued run with none before it.
 
-    The transaction that satisfies a wait wakes its task; this is the backstop for one that
+    The transaction that ends the earlier run wakes the next; this is the backstop for one that
     missed it (design decision 5). `sweeper` is the sweep's context, as for the reclaim.
     """
-    for statement, wake in _WAKES:
-        for missed in _scan(store, sweeper, _MissedWake, statement):
-            row = f"tenant {missed.tenant_id}: {missed.kind} task {missed.id} of run {missed.run_id}"
-            woken = None
-            with _logged_and_skipped(row), _in_tenant(store, sweeper, missed.tenant_id) as tx:
-                woken = _engine_move(tx, wake, id=missed.id)
-            if woken is not None:
-                logger.info("%s: missed wake caught, queued again", row)
+    for missed in _scan(store, sweeper, _MissedWake, "missed_run_wakes"):
+        row = f"tenant {missed.tenant_id}: {missed.kind} task {missed.id} of run {missed.run_id}"
+        woken = None
+        with _logged_and_skipped(row), _in_tenant(store, sweeper, missed.tenant_id) as tx:
+            woken = _engine_move(tx, _WAKE_RUN, id=missed.id)
+        if woken is not None:
+            logger.info("%s: missed wake caught, queued again", row)
 
 
 def close_ended_day_runs(store: Store, sweeper: Context) -> None:
