@@ -16,7 +16,7 @@ a-z, 0-9, `-` and `_`.
 
 import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import KW_ONLY, dataclass, field
 from datetime import timedelta
 from typing import Literal, cast, overload
 
@@ -486,6 +486,7 @@ class Route:
     destination: Destination | Slices
     name: str | None = None
     parent: ParentRoute | None = None
+    _: KW_ONLY  # what follows is given by name, so an old call's write_mode is never taken for another (Codex's review)
     renamed_from: str | None = None
     approval: Approval | Mode | None = None
     budget: str | None = None

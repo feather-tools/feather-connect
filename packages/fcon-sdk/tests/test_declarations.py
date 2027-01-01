@@ -341,6 +341,11 @@ def test_a_destination_with_an_unknown_write_mode_is_refused(crm: fc.Destination
     refused("no-write-mode", fc.Route, crm)
 
 
+def test_a_route_takes_all_but_its_destination_name_and_parent_by_name(crm: fc.Destination):
+    with pytest.raises(TypeError):
+        fc.Route(crm, "crm", None, "upsert")  # pyright: ignore[reportCallIssue]  # an old call's write mode
+
+
 @pytest.mark.parametrize("mode", ["upsert", "replace_slice", "append"])
 def test_a_route_writes_as_its_destination_says(crm: fc.Destination, mode: WriteMode):
     crm.write_mode = mode
