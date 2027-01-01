@@ -64,6 +64,30 @@ def test_a_guide_that_moved_is_refused_naming_it(tmp_path: Path):
         docs_site.write_site(tmp_path, tmp_path / "site")
 
 
+# --- lists -------------------------------------------------------------------------------------------
+
+
+def test_lists_inside_a_list_are_indented_as_the_site_needs():
+    text = (
+        "To do:\n- **First:** look,\n  then ask:\n  1. Who?\n     ```sh\n     who\n       -a\n     ```\n  2. Why?\n"
+        "\n  More of the first.\n\n- Second\n\nAfter.\n"
+    )
+    assert docs_site.with_site_lists(text) == (
+        "To do:\n\n- **First:** look,\n    then ask:\n    1. Who?\n        ```sh\n        who\n          -a\n        ```\n\n"
+        "    2. Why?\n\n    More of the first.\n\n- Second\n\nAfter.\n"
+    )
+
+
+def test_an_item_right_after_an_items_second_paragraph_is_still_an_item():
+    text = "- One.\n\n  More of one.\n- Two.\n- Three.\n"
+    assert docs_site.with_site_lists(text) == "- One.\n\n    More of one.\n\n- Two.\n- Three.\n"
+
+
+def test_an_item_right_after_an_inner_list_ends_it():
+    text = "- One:\n  - a\n  - b\n- Two.\n"
+    assert docs_site.with_site_lists(text) == "- One:\n    - a\n    - b\n\n- Two.\n"
+
+
 # --- the reference -----------------------------------------------------------------------------------
 
 
@@ -128,15 +152,14 @@ def test_the_menu_lists_every_page_once(site: Path):
 
 
 def test_a_site_written_before_is_replaced(tmp_path: Path):
-    (tmp_path / "docs").mkdir()
+    docs_site.write_site(docs_site.ROOT, tmp_path)
     (tmp_path / "docs" / "old.md").touch()
-    (tmp_path / "mkdocs.yml").touch()
     docs_site.write_site(docs_site.ROOT, tmp_path)
     assert not (tmp_path / "docs" / "old.md").exists()
 
 
 def test_a_folder_with_something_else_in_it_is_left_alone(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
-    (tmp_path / "notes.txt").touch()
+    (tmp_path / "mkdocs.yml").touch()  # as in docs/site, the site's own settings
     assert docs_site.main([str(tmp_path)]) == 2
     assert "has something else in it" in capsys.readouterr().err
-    assert (tmp_path / "notes.txt").exists()
+    assert (tmp_path / "mkdocs.yml").exists()

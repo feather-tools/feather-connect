@@ -46,8 +46,11 @@ GUIDES = {
 COMMANDS_PAGE = "reference/commands.md"
 API_PAGE = "reference/api.md"
 
+MARK = ".made-by-docs-site"  # in each folder this script wrote: only such a folder is replaced
+
 _LINK = re.compile(r"\]\(([^)\s]+)\)")
 _FENCE = re.compile(r"\s*(```|~~~)")
+_ITEM = re.compile(r"( *)([-*+]|\d+\.) +")
 
 type Menu = list[dict[str, str | Menu]]
 
@@ -92,6 +95,37 @@ def with_site_links(text: str, file: str, page: str, pages: dict[str, str], root
         return f"]({target}{hash_mark}{place})"
 
     return "".join(_LINK.sub(moved, line) if prose else line for line, prose in _outside_code(text))
+
+
+def with_site_lists(text: str) -> str:
+    """A Markdown text with each level of a list indented by four spaces, and an empty line before a list.
+
+    GitHub nests a list under its item's text, two or three spaces in, and starts an item right after any
+    paragraph. The site's Markdown does neither: it would show an inner item beside the outer one, or as text.
+    """
+    lines: list[str] = []
+    levels: list[int] = []  # for each list the line is in, where the text of its item starts
+    move = 0  # how many spaces the line moves right; a block of code moves as its first line does
+    in_code = False
+    after_paragraph = True  # whether the line follows a paragraph of its own, not the item's first lines
+    for line, prose in _outside_code(text):
+        depth = len(levels)
+        indent = len(line) - len(line.lstrip(" "))
+        if line.strip() and not in_code:
+            while levels and indent < levels[-1]:
+                levels.pop()
+            move = 4 * len(levels) - levels[-1] if levels else 0
+        if not prose and _FENCE.match(line):
+            in_code = not in_code
+        item = _ITEM.match(line) if prose else None
+        if item is not None:
+            ends_inner_list = depth > len(levels) + 1
+            if (after_paragraph or ends_inner_list) and lines and lines[-1].strip():
+                lines.append("\n")
+            levels.append(item.end())
+        after_paragraph = item is None and (after_paragraph or not prose or not line.strip() or not levels)
+        lines.append(" " * move + line if line.strip() else line)
+    return "".join(lines)
 
 
 def _lowered(text: str) -> str:
@@ -271,13 +305,13 @@ class _Site:
         return f"{package}/src/{each.value.partition(':')[0]}/project/README.md"
 
     def text(self, file: str) -> str:
-        """The repository's `file` as the text of its page, its links moved."""
+        """The repository's `file` as the text of its page, its links and lists as the site needs them."""
         if not (self.root / file).is_file():
             raise SiteError(
                 f"There is no {file}, which {Path(__file__).name} takes a page from. Name the new file there."
             )
         text = (self.root / file).read_text(encoding="utf-8")
-        return with_site_links(text, file, self.pages[file], self.pages, self.root)
+        return with_site_lists(with_site_links(text, file, self.pages[file], self.pages, self.root))
 
     def gather(self) -> None:
         """Every page's text."""
@@ -323,15 +357,18 @@ class _Site:
 
 
 def write_site(root: Path, output: Path) -> int:
-    """Writes the site's source into the new folder `output`, replacing one written before; gives how many pages.
+    """Writes the site's source into the new folder `output`, replacing one this script wrote; gives how many pages.
 
     Raises `SiteError` for a link to nothing, and for a folder with something else in it.
     """
-    if output.exists() and any(output.iterdir()) and not (output / "mkdocs.yml").is_file():
+    if output.exists() and any(output.iterdir()) and not (output / MARK).is_file():
         raise SiteError(f"{output} has something else in it. Give a new folder.")
     site = _Site(root)
     site.gather()
-    shutil.rmtree(output, ignore_errors=True)
+    if output.exists():
+        shutil.rmtree(output)
+    output.mkdir(parents=True)
+    (output / MARK).touch()
     for page, text in site.texts.items():
         path = output / "docs" / page
         path.parent.mkdir(parents=True, exist_ok=True)

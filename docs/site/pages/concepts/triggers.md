@@ -8,7 +8,7 @@ A **trigger** is what tells the hub to look for changes in a dataset.
 | **Webhook** | The source calls the hub when a record changes | Changes needed within seconds |
 | **Full comparison** | On a schedule of its own, the hub goes through every record of the source | Catching what the other two missed, deletes included |
 
-One dataset can have all three. Whichever finds a change, the hub asks the source for the record as it
+One dataset can have all three, when it has no split or is split by `fc.ByKeyHash`. Whichever finds a change, the hub asks the source for the record as it
 is now and keeps it once, so each route gets the change once and
 [the newest version wins](data.md#the-newest-version-wins).
 
@@ -16,8 +16,10 @@ is now and keeps it once, so each route gets the change once and
 --8<-- "docs/examples/several_triggers.py:dataset"
 ```
 
-For a webhook, the source must be able to give one record by its key. For a comparison, it must also be
-able to list every record. `fcon check` says when it can't, and what to add.
+A webhook beside a poll only names the record that changed, so the source must be able to give one record
+by its key. For a comparison, it must also be able to list every record. `fcon check` says when it can't,
+and what to add. A dataset fed by webhooks alone, `change=fc.Events(...)`, can also take the whole record
+from the event.
 
 An operator can change a schedule on the dashboard without a new version of the flow, and clear it
 back to the code's.

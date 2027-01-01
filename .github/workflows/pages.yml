@@ -55,7 +55,8 @@ jobs:
             gh release download "$tag" --pattern '*.whl' --dir wheels
           done < tags.txt
       # The index goes into the documentation's folder, as both are published together. Before the first release
-      # there is none to make. With a release, a wheel that is missing stops the run: nothing is published.
+      # there is none to make. With a release, a download that fails, or no wheel at all, stops the run: nothing
+      # is published, and the site stays as it was.
       - name: Add the package index
         run: |
           if [ -s tags.txt ]; then

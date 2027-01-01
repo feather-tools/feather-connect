@@ -25,8 +25,8 @@ broken link; no change to the product or its lock file.
    request's body holds is not declared in the code, so it stays in the server commands' guide.
 4. **The index and the documentation are one upload.** Publishing replaces the whole site, so a run that
    left one out would take it away. The documentation is built first and the index is written into it.
-   With no published release there is no index, and the run says so. With a release, a missing wheel
-   stops the run, as before.
+   With no published release there is no index, and the run says so. With a release, a
+   download that fails, or no wheel at all, stops the run, as before.
 5. **Every run of `pages.yml` waits its turn.** A release waits for its own run. GitHub replaces a waiting
    run by a newer one unless told otherwise, so a merge during a release would have cancelled the
    release's run. `queue: max` keeps them all, in order.
