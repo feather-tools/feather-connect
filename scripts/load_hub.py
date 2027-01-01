@@ -64,6 +64,7 @@ class Made(fc.Source):
 class Sink(fc.Destination):
     """A warehouse that takes everything at once."""
 
+    write_mode = "upsert"
     repeat_safe = "update_by_key"
 
     def write(self, ctx, block):
@@ -95,6 +96,7 @@ class Shop(fc.Source):
 class Warehouse(fc.Destination):
     """The warehouse outside, which updates its records by key and notes when each came."""
 
+    write_mode = "upsert"
     repeat_safe = "update_by_key"
 
     def write(self, ctx, block):
