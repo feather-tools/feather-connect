@@ -981,6 +981,28 @@ def test_a_deliver_task_the_supervisor_sees_end_on_a_database_error_is_given_up_
     assert f"task {claimed.id}: given up" in caplog.text
 
 
+def test_a_database_that_kept_failing_fails_the_task_and_leaves_a_delivery_no_longer_to_go(
+    warehouse: Warehouse,
+    host: Host,
+    monkeypatch: pytest.MonkeyPatch,
+    force_task: Callable[..., None],
+    force_delivery: Callable[..., None],
+):
+    delivery_id = warehouse.seal(1)
+    claimed = warehouse.claimed()
+    force_task(warehouse.tenant, claimed.id, database_failing_since=datetime.now(UTC) - timedelta(minutes=20))
+    force_delivery(warehouse.tenant, delivery_id, state="skipped")  # an operator skipped it meanwhile
+
+    def busy(*_: object, **__: object) -> None:
+        raise BusyError
+
+    monkeypatch.setattr("fcon_server.worker.deliveries._request", busy)
+
+    deliver(warehouse, claimed, host)
+
+    assert (warehouse.task(claimed.id).state, warehouse.state(delivery_id)) == ("failed", "skipped")
+
+
 def test_a_database_that_kept_failing_as_the_delivery_moved_queues_the_task(
     warehouse: Warehouse, host: Host, monkeypatch: pytest.MonkeyPatch, force_task: Callable[..., None]
 ):
