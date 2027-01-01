@@ -480,6 +480,11 @@ asked for is at most 300 characters; neither it nor a reason holds a control cha
 | `GET /api/v1/holds` | | `{"holds": [...]}`, waiting ones first, each with its `group` and with how much was `decided` so far (`approved`, `rejected`), null where it has none or it is not known |
 | `GET /api/v1/holds/<id>?from=<place>&by=<reason or field>` | | `{"hold": {...}}`, a page of its changes, its `totals`, and its `groups` when asked |
 | `POST /api/v1/holds/<id>/approve`, `.../reject` | `{"row_version": N, "reason": "...", "rule": "...", "group": "...", "keys": [...], "kinds": ["changes", "deletes"]}`, the part's fields each optional | what was decided |
+| `GET /api/v1/budgets` | | `{"budgets": [...]}`, each with its `name`, its limits, `is_named_in_code` and the calls used in each of its `windows` |
+| `POST /api/v1/budgets/<name>` | `{"per_second": N, "per_minute": N, "per_hour": N, "per_day": N, "reserved_percent": N, "reason": "..."}`, each limit optional: one left out stays as it is | the budget |
+| `POST /api/v1/budgets/<name>/clear` | `{"reason": "..."}` | the budget, with no limit |
+| `POST /api/v1/datasets/<name>/syncs` | `{"ids": ["..."], "force": false, "routes": ["..."], "id": "<UUID>", "reason": "..."}`: at most 100 ids; `force` sends them again even unchanged, and needs the reason; `routes` counts only with `force`, and is every route when left out; `id`, optional, makes asking twice safe | 201 and `{"id": "...", "url": "..."}`, the address of its answers; 200 for an `id` sent before |
+| `GET /api/v1/datasets/<name>/syncs/<id>` | | the sync: how it was asked, how many ids are `answered` `of` all, and `answers`, each id's with each route's state |
 | `POST /api/v1/check` | `{"catalog": {...}, "settings": {"<full name>": ["<setting>", ...]}}` | `{"findings": [...]}` |
 | `PUT /api/v1/packages/<package>/<version>` | the package file, with `Content-Length` and `X-Fcon-Checksum` (its SHA-256, 64 lower-case hex digits) | the `publish` fields above |
 | `POST /api/v1/packages/<package>/install` | `{"version": "1.3" or null, "trial": false}` | the `install` fields above, once installed or refused, or after 45 seconds |

@@ -1,0 +1,28 @@
+# The documentation site's settings (issue 233, ADR 0069), read by Zensical. scripts/docs_site.py
+# copies this file beside the pages it gathers and adds the menu (`nav`), which it makes from them.
+site_name: Feather Connect
+site_url: https://feather-tools.github.io/feather-connect/
+site_description: An open-source integration hub, with flows written in Python.
+repo_url: https://github.com/feather-tools/feather-connect
+repo_name: feather-tools/feather-connect
+theme:
+  name: material
+  font: false # the reader's own fonts: nothing is asked of a font service
+  features:
+    - navigation.sections
+    - navigation.top
+    - content.code.copy
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+markdown_extensions:
+  - admonition
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.highlight
+  - pymdownx.superfences
+  - pymdownx.snippets:
+      check_paths: true # a page that names a missing example stops the build; its path is from the repository's root

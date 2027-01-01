@@ -71,6 +71,9 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run pyright
       - run: uv run vulture
+      # The documentation site builds: no broken link, no missing example (#233; pages.yml publishes it).
+      - run: uv run scripts/docs_site.py "$RUNNER_TEMP/docs-site"
+      - run: uv run --locked --project docs/site zensical build --strict --config-file "$RUNNER_TEMP/docs-site/mkdocs.yml"
       # deptry reads the package's own pyproject.toml: run it from each package.
       - run: uv run --directory packages/fcon-sdk deptry .
       - run: uv run --directory packages/fcon-server deptry .

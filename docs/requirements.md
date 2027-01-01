@@ -404,7 +404,7 @@ The change that closes an issue updates the Issues and Status of its requirement
 | R15.3 | Upgrades change the database forwards only and need no downtime. | M1 | #12, #25 | Partial: forward-only upgrades; not proven with real data |
 | R15.4 | Stored data is cleaned up to a retention policy, and its growth is managed. | M1.1 | #126 | Planned: moved from #37 (owner, 18-Dec-2026); trimming the small rows, #117, closed into it |
 | R15.5 | Backup, and a restore to a point in time — before a mistake, for instance — that is rehearsed and timed. | M1 | #128 | Partial: the guide and the rehearsed drill (#128); the drill's check of lost versions waits for #222 |
-| R15.6 | A documentation site: getting started, concepts, an operating guide, and a reference for every connector, template, command and API, with examples that are tested. | M1 | #233 | Planned |
+| R15.6 | A documentation site: getting started, concepts, an operating guide, and a reference for every connector, template, command and API, with examples that are tested. | M1.1 | #233 | Partial: <https://feather-tools.github.io/feather-connect/>, published on every merge, with the reference made from the code and the examples run by the tests (ADR 0069); concept pages on approvals and write modes follow builds 5 to 11 of #209 and #202 |
 | R15.7 | Releases are versioned by meaning, published as packages and as signed container images with a list of what they contain. | M1 | #25, #235 | Done for M1: a version tag publishes the signed image with its contents list, and the packages (#235, ADR 0062); checking the flow library's public names between releases is #25, signing flow packages is M2 (#69) |
 | R15.8 | A contribution guide, a code of conduct, a way to report a security problem privately, and named owners for security-sensitive code. | M1 | #10, #22 | Partial: contribution guide only |
 | R15.9 | A deployment chart for a cluster manager. | MX | — | None |
@@ -495,7 +495,7 @@ registry (issue #65) D-06; `AGENTS.md` § Project lists the stack and the conven
 | D-07 | How agents reach the product: the protocol, and one service layer under the dashboard, the API and the agent tools | R12.2 |
 | D-08 | How it is deployed: the container setup and the one-command local stack | The container setup is **settled:** [ADR 0015](../adr/0015-container-setup.md). The one-command local stack: R15.1 |
 | D-09 | How long versions are kept by default, and the archive policy | R3.5 |
-| D-10 | The public home: package name, image registry, documentation address | Package names **settled:** [ADR 0008](../adr/0008-fcon-technical-names.md). The registry is **settled:** [ADR 0062](../adr/0062-releases-on-github-one-version.md). The documentation address: R15.6 |
+| D-10 | The public home: package name, image registry, documentation address | Package names **settled:** [ADR 0008](../adr/0008-fcon-technical-names.md). The registry is **settled:** [ADR 0062](../adr/0062-releases-on-github-one-version.md). The documentation address is **settled:** `https://feather-tools.github.io/feather-connect/` ([ADR 0069](../adr/0069-the-documentation-site-is-built-with-zensical.md)) |
 | D-11 | Who maintains it, and how reviews and releases are run | R15.8 |
 | D-12 | The lowest supported language version | **Settled:** [ADR 0001](../adr/0001-python-3-14-only.md) |
 | D-13 | Whether a transform runs when a route delivers, or its result is stored as a version of its own | Area 4 |
