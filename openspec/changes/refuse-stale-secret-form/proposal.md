@@ -4,7 +4,8 @@ A secret must go only to the address it was entered for. Changing a side's addre
 that side's sign-in secrets, so they are entered again (issue 88, B1). One narrow way around that is
 left. An operator opens the form for a secret that is not set yet. Someone else then changes that
 side's address. The operator saves, and the secret is kept for the new address, which they never
-saw. This change (issue 159) closes it.
+saw. The same happens to a form opened on a secret that is set, when someone else changes the address
+and enters the secret again. This change (issue 159) closes both.
 
 What people get: an operator's secret is never kept for an address that changed while they were
 entering it. They are told the addresses changed, check them, and enter the secret again.
@@ -22,7 +23,7 @@ Not in this change:
 
 - The command line (`fcon connections set-secret`): it opens no form and shows no address.
 - The form that saves a side's kind of sign-in, address and secrets together: it already refuses a
-  save when the side's address was changed since it was read.
+  save when an operator changed the side's address since it was read.
 - Secrets that are not part of a side's sign-in: they are not tied to an address.
 
 How we will know it is broken: each refusal writes a line to the log and a record to the audit log,
@@ -37,8 +38,8 @@ None.
 
 ### Modified Capabilities
 
-- `connections`: saving a secret on a connection's page is refused when the addresses it would go
-  to changed since the form was opened.
+- `oauth2-sign-in`: saving a sign-in secret on the connection's page is refused when the addresses it
+  would go to changed since the form was opened.
 
 ## Impact
 
