@@ -22,6 +22,7 @@ from fcon_server.engine.settings import default_settings
 from fcon_server.engine.tasks import NewTask, add_task
 from fcon_server.events.inbox import Event, pushed_dataset, store_events
 from fcon_server.store.context import Context
+from fcon_server.store.errors import BusyError
 from fcon_server.store.ids import new_id
 from fcon_server.store.tables import OPERATOR_SETTING
 from fcon_server.store.transaction import Store
@@ -545,3 +546,20 @@ def test_a_comparison_run_whose_source_cannot_list_fails_its_run_in_the_words_of
         )
     ]
     assert run_state(store, tenant, claimed) == "failed"
+
+
+def test_a_plan_whose_database_fails_is_tried_again_spending_no_try(
+    store: Store, tenant: Context, package: str, monkeypatch: pytest.MonkeyPatch
+):
+    claimed = claimed_plan(store, tenant, package)
+
+    def failing(*_: object) -> None:
+        raise BusyError
+
+    monkeypatch.setattr("fcon_server.worker.plans._plan", failing)
+
+    planned(store, tenant, claimed)
+
+    assert tasks_of(store, tenant, claimed) == [Task("plan", "queued", None)]
+    [attempt] = attempts_of(store, tenant, claimed)
+    assert attempt.outcome == "retried"

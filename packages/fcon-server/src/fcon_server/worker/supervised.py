@@ -11,7 +11,7 @@ import logging
 
 from psycopg import errors as pg_errors
 
-from fcon_server.engine.attempts import PassingError, retry
+from fcon_server.engine.attempts import PassingError, retry, retry_database_error
 from fcon_server.engine.claims import ClaimedTask
 from fcon_server.store.context import Context
 from fcon_server.store.errors import StoreError
@@ -29,12 +29,14 @@ def limit_time(tx: Transaction, seconds: float) -> None:
 def retry_after(store: Store, context: Context, task: RunningTask, err: StoreError) -> str:
     """Ends the task's attempt on the database error `err`, as a passing error, and gives the task's new state.
 
-    A statement cancelled over the time limit says so; any other error says what the store says.
+    A statement cancelled over the time limit says so, and spends a try; any other error says what the
+    store says, and spends none, up to a limit in time (`retry_database_error`, #202 group 1 D).
     Raises `LeaseLostError` when the claim's token is no longer the task's.
     """
-    message = OVER_TIME if isinstance(err.__cause__, pg_errors.QueryCanceled) else str(err)
     with store.transaction(context) as tx:
-        return retry(tx, task.claimed, task.settings, PassingError(message))
+        if isinstance(err.__cause__, pg_errors.QueryCanceled):
+            return retry(tx, task.claimed, task.settings, PassingError(OVER_TIME))
+        return retry_database_error(tx, task.claimed, task.settings, str(err))
 
 
 def log_ended(claimed: ClaimedTask, state: str) -> None:

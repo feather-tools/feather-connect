@@ -74,6 +74,7 @@ from fcon_server.engine.attempts import (
     finish_cancelled,
     put_off,
     retry,
+    retry_database_error,
     retry_wait,
 )
 from fcon_server.engine.claims import ClaimedTask
@@ -306,10 +307,8 @@ def run_deliver(  # noqa: PLR0913  # what one deliver task needs, its blocks' ti
     except RouteNotInCodeError as err:  # found before its connection is asked for a token, or as the delivery starts
         host.is_spent = True  # it may be waiting for an answer that never comes
         ended = _without_route(store, context, task, err.route_id, jitter)
-    except StoreError as err:  # busy, or out of reach: tried again, as a seal is
-        with store.transaction(context) as tx:
-            error = PassingError(_database_failed(err), spends_try=False)
-            ended = retry(tx, claimed, task.settings, error, jitter)
+    except StoreError as err:  # busy, or out of reach: tried again, as a seal is, up to a limit in time
+        ended = _after_store_error(store, context, task, err, jitter)
     except Exception as err:  # noqa: BLE001  # an error of the hub's own: the task is left to the sweeper
         host.is_spent = True  # it may be waiting for an answer that never comes
         ended = _given_up(claimed, f"an unexpected {type(err).__name__}")
@@ -351,6 +350,27 @@ def _delivered(  # noqa: PLR0913  # the task, where it runs, its host, what the 
         finally:  # the package's log lines are kept however the task ends
             package_log.flush()
     return _wait(store, context, task, answer, timing.jitter)
+
+
+def _after_store_error(store: Store, context: Context, task: RunningTask, err: StoreError, jitter: Jitter) -> str:
+    """Ends the task on a database error before its delivery's attempt: queued again spending no try, or failed.
+
+    Once its database errors have lasted the limit (`retry_database_error`) the task fails, and its
+    delivery with it, if it is still to go, so its route and slice do not wait behind it for ever. A
+    delivery that moved meanwhile is left for its next start, and the task queued again.
+    """
+    delivery_id = _delivery_of(task.claimed)
+
+    def delivery_fails(tx: Transaction, reason: str) -> None:
+        if ledger.read(tx, delivery_id).state in _TO_GO:
+            recording.fail_unstarted(tx, delivery_id, reason)
+
+    reason = _database_failed(err)
+    try:
+        with store.transaction(context) as tx:
+            return retry_database_error(tx, task.claimed, task.settings, reason, jitter, partial(delivery_fails, tx))
+    except StateMoveError:  # the delivery moved meanwhile: its next start decides
+        return _requeued(store, context, task, jitter, reason)
 
 
 def _failed_unstarted(store: Store, context: Context, task: RunningTask, jitter: Jitter, reason: str) -> str:

@@ -297,18 +297,24 @@ def _read_time_limit(variables: Mapping[str, str]) -> float:
 
 
 def _engine(variables: Mapping[str, str]) -> EngineSettings:
-    """The engine's numbers, the first wait before a passing error is tried again from FCON_WORKER_RETRY_WAIT.
+    """The engine's numbers: the first wait before a passing error is tried again, and how long database errors are ridden out.
 
-    Whole seconds from 1 up; unset, the default's minute. The later waits double from it, up to the
-    longest wait. Raises SettingsError for anything else.
+    FCON_WORKER_RETRY_WAIT is whole seconds from 1 up; unset, the default's minute. The later waits
+    double from it, up to the longest wait. FCON_WORKER_DATABASE_RETRY_FOR is whole minutes from 1 up;
+    unset, the default's 15 (#202 group 1 D). Raises SettingsError for anything else.
     """
     engine = default_settings()
-    text = variables.get("FCON_WORKER_RETRY_WAIT", "")
-    if not text:
-        return engine
-    if not text.isdigit() or int(text) < 1:
-        raise SettingsError(problems.retry_wait_not_a_number(text))
-    return replace(engine, first_wait=timedelta(seconds=int(text)))
+    wait = variables.get("FCON_WORKER_RETRY_WAIT", "")
+    if wait:
+        if not wait.isdigit() or int(wait) < 1:
+            raise SettingsError(problems.retry_wait_not_a_number(wait))
+        engine = replace(engine, first_wait=timedelta(seconds=int(wait)))
+    retry_for = variables.get("FCON_WORKER_DATABASE_RETRY_FOR", "")
+    if retry_for:
+        if not retry_for.isdigit() or int(retry_for) < 1:
+            raise SettingsError(problems.database_retry_for_not_a_number(retry_for))
+        engine = replace(engine, database_retry_for=timedelta(minutes=int(retry_for)))
+    return engine
 
 
 def _host_users(variables: Mapping[str, str]) -> int | None:

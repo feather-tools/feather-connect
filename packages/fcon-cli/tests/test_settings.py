@@ -394,6 +394,28 @@ def test_a_retry_wait_that_is_not_a_whole_number_of_seconds_from_1_is_a_settings
     assert raised.value.problem == problems.retry_wait_not_a_number(text)
 
 
+def test_a_worker_rides_out_database_errors_for_15_minutes_by_default(tmp_path: Path):
+    assert load_worker_settings({}, tmp_path).engine.database_retry_for == timedelta(minutes=15)
+
+
+def test_how_long_database_errors_are_ridden_out_is_read_in_minutes(tmp_path: Path):
+    variables = {"FCON_WORKER_DATABASE_RETRY_FOR": "40", "FCON_WORKER_RETRY_WAIT": "5"}
+
+    engine = load_worker_settings(variables, tmp_path).engine
+
+    assert (engine.database_retry_for, engine.first_wait) == (timedelta(minutes=40), timedelta(seconds=5))
+
+
+@pytest.mark.parametrize("text", ["0", "an hour"], ids=["zero", "words"])
+def test_a_database_retry_time_that_is_not_a_whole_number_of_minutes_from_1_is_a_settings_mistake(
+    tmp_path: Path, text: str
+):
+    with pytest.raises(SettingsError) as raised:
+        load_worker_settings({"FCON_WORKER_DATABASE_RETRY_FOR": text}, tmp_path)
+
+    assert raised.value.problem == problems.database_retry_for_not_a_number(text)
+
+
 ENCRYPTION_KEY = "Y2xpLXRlc3Qta2V5LWZvci10aGUtY29ubmVjdGlvbnM="  # a Fernet key
 OLD_ENCRYPTION_KEY = "YW5vdGhlci10ZXN0LWtleS1mb3ItdGhlLXNlY3JldHM="  # another Fernet key
 

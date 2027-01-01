@@ -6,7 +6,7 @@ is fenced by the claim's token. Every test starts with no other tenant's task qu
 """
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from uuid import UUID
 
@@ -20,14 +20,17 @@ from fcon_server.engine.attempts import (
     finish,
     rerun_after_rejection,
     retry,
+    retry_database_error,
     sign_in_rerun_used,
 )
 from fcon_server.engine.claims import ClaimedTask, claim
+from fcon_server.engine.errors import LeaseLostError
 from fcon_server.engine.settings import default_settings
 from fcon_server.engine.tasks import NewTask, add_task
 from fcon_server.engine.waits import wait, wake
 from fcon_server.store.context import Context
 from fcon_server.store.errors import StoreError
+from fcon_server.store.ids import new_id
 from fcon_server.store.transaction import Store, Transaction
 
 pytestmark = [pytest.mark.database, pytest.mark.usefixtures("empty_queue")]
@@ -207,6 +210,106 @@ def test_a_retry_at_the_last_try_fails_the_task(store: Store, tenant: Context, f
 
     [attempt] = attempts(store, tenant, claimed.id)
     assert (state, read(store, tenant, claimed.id).state, attempt.outcome) == ("failed", "failed", "failed")
+
+
+# -- a database error, ridden out up to a limit in time (#202 group 1 D) ------------------------------------
+
+
+@dataclass(frozen=True)
+class Failing:
+    database_failing_since: datetime | None
+
+
+def failing_since(store: Store, tenant: Context, task_id: UUID) -> datetime | None:
+    with store.transaction(tenant) as tx:
+        row = tx.fetch_one(
+            Failing,
+            "SELECT database_failing_since FROM fcon.task WHERE tenant_id = %(tenant_id)s AND id = %(id)s",
+            {"id": task_id},
+        )
+    assert row is not None
+    return row.database_failing_since
+
+
+def claimed_again(store: Store, tenant: Context, force_task: ForceTask, task_id: UUID) -> ClaimedTask:
+    force_task(tenant, task_id, not_before=database_time(store, tenant))
+    with store.transaction(tenant) as tx:
+        claimed = claim(tx, SETTINGS)
+    assert claimed is not None
+    return claimed
+
+
+def test_a_database_error_queues_the_task_again_spending_no_try_and_keeps_since_when(
+    store: Store, tenant: Context, flow_id: UUID
+):
+    claimed = claimed_task(store, tenant, flow_id)
+    before = database_time(store, tenant)
+
+    with store.transaction(tenant) as tx:
+        state = retry_database_error(tx, claimed, SETTINGS, "the database failed: disk full", no_jitter)
+
+    row = read(store, tenant, claimed.id)
+    assert (state, row.state, row.tries_spent) == ("queued", "queued", 0)
+    assert row.not_before >= before + SETTINGS.first_wait
+    since = failing_since(store, tenant, claimed.id)
+    assert since is not None
+    assert since >= before
+
+
+def test_a_database_error_that_goes_on_keeps_when_it_began_and_waits_as_long_as_it_has_lasted(
+    store: Store, tenant: Context, flow_id: UUID, force_task: ForceTask
+):
+    claimed = claimed_task(store, tenant, flow_id)
+    began = database_time(store, tenant) - timedelta(minutes=5)
+    force_task(tenant, claimed.id, database_failing_since=began)
+
+    with store.transaction(tenant) as tx:
+        retry_database_error(tx, claimed, SETTINGS, "the database failed: disk full", no_jitter)
+
+    assert failing_since(store, tenant, claimed.id) == began
+    assert read(store, tenant, claimed.id).not_before >= began + timedelta(minutes=10)
+
+
+def test_a_database_error_that_lasted_the_limit_fails_the_task_saying_what_to_do(
+    store: Store, tenant: Context, flow_id: UUID, force_task: ForceTask
+):
+    claimed = claimed_task(store, tenant, flow_id)
+    force_task(tenant, claimed.id, database_failing_since=database_time(store, tenant) - timedelta(minutes=16))
+    reasons: list[str] = []
+
+    with store.transaction(tenant) as tx:
+        state = retry_database_error(tx, claimed, SETTINGS, "the database failed: disk full", no_jitter, reasons.append)
+
+    [attempt] = attempts(store, tenant, claimed.id)
+    assert (state, read(store, tenant, claimed.id).state, attempt.error_class) == ("failed", "failed", "lasting")
+    assert attempt.error_message == reasons[0]
+    assert attempt.error_message is not None
+    assert attempt.error_message.startswith("the database kept failing for 16 minutes: the database failed: disk full")
+    assert "docs/runbook.md, A task fails because the database kept failing" in attempt.error_message
+    assert failing_since(store, tenant, claimed.id) is None
+
+
+def test_any_other_ending_clears_when_the_database_errors_began(
+    store: Store, tenant: Context, flow_id: UUID, force_task: ForceTask
+):
+    claimed = claimed_task(store, tenant, flow_id)
+    with store.transaction(tenant) as tx:
+        retry_database_error(tx, claimed, SETTINGS, "the database failed: disk full", no_jitter)
+    again = claimed_again(store, tenant, force_task, claimed.id)
+
+    with store.transaction(tenant) as tx:
+        retry(tx, again, SETTINGS, PassingError("timed out"), no_jitter)
+
+    assert failing_since(store, tenant, claimed.id) is None
+
+
+def test_a_database_error_of_a_lost_claim_writes_nothing(store: Store, tenant: Context, flow_id: UUID):
+    claimed = claimed_task(store, tenant, flow_id)
+
+    with pytest.raises(LeaseLostError), store.transaction(tenant) as tx:
+        retry_database_error(tx, replace(claimed, claim_token=new_id()), SETTINGS, "the database failed")
+
+    assert read(store, tenant, claimed.id).state == "claimed"
 
 
 # -- a lasting error (task 4.3) ------------------------------------------------------

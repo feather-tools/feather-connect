@@ -170,6 +170,15 @@ def read_time_limit_not_a_number(text: str) -> Problem:
     )
 
 
+def database_retry_for_not_a_number(text: str) -> Problem:
+    """The problem when FCON_WORKER_DATABASE_RETRY_FOR is not a whole number of minutes from 1 up."""
+    return Problem(
+        Level.ERROR,
+        f"FCON_WORKER_DATABASE_RETRY_FOR is not a number of minutes: {text}.",
+        ("Use a whole number from 1 up, or leave it unset for 15.",),
+    )
+
+
 def retry_wait_not_a_number(text: str) -> Problem:
     """The problem when FCON_WORKER_RETRY_WAIT is not a whole number of seconds from 1 up."""
     return Problem(

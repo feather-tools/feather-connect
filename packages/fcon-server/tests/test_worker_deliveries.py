@@ -928,6 +928,45 @@ def test_a_database_error_reading_the_route_queues_the_task(
     assert (warehouse.task(claimed.id).state, warehouse.task(claimed.id).tries_spent) == ("queued", 0)
 
 
+def test_a_database_that_kept_failing_past_the_limit_fails_the_task_and_its_delivery_saying_what_to_do(
+    warehouse: Warehouse, host: Host, monkeypatch: pytest.MonkeyPatch, force_task: Callable[..., None]
+):
+    delivery_id = warehouse.seal(1)
+    claimed = warehouse.claimed()
+    force_task(warehouse.tenant, claimed.id, database_failing_since=datetime.now(UTC) - timedelta(minutes=20))
+
+    def busy(*_: object, **__: object) -> None:
+        raise BusyError
+
+    monkeypatch.setattr("fcon_server.worker.deliveries._request", busy)
+
+    deliver(warehouse, claimed, host)
+
+    assert (warehouse.task(claimed.id).state, warehouse.state(delivery_id)) == ("failed", "failed")
+    assert "the database kept failing for 20 minutes" in str(warehouse.attempts(delivery_id)[-1].error_message)
+
+
+def test_a_database_that_kept_failing_as_the_delivery_moved_queues_the_task(
+    warehouse: Warehouse, host: Host, monkeypatch: pytest.MonkeyPatch, force_task: Callable[..., None]
+):
+    warehouse.seal(1)
+    claimed = warehouse.claimed()
+    force_task(warehouse.tenant, claimed.id, database_failing_since=datetime.now(UTC) - timedelta(minutes=20))
+
+    def busy(*_: object, **__: object) -> None:
+        raise BusyError
+
+    def moved(*_: object, **__: object) -> None:  # an operator moved it as the worker failed it
+        raise StateMoveError("a delivery cannot move from held to applying")
+
+    monkeypatch.setattr("fcon_server.worker.deliveries._request", busy)
+    monkeypatch.setattr("fcon_server.delivery.recording.fail_unstarted", moved)
+
+    deliver(warehouse, claimed, host)
+
+    assert (warehouse.task(claimed.id).state, warehouse.task(claimed.id).tries_spent) == ("queued", 0)
+
+
 def test_an_unreadable_slice_of_a_delivery_moved_meanwhile_only_queues_the_task(
     warehouse: Warehouse, host: Host, monkeypatch: pytest.MonkeyPatch
 ):
