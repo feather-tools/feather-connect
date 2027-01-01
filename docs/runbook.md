@@ -1575,7 +1575,8 @@ each route before the workers start, with the destination's owner when in doubt:
   the report as JSON, `--earlier <folder>` to compare with the reports in it, `--logs <folder>` to keep the hubs' logs.
 - **What fails the run**, with exit code 1: a number that misses its target, or one that is more than 20% worse than the
   middle of the last 4 runs on `main` on the same kind of processor. GitHub's machines differ, so the report names
-  the processor, and how many runs it could compare with. With fewer than 3 such runs, only the target counts. Exit code 2: the run could not finish.
+  the processor, and how many runs it could compare with. With fewer than 3 such runs, only the target counts. Exit code 2: the run could not finish, or did not measure the
+  whole load (a webhook that took no event, a load with records missing, a report it could not keep); the job fails too.
 - **A known miss** is a target the product is known not to reach yet. Its issue is in `KNOWN_MISSES`
   (`scripts/load_report.py`); the report says so first, and the run does not fail for it, unless it is 20%
   worse than usual. A number that varies too much from run to run is marked so, and is not compared until then. The change that closes the issue takes the mark out. Releasing with one is the owner's decision.
