@@ -13,9 +13,9 @@
 
 ## 3. Build 8 B: a frozen worker waking late (#255)
 
-- [ ] 3.1 A package's process dies with its worker, on Linux and Windows
-- [ ] 3.2 A block's "send within" time, checked by the package before each send
-- [ ] 3.3 The #255 crash tests pass
+- [x] 3.1 A package's process dies with its worker, on Linux and Windows
+- [x] 3.2 A block's "send within" time, from the claim's lease, checked by the package before the block goes
+- [x] 3.3 The #255 crash tests pass
 
 ## 4. Build 8 C: a frozen scheduling server (#257)
 

@@ -42,6 +42,7 @@ import random
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import timedelta
+from functools import partial
 from uuid import UUID
 
 from fcon_sdk.boundary.delivering import SentPiece
@@ -63,7 +64,7 @@ from fcon_server.delivery.order import BeingDelivered, Paused, Started, WaitingB
 from fcon_server.delivery.recording import ErrorKind
 from fcon_server.delivery.routes import RouteNotInCodeError
 from fcon_server.delivery.routes import route as route_in_code
-from fcon_server.engine import waits
+from fcon_server.engine import leases, waits
 from fcon_server.engine.attempts import (
     LastingError,
     PassingError,
@@ -212,8 +213,19 @@ def _request(
         settings=values.settings,
         secrets=values.secrets,
         sign_in=values.sign_in,
+        send_within=partial(_send_within, store, context, task),
     )
     return _Request(request, values.handed)
+
+
+def _send_within(store: Store, context: Context, task: RunningTask) -> float:
+    """The seconds the task has left to send a block: its lease's, by the database's clock and fenced by its claim, and its renewal's.
+
+    Asked just before each block goes to its package, which sends nothing once it has passed (#255).
+    """
+    with store.transaction(context) as tx:
+        left = leases.time_left(tx, task.claimed)
+    return left if task.send_within is None else min(left, task.send_within())
 
 
 @dataclass(frozen=True)

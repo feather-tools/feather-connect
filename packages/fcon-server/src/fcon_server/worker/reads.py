@@ -28,7 +28,7 @@ cursor; one that never fits fails, lasting (call-budgets, design decisions 6 to 
 
 import logging
 import threading
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import cast
@@ -175,6 +175,7 @@ class RunningTask:
 
     `key` is the worker's FCON_ENCRYPTION_KEY, which opens its connection's secrets; None when the
     worker has none. `allow_http` is FCON_SIGN_IN_ALLOW_HTTP, for simulated systems only.
+    `send_within`, when its renewal gives it, is the seconds left before the task is given up (#255).
     """
 
     claimed: ClaimedTask
@@ -182,6 +183,7 @@ class RunningTask:
     given_up: threading.Event = field(default_factory=threading.Event)
     key: EncryptionKey | None = field(default=None, repr=False)
     allow_http: bool = False
+    send_within: Callable[[], float] | None = field(default=None, repr=False, compare=False)
 
     @property
     def sign_in_kit(self) -> SignInKit:

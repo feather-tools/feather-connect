@@ -45,6 +45,7 @@ import sys
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
+from time import monotonic
 from typing import IO, cast
 
 from fcon_sdk.boundary.blocks import CrossingRecord, closing, encode_block
@@ -69,6 +70,7 @@ from fcon_sdk.changes import (
     Outcome,
     Outcomes,
     Record,
+    Retry,
 )
 from fcon_sdk.connectors import Destination, Source, implements
 from fcon_sdk.contract import check_contract
@@ -168,6 +170,7 @@ class DeliverTask:
     preconditions: tuple[str, ...] = ()
     sign_in: JsonValue = None  # a connection that signs in: how, and its base origin (`signing_in`)
     budget: str | None = None  # the budget its route writes through, when it names one
+    send_within_s: float | None = None  # a `deliver` task's time left to send, from when it came (#255)
 
     @classmethod
     def from_header(cls, header: Mapping[str, JsonValue]) -> DeliverTask:
@@ -190,6 +193,7 @@ class DeliverTask:
             preconditions=tuple(cast(list[str], header.get("preconditions") or [])),
             sign_in=header.get("sign_in"),
             budget=cast(str | None, header.get("budget")),
+            send_within_s=cast(float | None, header.get("send_within_s")),
         )
 
     def block(self, body: bytes) -> ChangeBlock:
@@ -633,13 +637,17 @@ def _run_deliver(task: DeliverTask, body: bytes, wire: Wire) -> _Answer:
     ready (approval-gate, decision 1), and those the ledger recorded, for a reverse, are sent as
     they come, never transformed again nor a delete left out. The outcomes answer each piece sent,
     beside the piece itself, masked, then name the source keys sent nothing. Raises `ProtocolError`
-    for a body the hub never sends, and `MemoryError`.
+    for a body the hub never sends, and `MemoryError`. Nothing is sent once the task's time to send,
+    `send_within_s` from when it came, has passed: checked once shaped, just before the block goes to
+    the destination (#255, #202 group 1 B). A block that started in time is written whole.
     """
     block = task.block(body)
+    send_by = None if task.send_within_s is None else monotonic() + task.send_within_s
 
     def send(route: Route, shaping: RouteShaping, ctx: HostContext) -> tuple[str, bytes]:
         """The block's outcomes, once shaped and sent."""
         made = RoutePieces(block.changes) if task.reverse or task.ready else shaped(block, shaping, ctx)
+        in_time(send_by)
         outcomes = outcomes_of(route.connector, ctx, replace(block, changes=made.sent), reversing=task.reverse)
         pieces = _masked_pieces(wire.redactor, made.sent)
         masked_outcomes = _masked_outcomes(wire.redactor, outcomes)
@@ -647,6 +655,15 @@ def _run_deliver(task: DeliverTask, body: bytes, wire: Wire) -> _Answer:
         return "outcomes", encode_outcomes(pieces, masked_outcomes, made.skipped, made.undeleted)
 
     return _on_the_route(task, wire, send)
+
+
+TOO_LATE = "the task's time to send ran out: the worker gave it up, and another sends it"
+
+
+def in_time(send_by: float | None) -> None:
+    """Raises `Retry`, saying so, once `send_by`, a time on the steady clock, has passed (#255, #202 group 1 B)."""
+    if send_by is not None and monotonic() >= send_by:
+        raise Retry(reason=TOO_LATE)
 
 
 _ON_A_BLOCK = {"deliver": _run_deliver, "shape": _run_shape, "current": _run_current}

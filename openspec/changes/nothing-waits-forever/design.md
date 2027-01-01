@@ -49,18 +49,25 @@ scheduler's already has, so a silent connection fails in seconds rather than nev
 Rejected: a time limit on each statement alone. It is the database's own, and a silent network never
 lets it answer.
 
-### 3. A package's process dies with its worker, and checks a deadline before each send
+### 3. A package's process dies with its worker, and checks its time to send before each block
 
-On Linux the package's process asks to be killed when its parent ends, once it has locked itself down,
-and ends at once if its parent is already gone. On Windows the worker puts it in a job that is killed
-when the worker's handle to it closes, however the worker ends. The worker gives each block a "send
-within" time: what is left of its lease, less the margin. The package compares that with its own clock
-right before it hands a block, or each change of one, to the destination, and before each request its
-web client sends; past it, it sends nothing more and says why. What's left, a freeze between the check
-and the send, is closed only by a version check at the destination (#250).
+A thread of the package's own process watches its worker from the start. On Windows it waits on the
+worker's process handle, named in its environment and taken out of it before any package code runs (a
+virtual environment's launcher stands between the two). Elsewhere it looks every 0.2 seconds whether its
+parent changed, as it does once the worker is gone. Then the package's process ends at once.
 
-Rejected: an absolute "send before" time, which needs the hub's and the package's clocks to agree; and a
-thread in the package that polls its parent, which still leaves a gap of its interval.
+Just before each block goes to the package, the worker reads what its claim has left, by the database's
+clock and fenced by its claim, capped by its own clock's (decision 2). The block's frame carries it as a
+"send within" time. None left, the block is not handed over; otherwise the package checks it against its
+own clock once the block is shaped, right before the block goes to the destination. A block that started
+in time is written whole. What's left, a freeze between that check and the writes, is closed only by a
+version check at the destination (#250).
+
+Rejected: the kernel's parent-death signal, which fires when the worker's thread that started the
+package ends, as a worker's threads do; a job object on Windows, which needs the worker's handle kept for
+the package's life; an absolute "send before" time, which needs two clocks to agree; and a check before
+each of the destination's calls, which would cut off a long block for ever, since its time is not renewed
+while it is sent.
 
 ### 4. The scheduling server's turn is a lease in the database
 

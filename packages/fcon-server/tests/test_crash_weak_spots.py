@@ -72,7 +72,6 @@ def test_a_post_that_a_search_does_not_show_yet_is_not_posted_twice(opens: Opens
         must(not doubled(hub.outside.effects()), "the warehouse has the order twice")
 
 
-@known_fault("#255", "a worker frozen as it sends goes on when it wakes, its delivery long finished by another")
 def test_a_worker_that_wakes_up_sends_nothing_older_than_what_was_sent_since(opens: Opens):
     with opens("orders-copy") as hub:
         hub.outside.change({"id": 1})
@@ -112,7 +111,6 @@ def is_sending(hub: CrashHub) -> bool:
     return found is not None
 
 
-@known_fault("#255", "a worker's process killed alone leaves its package's process sending the rest of its block")
 def test_a_worker_killed_alone_leaves_nothing_sending(opens: Opens):
     orders = (1, 2, 3)
     with opens("orders-each") as hub:

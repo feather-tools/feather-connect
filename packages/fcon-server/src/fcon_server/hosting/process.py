@@ -49,13 +49,17 @@ KILL_WAIT_S = 10.0  # how long a kill waits for its process to end; one that run
 _KILLED = -9  # the exit status of a process killed (-SIGKILL), given to one the kill left running
 
 
+WORKER_PID = "FCON_WORKER_PID"  # the worker a host watches, named in its environment
+
+
 def host_environment(parent: Mapping[str, str], package_paths: Sequence[str]) -> dict[str, str]:
-    """The host's environment: the allowlisted variables of `parent`, and `PYTHONPATH` naming the package's folders.
+    """The host's environment: the allowlisted variables of `parent`, `PYTHONPATH` naming the package's folders, and the worker.
 
     A `COVERAGE_…` variable is kept too, so a test run measures the host; it holds no secret.
+    `WORKER_PID` names this process, which the host watches and ends with (`parent_watch`, #255).
     """
     kept = {name: value for name, value in parent.items() if name.upper() in _KEPT or name.startswith("COVERAGE_")}
-    return kept | {"PYTHONPATH": os.pathsep.join(package_paths)}
+    return kept | {"PYTHONPATH": os.pathsep.join(package_paths), WORKER_PID: str(os.getpid())}
 
 
 @dataclass(frozen=True)

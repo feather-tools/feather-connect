@@ -57,6 +57,7 @@ from fcon_sdk.boundary.delivering import (
 )
 from fcon_sdk.boundary.event_reads import EventRecord, events_body
 from fcon_sdk.boundary.frames import BLOCK_CAP, Frame, ProtocolError, StreamEndedError, read_frame, write_frame
+from fcon_sdk.boundary.host import TOO_LATE
 from fcon_sdk.boundary.secrets import Redactor
 from fcon_sdk.boundary.self_check import CheckLine, LineOutcome, Part, SideValues
 from fcon_sdk.boundary.signing_in import hidden_values
@@ -916,6 +917,8 @@ class DeliverRequest:
     """What the host is handed for each block of a deliver task: the package, the route, the settings and secrets.
 
     `route` is the route's name in the package; `reverse` says the delivery is being reversed.
+    `send_within`, when given, is the seconds its task has left to send: each `deliver` frame carries
+    it, and none is sent once it is none (#255, #202 group 1 B).
     """
 
     package: str
@@ -927,6 +930,7 @@ class DeliverRequest:
     secrets: Mapping[str, str] = field(default_factory=dict[str, str], repr=False)
     block_cap: int = BLOCK_CAP
     sign_in: Mapping[str, object] | None = None  # a connection that signs in: how, base origin, plain http allowed
+    send_within: Callable[[], float] | None = field(default=None, repr=False, compare=False)
 
     def hidden_values(self) -> list[str]:
         """Every text to mask in what the task leaves behind: its secrets, and a password as it is sent."""
@@ -1147,6 +1151,11 @@ def ask_host[Answer](  # noqa: PLR0913  # the question and its task, and what lo
     redactor = Redactor(request.hidden_values())
     host.redactor = host.redactor.joined(request.hidden_values())
     header = {"type": question.kind, **question.fields, **_budget_field(calls)}
+    if question.kind == "deliver" and request.send_within is not None:
+        left = request.send_within()
+        if left <= 0:  # the task is given up: another worker sends the block
+            return DeliverEnding("passing", reason=TOO_LATE)
+        header["send_within_s"] = left
     try:
         write_frame(host.outgoing, header, question.body, request.block_cap)
         return _answer(host, request, question, package_log or PackageLog(claimed, redactor), lookups, calls)

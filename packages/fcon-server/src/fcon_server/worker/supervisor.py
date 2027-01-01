@@ -215,7 +215,12 @@ def _run_hosted(
     try:
         renewal = Renewal(store, context, claimed, settings.engine, lambda: host.stop("lease_lost"))
         task = RunningTask(
-            claimed, settings.engine, renewal.given_up, settings.encryption_key, settings.sign_in_allow_http
+            claimed,
+            settings.engine,
+            renewal.given_up,
+            settings.encryption_key,
+            settings.sign_in_allow_http,
+            renewal.send_within,
         )
         limit_s = None if kind.time_limit_s is None else kind.time_limit_s(settings)
         renewal.start()

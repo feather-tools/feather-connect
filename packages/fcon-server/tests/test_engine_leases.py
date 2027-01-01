@@ -16,7 +16,7 @@ from server_kit import a_delivery
 from fcon_server.engine.attempts import finish
 from fcon_server.engine.claims import ClaimedTask, claim
 from fcon_server.engine.errors import LeaseLostError
-from fcon_server.engine.leases import renew
+from fcon_server.engine.leases import renew, time_left
 from fcon_server.engine.operators import cancel_task
 from fcon_server.engine.settings import default_settings
 from fcon_server.engine.tasks import NewTask, add_task
@@ -183,3 +183,16 @@ def test_a_zombies_finish_after_its_task_was_claimed_again_rolls_its_effect_back
         finish(late, zombie)
 
     assert effect is not None and state(store, tenant, effect) is None
+
+
+def test_a_claims_time_left_is_told_by_the_database_and_none_once_it_is_someone_elses(
+    store: Store, tenant: Context, flow_id: UUID
+):
+    claimed = claimed_task(store, tenant, flow_id)
+
+    with store.transaction(tenant) as tx:
+        left = time_left(tx, claimed)
+        stale = time_left(tx, replace(claimed, claim_token=new_id()))
+
+    assert 0 < left <= SETTINGS.lease.total_seconds()
+    assert stale == 0
