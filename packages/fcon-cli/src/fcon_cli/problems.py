@@ -694,6 +694,15 @@ def record_not_kept(key: str, commit: int, reason: str) -> Problem:
     )
 
 
+def record_lost(key: str, reason: str) -> Problem:
+    """The problem when the version that last changed a record is lost: its stored records are gone (#267)."""
+    return Problem(
+        Level.ERROR,
+        f"cannot show record {key}: {reason}.",
+        ("The record shows again once it changes at the source; the runbook's A version lost says what to check.",),
+    )
+
+
 # -- the catalog and settings --------------------------------------------
 
 

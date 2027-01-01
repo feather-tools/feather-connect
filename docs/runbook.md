@@ -957,6 +957,35 @@ try, or a third crash of its package. The delivery's attempts say why.
   fresh tries). One of them is enough;
   the next section covers what stays stuck behind it meanwhile.
 
+### A version lost
+
+A sealed version whose stored records are gone from the hub is marked lost the first time the hub
+uses it: a delivery about to send it, or a page or a lookup reading its slice's state (#267). This
+follows a restore that left some stored records out, or a block removed by hand. Its deliveries
+not applied yet are marked lost with it and are never sent, so no destination gets half a
+version; one applied already stays applied.
+
+- **First checks:** `fcon data deliveries <route>` shows the delivery lost, with the reason
+  "version N is lost: its stored records are gone from the hub, as after a database restore. It is
+  not sent, and the records it changed reach this route again only when they change at the
+  source…". The slice's versions on its Data page show the version
+  lost. The server or worker logs `version <id> of tenant <tenant> marked lost: <n> of its <m>
+  stored blocks are there`.
+- **What to do:**
+  1. Ask the destination's owner whether it needs the records the lost version changed now. The
+     hub can't send them again: a record reaches the route again when it next changes at the
+     source. Reading the slice again sends nothing for a record that did not change, since the hub
+     still holds that it saw it. A way to send them again is #279.
+  2. A delivery that reads the slice's state through the lost version fails, as a lasting error
+     that names the version. That happens on a route that replaces whole slices, and to a replay.
+     The slice's state can't be read as of any later commit, so that slice can't be sent to such
+     a route yet. Leave the delivery failed: a skip makes a catch-up from the same state, which
+     fails the same way. Tell the destination's owner which slice is behind; #279 is to give a way
+     past it.
+  3. Don't put records back by hand: a lost version stays lost, and its deliveries too.
+- **When to escalate:** versions lost with no restore behind them mean something removes stored
+  blocks. Send the log lines to the developers.
+
 ### A route is stuck behind a failed delivery
 
 A route works each slice in order, so one failed delivery stops that slice on that route, and
@@ -1451,9 +1480,11 @@ each route before the workers start, with the destination's owner when in doubt:
   destination that lost it (refused while a newer version of the slice is waiting, applying or
   applied there); `fcon deliveries reverse <delivery> --reason "..." --env <name>` undoes an
   applied delivery, on a route whose destination can undo it. No command decides this for you.
-- **Lost versions** (R6.9): a version whose stored data a restore took away should be marked
-  lost, with its deliveries, rather than skipped. The command that finds them comes with #222;
-  until then the drill leaves them out, and it checks them once #222 lands.
+- **Lost versions** (R6.9): a whole-database restore brings back each version with its stored
+  records. A restore that left some of them out, such as one table or one day restored alone,
+  leaves versions whose records are gone. Each is found and marked lost, with its deliveries, the
+  first time the hub uses it (#267): [A version lost](#a-version-lost) says what to do then. No
+  command looks for them first.
 
 ### The restore drill
 
@@ -1466,7 +1497,8 @@ each route before the workers start, with the destination's owner when in doubt:
   It restores a scratch Postgres from the base backup and the archive to the point, runs
   `fcon db status` and `fcon server` on it, and checks: no upgrade waiting, `/readyz` ready, the
   users from before the point there (those the mistake deleted included), the one added after it
-  absent. Lost versions are left out until #222 (above).
+  absent. It restores the whole database, so no version loses its records; the inner tests remove
+  a version's records to check the mark (#267).
 - **How:** in a checkout, on Linux, with Docker running and the image `postgres:18` already there
   (`docker pull postgres:18` once): `uv run scripts/restore_drill.py`, or with `--json` for the same
   report as JSON. It takes about half a minute. Its containers and volume carry the label

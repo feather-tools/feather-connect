@@ -16,6 +16,7 @@ from uuid import UUID
 
 from fcon_sdk.core.order import DONE_FOR_ORDERING
 from fcon_server.catalog.known_settings import NONE
+from fcon_server.data.snapshot import whole_or_lost
 from fcon_server.delivery import ledger
 from fcon_server.delivery.ledger import Delivery, StateMoveError
 from fcon_server.delivery.routes import route
@@ -162,8 +163,10 @@ def start(
     The first attempt fixes the block size, the route's `batch-size`, or `most_block_size` when
     that is smaller (a budget's window, call-budgets design decision 9); later ones keep it, since
     a block's number is part of its changes' idempotency keys.
-    Raises `StateMoveError` for a delivery in any other state, and `LookupError` when it or its
-    route in the code is not there.
+    A delivery of a version's changes checks first that the version's stored blocks are all there.
+    Raises `StateMoveError` for a delivery in any other state, `LookupError` when it or its
+    route in the code is not there, and the snapshot's `VersionLostError` for a version whose
+    blocks are gone, marked lost with its deliveries.
     """
     found = ledger.read(tx, delivery_id)
     lock_slices(tx, [(found.route_id, found.partition_id)])
@@ -181,6 +184,8 @@ def start(
     blocker = tx.fetch_one(_Blocker, _BLOCKER, _order_params(delivery))
     if blocker is not None:
         return WaitingBehind(blocker.id, blocker.state)
+    if delivery.content == "changes" and delivery.version_id is not None:
+        whole_or_lost(tx, delivery.version_id)  # its records are read from the version's own blocks (#267)
     for attempt in running:
         tx.update(DELIVERY_ATTEMPT, {"id": attempt.id}, {"state": "crashed", "ended_at": tx.now()}, attempt.row_version)
     planned = int(settings.setting("batch-size"))

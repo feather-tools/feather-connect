@@ -211,6 +211,11 @@ def step_has_read_order_line(context, line_id, order_id):
 # -- delivering -------------------------------------------------------------------------
 
 
+@given("the stored records of version {version:d} are gone, as after a database restore")
+def step_stored_records_gone(context, version):
+    context.deliveries.remove_stored_records(version)
+
+
 @given("the user has delivered to the warehouse")
 def step_has_delivered(context):
     context.deliveries.delivered_as_setup()
@@ -420,6 +425,12 @@ def step_failed_attempt(context, version):
 def step_reversed(context, version, reason):
     delivery, shown = _state(context, version, dc.REVERSED)
     assert delivery.get("reason") == reason, "the reason is %r; %s" % (delivery.get("reason"), shown)
+
+
+@then("the delivery of version {version:d} is lost, saying its orders come again only when they change at the source")
+def step_lost(context, version):
+    delivery, shown = _state(context, version, dc.LOST)
+    assert dc.LOST_ADVICE in (delivery.get("reason") or ""), "the reason is %r; %s" % (delivery.get("reason"), shown)
 
 
 @then('the delivery of version {version:d} is skipped, saying "{reason:Name}"')

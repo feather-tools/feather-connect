@@ -18,6 +18,7 @@ import pytest
 from server_kit import Ledger, a_catalog, an_order
 
 from fcon_server.data import snapshot
+from fcon_server.data.snapshot import VersionLostError
 from fcon_server.data.versions import Dataset
 from fcon_server.delivery import order, routes, sending
 from fcon_server.delivery.order import Started
@@ -328,7 +329,19 @@ def test_a_released_record_whose_version_is_lost_fails_naming_it(warehouse: Ledg
     with psycopg.connect(database_url) as connection:
         connection.execute(b"UPDATE fcon.version SET state = 'lost' WHERE id = %s", [warehouse.read(held).version_id])
 
-    with pytest.raises(RecordsGoneError, match="in version 1, which is lost"):
+    with pytest.raises(VersionLostError, match=r"version 1 \(commit 1\) is lost"):  # so the worker marks its deliveries
+        warehouse.run(lambda tx: sending.block_changes(tx, attempt, 0))
+
+
+def test_a_released_record_whose_version_expired_fails_naming_it(warehouse: Ledger, database_url: str):
+    held, released = released_1002(warehouse)
+    attempt = warehouse.started(released)
+    with psycopg.connect(database_url) as connection:
+        connection.execute(
+            b"UPDATE fcon.version SET state = 'expired' WHERE id = %s", [warehouse.read(held).version_id]
+        )
+
+    with pytest.raises(RecordsGoneError, match="in version 1, which is expired"):
         warehouse.run(lambda tx: sending.block_changes(tx, attempt, 0))
 
 

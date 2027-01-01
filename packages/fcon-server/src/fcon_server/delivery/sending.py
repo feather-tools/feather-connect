@@ -44,7 +44,7 @@ import psycopg
 from fcon_sdk.core.keys import change_id, record_key
 from fcon_sdk.core.sending import is_maybe_sent
 from fcon_server.data.blocks import BlockRecord, decode_column, decode_records
-from fcon_server.data.snapshot import SnapshotError, slice_records_as_of
+from fcon_server.data.snapshot import SnapshotError, VersionLostError, slice_records_as_of, whole_or_lost
 from fcon_server.delivery import forcing, kept, ledger, verdicts
 from fcon_server.delivery.kept import KeptChange
 from fcon_server.delivery.ledger import Delivery
@@ -569,6 +569,7 @@ def _change(key: str, record: BlockRecord, key_field: str, where: tuple[int, int
 def _all_changes(tx: Transaction, delivery: Delivery, attempt: Started) -> list[Change]:
     """Every change of the delivery's version, in the order the read wrote them; read once per attempt."""
     if "changes" not in attempt.cache:
+        whole_or_lost(tx, delivery.version_id)  # as its start checked, in this transaction (Codex review, round 2)
         key_field = dataset_of(tx, delivery.dataset_id).key_field
         attempt.cache["changes"] = [
             _change(record_key(record.fields, key_field), record, key_field, (number, row), delivery.commit_number)
@@ -647,7 +648,10 @@ def _released_changes(tx: Transaction, delivery: Delivery, block: int, size: int
     key_field = dataset_of(tx, delivery.dataset_id).key_field
     states: dict[UUID, dict[str, dict[str, Any]]] = {}
     changes: list[Change] = []
-    for released in _released(tx, delivery)[block * size : (block + 1) * size]:
+    in_block = _released(tx, delivery)[block * size : (block + 1) * size]
+    for version_id in sorted({each.version_id for each in in_block if each.version_id and not each.from_state}):
+        whole_or_lost(tx, version_id)  # a record is read from one block of its version (Codex review, round 1)
+    for released in in_block:
         where = (released.block_number, released.row_index)
         origin = Origin(released.version_id, released.from_delivery_id)
         if released.from_state:
@@ -678,6 +682,8 @@ def _from_state(tx: Transaction, released: _Released, states: dict[UUID, dict[st
         source = ledger.read(tx, released.from_delivery_id)
         try:
             states[released.from_delivery_id] = dict(state_of(tx, source, {}))
+        except VersionLostError:
+            raise  # as it is, so the worker marks the version again once the block's transaction rolled back
         except SnapshotError as err:
             raise RecordsGoneError(f"the record {released.key} cannot be read: {err}") from None
     fields = states[released.from_delivery_id].get(released.key)
@@ -697,6 +703,8 @@ def _forced_changes(tx: Transaction, delivery: Delivery, block: int, size: int) 
     key_field = dataset_of(tx, delivery.dataset_id).key_field
     keys = forcing.forced_keys(tx, delivery.id)[block * size : (block + 1) * size]
     copies = forcing.current_copies(tx, delivery.dataset_id, keys)
+    for version_id in sorted({copy.version_id for copy in copies}):
+        whole_or_lost(tx, version_id)  # each record is read from its version's blocks (Codex review, round 1)
     for copy in copies:
         if copy.state != "sealed":
             raise RecordsGoneError(f"the record {copy.key} is in version {copy.number}, which is {copy.state}")
