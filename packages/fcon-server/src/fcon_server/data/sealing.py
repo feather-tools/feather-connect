@@ -535,6 +535,9 @@ def _compare(tx: Transaction, sealing: _Sealing, blocks: Sequence[StoredBlock]) 
         rows = {"row_field": sealing.dataset.row_field, "row_names": list(sealing.dataset.row_names)}
         tx.execute(_HELD_ELSEWHERE, params | rows)
     tx.execute(_NEW, params | {"is_pushed": sealing.dataset.is_pushed})
+    # Counted again now every candidate has its outcome: counted while each was still null, the write's
+    # check of what it left alone would be planned as a nested loop, as slow as the records squared (#282).
+    tx.execute("ANALYZE pg_temp.seal_candidate")
     tx.execute(_WRITE_STATE, stamped)
     tx.execute(_NOT_THERE, stamped | {"not_there": NOT_THERE})
     for deleted in tx.fetch_all(_Deleted, _SAID_DELETES, stamped):
