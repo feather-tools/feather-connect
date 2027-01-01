@@ -430,7 +430,7 @@ machine, with an operator's token; one without runs in the server's container, a
   sign-in removes the old kind's secrets too. "Must be set again: its address changed" means the
   secret is still kept, for an address the side no longer uses, such as when a new version gives the
   side another address: its card then says "Set for another address", and a version that needs it
-  can't be switched on until it is set again. "The addresses of <connection>'s <side> side were
+  can't be switched on until it is set again. "The addresses of shop-erp's write side were
   changed by someone else since you opened this form" means the address changed while the secret was
   being entered on the page, or the page was open since before an upgrade: nothing was saved.
 - **First checks:** the audit log has the secret's removal, with the reason "the address changed" or
