@@ -6,20 +6,23 @@ fingerprint of the addresses the page shows; a save whose side's addresses chang
 refused (409), saying so, and keeps nothing.
 """
 
+import logging
 from collections.abc import Iterator
 
+import psycopg
 import pytest
 from bs4 import Tag
 from fastapi.testclient import TestClient
 from httpx2 import Response
 from pages_kit import Site, a_site, alert_of, page, signed_in, soup
-from read_client_kit import ERP, KEY, WRITE_SECRET, given_erp, set_value
+from read_client_kit import ERP, KEY, WRITE_SECRET, given_erp, set_secret_value, set_value
 
 pytestmark = pytest.mark.database
 
 PAGE = f"/connections/{ERP}"
 OTHER_BASE_URL = "https://other.example.test/api"
 OPEN_FORM = "form:has(input[name=value][type=password])"
+ANOTHER_SECRET = "an0th3r-cl13nt-s3cr3t"
 ADDRESSES_CHANGED = (
     "The addresses of shop-erp's write side were changed by someone else since you opened this form. "
     "Nothing was saved. Check the addresses, then enter the secret again."
@@ -52,6 +55,20 @@ def save(client: TestClient, form: Tag, value: str = WRITE_SECRET, reason: str =
     return client.post(str(form["action"]), data={**hidden, "value": value, "reason": reason})
 
 
+def set_secrets(site: Site) -> list[str]:
+    """The names of the connection's secrets that are set."""
+    with psycopg.connect(site.url) as connection:
+        return [name for (name,) in connection.execute("SELECT secret FROM fcon.connection_secret ORDER BY secret")]
+
+
+def refusals(site: Site) -> list[tuple[str, str]]:
+    """What each refused change of a secret was to, and why, as the audit log keeps it."""
+    with psycopg.connect(site.url) as connection:
+        return connection.execute(
+            "SELECT row_key, reason FROM fcon.audit WHERE action = 'refused' AND table_name = 'fcon.connection_secret'"
+        ).fetchall()
+
+
 def test_a_save_after_the_base_address_changed_is_refused_saying_so(site: Site, operator: TestClient) -> None:
     form = opened_form(operator)
     set_value(site.store, site.context, "write.base_url", OTHER_BASE_URL)
@@ -68,3 +85,12 @@ def test_a_form_opened_again_after_another_refusal_keeps_the_addresses_first_rea
     assert again is not None, "the refused form did not open again"
 
     assert alert_of(save(operator, again)) == (409, ADDRESSES_CHANGED)
+
+
+def test_a_secret_removed_by_the_new_address_and_entered_again_is_refused(site: Site, operator: TestClient) -> None:
+    set_secret_value(site.store, site.context, "write.client-secret", WRITE_SECRET)
+    form = opened_form(operator)
+    set_value(site.store, site.context, "write.base_url", OTHER_BASE_URL)
+    set_secret_value(site.store, site.context, "write.client-secret", ANOTHER_SECRET)  # at version 1 again
+
+    assert alert_of(save(operator, form)) == (409, ADDRESSES_CHANGED)

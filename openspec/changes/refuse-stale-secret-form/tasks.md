@@ -14,7 +14,7 @@
 ## 3. What the scenario does not show — each is an inner test
 
 - [x] 3.1 A changed base address is refused too
-- [ ] 3.2 A secret removed by the address change and entered again is refused, though its version matches
+- [x] 3.2 A secret removed by the address change and entered again is refused, though its version matches
 - [ ] 3.3 A secret set when the form opened and removed by the address change is refused naming the addresses, not the secret (design 4)
 - [ ] 3.4 A post without the fingerprint is refused for a sign-in secret, and nothing is stored (design 2)
 - [ ] 3.5 A secret of no sign-in, and the command line, are saved as before
