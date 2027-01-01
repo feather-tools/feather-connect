@@ -33,6 +33,7 @@ import psycopg
 from psycopg import sql
 
 from fcon_server.store.clock import Clock
+from fcon_server.store.pool import CLIENT_LIVENESS
 
 MIGRATIONS = Path(__file__).parent / "migrations"
 # The first file, every table in one (ADR 0068). Its time is just after the last migration it replaced, so
@@ -126,8 +127,8 @@ class UpgradeResult:
 
 
 def _connect(url: str) -> Connection:
-    """Opens a connection of the runner's own: autocommit, in UTC, named `fcon-migration`."""
-    return psycopg.connect(url, autocommit=True, options=_OPTIONS)
+    """Opens a connection of the runner's own: autocommit, in UTC, named `fcon-migration`, probing the line as the store's do."""
+    return psycopg.connect(url, autocommit=True, options=_OPTIONS, **CLIENT_LIVENESS)
 
 
 def _records(connection: Connection) -> dict[str, tuple[str, datetime]]:

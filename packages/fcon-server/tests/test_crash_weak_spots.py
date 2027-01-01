@@ -144,7 +144,6 @@ def silent(database_url: str) -> Iterator[tuple[Relay, Store]]:
         yield relay, Store(source, SystemClock(), new_id)
 
 
-@known_fault("#256", "a renewal on a silent connection never returns, so the task is not given up")
 def test_a_worker_that_the_database_stops_answering_gives_its_task_up_before_its_lease_ends(
     opens: Opens, silent: tuple[Relay, Store]
 ):
@@ -175,7 +174,7 @@ leadership = Leadership(sys.argv[1], "frozen:1", SystemClock())
 print(leadership.hold(), flush=True)
 time.sleep(600)
 """
-NOTICED_WITHIN_S = 30.0  # a server whose machine is gone is noticed in 25 seconds (`leader._LIVENESS`)
+NOTICED_WITHIN_S = 30.0  # a server whose machine is gone is noticed in 25 seconds (`pool.CLIENT_LIVENESS`)
 
 
 def leading_process(arguments: Sequence[str]) -> subprocess.Popen[bytes]:

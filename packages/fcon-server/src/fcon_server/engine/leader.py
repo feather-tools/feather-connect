@@ -18,7 +18,7 @@ from typing import Any
 import psycopg
 
 from fcon_server.store.clock import Clock
-from fcon_server.store.pool import OPTIONS
+from fcon_server.store.pool import CLIENT_LIVENESS, OPTIONS
 from fcon_server.store.transaction import Transaction
 
 logger = logging.getLogger("fcon.scheduler")
@@ -26,17 +26,6 @@ logger = logging.getLogger("fcon.scheduler")
 LEADER_LOCK_CLASS = 44  # the advisory lock class of the scheduler's leader (issue 44); sealing's is 35
 APPLICATION_NAME = "fcon-scheduler"
 SCHEDULER = "system:scheduler"  # who the leader row's changes are by
-# A leader's host that vanishes without closing its connection must lose the lock in seconds, not
-# the two hours TCP takes by default; and its own check must not hang: both ends probe the line.
-_LIVENESS = "-c tcp_keepalives_idle=10 -c tcp_keepalives_interval=5 -c tcp_keepalives_count=3 -c tcp_user_timeout=15000"
-_CLIENT_LIVENESS: dict[str, Any] = {
-    "keepalives": 1,
-    "keepalives_idle": 10,
-    "keepalives_interval": 5,
-    "keepalives_count": 3,
-    "tcp_user_timeout": 15000,
-}
-CONNECT_TIMEOUT_S = 5  # well inside a tick, so a database out of reach never holds the loop up for long
 
 _TRY_LOCK = "SELECT pg_try_advisory_lock(%(lock_class)s, 0)"
 
@@ -93,10 +82,9 @@ def lock_connection(url: str) -> psycopg.Connection[Any]:
     return psycopg.connect(
         url,
         autocommit=True,
-        options=f"{OPTIONS} {_LIVENESS}",
+        options=OPTIONS,
         application_name=APPLICATION_NAME,
-        connect_timeout=CONNECT_TIMEOUT_S,
-        **_CLIENT_LIVENESS,
+        **CLIENT_LIVENESS,
     )
 
 

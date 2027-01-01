@@ -7,9 +7,9 @@
 
 ## 2. Build 8 A: a silent database (#256)
 
-- [ ] 2.1 A connect time limit and keep-alive checks on every connection
-- [ ] 2.2 The renewal's own timer gives the task up by the worker's clock and stops its package
-- [ ] 2.3 The #256 crash test passes
+- [x] 2.1 A connect time limit and keep-alive checks on every connection
+- [x] 2.2 The renewal's own timer gives the task up by the worker's clock and stops its package
+- [x] 2.3 The #256 crash test passes
 
 ## 3. Build 8 B: a frozen worker waking late (#255)
 
