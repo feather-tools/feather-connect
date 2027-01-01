@@ -14,12 +14,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+from database_kit import upgraded_for_tests
 
 from fcon_cli import problems
 from fcon_cli.main import main
 from fcon_cli.settings import Settings
-from fcon_server.store.clock import SystemClock
-from fcon_server.store.migrate import upgrade
 
 START_TIMEOUT_S = 30
 SECRET_KEY = "a-test-secret-key-of-32-characters-or-more"
@@ -222,7 +221,7 @@ def test_a_missing_secret_key_stops_it_with_exit_code_2(
 def test_it_makes_the_first_administrator_named_in_its_settings(
     tmp_path: Path, free_port: int, empty_database_url: str
 ):
-    upgrade(empty_database_url, SystemClock())
+    upgraded_for_tests(empty_database_url)
     server = start_server(tmp_path, free_port, empty_database_url, FCON_FIRST_ADMIN="ann")
     expected = 'no administrator yet; made "ann" with a one-time password: '
     try:
@@ -239,7 +238,7 @@ def test_it_makes_the_first_administrator_named_in_its_settings(
 def test_it_takes_its_turn_at_scheduling_then_steps_down_when_it_stops(
     tmp_path: Path, free_port: int, empty_database_url: str
 ):
-    upgrade(empty_database_url, SystemClock())
+    upgraded_for_tests(empty_database_url)
     server = start_server(tmp_path, free_port, empty_database_url)
     try:
         deadline = time.monotonic() + START_TIMEOUT_S

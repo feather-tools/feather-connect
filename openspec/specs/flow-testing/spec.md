@@ -36,23 +36,10 @@ Then "dw" received order 1002 only
 #### Scenario: An order gone from the source is deleted at the warehouse
 
 ```gherkin
-Given the developer's test gives the flow "orders-sync" the orders 1001 and 1002 from memory, read whole each time and deleting up to half of them without approval, sent to the destination "dw"
+Given the developer's test gives the flow "orders-sync" the orders 1001 and 1002 from memory, read whole each time, sent to the destination "dw"
 And the test has run the flow once
 When order 1002 is gone from the source and the test runs the flow again
 Then "dw" received a delete of order 1002
-```
-
-### Requirement: Too many deletes wait for approval
-The system SHALL hold the deletes of a read that would remove more than the dataset allows, so a person approves them before any destination receives them.
-
-#### Scenario: Deleting half the orders waits for approval
-
-```gherkin
-Given the developer's test gives the flow "orders-sync" the orders 1001 and 1002 from memory, read whole each time and deleting up to a fifth of them without approval, sent to the destination "dw"
-And the test has run the flow once
-When order 1002 is gone from the source and the test runs the flow again
-Then the delete of order 1002 waits for approval on "dw"
-And "dw" received nothing
 ```
 
 ### Requirement: A record the destination refuses is set aside with its reason

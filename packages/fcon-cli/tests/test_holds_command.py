@@ -49,7 +49,7 @@ def approver(make_token: Callable[..., str], monkeypatch: pytest.MonkeyPatch, *,
 def listed(fcon: Fcon) -> list[dict[str, Any]]:
     code, output = fcon("holds", "--env", "staging", "--json")
     assert code == 0, output
-    holds: list[dict[str, Any]] = json.loads(output)
+    holds: list[dict[str, Any]] = json.loads(output)["holds"]
     return holds
 
 

@@ -14,8 +14,8 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any, cast
 
-from fcon_sdk.boundary.web import WebAnswer
 from fcon_sdk.changes import Fail, Record
+from fcon_sdk.kit.web import WebAnswer
 
 LONGEST_MESSAGE = 300  # characters of the API's own message a reason holds
 NO_CONTENT = 204  # the status of an answer that has no body

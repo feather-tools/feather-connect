@@ -104,7 +104,7 @@ def step_viewers_token(context, environment):
     _server(context).own_token("viewer", "viewer")
 
 
-@given('its connector needs the setting "{setting:Name}", with no value in the code or the project')
+@given('its connector needs the setting "{setting:Name}", with no value in the code')
 def step_connector_needs_setting(context, setting):
     context.project_commands.destination_needs_setting(setting)
 

@@ -19,7 +19,7 @@ from .test_connecting import held
 
 
 def _lines(database: object) -> list[CheckLine]:
-    side = SideValues({"project": {"database": str(database)}}, {})
+    side = SideValues({"environment": {"database": str(database)}}, {})
     return check_lines(package, {"read": side, "write": side}, Wire(io.BytesIO(), io.BytesIO()))
 
 

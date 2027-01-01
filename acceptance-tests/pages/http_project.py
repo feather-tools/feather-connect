@@ -247,7 +247,7 @@ _NAMED_BY_EVENTS = "\n    change=fc.Events(),"  # the dataset is told of changes
 _ROUTE = '''
 
 to_send = fc.Dataset("to-send", source=FileSource("%(records)s", "%(key)s"), key="%(key)s",
-                     change=fc.Full(delete_cap=1.0), allow_empty=True)
+                     change=fc.Full(), allow_empty=True)
 sends = fc.Flow("%(flow)s", to_send, to=[fc.Route(
     http.package.operation("records", connection="%(connection)s", key="%(key)s", %(options)s),
     name="%(route)s",
@@ -673,7 +673,7 @@ class HttpProject(FlowRuns):
         result = self._fcon([dc.DATA, SET_ASIDE_FLAG, self.full_name(self.route or ORDER_COPIES), JSON_FLAG])
         if not result.ended_well():
             raise AssertionError("the records set aside could not be listed: %r" % result)
-        return json.loads(result.output)
+        return json.loads(result.output)["set_aside"]
 
     def none_set_aside(self):
         """Which records are set aside on the route, if any."""

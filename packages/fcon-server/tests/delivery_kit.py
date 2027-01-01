@@ -8,9 +8,9 @@ approver released.
 from dataclasses import replace
 from uuid import UUID
 
-from server_kit import Ledger, an_order, kept_of
+from server_kit import Ledger, an_order, kept_of, list_holds
 
-from fcon_server.delivery import deciding, holds, recording, sending
+from fcon_server.delivery import deciding, recording, sending
 from fcon_server.delivery.holding import ToHold
 from fcon_server.store.transaction import Transaction
 from fcon_server.users.rights import Caller, Role
@@ -59,7 +59,7 @@ def remove_held(ledger: Ledger, key: str) -> UUID:
     ledger.take_out(attempt, ToHold(kept_of(gone, op="delete", record=None)))
     ledger.finish_without(attempt)
     caller = Caller(replace(ledger.tenant, reason="gone"), Role.OPERATOR, may_decide_holds=True)
-    [hold] = holds.list_holds(ledger.store, caller)
+    [hold] = list_holds(ledger.store, caller)
     released = deciding.decide(ledger.store, caller, hold.id, approve=True, reason="gone").made
     assert released is not None
     ledger.finish_without(ledger.started(released))

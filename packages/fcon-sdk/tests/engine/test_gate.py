@@ -32,7 +32,7 @@ class Shop:
             "prices",
             source=self.source,
             key="item",
-            change=fc.Full(delete_cap=1),  # deletes are judged by the route's gate here, not the dataset's cap
+            change=fc.Full(),
             partition=fc.ByValue("store"),
             allow_empty=True,
         )
@@ -855,19 +855,3 @@ def test_part_of_a_delivery_that_waits_whole_cannot_be_decided() -> None:
     assert refused.value.code == "waits-whole"
     shop.engine.approve(shop.flow, "tills", "1001", "1002")
     assert len(_sent(shop.run())) == 2
-
-
-def test_deletes_held_as_the_dataset_was_read_cannot_be_decided_here() -> None:
-    source = FetchingMemorySource([_item(1001), _item(1002)], key="item")
-    flow = fc.Flow(
-        "price-sync",
-        fc.Dataset("prices", source=source, key="item", change=fc.Full()),
-        to=[MemoryDestination("tills")],
-    )
-    engine = MemoryEngine(ControlledClock())
-    engine.run(flow)
-    source.remove("1002")
-    assert [each.key for each in engine.run(flow).holds("tills")] == ["1002"]
-    with pytest.raises(fc.FlowCodeError) as refused:
-        engine.approve(flow, "tills", "1002")
-    assert refused.value.code == "held-when-read"

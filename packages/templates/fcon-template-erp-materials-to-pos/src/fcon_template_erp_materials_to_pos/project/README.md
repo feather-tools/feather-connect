@@ -37,7 +37,7 @@ changes it.
 
 ```
 pyproject.toml            the package; Feather Connect's packages from its package index
-fcon.toml                 the settings, in git: ERP 1's, POS 1's and a local Postgres's addresses, no secret
+fcon.toml                 the contract of the flow library, in git
 .env.example              copy it to .env (git-ignored): your own hub's address and token
 src/erp_materials_to_pos/ the flows and the routes' transforms (flows.py)
 tests/                    the tests, with simulated ERP records: fcon test
@@ -168,7 +168,7 @@ administrator, who publishes and installs it under **Packages**, then sets the c
 | `pos` | `write.base_url` | the POS's address, such as `http://simulator:8131/systems/pos-1/` |
 | `pos` | `write.token_url` | its token address, such as `http://simulator:8131/systems/pos-1/oauth/token` |
 | `pos` | `write.client_id`, secrets `write.client-secret` and `write.refresh-token` | the client's details and the refresh token |
-| `shop-db` | `write.host`, `write.port`, `write.database`, `write.user`, `write.tls_mode` | the database, as in fcon.toml |
+| `shop-db` | `write.host`, `write.port`, `write.database`, `write.user`, `write.tls_mode` | the database: `db`, `5432`, `shop`, `shop_feed` and `disable` for the checkout's Postgres |
 | `shop-db` | secret `write.password` | the database user's password |
 
 A trial on the simulator signs in over plain http, which the server and the worker must both

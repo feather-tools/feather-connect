@@ -19,7 +19,7 @@ def test_a_destination_without_bulk_writes_writes_each_change_in_turn(crm: fc.De
 
 @pytest.mark.parametrize(
     ("method", "arguments"),
-    [("read", (None,)), ("partitions", ()), ("fetch", (["1001"],)), ("list_all", ())],
+    [("read", (None,)), ("fetch", (["1001"],)), ("list_all", ())],
 )
 def test_a_sources_methods_it_does_not_have_are_not_implemented(
     method: str, arguments: tuple[Any, ...], ctx: fc.Context

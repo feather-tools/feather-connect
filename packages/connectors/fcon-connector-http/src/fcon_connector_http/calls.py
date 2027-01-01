@@ -18,11 +18,11 @@ from urllib.parse import quote, urlencode
 
 from fcon_connector_http.refusals import SetAside
 from fcon_connector_http.settings import HttpSettings
-from fcon_sdk.boundary.web import PassingAnswer, WebAnswer
 from fcon_sdk.changes import Record, Retry
 from fcon_sdk.connectors import Context
-from fcon_sdk.core.exact_json import exact_json
 from fcon_sdk.errors import FlowCodeError
+from fcon_sdk.kit.exact_json import exact_json
+from fcon_sdk.kit.web import PassingAnswer, WebAnswer
 
 JSON = "application/json"
 KEY = "{key}"  # where a path takes the hub's key for a record

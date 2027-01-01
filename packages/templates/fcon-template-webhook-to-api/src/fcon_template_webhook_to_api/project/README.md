@@ -35,7 +35,7 @@ sale. It is yours to change: a later version of the template never changes it.
 
 ```
 pyproject.toml            the package; Feather Connect's packages from its package index
-fcon.toml                 the settings, in git: ERP 1's and POS 1's addresses, no secret
+fcon.toml                 the contract of the flow library, in git
 .env.example              copy it to .env (git-ignored): your own hub's address and token
 src/webhook_to_api/       the flow and the route's transform (flows.py)
 tests/                    the tests, with simulated ERP records: fcon test

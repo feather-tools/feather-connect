@@ -9,8 +9,10 @@ the workspace's `fcon`, as the template's README has a developer run them. Befor
 folder's files are noted, so a refusal can be shown to have written nothing. A scenario that uses
 both templates starts the second beside the first, in a sibling folder.
 
-"The project keeps the example settings it came with": the copy's `fcon.toml` is left as it came. The
-scenario's own values take the place of the example ones where they must: ERP 1's and POS 1's addresses
+"The project keeps the example settings it came with": its connections are given the example values its
+README names for them (part 2, "its connections"), as an operator sets them: EXAMPLE_VALUES here, since the
+copy's `fcon.toml` holds no connector's values. The scenario's own values take the place of the example ones
+where they must: ERP 1's and POS 1's addresses
 moved to the scenario's simulator (support/simulator.py), the Postgres tables pointed at the scenario's
 shop database (pages/shop_database.py) and its write user, and the sales report's or the warehouse's
 DuckDB file given its full path in the project's folder. The secrets are those the README names, the
@@ -58,7 +60,6 @@ from support import stack
 TEMPLATE_FLAG = "--template"
 
 # The copy's files.
-PROJECT_SETTINGS = "fcon.toml"
 PYPROJECT = "pyproject.toml"
 TABLES_SQL, REPORT_SQL, PRICE_CHECK_SQL = "sql/tables.sql", "sql/report.sql", "sql/price_check.sql"
 SAMPLE_SQL, WAREHOUSE_SQL = "sql/sample.sql", "sql/warehouse.sql"  # the generic templates' SQL
@@ -72,8 +73,7 @@ NO_TEMPLATE = "no template %s"
 HOLDS_PROJECT = "already holds the project %s"
 CHECKED = "checked %s "  # the check's line naming the package, then its version and flows
 
-# The settings tables of `fcon.toml`, the connectors' settings and the secrets' names.
-SETTINGS = "settings"
+# The connectors' settings and the secrets' names.
 SIGN_IN, BASE_URL, TOKEN_URL = "sign_in", "base_url", "token_url"
 REFRESH_TOKEN_SIGN_IN = "refresh_token"
 PG_HOST, PG_PORT, PG_DATABASE, PG_USER, PG_TLS = "host", "port", "database", "user", "tls_mode"
@@ -81,6 +81,16 @@ NO_TLS = "disable"  # the shop's database server offers none
 DUCKDB_DATABASE = "database"
 CLIENT_SECRET, REFRESH_TOKEN, PASSWORD = "client-secret", "refresh-token", "password"
 READ, WRITE = "read", "write"
+
+# The example values the templates' READMEs give each connection side, for the simulated ERP 1 and POS 1 and the
+# checkout's Postgres: the kind of sign-in and the token address ahead of the secrets.
+_ERP_1 = {SIGN_IN: "client_details", BASE_URL: "http://simulator:8131/systems/erp-1/",
+          TOKEN_URL: "http://simulator:8131/systems/erp-1/oauth/token", "client_id": "fcon-erp-1"}  # fmt: skip
+_POS_1 = {SIGN_IN: REFRESH_TOKEN_SIGN_IN, BASE_URL: "http://simulator:8131/systems/pos-1/",
+          TOKEN_URL: "http://simulator:8131/systems/pos-1/oauth/token", "client_id": "fcon-pos-1"}  # fmt: skip
+_SHOP_DB = {PG_HOST: "db", PG_PORT: 5432, PG_DATABASE: "shop", PG_USER: "shop_feed", PG_TLS: NO_TLS}
+EXAMPLE_VALUES = {("erp", READ): _ERP_1, ("erp", WRITE): _ERP_1, ("pos", READ): _POS_1, ("pos", WRITE): _POS_1,
+                  ("shop-db", READ): _SHOP_DB, ("shop-db", WRITE): _SHOP_DB}  # fmt: skip
 
 # The simulator's made-up secrets, as the READMEs give them, by connection and side. The hub refuses one refresh
 # token for both sides of a connection, so the two templates that use "pos" give each side its own.
@@ -111,8 +121,8 @@ TAKEN = 202  # the hub's answer to a webhook it took
 
 @dataclass(frozen=True)
 class Template:
-    """What the suite knows of a template: its flows with their routes, the connection and side of each settings
-    table (its README's second part), and the shop's tables its SQL makes."""
+    """What the suite knows of a template: its flows with their routes, the connection and side of each dataset
+    and route (its README's second part), and the shop's tables its SQL makes."""
 
     flows: dict[str, tuple[str, ...]]
     sides: dict[str, tuple[str, str]]
@@ -178,7 +188,7 @@ class Copy:
     package: str = ""
     version: str = ""
     hub_ready: bool = False
-    values: dict = field(default_factory=dict)  # {settings table: {setting: value}}, as the scenario gives them
+    values: dict = field(default_factory=dict)  # {dataset or route: {setting: value}}, as the scenario gives them
 
 
 class TemplateProject:
@@ -264,7 +274,7 @@ class TemplateProject:
     # -- its settings, the simulator, the shop's database and the report ----------------------
 
     def _scenario_values(self, values):
-        """A settings table's values as the scenario gives them: the simulator's addresses, the shop's
+        """A connection side's example values as the scenario gives them: the simulator's addresses, the shop's
         database; any other value as the example gives it."""
         given = dict(values)
         address = self.simulator.start()
@@ -282,15 +292,16 @@ class TemplateProject:
         copy = self._copy(template)
         folder = copy.folder
         kind = TEMPLATES[copy.template]
-        tables = tomllib.loads((folder / PROJECT_SETTINGS).read_text(encoding="utf-8")).get(SETTINGS, {})
         if kind.shop_sql is not None:
             self._make_shop(copy, kind)
         if kind.duckdb is not None:
             self._make_duckdb(copy, *kind.duckdb)
-        copy.values = {name: self._scenario_values(values) for name, values in tables.items()}
-        for name, (connection, _side) in kind.sides.items():
-            if connection in DUCKDB_CONNECTIONS:  # the example gives no path: the file is the developer's own
+        copy.values = {}
+        for name, side in kind.sides.items():
+            if side[0] in DUCKDB_CONNECTIONS:  # the example gives no path: the file is the developer's own
                 copy.values[name] = {DUCKDB_DATABASE: (folder / kind.duckdb[1]).resolve().as_posix()}
+            else:
+                copy.values[name] = self._scenario_values(EXAMPLE_VALUES[side])
         shop = "" if kind.shop_sql is None else " and the shop's database %s, its tables made with %s" % (
             self.shop.name, kind.shop_sql)  # fmt: skip
         self.world.screen.note("%s points at the simulator (%s)%s" % (copy.package, self.simulator.base_url, shop))
@@ -356,7 +367,7 @@ class TemplateProject:
 
     @staticmethod
     def _secrets_of(values):
-        """The secrets a settings table's connection side signs in with: by its kind of sign-in, or a database's."""
+        """The secrets a connection side signs in with: by its kind of sign-in, or a database's."""
         if SIGN_IN in values:
             return (CLIENT_SECRET, REFRESH_TOKEN) if values[SIGN_IN] == REFRESH_TOKEN_SIGN_IN else (CLIENT_SECRET,)
         return (PASSWORD,) if PG_HOST in values else ()

@@ -16,6 +16,7 @@ from httpx2 import Response
 from server_kit import Ledger, a_catalog, an_order, kept_of
 
 from fcon_server.app import create_app
+from fcon_server.dashboard import hold_list
 from fcon_server.delivery import hold_changes, sending
 from fcon_server.delivery.holding import ToHold
 from fcon_server.signing import SecretKeys
@@ -372,3 +373,29 @@ def test_deletes_are_approved_with_changes_only_when_both_are_named(
     assert (refused.status_code, refused.json()["error"]["code"]) == (422, "mixed-approval")
     assert "1 change and 1 delete" in refused.text
     assert (changes.status_code, changes.json()["left"]) == (200, 1)
+
+
+def test_the_holds_are_listed_a_page_at_a_time(
+    api: TestClient, make_token: MakeToken, store: Store, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(hold_list, "PAGE", 1)  # a page of one hold, so two holds make two pages at least
+    dataset_id, routes = a_catalog(store, DEFAULT, {"warehouse": {}, "crm": {}})
+    for name in ("warehouse", "crm"):
+        route = Ledger(store, DEFAULT, dataset_id, routes[name])
+        route.hold_whole(route.seal(an_order(1001)))
+    token = make_token(Role.OPERATOR, may_decide_holds=True)
+
+    first = api.get("/api/v1/holds", headers=as_(token)).json()
+    second = api.get("/api/v1/holds", params={"from": first["next"]}, headers=as_(token)).json()
+
+    assert (len(first["holds"]), len(second["holds"])) == (1, 1)
+    assert first["holds"][0]["id"] != second["holds"][0]["id"]
+
+
+def test_a_place_that_is_no_key_starts_the_list(api: TestClient, make_token: MakeToken, held: Ledger):
+    token = make_token(Role.OPERATOR, may_decide_holds=True)
+
+    from_start = api.get("/api/v1/holds", headers=as_(token)).json()
+    made_up = api.get("/api/v1/holds", params={"from": "made-up"}, headers=as_(token)).json()
+
+    assert made_up == from_start

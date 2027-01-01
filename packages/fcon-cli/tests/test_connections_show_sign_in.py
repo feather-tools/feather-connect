@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from database_kit import upgraded_for_tests
 
 import fcon_sdk as fc
 from fcon_sdk.kit import OAuth2
@@ -18,7 +19,6 @@ from fcon_server.catalog.recording import record
 from fcon_server.store.clock import SystemClock
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
-from fcon_server.store.migrate import upgrade
 from fcon_server.store.pool import OneConnectionEach
 from fcon_server.store.tables import CONNECTION_TOKEN
 from fcon_server.store.transaction import Store
@@ -56,7 +56,7 @@ SIGN_IN = OAuth2(
 @pytest.fixture
 def store(empty_database_url: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Store:
     """An upgraded database of the test's own where shop-flows 1.0 is recorded."""
-    upgrade(empty_database_url, SystemClock())
+    upgraded_for_tests(empty_database_url)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("FCON_DATABASE_URL", empty_database_url)
     store = Store(OneConnectionEach(empty_database_url, "fcon-test"), SystemClock(), new_id)

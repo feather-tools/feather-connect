@@ -2,7 +2,7 @@
 
 It reads three sample records from memory and sends them to a destination kept in memory, so
 `fcon test` and, on your own hub, `fcon dev $flow` work at once. Replace the source and the destination with your
-own connectors (`fcon new connector <name>` starts one), and give their settings in fcon.toml.
+own connectors (`fcon new connector <name>` starts one); their settings are set on the hub.
 A dataset transform, `@records.transform`, cleans each record before it is stored, for every
 destination.
 """

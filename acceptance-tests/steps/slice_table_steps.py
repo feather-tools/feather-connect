@@ -73,6 +73,14 @@ def step_two_systems(context, first, third, system, second, other):
     _table(context).reads_sales()
 
 
+@given('the stores "{first:Quoted}" and "{second:Quoted}", which the package\'s code labels "{first_label:Quoted}" '
+       'and "{second_label:Quoted}"')  # fmt: skip
+def step_labelled(context, first, second, first_label, second_label):
+    _table(context).table(first, second)
+    _table(context).reads_sales()
+    _table(context).labelled({first: first_label, second: second_label})
+
+
 @given("each store's source holds {count:d} sales")
 def step_each_holds(context, count):
     _table(context).holds_sales(count)
@@ -125,6 +133,11 @@ def step_system_back(context, store):
 @then('the dataset "{dataset:Quoted}" lists the slices "{first:Quoted}", "{second:Quoted}" and "{third:Quoted}"')
 def step_lists_slices(context, dataset, first, second, third):
     _ok(_table(context).lists_slices(dataset, [first, second, third]))
+
+
+@then('the dataset "{dataset:Quoted}" shows its slices as "{first:Quoted}" and "{second:Quoted}"')
+def step_shows_slices_as(context, dataset, first, second):
+    _ok(_table(context).shows_slices_as(dataset, [first, second]))
 
 
 @then('the flow "{flow:Quoted}" has the routes "{first:Quoted}", "{second:Quoted}" and "{third:Quoted}"')

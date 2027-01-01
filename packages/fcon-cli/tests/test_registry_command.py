@@ -14,6 +14,7 @@ from pathlib import Path
 
 import psycopg
 import pytest
+from database_kit import upgraded_for_tests
 
 from fcon_cli import registry
 from fcon_cli.main import main
@@ -27,8 +28,6 @@ from fcon_server.registry.administration import (
     NoSuchIndexError,
 )
 from fcon_server.registry.limits import DEFAULTS, Limits
-from fcon_server.store.clock import SystemClock
-from fcon_server.store.migrate import upgrade
 from fcon_server.users.rights import Caller
 
 ENCRYPTION_KEY = "Y2xpLXRlc3Qta2V5LWZvci10aGUtY29ubmVjdGlvbnM="  # a Fernet key
@@ -304,7 +303,7 @@ def test_a_limit_not_a_whole_number_from_1_to_a_million_is_refused(
 @pytest.fixture
 def database(empty_database_url: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[str]:
     """An upgraded database of the test's own, named by FCON_DATABASE_URL, with the secrets key; no .env."""
-    upgrade(empty_database_url, SystemClock())
+    upgraded_for_tests(empty_database_url)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("FCON_DATABASE_URL", empty_database_url)
     monkeypatch.setenv("FCON_ENCRYPTION_KEY", ENCRYPTION_KEY)

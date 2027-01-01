@@ -45,7 +45,8 @@ class Dataset:
     """What a read needs to know of a dataset, from its definition in the catalog.
 
     `key_field` names the field that identifies a record; `shape`, when declared, the fields its
-    fingerprint covers; `allows_empty`, whether a complete read may empty a slice (R3.9);
+    fingerprint covers, and `fingerprint_exclude` the fields it leaves out, which change on every
+    read (#209 candidate 4); `allows_empty`, whether a complete read may empty a slice (R3.9);
     `package_version_id`, the package version whose code reads it, or None. `row_field`, for a
     dataset read from a table of slices, is the table's field, and `row_names` its rows: a key stays
     the row's that holds it while that row is in the table (#94). `is_pushed`: its reads may overlap,
@@ -62,6 +63,7 @@ class Dataset:
     row_field: str | None = None
     row_names: tuple[str, ...] = ()
     is_pushed: bool = False
+    fingerprint_exclude: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

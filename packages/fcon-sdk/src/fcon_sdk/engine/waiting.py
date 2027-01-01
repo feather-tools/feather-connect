@@ -7,13 +7,13 @@ from fcon_sdk.engine.store import Delivery, RouteId, Store, TakenOut
 
 
 def holds_of(store: Store, route: RouteId) -> list[Hold]:
-    """Every hold waiting on the route: the deletes held as its dataset was read, then what its gate holds, oldest first.
+    """Every hold waiting on the route: what its gate holds, oldest first.
 
     A delivery that waits whole comes before what was taken out of others.
     """
     whole = [each for delivery in store.deliveries.get(route, []) for each in _whole(store, delivery)]
     taken = [_taken(store, route, each) for each in store.waiting.get(route, [])]
-    return [*store.holds.get(route, []), *whole, *taken]
+    return [*whole, *taken]
 
 
 def _whole(store: Store, delivery: Delivery) -> list[Hold]:

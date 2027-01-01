@@ -18,6 +18,7 @@ from datetime import timedelta
 import psycopg
 import pytest
 from crash_kit import SETTINGS, CrashHub, Opens, known_fault, must
+from database_kit import upgraded_for_tests
 from outside_systems import NotSeenError, backwards, doubled
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from relay import Relay
@@ -25,7 +26,6 @@ from relay import Relay
 from fcon_server.engine.leader import Leadership
 from fcon_server.store.clock import SystemClock
 from fcon_server.store.ids import new_id
-from fcon_server.store.migrate import upgrade
 from fcon_server.store.pool import OneConnectionEach
 from fcon_server.store.transaction import Store
 from fcon_server.worker.renewal import Renewal
@@ -188,7 +188,7 @@ def leading_process(arguments: Sequence[str]) -> subprocess.Popen[bytes]:
 
 @known_fault("#257", "a frozen server's database session lives on, so its lock stays and no other server schedules")
 def test_another_server_schedules_once_the_one_that_did_is_frozen(empty_database_url: str):
-    upgrade(empty_database_url, SystemClock())
+    upgraded_for_tests(empty_database_url)
     with leading_process([empty_database_url]) as frozen:
         other = Leadership(empty_database_url, "running:2", SystemClock())
         try:

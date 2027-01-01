@@ -7,8 +7,7 @@ the workspace's Python (`uv run --project <repo> fcon ...`), the way a
 developer runs them, with none of the developer's FCON_* settings. The edits a
 scenario makes to the generated code (a key left out, a missing import, a
 change stamp, a refusing destination, a
-failing test, a destination needing a setting, a dataset transform changed with
-or without a new transform version) are made here, on the texts
+failing test, a destination needing a setting) are made here, on the texts
 `fcon new` writes. Each command's exit code, output and JSON answer are kept.
 A server command (pages/server_commands.py) runs here too, given the
 settings that name its environment, so its answer is read the same way.
@@ -36,6 +35,7 @@ from pages.package_index import FAST_SUMS, FAST_SUMS_VERSION, FLOW_LIBRARY, Deve
 from support import stack
 
 FINE, FAILING, USED_WRONGLY = 0, 1, 2  # the project commands' exit codes (#49 point 7)
+ERROR, ERROR_WHAT, ERROR_DO = "error", "what", "do"  # a JSON answer that stopped: {"error": {"what", "do"}}
 SECRET_VALUE = "value-of-crm-token-for-this-scenario"
 FLOW_MODULE = "src/shop_flows/orders_sync.py"
 
@@ -51,8 +51,6 @@ HUB_ADDRESS, HUB_TOKEN = "FCON_ENV_DEV_URL", "FCON_ENV_DEV_TOKEN"
 NOTHING_LISTENS, A_TOKEN = "http://127.0.0.1:9", "fcon_" + "t" * 43  # a hub no command of the scenario reaches
 NO_DELETES = "a read by %s cannot see a record deleted at the source"
 NO_SUCH_FLOW = "the project has no flow %s"
-TRANSFORM_UNVERSIONED = "the transform changed but its transform_version did not, so stored records are not made again"
-TRANSFORM_UNVERSIONED_CODE = "[transform-changed-same-version]"
 CHOOSE_ANOTHER_VERSION = "Choose a version of %s that has one"
 NO_ARM_BUILD = "the library %s %s has no ready-made build for Linux on ARM processors"
 CHECKSUM_SHOWN = "checksum %s"
@@ -95,17 +93,6 @@ class Regional(MemoryDestination):
 
     settings = RegionalSettings
 '''
-
-# The dataset transform the package is first built with, and what a later change makes it do.
-_TRANSFORM = '''
-
-@records.transform
-def clean_name(change, ctx):
-    """Each name is kept without the spaces around it."""
-    return replace(change, record={**change.record, "name": change.record["name"].strip()})
-'''
-_TRANSFORM_DOES = 'change.record["name"].strip()'
-_TRANSFORM_DOES_NOW = 'change.record["name"].strip().title()'
 
 _FAILING_TEST = '''"""A test of the developer's own that fails."""
 
@@ -306,7 +293,7 @@ class ProjectCommands:
                    'MemoryDestination("orders-sync-destination", Faults(refuse={%r: %r}))' % (str(record), reason))  # fmt: skip
 
     def destination_needs_setting(self, setting):
-        """The flow's destination needs `setting`, with no default in the code and no value in fcon.toml."""
+        """The flow's destination needs `setting`, with no default in the code."""
         self._edit(FLOW_MODULE, "\nSAMPLE", _NEEDS_SETTING % setting + "\n\nSAMPLE")
         self._edit(FLOW_MODULE, _DESTINATION, 'Regional("orders-sync-destination")')
 
@@ -323,20 +310,6 @@ class ProjectCommands:
     def orders_polled_by_shop_pushed(self):
         """The flow's orders are polled, split by the shop the order belongs to, and take the shop's webhook."""
         (self.folder / FLOW_MODULE).write_text(_POLLED_BY_SHOP_PUSHED_FLOW, encoding="utf-8")
-
-    def built_with_transform(self):
-        """The dataset gets a transform, and the package is built once: the catalog the check compares with."""
-        self._edit(FLOW_MODULE, _IMPORTS, "from dataclasses import replace\n\n" + _IMPORTS)
-        with (self.folder / FLOW_MODULE).open("a", encoding="utf-8") as file:
-            file.write(_TRANSFORM)
-        answer = self.build()
-        assert answer.exit_code == FINE, answer
-
-    def change_transform(self, raise_version):
-        """The dataset's transform does something else; its transform version is raised when `raise_version`."""
-        self._edit(FLOW_MODULE, _TRANSFORM_DOES, _TRANSFORM_DOES_NOW)
-        if raise_version:
-            self._edit(FLOW_MODULE, _FULL, _FULL + ", transform_version=2")
 
     def env_file(self, address, token):
         """The project's `.env`: its developer's own hub's address and token."""
@@ -378,17 +351,19 @@ class ProjectCommands:
             return "missing %r, or a traceback: %r" % (missing, self.answer)
         return None
 
-    def no_transform_warning(self):
-        """None when the answer has no warning that a transform changed without a new version."""
-        said = [each for each in (TRANSFORM_UNVERSIONED, TRANSFORM_UNVERSIONED_CODE) if each in self.answer.output]
-        return None if not said else "warned %r: %r" % (said, self.answer)
-
     def ignored_by_git(self, name):
         done = subprocess.run(["git", "check-ignore", "-q", name], cwd=str(self.folder))  # noqa: S603, S607
         return None if done.returncode == 0 else "git does not ignore %s" % name
 
     def findings(self):
         return self.answer.json()["findings"]
+
+    def says_what_and_do(self):
+        """Why the JSON answer's `error` does not say what is wrong and what to do, if it does not."""
+        error = self.answer.json().get(ERROR)
+        if isinstance(error, dict) and error.get(ERROR_WHAT) and error.get(ERROR_DO):
+            return None
+        return "no error saying what is wrong and what to do: %r" % self.answer
 
     def wheel_built(self, package, version):
         wheel = self.folder / "dist" / ("%s-%s-py3-none-any.whl" % (package.replace("-", "_"), version))

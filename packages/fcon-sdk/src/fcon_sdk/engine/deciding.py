@@ -58,7 +58,7 @@ def _decided(store: Store, route: RouteId, keys: Collection[str]) -> tuple[list[
     taken = [each for each in waiting if not keys or each.key in keys]
     found = {each.key for each in taken}.union(*(each.keys for each in whole))
     if not (whole or taken) or set(keys) - found:
-        raise _nothing_waits(store, route, sorted(set(keys) - found))
+        raise _nothing_waits(route, sorted(set(keys) - found))
     if keys and found - set(keys):
         raise FlowCodeError(
             "waits-whole",
@@ -70,16 +70,9 @@ def _decided(store: Store, route: RouteId, keys: Collection[str]) -> tuple[list[
     return whole, taken
 
 
-def _nothing_waits(store: Store, route: RouteId, keys: Sequence[str]) -> FlowCodeError:
+def _nothing_waits(route: RouteId, keys: Sequence[str]) -> FlowCodeError:
     """The refusal of a decision about records nothing waits of, or of any when none was named."""
-    where, read = f"route {route[1]}", {each.key for each in store.holds.get(route, [])}
-    if read and read.issuperset(keys):
-        return FlowCodeError(
-            "held-when-read",
-            where,
-            "the deletes were held as the dataset was read, over its delete_cap, so no route has them yet",
-            "Give the dataset's Full() a larger delete_cap to have them reach the route.",
-        )
+    where = f"route {route[1]}"
     what = f"no change of {', '.join(keys)} waits for approval" if keys else "nothing waits for approval"
     return FlowCodeError("nothing-waits", where, what, "Run the flow first; result.holds(route) lists what waits.")
 

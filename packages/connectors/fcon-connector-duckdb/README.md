@@ -39,12 +39,12 @@ found.
 
 | Stream | The flow gives | Reads |
 |---|---|---|
-| `table` | `table` (`orders` or `reports.orders`), `key`; optional `cursor`, `overlap`, `delete_cap`, `block_size` | the table's rows |
+| `table` | `table` (`orders` or `reports.orders`), `key`; optional `cursor`, `overlap`, `block_size` | the table's rows |
 | `query` | `sql`, `key`; the same options | the rows the query gives, read as `SELECT * FROM (<sql>)` |
 
 With `cursor`, a column that grows with each change (such as `updated_at`), each read starts where
 the last one stopped, less `overlap`, so a row written late is still read. Without it, each read
-reads every row, and a row no longer found becomes a delete (`delete_cap` holds too many). Text,
+reads every row, and a row no longer found becomes a delete (a route's approval rules hold too many). Text,
 numbers, decimals, booleans, dates, times with a date and JSON are read as they are; any other type (a
 UUID, a time of day, an interval, bytes) as its text. Both streams can also read rows by their keys (`fetch`), for a dataset
 told of changes by events that only name the record (`change=fc.Events()`).

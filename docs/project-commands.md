@@ -87,7 +87,7 @@ it (`fcon deliveries retry`). The hub's dashboard, at its address, shows every r
 ```
 shop-flows/
   pyproject.toml          the package's name and version; pytest's pythonpath = ["src"]
-  fcon.toml               in git: contract = 1, and [settings.<dataset or route>]
+  fcon.toml               in git: contract = 1; a connector's values are set on the hub
   .env.example            what .env holds: your own hub's address and token
   .env                    git-ignored, yours: FCON_ENV_<NAME>_URL and FCON_ENV_<NAME>_TOKEN
   .gitignore              names .env
@@ -136,10 +136,9 @@ may be left out: a record is then shown by its key, with every field that change
 not a `Review` is refused (`bad-review`).
 
 A flow's test applies the same gate as the hub: what waits is in the result's
-`holds(route)` (and `held` in the counts). A test decides it with the engine's
+`holds(route)`. A test decides it with the engine's
 `approve(flow, route, *keys)` and `reject(flow, route, *keys, reason=...)`; the next run sends what
-was approved, as it was shown. In a test an approval needs no reason, and the deletes the dataset's
-`delete_cap` stopped can't be approved, as that limit is not the route's.
+was approved, as it was shown. In a test an approval needs no reason.
 
 ## Exit codes
 
@@ -162,6 +161,7 @@ one raises `schema`.
 | `ok` | every answer | `true` when no finding is an error |
 | `exit_code` | every answer | the command's exit code |
 | `findings` | every answer | a list of findings, below |
+| `error` | an answer whose command was used wrongly | `{"what": ..., "do": ...}`: what is wrong, and what to do, as the finding that stopped it says them |
 | `package`, `files` | `new` | the project's package name; the files written, relative to the project |
 | `package`, `version`, `flows`, `datasets`, `routes` | `check` | what the package declares, by local name |
 | `flow`, `counts`, `routes`, `runs`, `environment`, `package`, `version` | `dev` | `counts`: `read`, `added`, `changed`, `unchanged`, `deleted`, `set_aside`, `held`; each route: `name`, `received` (a number), `set_aside` (`key`, `reason`), `holds` (`key`, `op`, `reason`), `deliveries` (`state`, `reason`); a hold's `reason` is the rule it waits for; at most 50 of each list per route and run, with `received` always the whole number; a route new in this version counts the whole state it was first sent in `received`; the ids of the runs; the hub, and the package and stamped version it ran |
@@ -181,8 +181,7 @@ A finding:
 - `code`: the kind of finding, stable across versions: the flow library's error codes as they
   are (`dataset-without-key`, `import-failed`, `setting-wrong-type`, ...), and the commands' own
   (`no-project`, `no-such-flow`, `exists`, `no-such-template`, `path-outside`, `usage`, `bad-toml`, `bad-pyproject`,
-  `contract-missing`, `literal-secret`, `env-file-not-ignored`, `settings-for-unknown-name`,
-  `connector-without-settings`, `name-used-twice`, `no-such-parent-route`, `parent-cycle`,
+  `contract-missing`, `literal-secret`, `env-file-not-ignored`, `name-used-twice`, `no-such-parent-route`, `parent-cycle`,
   `personal-not-in-shape`, `personal-without-person-key`, `dataset-shared`,
   `cursor-misses-deletes`, `missing-records-kept`, `deletes-not-applied`, `read-failed`, `delivery-failed`, `set-aside`,
   `held`, `test-failed`, `no-tests`, `tests-did-not-run`, `pytest-missing`, `uv-missing`,
