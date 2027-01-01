@@ -25,7 +25,6 @@ type Mode = Literal["exceptions", "every-record", "every-delivery", "by-group", 
 required rule holds, `watch` counting the rest; the others, every change, decided one by one or together."""
 
 MODES: tuple[Mode, ...] = ("exceptions", "every-record", "every-delivery", "by-group", "never", "watch")
-_EARLIER_MODES: dict[str, Mode] = {"always": "every-delivery", "per-record": "every-record"}  # still taken
 
 type Scope = Literal["change", "group", "delivery"]
 """How much waits when a rule matches: the change, its whole group, or the whole delivery."""
@@ -52,12 +51,6 @@ _MOVES = re.compile(rf"(?P<field>[^<>]+?)(?<! ) ++change *+> *+(?P<over>{_NUMBER
 _OUT_OF_BOUNDS = re.compile(
     rf"(?P<field>[^<>]+?)(?<! )(?<! change) *+(?P<sign>[<>]) *+(?P<limit>-?{_NUMBER})", re.ASCII
 )
-# The words an earlier version wrote, `price moves over 30%`, `price below 1.00` and `price above 9999`: still
-# read, so a line stored or a package built before ADR 0059 keeps its rule, but never written nor listed.
-_MOVES_IN_WORDS = re.compile(rf"(?P<field>.+?)(?<! ) ++moves ++over ++(?P<over>{_NUMBER})(?P<percent> *%)?", re.ASCII)
-_OUT_OF_BOUNDS_IN_WORDS = re.compile(
-    rf"(?P<field>.+?)(?<! ) ++(?P<side>below|above) ++(?P<limit>-?{_NUMBER})", re.ASCII
-)
 _SIDES: dict[str, Side] = {"<": "below", ">": "above"}
 _CHANGES = re.compile(r"(?P<field>.+?)(?<! ) ++changes")
 _ANY_OF = re.compile(r"any +(?P<what>new|update|delete)")
@@ -72,12 +65,10 @@ class ModeError(ValueError):
 
 
 def read_mode(text: str) -> Mode:
-    """The mode a text names, an earlier version's `always` and `per-record` included; raises `ModeError` for no mode."""
+    """The mode a text names; raises `ModeError` for no mode."""
     for mode in MODES:
         if mode == text:
             return mode
-    if text in _EARLIER_MODES:
-        return _EARLIER_MODES[text]
     raise ModeError(text)
 
 
@@ -186,8 +177,7 @@ def read_rule(text: str) -> Rule:
     """The rule a line spells; raises `RuleError`, saying what a rule is, for anything else.
 
     Spaces around words and symbols are free, except inside a field's name, which is kept as it is
-    written. The words of an earlier version (`price moves over 30%`, `price below 1.00`) are read as the
-    rule their symbols spell. A rule longer than `LONGEST_RULE` is read too: the limit is of what may be
+    written. A rule longer than `LONGEST_RULE` is read too: the limit is of what may be
     set, not of what is stored.
     """
     line = text.strip()
@@ -208,12 +198,10 @@ def _read_scoped(rule: str, scope: Scope) -> Rule | None:
         return AnyOf(cast(Sent, found["what"]), scope=scope)
     if _FLOW_CODE.fullmatch(rule):
         return FlowCode(scope=scope)
-    if found := _MOVES.fullmatch(rule) or _MOVES_IN_WORDS.fullmatch(rule):
+    if found := _MOVES.fullmatch(rule):
         return Moves(found["field"], Decimal(found["over"]), is_percent=found["percent"] is not None, scope=scope)
     if found := _OUT_OF_BOUNDS.fullmatch(rule):
         return OutOfBounds(found["field"], _SIDES[found["sign"]], Decimal(found["limit"]), scope=scope)
-    if found := _OUT_OF_BOUNDS_IN_WORDS.fullmatch(rule):
-        return OutOfBounds(found["field"], cast(Side, found["side"]), Decimal(found["limit"]), scope=scope)
     if found := _CHANGES.fullmatch(rule):
         return Changes(found["field"], scope=scope)
     return None

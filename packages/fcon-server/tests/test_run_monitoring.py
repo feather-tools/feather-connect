@@ -92,7 +92,6 @@ def claimed(tenant: Context, task_id: UUID, run_id: UUID | None, kind: str = "re
         package_version="1.0",
         partition_id=None,
         delivery_id=None,
-        interval_at=None,
         claim_token=uuid4(),
         claim_count=1,
         tries_spent=0,

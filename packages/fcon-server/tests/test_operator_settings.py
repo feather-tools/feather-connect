@@ -815,54 +815,6 @@ def test_a_new_version_that_requires_more_is_shown_in_force_over_the_operators(c
     )
 
 
-def stored_in_words(database_url: str, context: Context, setting: str, code: str, operators: str) -> None:
-    """Puts back the rule's code and operator's values as an earlier version stored them, in words (ADR 0059)."""
-    with psycopg.connect(database_url) as connection:
-        connection.execute(
-            "UPDATE fcon.catalog_definition SET definition = jsonb_set(definition, ARRAY['settings', %s], to_jsonb(%s::text))"
-            " WHERE tenant_id = %s AND definition ? 'settings' AND definition -> 'settings' ? %s",
-            (setting, code, context.tenant_id, setting),
-        )
-        connection.execute(
-            "UPDATE fcon.operator_setting SET value = %s WHERE tenant_id = %s AND setting = %s",
-            (operators, context.tenant_id, setting),
-        )
-
-
-def test_a_rule_stored_in_the_earlier_words_is_shown_with_symbols(
-    clocked: Store, with_tills: Context, database_url: str
-):
-    set_tills(clocked, with_tills, MOVES, "price change > 20%")
-    stored_in_words(database_url, with_tills, MOVES, "price moves over 30%", "price moves over 20%")
-
-    shown = of_tills(clocked, with_tills, MOVES)
-
-    assert (shown.value, shown.code) == ("price change > 20%", "price change > 30%")
-
-
-def test_an_operators_rule_stored_in_the_earlier_words_is_listed_with_symbols(
-    clocked: Store, with_tills: Context, database_url: str
-):
-    set_tills(clocked, with_tills, MOVES, "price change > 20%")
-    stored_in_words(database_url, with_tills, MOVES, "price moves over 30%", "price moves over 20%")
-
-    [listed] = list_operator_values(clocked, viewer(with_tills))
-
-    assert listed.value == "price change > 20%"
-
-
-def test_an_operators_rule_stored_in_the_earlier_words_is_still_found_too_loose(
-    clocked: Store, with_tills: Context, database_url: str
-):
-    set_tills(clocked, with_tills, FREE, "price < 2.00")
-    record(clocked, Caller(with_tills, Role.OPERATOR), tills("1.1", free="price < 5.00"))
-    stored_in_words(database_url, with_tills, FREE, "price below 5.00", "price below 2.00")
-
-    assert of_tills(clocked, with_tills, FREE) == InForce(
-        FREE, "price < 5.00", Layer.CODE, read_version=1, is_required=True, too_loose="price < 2.00"
-    )
-
-
 def test_one_limit_can_be_made_stricter_while_an_older_one_is_too_loose(clocked: Store, with_tills: Context):
     set_tills(clocked, with_tills, "mass-delete-number", "40")
     settings = {FREE: "price < 1.00", "mass-delete-number": 30}

@@ -203,14 +203,10 @@ def _dataset_settings(dataset: Dataset) -> dict[str, str]:
 
 
 def _table(table: Slices) -> Item:
-    """A dataset's table of slices: its field, each row's name and source, and that its host fetches through a row's source.
-
-    A package built with an earlier library says nothing of that, and its host can't: it counts
-    as having no fetch (newest-version-wins, design decision 7).
-    """
+    """A dataset's table of slices: its field, and each row's name and source."""
     # every row of a dataset's table has a source (`Slices.needing`)
     rows = [{"name": row.name, "source": _source(cast(Source, row.source))} for row in table.rows]
-    return {"field": table.field, "rows": rows, "fetches_by_row": True}
+    return {"field": table.field, "rows": rows}
 
 
 def _dataset(full: Callable[[str], str], dataset: Dataset) -> Item:

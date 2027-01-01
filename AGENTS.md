@@ -193,7 +193,8 @@ release, its report on the release's pull request (`docs/runbook.md`, How durabl
     0020). Checked by review.
 15. Migrations expand, then contract: a migration only adds (tables, columns that are optional or
     have a default); removing or renaming waits for a later release; a migration that ran is never
-    edited. The code review checks every migration against this.
+    edited. One exception, made once: the starting schema, which replaced the migrations from before the
+    first release (ADR 0068). The code review checks every migration against this.
 16. Flow and package code never reaches the store or gets the product's database address; only
     the server and the worker do.
 17. Code follows the `maintainable-code` skill. Checked by ruff: every public file, class and

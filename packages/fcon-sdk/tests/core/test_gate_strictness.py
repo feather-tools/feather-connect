@@ -186,16 +186,12 @@ def test_a_mode_is_read_as_itself(mode: str):
     assert read_mode(mode) == mode
 
 
-@pytest.mark.parametrize(("old", "mode"), [("always", "every-delivery"), ("per-record", "every-record")])
-def test_a_mode_of_an_earlier_version_is_read_as_todays(old: str, mode: str):
-    assert read_mode(old) == mode
-
-
-def test_a_word_that_is_no_mode_is_refused():
+@pytest.mark.parametrize("word", ["sometimes", "always", "per-record"])
+def test_a_word_that_is_no_mode_is_refused(word: str):
     with pytest.raises(ModeError) as refused:
-        read_mode("sometimes")
+        read_mode(word)
 
     assert str(refused.value) == (
-        "'sometimes' is not an approval mode: it is one of exceptions, every-record, every-delivery, by-group,"
+        f"{word!r} is not an approval mode: it is one of exceptions, every-record, every-delivery, by-group,"
         " never or watch"
     )

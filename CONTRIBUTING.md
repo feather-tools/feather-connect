@@ -49,6 +49,14 @@ After pulling a change that adds a migration, run `uv run fcon db upgrade` again
 `uv run fcon db status` lists the upgrades applied, with when they ran, and those waiting, and
 changes nothing. A migration that ran is never edited: add a new one (CI's checks refuse an edit).
 
+A database made before 01-Jan-2027 can't be upgraded: one starting schema replaced the migrations it was made
+by ([ADR 0068](adr/0068-one-starting-schema.md)). `fcon db upgrade` says so. Make it again; what it holds is
+lost:
+
+- a worktree's: `uv run scripts/worktree_env.py <n> --drop`, then the same without `--drop`;
+- the main checkout's, and your own hub's: `docker compose --profile hub down --volumes` removes the container
+  with **every** database in it, the worktrees' too. Then start it again and run `uv run fcon db upgrade`.
+
 To try a flow the way production runs it, start a hub of your own beside the database with
 `docker compose --profile hub up -d --build`, then `fcon dev <flow>` in the flow's project:
 [`docs/project-commands.md`](docs/project-commands.md#your-own-hub).

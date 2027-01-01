@@ -152,11 +152,10 @@ def test_a_task_waiting_for_a_budget_names_it(connection: Connection, tenant: Co
     assert row == ("shop-api",)
 
 
-def test_the_previous_release_may_park_a_task_it_woke_from_a_budget_wait_for_another_reason(
+def test_a_task_may_wait_for_another_reason_while_it_still_names_a_budget(
     connection: Connection, tenant: Context, flow_id: UUID
 ):
     add_task(connection, tenant, flow_id, state="waiting", waiting_reason="budget", waits_for_budget="shop-api")
-    # As the previous release writes them, knowing no budget (convention 15): woken, then waiting for its hours.
     connection.execute(
         "UPDATE fcon.task SET state = 'queued', waiting_reason = NULL WHERE tenant_id = %s", (tenant.tenant_id,)
     )

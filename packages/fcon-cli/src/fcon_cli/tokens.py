@@ -83,7 +83,7 @@ def show_list(settings: DatabaseSettings, out: TextIO) -> None:
     rows = [
         (
             each.name,
-            each.user or "-",
+            each.user,
             each.role.value,
             "yes" if each.may_see_personal_data else "no",
             "yes" if each.may_decide_holds else "no",

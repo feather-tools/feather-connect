@@ -180,16 +180,14 @@ def step_settings_show_both(context, route, operators, flows):
     _ok(context.approvals.shows_rule(route, name, line, rules.price_moves(flows)[1]))
 
 
-@given('the operator has set the rule "{line:QText}" on "{route:QText}" at the command line')
-def step_rule_set_at_command_line(context, line, route):
-    """The line as the words write it, in symbols or the earlier words, under the name of a rule of how far a price
-    moves."""
-    context.approvals.set_rule(route, rules.PRICE_MOVES, line)
+@when('the operator tries to set the rule "{line:QText}" on "{route:QText}" at the command line')
+def step_rule_tried_at_command_line(context, line, route):
+    context.approvals.try_rule(route, rules.PRICE_MOVES, line)
 
 
-@then('the settings of "{route:QText}" show that rule as "{line:QText}"')
-def step_settings_show_rule_as(context, route, line):
-    _ok(context.approvals.shows_rule_as(route, rules.PRICE_MOVES, line))
+@then('the command is refused, saying a rule is written like "{line:QText}"')
+def step_rule_refused(context, line):
+    _ok(context.approvals.rule_refused(line))
 
 
 @given('the operator has set "{route:QText}" to no approval')

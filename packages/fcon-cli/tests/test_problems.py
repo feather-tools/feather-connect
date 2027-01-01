@@ -11,7 +11,7 @@ from fcon_cli import problems
 from fcon_cli.problems import Level, Problem
 from fcon_server.database import DatabaseAddress, DatabaseCheck
 from fcon_server.database import Problem as Kind
-from fcon_server.store.migrate import MigrationStatus, Ran
+from fcon_server.store.migrate import STARTING_SCHEMA, MigrationStatus, Ran
 
 LOCAL = DatabaseAddress(host="127.0.0.1", port="5442", dbname="feather_issue_4", user="feather")
 REMOTE = DatabaseAddress(host="db.internal", port="5432", dbname="feather", user="feather")
@@ -268,6 +268,18 @@ def test_a_database_one_upgrade_behind():
     check = DatabaseCheck(address=LOCAL, problem=Kind.BEHIND, migrations=status(waiting=1))
 
     assert problems.database_problem(check).text().startswith("warning: the database is 1 upgrade behind")
+
+
+def test_a_database_made_before_the_starting_schema_is_made_again():
+    made_before = MigrationStatus(
+        applied=(), waiting=(STARTING_SCHEMA,), newer=("20261121T1530Z_first_tables.sql",), changed=()
+    )
+    check = DatabaseCheck(address=LOCAL, problem=Kind.BEHIND, migrations=made_before)
+
+    assert problems.database_problem(check).text() == (
+        "warning: the database was made by a version from before the first release, and can't be upgraded. Not ready.\n"
+        "  Drop it, create it again empty, and run: fcon db upgrade. What it holds is lost."
+    )
 
 
 def test_a_database_with_a_changed_upgrade():

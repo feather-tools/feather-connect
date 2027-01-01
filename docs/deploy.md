@@ -261,6 +261,9 @@ volumes. Keep the old folder: going back is `docker compose up -d` in it.
 `cp feather-connect/deploy/.env feather-connect-0.3.0-setup/`. The setup is named `fcon` there too, so its
 volumes stay. Going back is `docker compose -f deploy/compose.yaml up -d` in the checkout, as you left it.
 
+A database made by a checkout from before 01-Jan-2027 can't be upgraded: `migrate` says so and changes nothing.
+Drop it, create it again empty, and run `migrate` once more. What it held is lost.
+
 `docker compose run --rm migrate` upgrades the database while the old server keeps serving: upgrades only add,
 so the old version keeps working on the upgraded database. If it fails, it says why, and nothing
 else has changed: fix the cause, often the database's address or its server, and run it again. An
@@ -270,38 +273,6 @@ there. `docker compose up -d` then replaces the server; its own upgrade step fin
 Running only `docker compose up -d` also upgrades first, but Compose stops the old server before the
 upgrade runs: if the upgrade then fails (`service "migrate" didn't complete successfully`), the
 new server does not start, and the site answers with an error until the upgrade succeeds.
-
-### The upgrade that stops the workers first
-
-One upgrade needs the workers stopped while it runs: `20261226T1800Z_newest_version_wins` (the
-newest version of a record wins, #206). `fcon db status` lists it among the upgrades waiting. If it
-is there, stop the workers before the upgrade, and start them again only with the new version. Every
-release holds this upgrade, so it concerns only a setup built from a checkout before the first one.
-Bring its settings along (Coming from a checkout, above), then in the new release's folder:
-
-```sh
-docker compose pull
-docker compose stop worker
-docker compose run --rm migrate
-docker compose up -d
-```
-
-Why: from this version on, a seal compares every copy with the kept record by its tickets, so an
-older copy never overwrites a newer one, and a full read deletes only what its source, asked by
-key, says is gone. A worker of the previous version does neither: it seals by the old rules, and
-still deletes every record a list left out. Beside the new version it could write an older copy over
-a newer one. So no old worker may run once the upgrade is in.
-
-The server goes on during those minutes, and so do webhooks: events are stored in the inbox, and
-runs and tasks wait in the database. The new workers take them all up when they start. A read an
-old worker left finished but not sealed has no tickets, so the new seal treats it as "not sure"
-against anything read since, and asks the source again. Nothing has to be read again.
-
-To go back to the previous version: stop the workers, cancel the runs that still have an open read,
-and put the previous version back. It ignores the new columns, and deletes by its own rules again.
-
-On a cloud host, scale the worker service to none before the deploy whose pre-deploy step runs
-this upgrade, and back up once the new version is live.
 
 ### A Postgres on the same machine
 

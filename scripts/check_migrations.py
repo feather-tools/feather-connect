@@ -3,7 +3,8 @@ r"""Check the migrations against the base branch (design decision 6).
     uv run scripts/check_migrations.py            # against origin/main
     uv run scripts/check_migrations.py <base>     # against another ref
 
-A migration on the base is never edited, renamed or removed; no two files
+A migration on the base is never edited, renamed or removed, but for the ones
+the starting schema replaced, once (ADR 0068); no two files
 share a timestamp; each name is <UTC time>_<words>.sql. Files are compared
 with their line endings made `\n`, as the runner's checksum does, so a
 Windows checkout agrees. Exit 1 with a line per mistake, else 0. CI runs it
@@ -20,7 +21,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 FOLDER = "packages/fcon-server/src/fcon_server/store/migrations"
 NAME = re.compile(r"^\d{8}T\d{4}Z_[a-z0-9_]+\.sql$")
-EXAMPLE = "20261121T1530Z_first_tables.sql"
+EXAMPLE = "20261228T1201Z_starting_schema.sql"
+STARTING_SCHEMA = "20261228T1201Z_starting_schema.sql"
+REPLACED_AT = "333f31f0f0100091908e57a44576c59f8bea3b4e"  # main's last commit with the migrations it replaced
 
 
 class GitError(Exception):
@@ -48,6 +51,18 @@ def base_files(root: Path, base: str) -> dict[str, bytes]:
     _git(root, "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}")
     listed = _git(root, "ls-tree", "--name-only", base, "--", f"{FOLDER}/").decode().splitlines()
     return {path.rsplit("/", 1)[1]: _git(root, "show", f"{base}:{path}") for path in listed}
+
+
+def not_replaced(root: Path, files: dict[str, bytes], on_base: dict[str, bytes]) -> dict[str, bytes]:
+    """The base's migrations without those the starting schema replaced, when `files` holds it and the base doesn't yet.
+
+    Only the ones it was written from, as they were at `REPLACED_AT`: a migration merged since is in no
+    starting schema, so removing it stays a mistake. Raises GitError when that commit is not there to read.
+    """
+    if STARTING_SCHEMA not in files or STARTING_SCHEMA in on_base:
+        return on_base
+    replaced = base_files(root, REPLACED_AT)
+    return {name: text for name, text in on_base.items() if replaced.get(name) != text}
 
 
 def mistakes(files: dict[str, bytes], on_base: dict[str, bytes], base: str) -> list[str]:
@@ -81,12 +96,12 @@ def main(argv: Sequence[str], root: Path = ROOT) -> int:
     parser = argparse.ArgumentParser(prog="check_migrations.py", description="Check the migrations against a base.")
     parser.add_argument("base", nargs="?", default="origin/main", help="the ref to compare with (origin/main)")
     base = parser.parse_args(argv).base
+    files = {path.name: path.read_bytes() for path in (root / FOLDER).iterdir() if path.name != "__init__.py"}
     try:
-        on_base = base_files(root, base)
+        on_base = not_replaced(root, files, base_files(root, base))
     except GitError:
         print(f"error: cannot read {base} from git. Fetch it first: git fetch origin main", file=sys.stderr)
         return 1
-    files = {path.name: path.read_bytes() for path in (root / FOLDER).iterdir() if path.name != "__init__.py"}
     found = mistakes(files, on_base, base)
     for line in found:
         print(f"error: {line}", file=sys.stderr)
