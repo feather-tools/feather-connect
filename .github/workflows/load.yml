@@ -7,8 +7,6 @@ on:
   schedule:
     - cron: "17 5 * * 0" # Sundays, 05:17 UTC, when the durability run is over
   workflow_dispatch:
-  push: # TEMPORARY, for the tries before the merge: taken out before the review
-    branches: [issue-283-load-tests]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}

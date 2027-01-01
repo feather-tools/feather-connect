@@ -4,7 +4,17 @@ import json
 from pathlib import Path
 
 import pytest
-from load_report import KNOWN_MISSES, SPEEDS, Line, Measured, earlier_runs, format_report, judged, report_json
+from load_report import (
+    KNOWN_MISSES,
+    SPEEDS,
+    KnownMiss,
+    Line,
+    Measured,
+    earlier_runs,
+    format_report,
+    judged,
+    report_json,
+)
 
 
 def _run(processor: str = "4 x fast", load: int = 1, at: str = "2027-01-03", **values: float) -> Measured:
@@ -62,7 +72,7 @@ def test_a_slowdown_that_is_accepted_stops_failing_after_three_runs():
 
 
 def test_a_known_miss_comes_first_and_does_not_fail_the_run(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setitem(KNOWN_MISSES, "arrival", 254)
+    monkeypatch.setitem(KNOWN_MISSES, "arrival", KnownMiss(254))
 
     lines = judged(_run(first_load=20_000, arrival=40), [_run(arrival=38)] * 4)
 
@@ -71,13 +81,19 @@ def test_a_known_miss_comes_first_and_does_not_fail_the_run(monkeypatch: pytest.
 
 
 def test_a_known_miss_that_gets_much_worse_is_too_slow(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setitem(KNOWN_MISSES, "arrival", 254)
+    monkeypatch.setitem(KNOWN_MISSES, "arrival", KnownMiss(254))
 
     assert _only(judged(_run(arrival=60), [_run(arrival=40)] * 4)).verdict == "TOO SLOW: 50% worse than usual"
 
 
+def test_a_known_miss_that_varies_from_run_to_run_is_not_compared(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setitem(KNOWN_MISSES, "answer", KnownMiss(148, is_steady=False))
+
+    assert _only(judged(_run(answer=2_300), [_run(answer=216)] * 4)).verdict == "missed, known: #148"
+
+
 def test_a_known_miss_that_is_met_still_shows_its_mark(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setitem(KNOWN_MISSES, "arrival", 254)
+    monkeypatch.setitem(KNOWN_MISSES, "arrival", KnownMiss(254))
 
     assert _only(judged(_run(arrival=5), [])).verdict == "met, still marked: #254"
 

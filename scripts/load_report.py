@@ -4,7 +4,7 @@
 docs/requirements.md § 9, or is 20% worse than the middle of the last 4 runs on the same kind of processor; with fewer
 than 3 of those, only the target counts. A slow run's numbers are compared with later on too, so a slowdown that is accepted
 stops failing after about three runs. A target the product is known to miss names its issue in `KNOWN_MISSES`: the
-report says so first, and the run fails for it only when it is 20% worse than usual. Plain values in, text out; nothing here reaches Docker,
+report says so first, and the run fails for it only when it is 20% worse than usual, if it is steady enough to tell. Plain values in, text out; nothing here reaches Docker,
 a database or the network. What to do about a slow run is in docs/runbook.md, How fast is it.
 """
 
@@ -48,7 +48,20 @@ SPEEDS = {
     "plain": Speed("100,000 changes sent with no approval rule", "s", "#185"),
     "gated": Speed("100,000 changes sent with an approval rule", "s", "#185"),
 }
-KNOWN_MISSES: dict[str, int] = {}  # by name, the issue whose fix brings the number to its target; that fix takes it out
+
+
+@dataclass(frozen=True)
+class KnownMiss:
+    """A target the product is known to miss: the issue whose fix reaches it, and takes this mark out.
+
+    `is_steady` is False for a number that varies so much from run to run until then that being worse says nothing.
+    """
+
+    issue: int
+    is_steady: bool = True
+
+
+KNOWN_MISSES: dict[str, KnownMiss] = {}
 
 
 @dataclass(frozen=True)
@@ -100,12 +113,13 @@ def _line(name: str, run: Measured, earlier: Sequence[Measured]) -> Line:
         return Line(name, value, middle, "TOO SLOW: misses its target", True)
     if speed.target is None:
         return Line(name, value, middle, "reported only", False)
-    if middle is not None and (worse := speed.worse_by(value, middle)) > WORSE:
+    is_compared = middle is not None and (known is None or known.is_steady)
+    if is_compared and (worse := speed.worse_by(value, middle)) > WORSE:
         return Line(name, value, middle, f"TOO SLOW: {worse:.0%} worse than usual", True)
     if known is None:
         return Line(name, value, middle, "ok", False)
     return Line(
-        name, value, middle, f"{'missed, known' if speed.misses(value) else 'met, still marked'}: #{known}", False
+        name, value, middle, f"{'missed, known' if speed.misses(value) else 'met, still marked'}: #{known.issue}", False
     )
 
 
