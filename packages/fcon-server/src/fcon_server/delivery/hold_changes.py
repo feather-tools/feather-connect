@@ -130,8 +130,16 @@ def _of_records_hold(tx: Transaction, hold_id: UUID, start: Place, limit: int | 
 def _of_delivery_hold(tx: Transaction, delivery_id: UUID, start: Place, limit: int | None) -> list[Held]:
     """At least `limit` of the changes of a delivery that waits whole, from `start`, or all of them.
 
-    The records its slice would lose are among them; a delete that does nothing is not. Reads one kept block at a time.
+    The records its slice would lose are among them; a delete that does nothing is not. A page reads one kept block
+    at a time; all of them are read in one query (Codex's review).
     """
+    if limit is None:
+        return [
+            (Place(block.number, block.id, row), change)
+            for block in kept.of_whole_delivery(tx, delivery_id)
+            for row, change in enumerate(block.changes)
+            if change.role != "undeleted" and (block.number, block.id, row) >= astuple(start)
+        ]
     found: list[Held] = []
     for block in kept.whole_blocks_from(tx, delivery_id, start.block_number, start.kept_block_id):
         at = Place(block.number, block.id, 0)
@@ -141,7 +149,7 @@ def _of_delivery_hold(tx: Transaction, delivery_id: UUID, start: Place, limit: i
             for row, change in enumerate(kept.read(tx, [block.id]).get(block.id, []))
             if change.role != "undeleted" and (at.block_number, at.kept_block_id, row) >= astuple(start)
         ]
-        if limit is not None and len(found) >= limit:
+        if len(found) >= limit:
             break
     return found
 
