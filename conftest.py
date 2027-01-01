@@ -32,6 +32,7 @@ import socket
 import uuid
 from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 
 import psycopg
@@ -39,7 +40,7 @@ import pytest
 from psycopg import conninfo, sql
 
 from fcon_cli.settings import ENV_FILE, read_env_file
-from fcon_server.store.clock import SystemClock
+from fcon_server.store.clock import FixedClock, SystemClock
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
 from fcon_server.store.migrate import upgrade
@@ -89,8 +90,12 @@ def _throwaway_database() -> Generator[str]:
 
 @pytest.fixture(scope="session")
 def database_url() -> Iterator[str]:
-    """The address of this session's own database, upgraded."""
+    """The address of this session's own database, upgraded.
+
+    It holds the audit months from November 2026 too: many tests stop their clock at a day of 2026.
+    """
     with _throwaway_database() as url:
+        upgrade(url, FixedClock(datetime(2026, 11, 1, tzinfo=UTC)))
         upgrade(url, SystemClock())
         yield url
 

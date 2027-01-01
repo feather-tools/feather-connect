@@ -15,6 +15,7 @@ from pages_kit import PASSWORD, Site, a_site, alert_of, form_of, page, row, sign
 
 from fcon_server.store.clock import FixedClock, SystemClock
 from fcon_server.store.ids import new_id
+from fcon_server.store.migrate import upgrade
 from fcon_server.store.pool import OneConnectionEach
 from fcon_server.store.transaction import Store
 from fcon_server.users.accounts import NewUser, add_user
@@ -165,7 +166,9 @@ def test_the_tokens_are_paged_by_name(site: Site, client: TestClient):
 
 
 def test_an_expired_token_shows_so(site: Site, client: TestClient):
-    long_ago = Store(OneConnectionEach(site.url, "t"), FixedClock(SystemClock().now() - timedelta(days=2)), new_id)
+    two_days_ago = FixedClock(SystemClock().now() - timedelta(days=2))
+    upgrade(site.url, two_days_ago)  # on the first days of a month, the audit log needs the month before too
+    long_ago = Store(OneConnectionEach(site.url, "t"), two_days_ago, new_id)
     make_token(long_ago, site.as_role(Role.ADMINISTRATOR), NewToken("old", "olive", Role.VIEWER, expires_in_days=1))
 
     assert row(page(client, "/tokens"), "old")[7:] == ["expired", ""]
