@@ -348,3 +348,20 @@ def test_a_leader_that_cannot_end_its_lease_as_it_steps_down_says_so_and_lets_it
         leader.step_down()
 
     assert "host-a:1 could not end its lease" in caplog.text
+
+
+def test_each_decisions_check_renews_the_lease_so_a_long_step_keeps_its_turn(
+    store: Store, tenant: Context, database_url: str, new_leadership: NewLeadership
+):
+    term = new_leadership("host-a:1").hold()
+    assert term is not None
+    run_out_lease(database_url, "-1 second")  # a second left, a step well under way
+
+    with store.transaction(tenant) as tx:
+        check_term(tx, term)
+
+    with psycopg.connect(database_url) as connection:
+        row = connection.execute(
+            "SELECT lease_ends_at - statement_timestamp() > interval '15 seconds' FROM fcon.scheduler_leader"
+        ).fetchone()
+    assert row == (True,)

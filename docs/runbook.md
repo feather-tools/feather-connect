@@ -943,8 +943,8 @@ group 1 D). A delivery that had not started fails with it, so its route and slic
 1. Look at the database: is it running, does it have room (`df` on its disk, the server's log), does
    it let the servers in (the last error names what it refused)? `/readyz` says whether the server
    reaches it.
-2. Once it works again, retry the task (`fcon retry <task>`, or Retry on its page) and the failed
-   delivery, as under "Failed deliveries".
+2. Once it works again, retry a failed delivery, as under "Failed deliveries"; a failed plan, read or
+   seal ends its run, so start the flow's run again instead.
 3. A database that is only slow for long spells: raise `FCON_WORKER_DATABASE_RETRY_FOR` on the
    workers, in minutes (`docs/deploy.md`).
 

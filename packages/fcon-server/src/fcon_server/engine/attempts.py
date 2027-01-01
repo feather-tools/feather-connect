@@ -200,7 +200,8 @@ def database_kept_failing(lasted: timedelta, message: str) -> str:
     minutes = max(1, round(lasted.total_seconds() / 60))
     return (
         f"the database kept failing for {minutes} minutes: {message}. Check that the database runs, has room"
-        " and lets the server in (docs/runbook.md, A task fails because the database kept failing); then retry the task"
+        " and lets the server in (docs/runbook.md, A task fails because the database kept failing); then retry"
+        " a delivery, or start its flow's run again"
     )
 
 

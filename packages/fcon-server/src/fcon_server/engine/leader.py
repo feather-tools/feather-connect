@@ -45,12 +45,14 @@ _RENEW = """
 """
 _END = "UPDATE fcon.scheduler_leader SET lease_ends_at = NULL WHERE id = 1 AND term = %(term)s"
 
-# Read in every decision's transaction before it writes; FOR SHARE, so a takeover's raise of the
-# term waits for decisions already under way, and decisions after it find no row.
+# Run in every decision's transaction before it writes, and renewing the lease, so a step that takes
+# longer than the lease while it makes progress keeps its turn. The row stays locked to the end of the
+# decision, so a takeover's raise of the term waits for decisions already under way, and decisions
+# after it find no row.
 _TERM_IN_FORCE = """
-    SELECT term FROM fcon.scheduler_leader
+    UPDATE fcon.scheduler_leader SET lease_ends_at = statement_timestamp() + %(lease)s
     WHERE id = 1 AND term = %(term)s AND lease_ends_at > statement_timestamp()
-    FOR SHARE
+    RETURNING term
 """
 
 # The leader row, while its lease lasts: otherwise no server schedules.
@@ -103,8 +105,8 @@ def lock_connection(url: str) -> psycopg.Connection[Any]:
 
 
 def check_term(tx: Transaction, term: int) -> None:
-    """Raises `LostLeadershipError` unless `term` is still the leader's; first in every scheduler's transaction."""
-    if tx.fetch_one(_Term, _TERM_IN_FORCE, {"term": term}) is None:
+    """Raises `LostLeadershipError` unless `term` is still the leader's, renewing its lease; first in every scheduler's transaction."""
+    if tx.fetch_one(_Term, _TERM_IN_FORCE, {"term": term, "lease": LEASE}) is None:
         raise LostLeadershipError(f"term {term} has passed: another server schedules")
 
 

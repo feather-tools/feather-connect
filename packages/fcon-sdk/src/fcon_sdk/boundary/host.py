@@ -170,7 +170,7 @@ class DeliverTask:
     preconditions: tuple[str, ...] = ()
     sign_in: JsonValue = None  # a connection that signs in: how, and its base origin (`signing_in`)
     budget: str | None = None  # the budget its route writes through, when it names one
-    send_within_s: float | None = None  # a `deliver` task's time left to send, from when it came (#255)
+    send_by: float | None = None  # a `deliver` task's end of time to send, on the machine's steady clock (#255)
 
     @classmethod
     def from_header(cls, header: Mapping[str, JsonValue]) -> DeliverTask:
@@ -193,7 +193,7 @@ class DeliverTask:
             preconditions=tuple(cast(list[str], header.get("preconditions") or [])),
             sign_in=header.get("sign_in"),
             budget=cast(str | None, header.get("budget")),
-            send_within_s=cast(float | None, header.get("send_within_s")),
+            send_by=cast(float | None, header.get("send_by")),
         )
 
     def block(self, body: bytes) -> ChangeBlock:
@@ -638,11 +638,12 @@ def _run_deliver(task: DeliverTask, body: bytes, wire: Wire) -> _Answer:
     they come, never transformed again nor a delete left out. The outcomes answer each piece sent,
     beside the piece itself, masked, then name the source keys sent nothing. Raises `ProtocolError`
     for a body the hub never sends, and `MemoryError`. Nothing is sent once the task's time to send,
-    `send_within_s` from when it came, has passed: checked once shaped, just before the block goes to
-    the destination (#255, #202 group 1 B). A block that started in time is written whole.
+    `send_by` on the steady clock it shares with its worker on the one machine, has passed: checked
+    once shaped, just before the block goes to the destination (#255, #202 group 1 B), so a pause of
+    either process since the worker set it counts. A block that started in time is written whole.
     """
     block = task.block(body)
-    send_by = None if task.send_within_s is None else monotonic() + task.send_within_s
+    send_by = task.send_by
 
     def send(route: Route, shaping: RouteShaping, ctx: HostContext) -> tuple[str, bytes]:
         """The block's outcomes, once shaped and sent."""

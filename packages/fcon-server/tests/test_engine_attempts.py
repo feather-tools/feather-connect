@@ -303,6 +303,20 @@ def test_any_other_ending_clears_when_the_database_errors_began(
     assert failing_since(store, tenant, claimed.id) is None
 
 
+def test_a_wait_clears_when_the_database_errors_began(
+    store: Store, tenant: Context, flow_id: UUID, force_task: ForceTask
+):
+    claimed = claimed_task(store, tenant, flow_id)
+    with store.transaction(tenant) as tx:
+        retry_database_error(tx, claimed, SETTINGS, "the database failed: disk full", no_jitter)
+    again = claimed_again(store, tenant, force_task, claimed.id)
+
+    with store.transaction(tenant) as tx:
+        wait(tx, again, "predecessor")
+
+    assert failing_since(store, tenant, claimed.id) is None
+
+
 def test_a_database_error_of_a_lost_claim_writes_nothing(store: Store, tenant: Context, flow_id: UUID):
     claimed = claimed_task(store, tenant, flow_id)
 

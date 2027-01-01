@@ -8,6 +8,7 @@ real process (its environment, its output, its exit) is tested with the supervis
 import io
 import textwrap
 import threading
+import time
 import uuid
 from collections.abc import Callable, Iterator
 from datetime import timedelta
@@ -1026,14 +1027,14 @@ class TestADelivery:
         assert [(each.change_id, each.key) for each in outcomes] == [("1#0", "1"), ("2#0", "2"), ("3#0", "3")]
 
     def test_a_block_whose_time_to_send_ran_out_sends_nothing_and_is_tried_again(self, package: WritePackage) -> None:
-        frames = host(deliver_task(package(WAREHOUSE), send_within_s=0))
+        frames = host(deliver_task(package(WAREHOUSE), send_by=time.monotonic()))
 
         end = ending(frames)
         assert (end["outcome"], end["reason"]) == ("passing", TOO_LATE)
         assert not [frame for frame in frames if frame.type == "log"]  # the destination wrote nothing
 
     def test_a_block_with_time_left_to_send_goes(self, package: WritePackage) -> None:
-        assert len(answered(host(deliver_task(package(WAREHOUSE), send_within_s=30)))) == 3
+        assert len(answered(host(deliver_task(package(WAREHOUSE), send_by=time.monotonic() + 30)))) == 3
 
     def test_a_route_transforms_error_is_lasting(self, package: WritePackage) -> None:
         end = ending(host(deliver_task(package(WAREHOUSE + FAILING_TRANSFORM))))

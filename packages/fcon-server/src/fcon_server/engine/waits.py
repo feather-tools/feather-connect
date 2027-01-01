@@ -28,12 +28,13 @@ class _Parked:
     id: UUID
 
 
-# Fenced by the claim's token, as renew and the endings are. The claim count is cleared: it
+# Fenced by the claim's token, as renew and the endings are. A wait is an ending that got through, so
+# it clears when the task's database errors began (#202 group 1 D). The claim count is cleared: it
 # counts claims with no recorded end (#42 round 3 fix 4), and a wait is one, so a task that waits
 # many times (for a budget, #46) is never failed by the sweeper's reclaim for it.
 _WAIT = """
     UPDATE fcon.task
-    SET state = 'waiting', waiting_reason = %(reason)s, claim_count = 0,
+    SET state = 'waiting', waiting_reason = %(reason)s, claim_count = 0, database_failing_since = NULL,
         updated_at = %(now)s, updated_by = %(engine)s, row_version = row_version + 1
     WHERE tenant_id = %(tenant_id)s AND id = %(id)s AND state = 'claimed' AND claim_token = %(claim_token)s
     RETURNING id
@@ -43,7 +44,7 @@ _WAIT = """
 _WAIT_FOR_BUDGET = """
     UPDATE fcon.task
     SET state = 'waiting', waiting_reason = 'budget', waits_for_budget = %(budget)s,
-        not_before = %(until)s, claim_count = 0,
+        not_before = %(until)s, claim_count = 0, database_failing_since = NULL,
         budget_waits_without_progress = CASE
             WHEN %(progressed)s THEN 0
             WHEN budget_waited_until = %(until)s THEN budget_waits_without_progress  -- the same wait, woken early

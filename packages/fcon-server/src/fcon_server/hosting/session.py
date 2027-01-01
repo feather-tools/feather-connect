@@ -39,6 +39,7 @@ side, stream and operation, each checked and masked again here.
 import json
 import logging
 import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -918,7 +919,8 @@ class DeliverRequest:
 
     `route` is the route's name in the package; `reverse` says the delivery is being reversed.
     `send_within`, when given, is the seconds its task has left to send: each `deliver` frame carries
-    it, and none is sent once it is none (#255, #202 group 1 B).
+    the end of that time on the machine's steady clock, which the host shares, and none is sent once
+    no time is left (#255, #202 group 1 B).
     """
 
     package: str
@@ -1155,7 +1157,7 @@ def ask_host[Answer](  # noqa: PLR0913  # the question and its task, and what lo
         left = request.send_within()
         if left <= 0:  # the task is given up: another worker sends the block
             return DeliverEnding("passing", reason=TOO_LATE)
-        header["send_within_s"] = left
+        header["send_by"] = time.monotonic() + left
     try:
         write_frame(host.outgoing, header, question.body, request.block_cap)
         return _answer(host, request, question, package_log or PackageLog(claimed, redactor), lookups, calls)
