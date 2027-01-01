@@ -72,11 +72,15 @@ UNKNOWN_SECRET = "(an unknown secret)"  # noqa: S105 - a placeholder name, not a
 
 @dataclass(frozen=True)
 class Target:
-    """What a change is to: a connection's setting or secret, by name, and the version it read, if it says."""
+    """What a change is to: a connection's setting or secret, by name, and the version it read, if it says.
+
+    `seen_addresses` is the fingerprint of the addresses a sign-in secret was entered for, if it says.
+    """
 
     connection: str
     name: str
     seen_version: int | None = None
+    seen_addresses: str | None = None
 
 
 @dataclass(frozen=True)
