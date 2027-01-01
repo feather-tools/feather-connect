@@ -102,3 +102,13 @@ def test_a_secret_the_new_address_removed_is_refused_naming_the_addresses(site: 
     set_value(site.store, site.context, "write.base_url", OTHER_BASE_URL)
 
     assert alert_of(save(operator, form)) == (409, ADDRESSES_CHANGED)
+
+
+def test_a_save_that_names_no_addresses_is_refused_and_keeps_nothing(site: Site, operator: TestClient) -> None:
+    form = opened_form(operator)
+    named = form.select_one("input[name=addresses]")
+    assert named is not None
+    named.decompose()
+
+    assert alert_of(save(operator, form)) == (409, ADDRESSES_CHANGED)
+    assert set_secrets(site) == ["read.client-secret"]
