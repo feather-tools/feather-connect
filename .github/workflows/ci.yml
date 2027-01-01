@@ -71,6 +71,9 @@ jobs:
       - run: uv run --directory packages/templates/fcon-template-webhook-to-api deptry .
       # A migration on main is never edited, renamed or removed (design decision 6).
       - run: uv run scripts/check_migrations.py origin/main
+      # The documentation site builds: no broken link, no missing example (#233; pages.yml publishes it).
+      - run: uv run scripts/docs_site.py "$RUNNER_TEMP/docs-site"
+      - run: uv run --locked --project docs/site zensical build --strict --config-file "$RUNNER_TEMP/docs-site/mkdocs.yml"
 
   # One shard of the Python suite: whole test files, balanced by the recorded
   # seconds in scripts/pytest-file-seconds.json (scripts/pytest_shards.py).

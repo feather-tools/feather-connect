@@ -1,13 +1,16 @@
 # Builds and publishes this repository's GitHub Pages site (#235, ADR 0062). Publishing replaces the
-# whole site, so this one workflow owns all of it: today the package index under /simple/, rebuilt
-# from the wheels attached to every published release. The documentation site (#233) joins it here.
+# whole site, so this one workflow owns all of it: the documentation (#233, ADR 0069; docs/site/README.md),
+# made from the checkout, and the package index under /simple/, rebuilt from the wheels attached to every
+# published release.
 #
-# publish.yml starts it after a release. Running it again by hand is always safe, and is the repair
-# when the index is missing a release.
+# It runs on every merge to main, for the documentation, and publish.yml starts it after a release, for the
+# index. Running it again by hand is always safe, and is the repair when the index is missing a release.
 name: Pages site
 run-name: Pages site${{ inputs.asked_by && format(' for release run {0}', inputs.asked_by) }}
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       asked_by:
@@ -15,10 +18,13 @@ on:
         required: false
         type: string
 
-# One at a time, the newest last: each one reads every release there is when it starts.
+# One at a time, the newest last: each one reads every release there is when it starts. Every run waits its
+# turn (queue: max): by default a newer run cancels the one waiting, and a merge would then cancel the run a
+# release waits for.
 concurrency:
   group: pages
   cancel-in-progress: false
+  queue: max
 
 permissions:
   contents: read
@@ -33,6 +39,10 @@ jobs:
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --locked
+      - run: uv run scripts/docs_site.py "$RUNNER_TEMP/docs-site"
+      # From the repository's root, where the pages' examples are (docs/site/README.md).
+      - run: uv run --locked --project docs/site zensical build --strict --config-file "$RUNNER_TEMP/docs-site/mkdocs.yml"
       - name: Fetch the wheels of every published release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -44,10 +54,18 @@ jobs:
           while read -r tag; do
             gh release download "$tag" --pattern '*.whl' --dir wheels
           done < tags.txt
-      - run: uv run --no-project scripts/release.py index --wheels wheels --output site
+      # The index goes into the documentation's folder, as both are published together. Before the first release
+      # there is none to make. With a release, a wheel that is missing stops the run: nothing is published.
+      - name: Add the package index
+        run: |
+          if [ -s tags.txt ]; then
+            uv run --no-project scripts/release.py index --wheels wheels --output "$RUNNER_TEMP/docs-site/site"
+          else
+            echo "::notice::No release is published yet, so the site has no package index."
+          fi
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
-          path: site
+          path: ${{ runner.temp }}/docs-site/site
 
   deploy:
     name: Publish
