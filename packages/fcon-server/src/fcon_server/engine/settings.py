@@ -14,7 +14,8 @@ class Settings:
 
     `tries` is how many attempts a task gets for passing errors before it fails; the waits
     between them grow from `first_wait` to at most `longest_wait`; a "retry after" from the other
-    system is honoured up to `retry_after_cap`.
+    system is honoured up to `retry_after_cap`. A database error spends no try: the task fails once
+    its database errors have lasted `database_retry_for` (#202 group 1 D).
     """
 
     lease: timedelta
@@ -24,6 +25,7 @@ class Settings:
     first_wait: timedelta
     longest_wait: timedelta
     retry_after_cap: timedelta
+    database_retry_for: timedelta = timedelta(minutes=15)
 
 
 def default_settings() -> Settings:

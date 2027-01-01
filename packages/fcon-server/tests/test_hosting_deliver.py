@@ -27,6 +27,7 @@ from server_kit import ScriptedHost, a_delivery
 
 from fcon_sdk.boundary.blocks import arrow_stream
 from fcon_sdk.boundary.delivering import CrossingOutcome, SentPiece, decode_changes
+from fcon_sdk.boundary.host import TOO_LATE
 from fcon_sdk.boundary.secrets import Redactor
 from fcon_sdk.changes import Change, ChangeBlock, Outcome, Outcomes
 from fcon_sdk.values import Partition
@@ -136,6 +137,24 @@ class TestARealHost:
         assert ending.outcomes == Outcomes(
             {"1#0": Outcome("applied", dest_id="W-1"), "2#0": Outcome("applied", dest_id="W-2")}
         )
+
+    def test_a_block_whose_task_has_no_time_left_to_send_is_not_handed_to_the_package(
+        self, host: HostProcess, package: Package, claimed: ClaimedTask
+    ) -> None:
+        package.write()
+
+        ending = run_deliver(host, claimed, package.request(send_within=lambda: 0.0), BLOCK)
+
+        assert (ending.outcome, ending.reason) == ("passing", TOO_LATE)
+
+    def test_a_block_with_time_left_goes_with_that_time(
+        self, host: HostProcess, package: Package, claimed: ClaimedTask
+    ) -> None:
+        package.write()
+
+        ending = run_deliver(host, claimed, package.request(send_within=lambda: 30.0), BLOCK)
+
+        assert ending.outcome == "done"
 
     def test_the_pieces_sent_come_back_beside_their_outcomes(
         self, host: HostProcess, package: Package, claimed: ClaimedTask

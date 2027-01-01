@@ -294,7 +294,21 @@ def test_a_worker_runs_a_read_of_a_version_it_hosts_to_its_end(
         assert wait_for(lambda: task_state(store, tenant, read) == "done")
 
 
-def test_a_task_whose_store_fails_is_given_up_and_the_worker_goes_on(
+def test_a_task_whose_store_fails_is_tried_again_spending_no_try_and_the_worker_goes_on(
+    store: Store, tenant: Context, record_package: Callable[[str], HostedCode], monkeypatch: pytest.MonkeyPatch
+):
+    code = record_package(DATASETS)
+    read = queue_read(store, tenant, code.hosted.package)
+
+    def raising(*_args: object) -> None:
+        raise StoreError("the database went away")
+
+    monkeypatch.setattr(supervisor, "run_read", raising)
+    with worker_running(store, tenant, code):
+        assert wait_for(lambda: attempts_of(store, tenant, read) == ["retried: the database went away"])
+
+
+def test_a_task_whose_store_still_fails_as_it_ends_is_given_up_and_the_worker_goes_on(
     store: Store,
     tenant: Context,
     record_package: Callable[[str], HostedCode],
@@ -308,9 +322,24 @@ def test_a_task_whose_store_fails_is_given_up_and_the_worker_goes_on(
         raise StoreError("the database went away")
 
     monkeypatch.setattr(supervisor, "run_read", raising)
+    monkeypatch.setattr(supervisor, "retry_database_error", raising)
     caplog.set_level(logging.WARNING, logger="fcon.worker")
     with worker_running(store, tenant, code):
-        assert wait_for(lambda: "given up: the database went away" in caplog.text)
+        assert wait_for(lambda: "given up: the database went away; then the database went away" in caplog.text)
+
+
+def test_a_plan_whose_store_fails_is_tried_again_spending_no_try(
+    store: Store, tenant: Context, record_package: Callable[[str], HostedCode], monkeypatch: pytest.MonkeyPatch
+):
+    code = record_package(DATASETS)
+    _, plan_id = queue_run(store, tenant, code.hosted.package)
+
+    def raising(*_args: object) -> None:
+        raise StoreError("the database went away")
+
+    monkeypatch.setattr(supervisor, "run_plan", raising)
+    with worker_running(store, tenant):
+        assert wait_for(lambda: attempts_of(store, tenant, plan_id) == ["retried: the database went away"])
 
 
 def queue_run(store: Store, tenant: Context, package: str, dataset: str = "orders") -> tuple[UUID, UUID]:

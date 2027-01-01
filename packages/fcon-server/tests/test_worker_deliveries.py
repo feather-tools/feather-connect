@@ -25,20 +25,23 @@ from fcon_server.connections.tokens import WaitForSignIn
 from fcon_server.data.reading import start_read
 from fcon_server.data.snapshot import SnapshotError
 from fcon_server.data.versions import Dataset
-from fcon_server.delivery import order
+from fcon_server.delivery import operating, order
 from fcon_server.delivery.ledger import StateMoveError
 from fcon_server.delivery.left_behind import ROUTE_LEFT
 from fcon_server.delivery.order import Started
 from fcon_server.delivery.routes import RouteNotInCodeError
 from fcon_server.delivery.sending import LeaseLostError as LeaseLostAttemptError
 from fcon_server.delivery.sending import RecordsGoneError
+from fcon_server.engine import sweeper
 from fcon_server.engine.claims import ClaimedTask, claim
 from fcon_server.engine.errors import LeaseLostError
 from fcon_server.engine.settings import default_settings
+from fcon_server.engine.sweeper import wake_missed_deliveries
 from fcon_server.store.context import Context
 from fcon_server.store.errors import BusyError
 from fcon_server.store.ids import new_id
 from fcon_server.store.transaction import Store, Transaction
+from fcon_server.worker import supervisor
 from fcon_server.worker.deliveries import ATTEMPT_LEASE_LOST, run_deliver
 from fcon_server.worker.hosts import Host, HostedCode, start_host
 from fcon_server.worker.reads import RunningTask
@@ -125,6 +128,7 @@ class TaskRow:
     tries_spent: int
     host_crash_count: int
     wait_s: float
+    row_version: int
 
 
 @dataclass(frozen=True)
@@ -136,7 +140,7 @@ class Attempt:
 _ENTRY = "SELECT id FROM fcon.catalog_entry WHERE tenant_id = %(tenant_id)s AND name = %(name)s"
 _TASK = """
     SELECT state, tries_spent, host_crash_count,
-        extract(epoch FROM not_before - statement_timestamp())::float AS wait_s
+        extract(epoch FROM not_before - statement_timestamp())::float AS wait_s, row_version
     FROM fcon.task WHERE tenant_id = %(tenant_id)s AND id = %(id)s
 """
 _TASK_ERRORS = """
@@ -398,8 +402,10 @@ class TestTheLedgerSaysTriedAgain:
 
 
 class TestTheLedgerSaysWait:
-    def test_a_delivery_behind_a_failed_one_waits_the_longest_wait(self, warehouse: Warehouse, host: Host):
-        warehouse.seal(1)
+    def test_a_delivery_behind_a_failed_one_waits_for_it_taking_no_place_until_it_is_skipped(
+        self, warehouse: Warehouse, host: Host
+    ):
+        failed = warehouse.seal(1)
         warehouse.switch("refuse")
         deliver(warehouse, warehouse.claimed(), host)
         later = warehouse.seal(1, 2)
@@ -408,18 +414,60 @@ class TestTheLedgerSaysWait:
         deliver(warehouse, claimed, host)
 
         task = warehouse.task(claimed.id)
-        assert (task.state, task.tries_spent, warehouse.state(later)) == ("queued", 0, "waiting")
-        assert 14 * 60 < task.wait_s <= 15 * 60
+        assert (task.state, task.tries_spent, warehouse.state(later)) == ("waiting", 0, "waiting")
+        warehouse.ledger.run(lambda tx: operating.skip(tx, failed, "checked at the warehouse"))
+        assert (warehouse.task(claimed.id).state, warehouse.task(claimed.id).wait_s <= 0) == ("queued", True)
 
-    def test_a_delivery_behind_one_still_to_go_waits_a_minute(self, warehouse: Warehouse, host: Host):
+    def test_a_delivery_behind_one_still_to_go_is_woken_once_that_one_is_applied(
+        self, warehouse: Warehouse, host: Host
+    ):
         warehouse.seal(1)
-        warehouse.claimed()  # the earlier delivery's task, claimed and not yet run
+        first = warehouse.claimed()  # the earlier delivery's task, claimed and not yet run
         warehouse.seal(1, 2)
         claimed = warehouse.claimed()
 
         deliver(warehouse, claimed, host)
 
-        assert 55 < warehouse.task(claimed.id).wait_s <= 60
+        assert warehouse.task(claimed.id).state == "waiting"
+        deliver(warehouse, first, host)
+        assert (warehouse.task(claimed.id).state, warehouse.task(claimed.id).wait_s <= 0) == ("queued", True)
+
+    def test_a_delivery_whose_wake_was_missed_is_woken_by_the_sweeper_once_nothing_holds_it_up(
+        self, warehouse: Warehouse, host: Host, force_task: Callable[..., None], force_delivery: Callable[..., None]
+    ):
+        failed = warehouse.seal(1)
+        warehouse.switch("refuse")
+        deliver(warehouse, warehouse.claimed(), host)
+        warehouse.seal(1, 2)
+        claimed = warehouse.claimed()
+        deliver(warehouse, claimed, host)
+        sweep = lambda: wake_missed_deliveries(warehouse.ledger.store, warehouse.tenant)
+
+        force_task(warehouse.tenant, claimed.id, updated_at=datetime.now(UTC) - timedelta(minutes=1))
+        sweep()
+        assert warehouse.task(claimed.id).state == "waiting"  # the failed one still holds it up
+        force_delivery(warehouse.tenant, failed, state="skipped")  # skipped by a way that woke nothing
+        sweep()
+        assert warehouse.task(claimed.id).state == "queued"
+
+    def test_a_sweep_leaves_a_task_that_ran_and_waits_again_since_it_looked(
+        self, warehouse: Warehouse, host: Host, monkeypatch: pytest.MonkeyPatch, force_task: Callable[..., None]
+    ):
+        warehouse.seal(1)
+        warehouse.claimed()  # the earlier delivery's task, claimed and not yet run
+        warehouse.seal(1, 2)
+        claimed = warehouse.claimed()
+        deliver(warehouse, claimed, host)
+        looked = warehouse.task(claimed.id).row_version
+
+        def stale_scan(*_: object) -> list[object]:  # it ran, and parked for a budget, after the sweep looked
+            force_task(warehouse.tenant, claimed.id, waiting_reason="budget", row_version=looked + 2)
+            return [sweeper._ParkedTask(warehouse.tenant.tenant_id, claimed.id, looked)]  # pyright: ignore[reportPrivateUsage]
+
+        monkeypatch.setattr(sweeper, "_scan", stale_scan)
+        sweeper.wake_missed_deliveries(warehouse.ledger.store, warehouse.tenant)
+
+        assert warehouse.task(claimed.id).state == "waiting"
 
     def test_a_paused_route_waits_until_the_pause_ends_at_most_the_longest_wait(
         self, warehouse: Warehouse, host: Host, set_setting: Callable[[Context, UUID, str, str], None]
@@ -896,6 +944,80 @@ def test_a_database_error_reading_the_route_queues_the_task(
         raise BusyError
 
     monkeypatch.setattr("fcon_server.worker.deliveries._request", busy)
+
+    deliver(warehouse, claimed, host)
+
+    assert (warehouse.task(claimed.id).state, warehouse.task(claimed.id).tries_spent) == ("queued", 0)
+
+
+def test_a_database_that_kept_failing_past_the_limit_fails_the_task_and_its_delivery_saying_what_to_do(
+    warehouse: Warehouse, host: Host, monkeypatch: pytest.MonkeyPatch, force_task: Callable[..., None]
+):
+    delivery_id = warehouse.seal(1)
+    claimed = warehouse.claimed()
+    force_task(warehouse.tenant, claimed.id, database_failing_since=datetime.now(UTC) - timedelta(minutes=20))
+
+    def busy(*_: object, **__: object) -> None:
+        raise BusyError
+
+    monkeypatch.setattr("fcon_server.worker.deliveries._request", busy)
+
+    deliver(warehouse, claimed, host)
+
+    assert (warehouse.task(claimed.id).state, warehouse.state(delivery_id)) == ("failed", "failed")
+    assert "the database kept failing for 20 minutes" in str(warehouse.attempts(delivery_id)[-1].error_message)
+
+
+def test_a_deliver_task_the_supervisor_sees_end_on_a_database_error_is_given_up_to_the_sweeper(
+    warehouse: Warehouse, caplog: pytest.LogCaptureFixture
+):
+    warehouse.seal(1)
+    claimed = warehouse.claimed()
+
+    with caplog.at_level(logging.WARNING, logger="fcon.worker"):
+        supervisor._after_database_error(warehouse.store, warehouse.tenant, claimed, ENGINE, BusyError())  # pyright: ignore[reportPrivateUsage]
+
+    assert warehouse.task(claimed.id).state == "claimed"  # its delivery is ended with it by its own run
+    assert f"task {claimed.id}: given up" in caplog.text
+
+
+def test_a_database_that_kept_failing_fails_the_task_and_leaves_a_delivery_no_longer_to_go(
+    warehouse: Warehouse,
+    host: Host,
+    monkeypatch: pytest.MonkeyPatch,
+    force_task: Callable[..., None],
+    force_delivery: Callable[..., None],
+):
+    delivery_id = warehouse.seal(1)
+    claimed = warehouse.claimed()
+    force_task(warehouse.tenant, claimed.id, database_failing_since=datetime.now(UTC) - timedelta(minutes=20))
+    force_delivery(warehouse.tenant, delivery_id, state="skipped")  # an operator skipped it meanwhile
+
+    def busy(*_: object, **__: object) -> None:
+        raise BusyError
+
+    monkeypatch.setattr("fcon_server.worker.deliveries._request", busy)
+
+    deliver(warehouse, claimed, host)
+
+    assert (warehouse.task(claimed.id).state, warehouse.state(delivery_id)) == ("failed", "skipped")
+
+
+def test_a_database_that_kept_failing_as_the_delivery_moved_queues_the_task(
+    warehouse: Warehouse, host: Host, monkeypatch: pytest.MonkeyPatch, force_task: Callable[..., None]
+):
+    warehouse.seal(1)
+    claimed = warehouse.claimed()
+    force_task(warehouse.tenant, claimed.id, database_failing_since=datetime.now(UTC) - timedelta(minutes=20))
+
+    def busy(*_: object, **__: object) -> None:
+        raise BusyError
+
+    def moved(*_: object, **__: object) -> None:  # an operator moved it as the worker failed it
+        raise StateMoveError("a delivery cannot move from held to applying")
+
+    monkeypatch.setattr("fcon_server.worker.deliveries._request", busy)
+    monkeypatch.setattr("fcon_server.delivery.recording.fail_unstarted", moved)
 
     deliver(warehouse, claimed, host)
 

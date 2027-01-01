@@ -59,12 +59,15 @@ class _Ended:
 # count, spends `tries` tries and, given a `wait`, sets its "not before" that long after the
 # database's clock (ADR 0029); the attempt's row is written from the row it gives back, so none is
 # written when the token was stale. The attempt's outcome is the new state, `retried` for one back
-# in the queue; its number follows the task's earlier attempts.
+# in the queue; its number follows the task's earlier attempts. A database error's retry keeps when its
+# errors began, or starts it; any other ending clears it (#202 group 1 D).
 _END = """
     WITH ended AS (
         UPDATE fcon.task
         SET state = %(state)s, claim_count = 0, tries_spent = tries_spent + %(tries)s,
             not_before = coalesce(statement_timestamp() + %(wait)s::interval, not_before),
+            database_failing_since = CASE WHEN %(database_error)s
+                THEN coalesce(database_failing_since, statement_timestamp()) END,
             updated_at = %(now)s, updated_by = %(engine)s, row_version = row_version + 1
         WHERE tenant_id = %(tenant_id)s AND id = %(id)s AND state = 'claimed' AND claim_token = %(claim_token)s
         RETURNING tenant_id, id, state
@@ -101,6 +104,7 @@ def _end(tx: Transaction, claimed: ClaimedTask, state: str, **changes: object) -
         "wait": None,
         "error_class": None,
         "error_message": None,
+        "database_error": False,
         "now": tx.now(),
         "engine": ENGINE,
         **changes,
@@ -174,6 +178,59 @@ def retry(
         return "failed"
     wait = retry_wait(settings, max(try_number, 1), jitter(), error.retry_after)
     _end(tx, claimed, "queued", wait=wait, **recorded)
+    return "queued"
+
+
+@dataclass(frozen=True)
+class _Failing:
+    """How long a task's database errors have lasted, by the database's clock; none before this one."""
+
+    lasted: timedelta
+
+
+# Fenced by the claim's token, as the ending that follows it is.
+_FAILING = """
+    SELECT coalesce(statement_timestamp() - database_failing_since, interval '0') AS lasted FROM fcon.task
+    WHERE tenant_id = %(tenant_id)s AND id = %(id)s AND state = 'claimed' AND claim_token = %(claim_token)s
+"""
+
+
+def database_kept_failing(lasted: timedelta, message: str) -> str:
+    """What a task failed for good on database errors says: how long, the last error, and what to do."""
+    minutes = max(1, round(lasted.total_seconds() / 60))
+    return (
+        f"the database kept failing for {minutes} minutes: {message}. Check that the database runs, has room"
+        " and lets the server in (docs/runbook.md, A task fails because the database kept failing); then retry"
+        " a delivery, or start its flow's run again"
+    )
+
+
+def retry_database_error(  # noqa: PLR0913  # the task and its settings, the error, and two hooks with defaults
+    tx: Transaction,
+    claimed: ClaimedTask,
+    settings: Settings,
+    message: str,
+    jitter: Callable[[], float] = random.random,
+    also_failing: Callable[[str], object] = lambda _reason: None,
+) -> Literal["queued", "failed"]:
+    """Ends the claimed task's attempt on a database error: queued again spending no try, or failed once they lasted too long.
+
+    The task keeps when its database errors began. It waits about as long as they have lasted so far,
+    from `first_wait` to at most `longest_wait`, shortened by `jitter()`, so a short outage is ridden
+    out; once they have lasted `settings.database_retry_for` it fails for good, saying what to do
+    (#202 group 1 D), and `also_failing` is given that reason first, in the same transaction, for
+    what must fail with it. Raises `LeaseLostError` when the claim's token is no longer the task's.
+    """
+    found = tx.fetch_one(_Failing, _FAILING, {"id": claimed.id, "claim_token": claimed.claim_token})
+    if found is None:
+        raise LeaseLostError
+    if found.lasted >= settings.database_retry_for:
+        reason = database_kept_failing(found.lasted, message)
+        also_failing(reason)
+        _end(tx, claimed, "failed", error_class="lasting", error_message=reason)
+        return "failed"
+    wait = min(max(found.lasted, settings.first_wait), settings.longest_wait) * (1 - jitter() / 2)
+    _end(tx, claimed, "queued", wait=wait, error_class="passing", error_message=message, database_error=True)
     return "queued"
 
 

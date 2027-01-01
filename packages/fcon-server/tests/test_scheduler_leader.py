@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 
 import psycopg
 import pytest
+from database_kit import free_the_scheduler
 from psycopg import conninfo
 
 from fcon_server.engine.leader import (
@@ -19,6 +20,7 @@ from fcon_server.engine.leader import (
     lock_connection,
     scheduling,
     server_name,
+    stalled_since,
 )
 from fcon_server.store.clock import FixedClock
 from fcon_server.store.context import Context
@@ -34,8 +36,12 @@ type NewLeadership = Callable[[str], Leadership]
 
 @pytest.fixture
 def new_leadership(database_url: str) -> Iterator[NewLeadership]:
-    """A maker of leaderships on the session's database, each stepped down when the test ends."""
+    """A maker of leaderships on the session's database, each stepped down when the test ends.
+
+    The lease is ended before and after: a leader whose connection broke leaves its lease to run out.
+    """
     made: list[Leadership] = []
+    free_the_scheduler(database_url)
 
     def make(server: str) -> Leadership:
         leadership = Leadership(database_url, server, FixedClock(AT))
@@ -45,6 +51,7 @@ def new_leadership(database_url: str) -> Iterator[NewLeadership]:
     yield make
     for leadership in made:
         leadership.step_down()
+    free_the_scheduler(database_url)
 
 
 def leader_row(url: str) -> tuple[object, ...]:
@@ -252,3 +259,121 @@ def test_a_database_that_lets_a_server_in_but_not_lead_is_said_once_while_it_las
     leadership.step_down()
 
     assert caplog.text.count("cannot try to schedule") == 1
+
+
+def run_out_lease(url: str, ago: str = "1 second") -> None:
+    """The leader's lease ran out `ago`, as when its server froze and renewed it no more."""
+    with psycopg.connect(url, autocommit=True) as connection:
+        connection.execute(
+            "UPDATE fcon.scheduler_leader SET lease_ends_at = statement_timestamp() - %s::interval", [ago]
+        )
+
+
+def test_a_second_server_takes_over_once_a_frozen_leaders_lease_runs_out(
+    database_url: str, new_leadership: NewLeadership
+):
+    frozen, second = new_leadership("host-a:1"), new_leadership("host-b:2")
+    term = frozen.hold()
+    assert term is not None
+    assert second.hold() is None  # while its lease lasts
+
+    run_out_lease(database_url)
+
+    assert second.hold() == term + 1
+
+
+def test_a_frozen_leader_that_wakes_after_a_takeover_writes_nothing_and_stops_leading(
+    store: Store, tenant: Context, database_url: str, new_leadership: NewLeadership
+):
+    frozen, second = new_leadership("host-a:1"), new_leadership("host-b:2")
+    stale = frozen.hold()
+    assert stale is not None
+    run_out_lease(database_url)
+    second.hold()
+
+    with pytest.raises(LostLeadershipError), store.transaction(tenant) as tx:
+        check_term(tx, stale)
+    assert frozen.hold() is None
+
+
+def test_a_term_whose_lease_ran_out_writes_nothing_though_none_took_over(
+    store: Store, tenant: Context, database_url: str, new_leadership: NewLeadership
+):
+    term = new_leadership("host-a:1").hold()
+    assert term is not None
+    run_out_lease(database_url)
+
+    with pytest.raises(LostLeadershipError), store.transaction(tenant) as tx:
+        check_term(tx, term)
+
+
+def test_a_leader_renews_its_lease_at_each_hold(database_url: str, new_leadership: NewLeadership):
+    leader = new_leadership("host-a:1")
+    term = leader.hold()
+    run_out_lease(database_url, "-1 second")  # a second left
+
+    assert leader.hold() == term
+    assert new_leadership("host-b:2").hold() is None
+
+
+def test_nothing_is_stalled_while_a_server_leads(store: Store, tenant: Context, new_leadership: NewLeadership):
+    new_leadership("host-a:1").hold()
+
+    with store.transaction(tenant) as tx:
+        assert stalled_since(tx) is None
+
+
+def test_nothing_scheduled_for_minutes_is_stalled_since_the_lease_ran_out(
+    store: Store, tenant: Context, database_url: str, new_leadership: NewLeadership
+):
+    new_leadership("host-a:1").hold()
+    run_out_lease(database_url, "4 minutes")
+
+    with store.transaction(tenant) as tx:
+        since = stalled_since(tx)
+        shown = scheduling(tx)
+
+    assert since is not None
+    assert shown is None
+
+
+def test_a_leader_that_cannot_end_its_lease_as_it_steps_down_says_so_and_lets_it_run_out(
+    new_leadership: NewLeadership, caplog: pytest.LogCaptureFixture
+):
+    leader = new_leadership("host-a:1")
+    leader.hold()
+    leader._session().close()  # pyright: ignore[reportPrivateUsage]  # its connection broke
+
+    with caplog.at_level(logging.WARNING, logger="fcon.scheduler"):
+        leader.step_down()
+
+    assert "host-a:1 could not end its lease" in caplog.text
+
+
+def test_each_decisions_check_renews_the_lease_so_a_long_step_keeps_its_turn(
+    store: Store, tenant: Context, database_url: str, new_leadership: NewLeadership
+):
+    term = new_leadership("host-a:1").hold()
+    assert term is not None
+    run_out_lease(database_url, "-1 second")  # a second left, a step well under way
+
+    with store.transaction(tenant) as tx:
+        check_term(tx, term)
+
+    with psycopg.connect(database_url) as connection:
+        row = connection.execute(
+            "SELECT lease_ends_at - statement_timestamp() > interval '15 seconds' FROM fcon.scheduler_leader"
+        ).fetchone()
+    assert row == (True,)
+
+
+def test_a_leader_whose_lease_ran_out_renews_nothing_and_takes_the_turn_again_in_a_new_term(
+    database_url: str, new_leadership: NewLeadership
+):
+    leader = new_leadership("host-a:1")
+    term = leader.hold()
+    assert term is not None
+    run_out_lease(database_url)  # it froze past its lease, and no other server took over
+
+    assert leader.hold() is None
+    assert leader.hold() == term + 1

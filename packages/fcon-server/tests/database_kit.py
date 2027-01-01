@@ -4,6 +4,9 @@
 from January 2026 up to the real one, which that upgrade no longer makes. A test whose clock says a month before
 the real one then still finds a partition for its audit rows, however far the real date moves on. Production
 upgrades and writes only by the real clock, so it needs none of this.
+
+`free_the_scheduler`: ends the scheduler's lease, as its running out does, so a test's server takes the turn at
+once although an earlier test's leader was frozen, broke off or was taken over (#257).
 """
 
 from datetime import UTC, date, datetime
@@ -37,3 +40,9 @@ def upgraded_for_tests(url: str) -> None:
                 )
             )
             month = _next_month(month)
+
+
+def free_the_scheduler(url: str) -> None:
+    """Ends the scheduler's lease, as its running out does: the next server to try takes the turn."""
+    with psycopg.connect(url, autocommit=True) as connection:
+        connection.execute("UPDATE fcon.scheduler_leader SET lease_ends_at = NULL")

@@ -63,3 +63,23 @@ def is_cancel_requested(tx: Transaction, claimed: ClaimedTask) -> bool:
     if found is None:
         raise LeaseLostError
     return found.is_cancel_requested
+
+
+@dataclass(frozen=True)
+class _Left:
+    """The seconds a claim's lease has left, by the database's clock."""
+
+    seconds: float
+
+
+# Fenced by the claim's token, as the renewal is; the lease's end and now, both by the database's clock (ADR 0029).
+_TIME_LEFT = """
+    SELECT extract(epoch FROM lease_ends_at - statement_timestamp())::float AS seconds FROM fcon.task
+    WHERE tenant_id = %(tenant_id)s AND id = %(id)s AND state = 'claimed' AND claim_token = %(claim_token)s
+"""
+
+
+def time_left(tx: Transaction, claimed: ClaimedTask) -> float:
+    """The seconds the claim's lease has left, by the database's clock; none once the claim is someone else's (#255)."""
+    found = tx.fetch_one(_Left, _TIME_LEFT, {"id": claimed.id, "claim_token": claimed.claim_token})
+    return 0.0 if found is None else max(0.0, found.seconds)

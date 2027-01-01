@@ -4,7 +4,7 @@
 tenant's own, for the engine's tests, whose runs and tasks name them by foreign key; `flow_id`:
 one flow of the test's tenant.
 `record_package`: a recorder of a package of a test's own, from its code, as a worker hosts it.
-`force_task`, `force_run`, `force_worker` and `force_test_request`: set a task's, a run's, a worker's or a
+`force_task`, `force_delivery`, `force_run`, `force_worker` and `force_test_request`: set a task's, a delivery's, a run's, a worker's or a
 connection test request's columns by hand, for the engine's tests that
 need a state no move makes yet, or a time the database's clock can't be moved to (ADR 0029).
 `warehouse`: a route of a dataset by day, and what the ledger's tests do to it (`server_kit.Ledger`).
@@ -170,6 +170,12 @@ def _forcer(database_url: str, table: str) -> Callable[..., None]:
 def force_task(database_url: str) -> Callable[..., None]:
     """A setter of one task's columns, on a connection of its own, committed at once."""
     return _forcer(database_url, "task")
+
+
+@pytest.fixture
+def force_delivery(database_url: str) -> Callable[..., None]:
+    """A setter of one delivery's columns, on a connection of its own, committed at once."""
+    return _forcer(database_url, "delivery")
 
 
 @pytest.fixture

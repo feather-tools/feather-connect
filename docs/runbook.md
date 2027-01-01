@@ -748,6 +748,20 @@ deliver`; `--json` gives it under `"waiting"`). What piles up says where to look
   delivery of their route and slice, while a route is paused, or while another sender holds the
   delivery (a minute, the pause, a lease): `fcon data deliveries <route>` says which.
 
+### A worker gives a task up: "no renewal came back in time"
+
+A worker renews the lease of each task it runs every 10 seconds. When a renewal hangs, or finds the
+claim another worker's, the worker gives the task up by its own clock as the lease runs out, whatever
+the database does: it stops the task's package, which sends no block after that, and logs "task …:
+given up, no renewal came back in time; the sweeper returns it" (#256, #255). The sweeper queues the
+task again within 30 seconds, and another worker, or this one, sends what is left; nothing is sent
+twice out of order.
+
+A package's process ends with its worker too: a worker killed alone, as when its machine runs out of
+memory, leaves nothing sending. One line now and then is a slow moment of the database; lines for many
+tasks at once are the database, or the line to it, in trouble: look at it first ("The server is up but
+not ready").
+
 ### Work waits for a budget
 
 A read, a delivery or a pushed dataset's fetch whose dataset or route names a budget stops when a
@@ -889,7 +903,7 @@ saying so.
 ### A flow doesn't run on its schedule
 
 `fcon workers` names the server scheduling (`scheduling: <host>:<pid> since <time>`). "no
-server schedules." means no `fcon server` holds the scheduler's lock: start one, or read the
+server schedules." means no `fcon server` holds the scheduler's turn: start one, or read the
 servers' `fcon.scheduler` log lines (a term taken or lost, the database out of reach). Every
 start is recorded: `fcon runs <flow>` shows a skipped run with its reason. "flow switched off"
 and "paused": the flow's `on` and `paused-until` (`fcon settings`). "previous run still going":
@@ -901,9 +915,41 @@ product doesn't know).
 When the clocks go back, a local time that happens twice starts once, at its first occurrence
 (#42): a schedule every minute or every hour has no starts during the repeated hour.
 
-The scheduler's lock needs a session of its own: behind a connection pooler in transaction mode
-several servers each think they hold it, and their ticks keep failing on a passed term ("term N
-lost"). Point the servers at Postgres directly, or at a pooler in session mode.
+The scheduler's turn is a lease of 60 seconds that the server scheduling renews at each tick (ADR
+0070). A server killed without stopping leaves it to run out: another server takes it over within a
+minute. One that froze and wakes finds its term passed, writes nothing, and logs "term N lost by
+<server>: its lease ran out, or another server took over".
+
+### Nothing is scheduled
+
+A server logs, as an error, "nothing has been scheduled since <time>: no server holds the
+scheduler's turn", once while it lasts, when no server has scheduled for three minutes (#257). The
+server that logs it can reach the database but doesn't get the turn, so look at the others:
+
+1. `fcon workers`: "no server schedules." with no server running means none is started; start one.
+2. A server running but not scheduling: read its `fcon.scheduler` log lines. "cannot try to
+   schedule" is the database out of its reach; a term lost again and again at each tick is a clock
+   or a connection that fails, named in the line.
+3. Every server's log says so: the database refuses the turn to all of them, as when it is read only
+   (a replica, or a restore still going); point the servers at the primary.
+
+Once a server takes the turn it logs "term N taken by <server>" and the error stops.
+
+### A task fails because the database kept failing
+
+A task whose run met an error of the product's own database (busy, out of room, refusing the server)
+is tried again with no try spent, first after a minute, then after about as long as the errors have
+lasted, up to 15 minutes. Once they have lasted `FCON_WORKER_DATABASE_RETRY_FOR` (15 minutes by
+default) the task fails, saying "the database kept failing for N minutes" and the last error (#202
+group 1 D). A delivery that had not started fails with it, so its route and slice go on.
+
+1. Look at the database: is it running, does it have room (`df` on its disk, the server's log), does
+   it let the servers in (the last error names what it refused)? `/readyz` says whether the server
+   reaches it.
+2. Once it works again, retry a failed delivery, as under "Failed deliveries"; a failed plan, read or
+   seal ends its run, so start the flow's run again instead.
+3. A database that is only slow for long spells: raise `FCON_WORKER_DATABASE_RETRY_FOR` on the
+   workers, in minutes (`docs/deploy.md`).
 
 ### A read fails "over its time limit"
 

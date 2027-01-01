@@ -296,6 +296,7 @@ class TestARealHost:
             "Path": "/bin",
             "COVERAGE_RUN": "1",
             "PYTHONPATH": os.pathsep.join(["/pkg", "/lib"]),
+            "FCON_WORKER_PID": str(os.getpid()),  # the host takes it out before any package code runs
         }
 
     def test_the_host_does_not_start_in_the_workers_folder(

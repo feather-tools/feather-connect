@@ -42,6 +42,7 @@ import random
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import timedelta
+from functools import partial
 from uuid import UUID
 
 from fcon_sdk.boundary.delivering import SentPiece
@@ -63,6 +64,7 @@ from fcon_server.delivery.order import BeingDelivered, Paused, Started, WaitingB
 from fcon_server.delivery.recording import ErrorKind
 from fcon_server.delivery.routes import RouteNotInCodeError
 from fcon_server.delivery.routes import route as route_in_code
+from fcon_server.engine import leases, waits
 from fcon_server.engine.attempts import (
     LastingError,
     PassingError,
@@ -72,6 +74,7 @@ from fcon_server.engine.attempts import (
     finish_cancelled,
     put_off,
     retry,
+    retry_database_error,
     retry_wait,
 )
 from fcon_server.engine.claims import ClaimedTask
@@ -103,7 +106,6 @@ log = logging.getLogger("fcon.worker")
 
 type Jitter = Callable[[], float]
 _ENDED_BY_ITS_SENDER = frozenset({"applied", "reversed"})  # a delivery that cannot start, ended meanwhile
-_FOR_A_PERSON = frozenset({"failed", "held"})  # an earlier delivery that waits for an operator or an approver
 GIVEN_UP = "given up"
 ATTEMPT_LEASE_LOST = "the delivery's attempt lease was lost"
 BLOCK_TIME_LIMIT_S = 900.0  # a block's, past which its host is stopped: the worker's setting overrides it
@@ -212,8 +214,19 @@ def _request(
         settings=values.settings,
         secrets=values.secrets,
         sign_in=values.sign_in,
+        send_within=partial(_send_within, store, context, task),
     )
     return _Request(request, values.handed)
+
+
+def _send_within(store: Store, context: Context, task: RunningTask) -> float:
+    """The seconds the task has left to send a block: its lease's, by the database's clock and fenced by its claim, and its renewal's.
+
+    Asked just before each block goes to its package, which sends nothing once it has passed (#255).
+    """
+    with store.transaction(context) as tx:
+        left = leases.time_left(tx, task.claimed)
+    return left if task.send_within is None else min(left, task.send_within())
 
 
 @dataclass(frozen=True)
@@ -294,10 +307,8 @@ def run_deliver(  # noqa: PLR0913  # what one deliver task needs, its blocks' ti
     except RouteNotInCodeError as err:  # found before its connection is asked for a token, or as the delivery starts
         host.is_spent = True  # it may be waiting for an answer that never comes
         ended = _without_route(store, context, task, err.route_id, jitter)
-    except StoreError as err:  # busy, or out of reach: tried again, as a seal is
-        with store.transaction(context) as tx:
-            error = PassingError(_database_failed(err), spends_try=False)
-            ended = retry(tx, claimed, task.settings, error, jitter)
+    except StoreError as err:  # busy, or out of reach: tried again, as a seal is, up to a limit in time
+        ended = _after_store_error(store, context, task, err, jitter)
     except Exception as err:  # noqa: BLE001  # an error of the hub's own: the task is left to the sweeper
         host.is_spent = True  # it may be waiting for an answer that never comes
         ended = _given_up(claimed, f"an unexpected {type(err).__name__}")
@@ -339,6 +350,27 @@ def _delivered(  # noqa: PLR0913  # the task, where it runs, its host, what the 
         finally:  # the package's log lines are kept however the task ends
             package_log.flush()
     return _wait(store, context, task, answer, timing.jitter)
+
+
+def _after_store_error(store: Store, context: Context, task: RunningTask, err: StoreError, jitter: Jitter) -> str:
+    """Ends the task on a database error before its delivery's attempt: queued again spending no try, or failed.
+
+    Once its database errors have lasted the limit (`retry_database_error`) the task fails, and its
+    delivery with it, if it is still to go, so its route and slice do not wait behind it for ever. A
+    delivery that moved meanwhile is left for its next start, and the task queued again.
+    """
+    delivery_id = _delivery_of(task.claimed)
+
+    def delivery_fails(tx: Transaction, reason: str) -> None:
+        if ledger.read(tx, delivery_id).state in _TO_GO:
+            recording.fail_unstarted(tx, delivery_id, reason)
+
+    reason = _database_failed(err)
+    try:
+        with store.transaction(context) as tx:
+            return retry_database_error(tx, task.claimed, task.settings, reason, jitter, partial(delivery_fails, tx))
+    except StateMoveError:  # the delivery moved meanwhile: its next start decides
+        return _requeued(store, context, task, jitter, reason)
 
 
 def _failed_unstarted(store: Store, context: Context, task: RunningTask, jitter: Jitter, reason: str) -> str:
@@ -417,17 +449,17 @@ def _without_route(store: Store, context: Context, task: RunningTask, gone: UUID
 def _wait(
     store: Store, context: Context, task: RunningTask, answer: WaitingBehind | Paused | BeingDelivered, jitter: Jitter
 ) -> str:
-    """Queues the task again, spending no try: after the pause, or a lease, or behind an earlier delivery.
+    """Queues the task again, spending no try, after the pause or a lease; behind an earlier delivery, parks it.
 
-    Behind one that is failed or held, which waits for a person, it waits the longest wait;
-    behind one still to go, a minute.
+    Parked, it waits for its predecessor, taking no worker's place, until the delivery in front ends and
+    wakes it (`deliver_tasks.wake_next`), or the sweeper finds it first in line (#254).
     """
     with store.transaction(context) as tx:
         if isinstance(answer, WaitingBehind):
-            wait = task.settings.longest_wait if answer.state in _FOR_A_PERSON else None
-            reason = f"waiting behind delivery {answer.delivery_id}, {answer.state}"
-            error = PassingError(reason, wait, spends_try=False)
-        elif isinstance(answer, Paused):
+            waits.wait(tx, task.claimed, "predecessor")
+            log.info("delivery %s waits behind %s, %s", _delivery_of(task.claimed), answer.delivery_id, answer.state)
+            return "waiting"
+        if isinstance(answer, Paused):
             until = answer.until - tx.now()
             error = PassingError(f"the route is paused until {answer.until}", until, spends_try=False)
         else:

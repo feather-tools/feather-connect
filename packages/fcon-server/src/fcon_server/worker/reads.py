@@ -28,7 +28,7 @@ cursor; one that never fits fails, lasting (call-budgets, design decisions 6 to 
 
 import logging
 import threading
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import cast
@@ -63,6 +63,7 @@ from fcon_server.engine.attempts import (
     put_off,
     rerun_after_rejection,
     retry,
+    retry_database_error,
     sign_in_rerun_used,
 )
 from fcon_server.engine.claims import ClaimedTask
@@ -175,6 +176,7 @@ class RunningTask:
 
     `key` is the worker's FCON_ENCRYPTION_KEY, which opens its connection's secrets; None when the
     worker has none. `allow_http` is FCON_SIGN_IN_ALLOW_HTTP, for simulated systems only.
+    `send_within`, when its renewal gives it, is the seconds left before the task is given up (#255).
     """
 
     claimed: ClaimedTask
@@ -182,6 +184,7 @@ class RunningTask:
     given_up: threading.Event = field(default_factory=threading.Event)
     key: EncryptionKey | None = field(default=None, repr=False)
     allow_http: bool = False
+    send_within: Callable[[], float] | None = field(default=None, repr=False, compare=False)
 
     @property
     def sign_in_kit(self) -> SignInKit:
@@ -605,7 +608,8 @@ def _opened(
     """The read to run: the one the task parked for its budget, or a new one; None once the task is tried again later.
 
     Its seals partway ask again for what they were not sure of (`_AskingAgain`). A slice with
-    another read open, or a database that failed, tries the task again later, spending no try.
+    another read open, or a database that failed, tries the task again later, spending no try; a
+    database that keeps failing fails it once its errors have lasted the limit (`retry_database_error`).
     """
     try:
         read = parked
@@ -616,10 +620,14 @@ def _opened(
             read = _started(store, context, _dataset(partition), partition, task.claimed)
         read.asks_again = _AskingAgain(store, context, partition.dataset_name)
         return read
-    except (ReadInProgressError, StoreError) as err:  # another read of the slice is open, or the database failed
+    except ReadInProgressError as err:  # another read of the slice is open
         spends_try = isinstance(err, OtherWayInProgressError)  # waiting is no failure, but for one that may never end
         with store.transaction(context) as tx:
             retry(tx, task.claimed, task.settings, PassingError(str(err), spends_try=spends_try))
+        return None
+    except StoreError as err:  # the database failed: tried again up to a limit in time (#202 group 1 D)
+        with store.transaction(context) as tx:
+            retry_database_error(tx, task.claimed, task.settings, str(err))
         return None
 
 

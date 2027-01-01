@@ -12,6 +12,7 @@ from datetime import UTC, datetime, timedelta
 import psycopg
 import pytest
 from crash_kit import CrashHub, Fault, Kill, Opens, WorkerKilled
+from database_kit import free_the_scheduler
 
 from fcon_server.engine.leader import Leadership
 from fcon_server.engine.scheduler_loop import SchedulerLoop
@@ -45,7 +46,7 @@ class Server:
         return False
 
     def end(self) -> None:
-        """Ends its session with the database, which frees the lead."""
+        """Steps down, which ends its lease, if its session with the database still lets it."""
         self._leadership.step_down()
 
 
@@ -189,12 +190,13 @@ def test_a_server_frozen_in_its_step_starts_nothing_once_another_took_over(sched
 
 
 def drop_the_leaders_session(database_url: str) -> None:
-    """The database gives up the session that holds the lead, as when its machine stops answering."""
+    """The leader's session is given up and its lease runs out, as when its machine stops answering."""
     with psycopg.connect(database_url) as connection:
         connection.execute(
             "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity"
             " WHERE application_name = 'fcon-scheduler' AND datname = current_database()"
         )
+    free_the_scheduler(database_url)
 
 
 @pytest.mark.parametrize("minutes_ahead", [3, -3], ids=["the first is ahead", "the first is behind"])

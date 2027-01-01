@@ -10,11 +10,15 @@ asked for it), so an event's change goes to the
 destinations as urgently as it was read; and since a route's deliveries of a slice go in order, it
 lends that trigger to the ones waiting in front of it, and to one tried again in front of it later
 (ADR 0056).
+A deliver task that finds an earlier delivery of its route and slice still to go waits for that
+predecessor, taking no worker's place; `wake_next` queues it again in the transaction that ends the one
+in front (#202 group 3, #254). The sweeper's `wake_missed_deliveries` is the safety net.
 """
 
 from dataclasses import dataclass
 from uuid import UUID
 
+from fcon_sdk.core.order import DONE_FOR_ORDERING
 from fcon_server.engine import ENGINE
 from fcon_server.engine.tasks import NewTask, add_task
 from fcon_server.engine.triggers import URGENT, Trigger
@@ -154,6 +158,28 @@ def add_deliver_task(tx: Transaction, route_id: UUID, delivery_id: UUID) -> None
     if trigger in URGENT:
         params = {"trigger": trigger, "delivery_id": delivery_id, "urgent": list(URGENT)}
         tx.execute(_LEND, params | {"now": tx.now(), "engine": ENGINE})
+
+
+# The open task of the route and slice's first delivery not done, when it waits for its predecessor. The
+# subquery reads the slice's deliveries as the caller's transaction left them, so a delivery that just
+# failed, still first, wakes nothing: the ones behind it wait for it.
+_WAKE_NEXT = """
+    UPDATE fcon.task SET state = 'queued', waiting_reason = NULL, not_before = statement_timestamp(),
+        updated_at = %(now)s, updated_by = %(engine)s, row_version = row_version + 1
+    WHERE tenant_id = %(tenant_id)s AND kind = 'deliver' AND state = 'waiting' AND waiting_reason = 'predecessor'
+        AND delivery_id = (
+            SELECT id FROM fcon.delivery
+            WHERE tenant_id = %(tenant_id)s AND route_id = %(route_id)s AND partition_id = %(partition_id)s
+                AND state <> ALL(%(done)s)
+            ORDER BY commit_number, id LIMIT 1
+        )
+"""
+
+
+def wake_next(tx: Transaction, route_id: UUID, partition_id: UUID) -> None:
+    """Queues again the task of the route and slice's first delivery not done, when it waits for its predecessor."""
+    params = {"route_id": route_id, "partition_id": partition_id, "done": sorted(DONE_FOR_ORDERING)}
+    tx.execute(_WAKE_NEXT, params | {"now": tx.now(), "engine": ENGINE})
 
 
 def borrow_urgency(tx: Transaction, task_id: UUID, delivery_id: UUID) -> bool:

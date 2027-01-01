@@ -8,6 +8,7 @@ real process (its environment, its output, its exit) is tested with the supervis
 import io
 import textwrap
 import threading
+import time
 import uuid
 from collections.abc import Callable, Iterator
 from datetime import timedelta
@@ -21,7 +22,7 @@ import pytest
 from fcon_sdk.boundary.blocks import CrossingRecord, decode_block, encode_block
 from fcon_sdk.boundary.delivering import CrossingOutcome, decode_outcomes, encode_changes
 from fcon_sdk.boundary.frames import Frame, ProtocolError, read_frame, write_frame
-from fcon_sdk.boundary.host import OUT_OF_MEMORY_EXIT, serve
+from fcon_sdk.boundary.host import OUT_OF_MEMORY_EXIT, TOO_LATE, serve
 from fcon_sdk.boundary.secrets import Redactor, secrets_for_task
 from fcon_sdk.boundary.web import CallMeter, WebAnswer, WebClient
 from fcon_sdk.changes import Change, Retry
@@ -1024,6 +1025,16 @@ class TestADelivery:
         outcomes = answered(host(deliver_task(package(WAREHOUSE + SPLIT_PER_LINE), reverse=True)))
 
         assert [(each.change_id, each.key) for each in outcomes] == [("1#0", "1"), ("2#0", "2"), ("3#0", "3")]
+
+    def test_a_block_whose_time_to_send_ran_out_sends_nothing_and_is_tried_again(self, package: WritePackage) -> None:
+        frames = host(deliver_task(package(WAREHOUSE), send_by=time.monotonic()))
+
+        end = ending(frames)
+        assert (end["outcome"], end["reason"]) == ("passing", TOO_LATE)
+        assert not [frame for frame in frames if frame.type == "log"]  # the destination wrote nothing
+
+    def test_a_block_with_time_left_to_send_goes(self, package: WritePackage) -> None:
+        assert len(answered(host(deliver_task(package(WAREHOUSE), send_by=time.monotonic() + 30)))) == 3
 
     def test_a_route_transforms_error_is_lasting(self, package: WritePackage) -> None:
         end = ending(host(deliver_task(package(WAREHOUSE + FAILING_TRANSFORM))))

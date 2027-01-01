@@ -30,7 +30,9 @@ from uuid import UUID
 
 from fcon_sdk.boundary.lockdown import HostLimits
 from fcon_server.connections.sealing import EncryptionKey
+from fcon_server.engine.attempts import retry_database_error
 from fcon_server.engine.claims import ClaimedTask, claim
+from fcon_server.engine.errors import LeaseLostError
 from fcon_server.engine.settings import Settings, default_settings
 from fcon_server.engine.triggers import URGENT
 from fcon_server.hosting.process import AS_THE_WORKER, HostSetup
@@ -195,7 +197,7 @@ def _run_supervised(
     try:
         supervised(store, context, RunningTask(claimed, settings.engine, renewal.given_up), settings)
     except StoreError as err:
-        log.warning("task %s: given up: %s", claimed.id, err)
+        _after_database_error(store, context, claimed, settings.engine, err)
     finally:
         renewal.finish()
 
@@ -215,7 +217,12 @@ def _run_hosted(
     try:
         renewal = Renewal(store, context, claimed, settings.engine, lambda: host.stop("lease_lost"))
         task = RunningTask(
-            claimed, settings.engine, renewal.given_up, settings.encryption_key, settings.sign_in_allow_http
+            claimed,
+            settings.engine,
+            renewal.given_up,
+            settings.encryption_key,
+            settings.sign_in_allow_http,
+            renewal.send_within,
         )
         limit_s = None if kind.time_limit_s is None else kind.time_limit_s(settings)
         renewal.start()
@@ -223,11 +230,30 @@ def _run_hosted(
             with stopped_past(host, limit_s):
                 kind.run(store, context, task, host, hosts.code(hosted), settings)
         except StoreError as err:
-            log.warning("task %s: given up: %s", claimed.id, err)
+            _after_database_error(store, context, claimed, settings.engine, err)
         finally:
             renewal.finish()
     finally:
         hosts.give_back(claimed.tenant_id, hosted, host)
+
+
+def _after_database_error(
+    store: Store, context: Context, claimed: ClaimedTask, engine: Settings, err: StoreError
+) -> None:
+    """Ends a task its run left on a database error: queued again spending no try, or failed past the limit in time.
+
+    A claim lost, or a database still failing, gives it up instead: the sweeper returns it once its
+    lease has run out (#202 group 1 D). So does a deliver task: its own run ends it with its delivery
+    (`deliveries._after_store_error`), and one that gets here could not.
+    """
+    if isinstance(err, LeaseLostError) or claimed.kind == "deliver":  # another worker's now, or a delivery's own to end
+        log.warning("task %s: given up: %s", claimed.id, err)
+        return
+    try:
+        with store.transaction(context) as tx:
+            retry_database_error(tx, claimed, engine, str(err))
+    except (StoreError, LeaseLostError) as again:
+        log.warning("task %s: given up: %s; then %s", claimed.id, err, again)
 
 
 def _claimed(

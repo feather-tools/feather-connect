@@ -107,7 +107,7 @@ And the delivery of version 1 shows a failed attempt, saying the warehouse could
 ```
 
 ### Requirement: A slice's versions go in order
-The system SHALL start a slice's delivery on a route only once every earlier delivery of that slice on that route is done, and show which one it waits behind; other slices and routes go on.
+The system SHALL start a slice's delivery on a route only once every earlier delivery of that slice on that route is done, and show which one it waits behind; other slices and routes go on. The next one goes as soon as the one in front of it is done, not a minute later.
 
 #### Scenario: A later version waits behind a failed one
 
