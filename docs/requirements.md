@@ -449,9 +449,9 @@ Each must pass before the milestone it belongs to is released.
 
 | ID | Target | Checked by | M |
 |---|---|---|---|
-| Q-01 | Webhook received to destination updated: 30 s or less for 95 in 100 events (aim: 5 s), at 50 events a second | Performance tests | M1 |
-| Q-02 | At least 15,000 rows a second per worker from source to spool in M1, and 20,000 in M2 (owner, 30-Nov-2026; #48) | Performance tests | M1 |
-| Q-03 | At least 5 million records a day per environment on the smallest supported deployment | Performance tests | M1 |
+| Q-01 | Webhook received to destination updated: 30 s or less for 95 in 100 events (aim: 5 s), at 50 events a second | The weekly load run (#283). Missed until #254 is fixed | M1 |
+| Q-02 | At least 15,000 rows a second per worker from source to spool in M1, and 20,000 in M2 (owner, 30-Nov-2026; #48) | The weekly load run (#283): a first load of a million new records, until its version is sealed | M1 |
+| Q-03 | At least 5 million records a day per environment on the smallest supported deployment: one server and one worker sharing 2 processors and 4 GB, and as much again for Postgres (owner, 1-Jan-2027) | The weekly load run (#283) | M1 |
 | Q-04 | No delivery lost or doubled when any process is killed, the database restarts, or the network is slow | The crash tests, and the weekly durability run (#47) | M1 |
 | Q-05 | A server restart costs a running task at most one retry. At most 5 minutes of data lost and 1 hour to restore after a failure | The crash tests (#47), restore rehearsal | M1 |
 | Q-06 | From a clean install, a demo flow is on the dashboard within 5 minutes | Release checklist | M1 |
@@ -466,7 +466,7 @@ Each must pass before the milestone it belongs to is released.
 | Q-15 | The smallest production deployment runs on one machine, with no paid licence | Design review | M1 |
 | Q-16 | A 100-million-row extract completes using the object-storage spool | Performance tests | M2 |
 | Q-17 | With several tenants, a request with another tenant's ids is refused on every address and tool | Cross-tenant tests | MX |
-| Q-18 | A webhook is acknowledged within 200 ms, whatever its destinations are doing | Performance tests | M1 |
+| Q-18 | A webhook is acknowledged within 200 ms for 99 in 100 (owner, 1-Jan-2027), whatever its destinations are doing | The weekly load run (#283) | M1 |
 | Q-19 | The newest version of a record always wins: an older version never overwrites a newer one, in the hub's data or at a destination, whatever reads, pushes, manual syncs, force pushes, retries or replays run side by side or finish out of order (owner, 25-Dec-2026) | Fault tests, code review. Inside the hub, for events, comparisons and full reads: built and checked by 18 fault tests (#206); syncs by id and force pushes: built, with fault tests (#208); polls side by side: #207 | M1 |
 
 ## 10. Limits the product keeps

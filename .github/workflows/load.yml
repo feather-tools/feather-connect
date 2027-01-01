@@ -1,0 +1,68 @@
+# The load run (Q-01, Q-02, Q-03, Q-18, #283): how fast the hub is, beside its targets and the last runs. Weekly on main,
+# and by hand before a release. Never on a pull request or in the merge queue: it takes an hour, and times on a
+# shared machine vary too much to block someone else's change. docs/runbook.md, How fast is it, says what each number means.
+name: Load tests
+
+on:
+  schedule:
+    - cron: "17 5 * * 0" # Sundays, 05:17 UTC, when the durability run is over
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+
+permissions:
+  actions: read # the reports of earlier runs
+  contents: read
+
+jobs:
+  run:
+    runs-on: ubuntu-latest # 4 processors and 16 GB for a public repository; a run is compared only with those on the same kind of processor
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: "**/uv.lock"
+      - run: uv sync --locked --all-packages
+      - run: docker pull postgres:18
+      - name: The last runs on main
+        # Finished runs, slow ones included: a slowdown that is accepted becomes the usual speed. A run that could not
+        # finish kept no report, and a report is kept for 90 days, so a run without one is passed over.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p earlier reports
+          gh run list --repo "$GITHUB_REPOSITORY" --workflow load.yml --branch main --status completed --limit 20 \
+            --json databaseId --jq '.[].databaseId' |
+            while read -r id; do
+              gh run download "$id" --repo "$GITHUB_REPOSITORY" --name load-report --dir "earlier/$id" ||
+                echo "run $id has no report"
+            done
+      - name: Load run
+        run: |
+          uv run scripts/load_run.py --earlier earlier --out reports/load.json --logs logs | tee reports/load.txt
+          exit "${PIPESTATUS[0]}"
+      - name: Report
+        if: ${{ always() }}
+        run: |
+          {
+            echo "## Load run"
+            echo '```'
+            cat reports/load.txt
+            test -s reports/load.txt || echo "It did not finish: the step's log says why."
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() && hashFiles('reports/load.json') != '' }}
+        with:
+          name: load-report
+          path: reports/load.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() }}
+        with:
+          name: load-logs
+          path: logs/

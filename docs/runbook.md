@@ -1553,6 +1553,38 @@ each route before the workers start, with the destination's owner when in doubt:
   not finish, and says at which step. One killed outright can leave its container:
   `docker rm -f -v $(docker ps -aq --filter label=fcon-durability-run)`.
 
+### How fast is it
+
+- **What it is:** `scripts/load_run.py` measures the speeds `docs/requirements.md` § 9 promises. Each measurement
+  starts a hub of its own on an empty database: one server and one worker, with Postgres in Docker.
+
+  | Number | How it is measured | Too slow |
+  |---|---|---|
+  | First load (Q-02) | A million new records read by one worker, until their version is sealed. Three times; the middle one counts | Under 15,000 records a second |
+  | Webhook to destination (Q-01) | 50 events a second for 5 minutes, after a minute to warm up | 95 in 100 take more than 30 s |
+  | Webhook answered (Q-18) | The same 5 minutes, and 5 more with a destination that does not answer | 99 in 100 take more than 200 ms |
+  | Records a day (Q-03) | Changed records for 20 minutes, as fast as they are sent, scaled to a day. The server and the worker share 2 processors and 4 GB, and Postgres has as much | Under 5 million |
+  | The cost of an approval rule (#185) | 100,000 changed records sent without a rule, then with one that lets them through | Reported only |
+
+- **When:** every Sunday, by the workflow "Load tests" (the report is in the run's summary), and before each release
+  (the release checklist, in the `AGENTS.md` § Project). By hand, on Linux, with Docker and `postgres:18` pulled:
+  `uv run scripts/load_run.py`, about 45 minutes; `--only first-load` for one measurement, `--out <file>` to keep
+  the report as JSON, `--earlier <folder>` to compare with the reports in it, `--logs <folder>` to keep the hubs' logs.
+- **What fails the run**, with exit code 1: a number that misses its target, or one that is more than 20% worse than the
+  middle of the last 4 runs on `main` on the same kind of processor. GitHub's machines differ, so the report names
+  the processor. With fewer than 3 such runs, only the target counts. Exit code 2: the run could not finish.
+- **A known miss** is a target the product is known not to reach yet. Its issue is in `KNOWN_MISSES`
+  (`scripts/load_report.py`); the report says so first, and the run does not fail for it. The change that
+  closes the issue takes the mark out. Releasing with one is the owner's decision.
+- **If it is too slow:** start the workflow again first, as one run can land on a busy machine. If it stays slow,
+  compare the commit in the last good report with this one's, and measure both on one machine with `--only`. Open an
+  issue with both reports. A slowdown that is accepted stops failing by itself after about three runs, as long as the
+  target is met.
+- **What it does not show:** the bulk loads' source and destination are made on the spot and answer at once, so a real
+  system adds its own time. Each report is kept for 90 days on its workflow run; a release's report goes on its pull
+  request, which keeps it. One killed outright can leave containers, as the durability run can:
+  `docker rm -f -v $(docker ps -aq --filter label=fcon-durability-run)`.
+
 ## Alerts
 
 None yet. Each alert a change adds gets an entry here: what it means, who is affected, first
