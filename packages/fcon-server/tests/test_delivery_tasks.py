@@ -77,7 +77,7 @@ def test_a_delivery_made_waiting_gets_a_deliver_task_of_its_routes_flow_and_vers
 
 
 def test_a_delivery_of_a_route_needing_approval_gets_a_deliver_task_to_be_judged_by(store: Store, tenant: Context):
-    dataset_id, routes = a_catalog(store, tenant, {"warehouse": {"settings": {"approval": "always"}}})
+    dataset_id, routes = a_catalog(store, tenant, {"warehouse": {"settings": {"approval": "every-delivery"}}})
     warehouse = Ledger(store, tenant, dataset_id, routes["warehouse"])
 
     delivery_id = warehouse.seal(an_order(1))

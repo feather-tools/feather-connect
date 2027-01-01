@@ -395,6 +395,9 @@ def _not_ready(check: DatabaseCheck) -> tuple[str, tuple[str, ...]]:
                 " point FCON_DATABASE_URL at it, then run: fcon db upgrade"
             )
             return what, (todo,)
+        case database.Problem.BEHIND if status.is_too_old:
+            too_old = database_too_old()
+            return too_old.what, too_old.todo
         case database.Problem.BEHIND:
             return f"the database is {_upgrades(len(status.waiting))} behind this version.", (RUN_UPGRADE,)
         case database.Problem.AUDIT_MONTH_MISSING:
@@ -474,6 +477,15 @@ def upgrade_changed(name: str) -> Problem:
     )
 
 
+def database_too_old() -> Problem:
+    """The problem when the database was made before the starting schema (ADR 0068)."""
+    return Problem(
+        Level.ERROR,
+        "the database was made by a version from before the first release, and can't be upgraded.",
+        ("Drop it, create it again empty, and run: fcon db upgrade. What it holds is lost.",),
+    )
+
+
 def waiting_for_upgrade() -> str:
     """Not a problem: another upgrade holds the database for a moment."""
     return "waiting for another upgrade of the database to finish..."
@@ -527,11 +539,6 @@ def passwords_differ() -> Problem:
 def no_such_user(name: str) -> Problem:
     """The problem when no user has the name."""
     return Problem(Level.ERROR, f"no user is named {name}.", ("See who there is: fcon users list",))
-
-
-def role_retired(reason: str) -> Problem:
-    """The problem when the role given is retired; `reason` says so and which to give instead."""
-    return Problem(Level.ERROR, f"{reason}.")
 
 
 def only_administrator(reason: str) -> Problem:

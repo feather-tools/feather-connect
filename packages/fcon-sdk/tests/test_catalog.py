@@ -290,17 +290,6 @@ def test_a_dataset_read_from_a_table_lists_its_rows_with_their_sources(
     ]
 
 
-def test_a_dataset_read_from_a_table_says_its_host_fetches_through_a_rows_source(shop: fc.Source, crm: fc.Destination):
-    """Newest-version-wins, design decision 7: a package built with an earlier library says nothing, so fetches none."""
-    sales = fc.Dataset(
-        "sales", fc.Slices("store", [fc.Slice("store-01", source=shop)]), key="sale_id", change=fc.Full()
-    )
-
-    dataset = item(catalog(fc.Flow("store-sales", sales, to=[crm])), "datasets", "shop-flows.sales")
-
-    assert dataset["slices"]["fetches_by_row"] is True
-
-
 def test_a_flow_over_a_table_lists_its_rows_with_their_schedules(shop: fc.Source, crm: fc.Destination):
     table = fc.Slices(
         "store", [fc.Slice("store-01", source=shop, schedule="5 * * * *"), fc.Slice("store-02", source=shop)]

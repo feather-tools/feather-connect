@@ -37,7 +37,6 @@ class ClaimedTask:
     package_version: str
     partition_id: UUID | None
     delivery_id: UUID | None
-    interval_at: datetime | None
     claim_token: UUID = field(repr=False)  # never in a log line or an error message (design § Threats)
     claim_count: int
     tries_spent: int

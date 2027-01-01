@@ -671,7 +671,7 @@ def test_a_fetch_within_its_own_time_limit_outlasts_the_seal_time_limit(
 def test_a_task_runs_bound_to_its_tenant_for_the_log(store: Store, tenant: Context, monkeypatch: pytest.MonkeyPatch):
     now = datetime.now(UTC)
     claimed = ClaimedTask(
-        tenant.tenant_id, new_id(), "plan", None, new_id(), "1.0.0", None, None, None, new_id(), 1, 0, now, now
+        tenant.tenant_id, new_id(), "plan", None, new_id(), "1.0.0", None, None, new_id(), 1, 0, now, now
     )
     seen: list[str | None] = []
 

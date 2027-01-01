@@ -22,7 +22,6 @@ from typing import Literal, LiteralString
 type AcrossTenants = Literal[
     "claim",
     "expired_leases",
-    "missed_task_wakes",
     "missed_run_wakes",
     "ended_day_runs",
     "scheduled_flows",
@@ -79,14 +78,6 @@ _CLAIM = """
             task.trigger = ANY(%(urgent)s::text[]) AS is_urgent
         FROM fcon.task AS task
         WHERE task.state = 'queued' AND task.not_before <= statement_timestamp()
-            AND (
-                task.waits_for_task_id IS NULL
-                OR EXISTS (
-                    SELECT FROM fcon.task AS predecessor
-                    WHERE predecessor.tenant_id = task.tenant_id AND predecessor.id = task.waits_for_task_id
-                        AND predecessor.state = 'done'
-                )
-            )
             AND (NOT %(only_urgent)s OR task.trigger = ANY(%(urgent)s::text[]))
             AND (%(kinds)s::text[] IS NULL OR task.kind = ANY(%(kinds)s::text[]))
             AND (
@@ -167,7 +158,7 @@ _CLAIM = """
     FROM chosen
     WHERE task.tenant_id = chosen.tenant_id AND task.id = chosen.id
     RETURNING task.tenant_id, task.id, task.kind, task.run_id, task.flow_id, task.package_version,
-        task.partition_id, task.delivery_id, task.interval_at, task.claim_token, task.claim_count,
+        task.partition_id, task.delivery_id, task.claim_token, task.claim_count,
         task.tries_spent, task.lease_ends_at, statement_timestamp() AS claimed_at, task.is_hosted,
         task.trigger
 """
@@ -181,19 +172,6 @@ _EXPIRED_LEASES = """
     WHERE state = 'claimed' AND lease_ends_at < statement_timestamp()
 """
 
-# The sweeper's scan for tasks still waiting for a predecessor that is done: the transaction that
-# finished the predecessor missed waking them. Params: none.
-_MISSED_TASK_WAKES = """
-    SELECT task.tenant_id, task.id, task.kind, task.run_id
-    FROM fcon.task AS task
-    WHERE task.state = 'waiting' AND task.waiting_reason = 'predecessor'
-        AND EXISTS (
-            SELECT FROM fcon.task AS predecessor
-            WHERE predecessor.tenant_id = task.tenant_id AND predecessor.id = task.waits_for_task_id
-                AND predecessor.state = 'done'
-        )
-"""
-
 # The sweeper's scan for the plan task of each flow's (and slice's, and kind's: polls and
 # comparisons queue apart) oldest queued run still waiting for its predecessor run (the overlap
 # queue), when no run of its flow, slice and kind is running or queued before it:
@@ -203,7 +181,7 @@ _MISSED_RUN_WAKES = """
     FROM fcon.task AS plan
     JOIN fcon.run AS run ON run.tenant_id = plan.tenant_id AND run.id = plan.run_id
     WHERE plan.kind = 'plan' AND plan.state = 'waiting' AND plan.waiting_reason = 'predecessor'
-        AND plan.waits_for_task_id IS NULL AND run.state = 'queued'
+        AND run.state = 'queued'
         AND NOT EXISTS (
             SELECT FROM fcon.run AS earlier
             WHERE earlier.tenant_id = run.tenant_id AND earlier.flow_id = run.flow_id
@@ -466,7 +444,6 @@ _SEALED_UNDER_ANOTHER_KEY = """
 STATEMENTS: Mapping[AcrossTenants, LiteralString] = {
     "claim": _CLAIM,
     "expired_leases": _EXPIRED_LEASES,
-    "missed_task_wakes": _MISSED_TASK_WAKES,
     "missed_run_wakes": _MISSED_RUN_WAKES,
     "ended_day_runs": _ENDED_DAY_RUNS,
     "scheduled_flows": _SCHEDULED_FLOWS,

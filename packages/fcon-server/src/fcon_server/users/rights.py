@@ -6,9 +6,6 @@ fresh on each request. A refusal is audited against the tenant, as the caller (d
 Deciding holds needs a grant besides the role (delivery-ledger, design decision 9):
 `require_hold_approver`. A token that may only publish is refused every action but publishing,
 whatever its role (package-registry, design decision 7).
-
-The developer role is retired (ADR 0052): `role_given` refuses it from a form or a command, and
-`role_kept` reads it in the database as an operator's.
 """
 
 from dataclasses import dataclass
@@ -19,7 +16,6 @@ from fcon_server.store.tables import TENANT
 from fcon_server.store.transaction import Store
 
 ONLY_PUBLISH = "the token may only publish"  # a publishing token's refusal (package-registry, spec)
-_RETIRED = "developer"  # the role there is no longer (ADR 0052)
 
 
 class Role(StrEnum):
@@ -33,32 +29,6 @@ class Role(StrEnum):
     def rank(self) -> int:
         """The role's place, from 0 for a viewer up to the administrator's."""
         return list(Role).index(self)
-
-
-class RetiredRoleError(Exception):
-    """The role someone gives is the developer's, which is retired."""
-
-    def __init__(self) -> None:
-        super().__init__("the developer role is retired: give the operator role instead")
-
-
-def role_given(text: str) -> Role:
-    """The role someone gives, in a form or a command.
-
-    Raises `RetiredRoleError` for the developer's, and `ValueError` for any other text that is no role.
-    """
-    if text == _RETIRED:
-        raise RetiredRoleError
-    return Role(text)
-
-
-def role_kept(text: str) -> Role:
-    """The role the database keeps, a developer's read as an operator's.
-
-    During an upgrade the version before may still write one after the rows were changed: that
-    person must still get in.
-    """
-    return Role.OPERATOR if text == _RETIRED else Role(text)
 
 
 class Action(StrEnum):

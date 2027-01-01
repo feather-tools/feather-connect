@@ -483,7 +483,7 @@ class Route:
     write_mode: WriteMode = "upsert"
     dedupe_key: str | None = None
     renamed_from: str | None = None
-    approval: Approval | Mode | Literal["always", "per-record"] | None = None
+    approval: Approval | Mode | None = None
     budget: str | None = None
     review: Review | None = None
     transforms: list[Transform] = field(default_factory=list[Transform], init=False)

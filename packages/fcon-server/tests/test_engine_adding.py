@@ -236,16 +236,6 @@ def test_a_run_with_another_start_goes_in(store: Store, tenant: Context, flow_id
         assert add_run(tx, NewRun(flow_id=flow_id, **start)) is not None  # pyright: ignore[reportArgumentType]
 
 
-def test_a_second_poll_task_for_a_flow_and_interval_creates_nothing(
-    store: Store, tenant: Context, flow_id: UUID, run_id: UUID
-):
-    poll = NewTask(kind="read", flow_id=flow_id, package_version="1.0.0", run_id=run_id, interval_at=LATER)
-
-    first, second = add_twice(store, tenant, add_task, poll)
-
-    assert first is not None and second is None
-
-
 # -- a run that has ended takes no more tasks (review round 1) -------------------
 
 

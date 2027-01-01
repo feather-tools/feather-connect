@@ -182,17 +182,10 @@ def test_the_roles_offered_are_the_three(client: TestClient):
     assert words(page(client, OLIVE), "#role option") == roles
 
 
-RETIRED = "The developer role is retired: give the operator role instead."
-
-
-@pytest.mark.parametrize(
-    ("role", "refusal"),
-    [("developer", RETIRED), ("king", "Choose one of the roles in the list.")],
-    ids=["retired", "none"],
-)
-def test_a_role_no_list_offers_is_refused(site: Site, client: TestClient, role: str, refusal: str):
-    adding = send(client, page(client, "/users?add=yes"), "Add user", name="dee", role=role, **DOUBLE)
-    changing = send(client, page(client, OLIVE), "Change role", role=role)
+def test_a_role_no_list_offers_is_refused(site: Site, client: TestClient):
+    refusal = "Choose one of the roles in the list."
+    adding = send(client, page(client, "/users?add=yes"), "Add user", name="dee", role="king", **DOUBLE)
+    changing = send(client, page(client, OLIVE), "Change role", role="king")
 
     assert (alert_of(adding), alert_of(changing)) == ((400, refusal), (400, refusal))
     kept = {user.name: user.role for user in list_users(site.store, site.as_role(Role.ADMINISTRATOR))}

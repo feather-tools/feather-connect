@@ -45,7 +45,7 @@ def workers_view(who: Who, listing: WorkerListing) -> WorkersView:
             badge="state-failed" if each.is_gone else "state-succeeded",
             code_version=each.code_version,
             hosts=tuple(f"{hosted.package} {hosted.version}" for hosted in each.hosts),
-            isolation=each.isolation or "–",
+            isolation=each.isolation,
             last_heard_at=when(each.last_heard_at),
         )
         for each in listing.workers

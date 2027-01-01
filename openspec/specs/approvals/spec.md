@@ -763,16 +763,13 @@ Then the page shows every choice unticked but every delete
 And the page says every delete can't be unticked, because the flow requires it
 ```
 
-### Requirement: A rule is written one way, with symbols
-The system SHALL write a rule with symbols, such as "price change > 30%" for a price that moves more than 30% or "price < 1.00" for a price below 1.00, on the pages, at the command line and in a flow. A rule written in the earlier words still holds as before, and is shown with symbols.
+### Requirement: A rule is written with symbols alone
+The system SHALL write a rule with symbols, such as "price change > 30%" for a price that moves more than 30% or "price < 1.00" for a price below 1.00, on the pages, at the command line and in a flow, and refuse a rule written any other way, saying what a rule is.
 
-#### Scenario: A rule saved in words is shown with symbols
+#### Scenario: A rule written in words is refused
 
 ```gherkin
 Given a dataset of prices, split by store, delivered to the route "tills"
-And the tills hold 200 items of store 12, item 1001 among them at 100.00
-And the operator has set the rule "price moves over 30%" on "tills" at the command line
-When item 1001 of store 12 changes to 200.00 and the prices are delivered
-Then item 1001 waits for approval on "tills", because its "price moves from 100.00 to 200.00, more than 30%"
-And the settings of "tills" show that rule as "price change > 30%"
+When the operator tries to set the rule "price moves over 30%" on "tills" at the command line
+Then the command is refused, saying a rule is written like "price change > 30%"
 ```

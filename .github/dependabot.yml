@@ -3,9 +3,9 @@
 # only once it is a week old (cooldown), so a bad one has time to be pulled.
 version: 2
 updates:
-  # The uv workspace (one lock file) and the acceptance suite's own project.
+  # The uv workspace (one lock file), the acceptance suite's own project and the documentation site's.
   - package-ecosystem: uv
-    directories: ["/", "/acceptance-tests"]
+    directories: ["/", "/acceptance-tests", "/docs/site"]
     schedule:
       interval: monthly
     cooldown:

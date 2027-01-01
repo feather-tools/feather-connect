@@ -62,7 +62,8 @@ def upgrade_database(settings: DatabaseSettings, clock: Clock, out: TextIO, err:
     """Apply every waiting upgrade through the owner's address, and print what was applied on `out`.
 
     `clock` stamps when each upgrade ran. While another upgrade holds the database, a line saying so goes to `err`.
-    Raises ProblemError when the database cannot be used, or when an upgrade that ran has changed since.
+    Raises ProblemError when the database cannot be used, when an upgrade that ran has changed since, or
+    when the database was made before the starting schema.
     """
     setting = (
         "FCON_MIGRATION_DATABASE_URL"
@@ -78,6 +79,8 @@ def upgrade_database(settings: DatabaseSettings, clock: Clock, out: TextIO, err:
     )
     if result.changed:
         raise ProblemError(problems.upgrade_changed(result.changed[0]))
+    if result.is_too_old:
+        raise ProblemError(problems.database_too_old())
     for line in upgrade_lines(result):
         print(line, file=out)
 
@@ -100,8 +103,12 @@ def status_lines(status: MigrationStatus) -> list[str]:
 def show_status(settings: DatabaseSettings, out: TextIO) -> None:
     """Print every upgrade with its state, then a count, on `out`; read through the app's address, changing nothing.
 
-    Raises ProblemError when the database cannot be used.
+    Raises ProblemError when the database cannot be used, or was made before the starting schema: its
+    upgrades would read as newer than this version, when it can only be made again.
     """
     _usable(settings.database_url, "FCON_DATABASE_URL")
-    for line in status_lines(migration_status(settings.database_url)):
+    status = migration_status(settings.database_url)
+    if status.is_too_old:
+        raise ProblemError(problems.database_too_old())
+    for line in status_lines(status):
         print(line, file=out)

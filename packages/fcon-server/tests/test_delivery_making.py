@@ -203,7 +203,7 @@ def test_a_record_moved_out_of_a_slice_sends_no_old_slice_to_a_route_of_changes(
 
 @pytest.mark.parametrize(
     "approval",
-    ["every-delivery", "always", "every-record", "per-record", "exceptions", "by-group", "watch", "never"],
+    ["every-delivery", "every-record", "exceptions", "by-group", "watch", "never"],
 )
 def test_a_delivery_is_made_waiting_whatever_the_routes_approval(
     store: Store, tenant: Context, new_catalog: NewCatalog, set_setting: SetSetting, approval: str
@@ -220,7 +220,7 @@ def test_a_moved_out_delivery_needing_approval_is_made_waiting_too(
     store: Store, tenant: Context, new_catalog: NewCatalog, set_setting: SetSetting
 ):
     dataset_id, routes = new_catalog(tenant, {"warehouse": {"write_mode": "replace_slice"}})
-    set_setting(tenant, routes["warehouse"], "approval", "always")
+    set_setting(tenant, routes["warehouse"], "approval", "every-delivery")
     read_once(store, tenant, dataset_id, [an_order(1001)], None)
 
     read_once(store, tenant, dataset_id, [an_order(1001, day="2026-10-19")], None)
@@ -401,7 +401,7 @@ def test_a_version_that_will_need_approval_supersedes_a_failed_delivery(
     set_setting(tenant, routes["warehouse"], "supersede-automatically", "on")
     read_once(store, tenant, dataset_id, [an_order(1001)], None)
     failed = fail_first_delivery(store, tenant, dataset_id)
-    set_setting(tenant, routes["warehouse"], "approval", "always")
+    set_setting(tenant, routes["warehouse"], "approval", "every-delivery")
 
     read_once(store, tenant, dataset_id, [an_order(1001, amount="12.00")], [ON_18_OCT])
 

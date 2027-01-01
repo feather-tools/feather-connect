@@ -138,6 +138,11 @@ release, its report on the release's pull request (`docs/runbook.md`, How durabl
    workflow needs a new version, since a tag is never moved. When only "Package index" failed, the
    release is out: run "Pages site" (`pages.yml`) again.
 
+**The documentation site** (owner, 28-Dec-2026, #233; ADR 0069) is made from the repository at each merge:
+`docs/`, the packages' READMEs, and a reference taken from the code. Link to a file as GitHub follows it;
+code in a page is a file in `docs/examples/` that a test runs. Checks builds it and stops at a broken link.
+How to see it, and to add a page: [`docs/site/README.md`](docs/site/README.md).
+
 **Conventions** (one line each; the reasons are in [`adr/`](adr/)):
 
 1. Settings come only from `FCON_*` environment variables, and from `.env` in development.
@@ -193,7 +198,8 @@ release, its report on the release's pull request (`docs/runbook.md`, How durabl
     0020). Checked by review.
 15. Migrations expand, then contract: a migration only adds (tables, columns that are optional or
     have a default); removing or renaming waits for a later release; a migration that ran is never
-    edited. The code review checks every migration against this.
+    edited. One exception, made once: the starting schema, which replaced the migrations from before the
+    first release (ADR 0068). The code review checks every migration against this.
 16. Flow and package code never reaches the store or gets the product's database address; only
     the server and the worker do.
 17. Code follows the `maintainable-code` skill. Checked by ruff: every public file, class and
