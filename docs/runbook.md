@@ -430,9 +430,12 @@ machine, with an operator's token; one without runs in the server's container, a
   sign-in removes the old kind's secrets too. "Must be set again: its address changed" means the
   secret is still kept, for an address the side no longer uses, such as when a new version gives the
   side another address: its card then says "Set for another address", and a version that needs it
-  can't be switched on until it is set again.
+  can't be switched on until it is set again. "The addresses of shop-erp's write side were
+  changed by someone else since you opened this form" means the address changed while the secret was
+  being entered on the page, or the page was open since before an upgrade: nothing was saved.
 - **First checks:** the audit log has the secret's removal, with the reason "the address changed" or
   "another kind of sign-in was chosen", beside the change that caused it. No value is in it.
+  A secret that was never set has no removal: the log has the address's change and the refused save.
 - **What to do:** make sure the new address is the right one, then set the secret again, on the
   page or with `fcon connections set-secret <name> <side>.<secret> --reason "..."`. When the
   address was changed by mistake, put it back; the secret must be typed again all the same.
@@ -1600,6 +1603,42 @@ each route before the workers start, with the destination's owner when in doubt:
   at the same exact moments, so look in the logs around the failure before the example's time first. Open an issue
   with the report and the logs, and write the fault as a crash test: those repeat exactly. Exit code 2: the run could
   not finish, and says at which step. One killed outright can leave its container:
+  `docker rm -f -v $(docker ps -aq --filter label=fcon-durability-run)`.
+
+### How fast is it
+
+- **What it is:** `scripts/load_run.py` measures the speeds `docs/requirements.md` § 9 promises. Each measurement
+  starts a hub of its own on an empty database: one server and one worker, with Postgres in Docker.
+
+  | Number | How it is measured | Too slow |
+  |---|---|---|
+  | First load (Q-02) | A million new records read by one worker, until their version is sealed. Three times; the middle one counts | Under 15,000 records a second |
+  | Webhook to destination (Q-01) | 50 events a second for 5 minutes, after a minute to warm up | More than 5 in 100 take over 30 s |
+  | Webhook answered (Q-18) | The same 5 minutes, and 5 more with a destination that does not answer | More than 1 in 100 take over 200 ms, in the slower of the two |
+  | Records a day (Q-03) | Changed records for 20 minutes, as fast as they are sent, scaled to a day. The server and the worker share 2 processors and 4 GB, and Postgres has as much | Under 5 million |
+  | The cost of an approval rule (#185) | 100,000 changed records sent without a rule, then with one that lets them through | Reported only |
+
+- **When:** every Sunday, by the workflow "Load tests" (the report is in the run's summary), and before each release
+  (the release checklist, in the `AGENTS.md` § Project). By hand, on Linux, with Docker and `postgres:18` pulled:
+  `uv run scripts/load_run.py`, about 45 minutes, on a Python of uv's own (`UV_MANAGED_PYTHON=1` for `uv sync`); `--only first-load` for one measurement, `--out <file>` to keep
+  the report as JSON, `--earlier <folder>` to compare with the reports in it, `--logs <folder>` to keep the hubs' logs.
+- **What fails the run**, with exit code 1: a number that misses its target, or one that is more than 20% worse than the
+  middle of the last 4 runs on `main` on the same kind of processor. GitHub's machines differ, so the report names
+  the processor, and how many runs it could compare with. With fewer than 3 such runs, only the target counts. Exit code 2: the run could not finish, or did not measure the
+  whole load (a webhook that took no event, a load with records missing, a report it could not keep); the job fails too.
+- **A known miss** is a target the product is known not to reach yet. Its issue is in `KNOWN_MISSES`
+  (`scripts/load_report.py`); the report says so first, and the run does not fail for it, unless it is 20%
+  worse than usual. A number that varies too much from run to run is marked so, and is not compared until then. The change that closes the issue takes the mark out. Releasing with one is the owner's decision.
+- **Known misses on 1-Jan-2027**, from two trials on GitHub's runner: the first load (#48), 12,900 and 16,100 records a second
+  on two processors, and the webhook's answer (#148), 2.3 s and 216 ms. Webhook to destination took 13 s and 10 s, and the
+  smallest setup sent 328 and 428 million records a day.
+- **If it is too slow:** start the workflow again first, as one run can land on a busy machine. If it stays slow,
+  compare the commit in the last good report with this one's, and measure both on one machine with `--only`. Open an
+  issue with both reports. A slowdown that is accepted stops failing by itself after about three runs, as long as the
+  target is met.
+- **What it does not show:** the bulk loads' source and destination are made on the spot and answer at once, so a real
+  system adds its own time. Each report is kept for 90 days on its workflow run; a release's report goes on its pull
+  request, which keeps it. One killed outright can leave containers, as the durability run can:
   `docker rm -f -v $(docker ps -aq --filter label=fcon-durability-run)`.
 
 ## Alerts

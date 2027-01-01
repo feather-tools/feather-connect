@@ -18,11 +18,11 @@ import sys
 import threading
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Generator, Mapping
+from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, LiteralString
+from typing import Any, ClassVar, LiteralString
 
 import psycopg
 from process_tree import kill_tree
@@ -187,7 +187,15 @@ def database_command(name: str, port: int) -> list[str]:
 
 @dataclass
 class Hub:
-    """A run's hub: its database, its processes by name, and the operator's commands."""
+    """A run's hub: its database, its processes by name, and the operator's commands.
+
+    The load tests' hub (`load_hub.py`) is this one with a package, processes and settings of its own: what it
+    changes is `package`, `module`, `workers`, `code`, `prepare`, `database`, `process_command` and `remove`.
+    """
+
+    package: ClassVar[str] = PACKAGE
+    module: ClassVar[str] = MODULE
+    workers: ClassVar[Sequence[str]] = ("worker-1", "worker-2")
 
     folder: Path
     urls: Mapping[str, str]  # each of the shop's systems' address, by its dataset
@@ -203,7 +211,7 @@ class Hub:
         self.processes: dict[str, subprocess.Popen[bytes]] = {}
         self.token = ""
         kept = {name: value for name, value in os.environ.items() if not name.startswith("FCON_")}
-        self.environment = kept | {
+        self.environment: dict[str, str] = kept | {
             "FCON_DATABASE_URL": f"postgresql://postgres:feather@127.0.0.1:{self.relay.port}/postgres",
             "FCON_SECRET_KEY": secrets.token_urlsafe(32),
             "FCON_ENCRYPTION_KEY": base64.urlsafe_b64encode(secrets.token_bytes(32)).decode(),
@@ -229,18 +237,30 @@ class Hub:
             for name in list(self.processes):
                 self.kill(name)
             with contextlib.suppress(DrillError, OSError, subprocess.SubprocessError):
-                run_command(["docker", "rm", "-f", "-v", self.container])
+                self.remove()
 
     def _set_up(self) -> None:
-        run_command(database_command(self.container, self.database_port))
+        run_command(self.database())
         self.wait_database()
         self.fcon("db", "upgrade")
-        package = self.folder / PACKAGE
+        package = self.folder / self.package
         self._write_package(package)
         definitions = self.folder / "definitions.json"
-        script = [sys.executable, "-c", _DEFINITIONS, str(definitions), MODULE, PACKAGE, VERSION]
+        script = [sys.executable, "-c", _DEFINITIONS, str(definitions), self.module, self.package, VERSION]
         run_command(script, env=self.environment | {"PYTHONPATH": str(package / "src")}, cwd=self.folder)
         self.fcon("catalog", "record", str(definitions))
+        self.prepare()
+        for name in (*self.server_ports, *self.workers):
+            self.start(name)
+        for name in self.server_ports:
+            wait_until(lambda name=name: self.is_ready(name), f"{name} is ready", self.pace, START_WITHIN_S)
+
+    def database(self) -> list[str]:
+        """The command that starts its Postgres."""
+        return database_command(self.container, self.database_port)
+
+    def prepare(self) -> None:
+        """What an operator does before the first start: the webhooks' secrets, the approver, and which flows are on."""
         for dataset in (ORDERS, COMPARED):
             words = ("connections", "set-secret", "shop", f"{dataset}_webhook", "--reason", "the durability run")
             self.fcon(*words, stdin=SECRET + "\n")
@@ -252,22 +272,25 @@ class Hub:
         self.token = next(line.strip() for line in told.splitlines() if line.startswith("fcon_"))
         for dataset in (ORDERS, POLLED, COMPARED):
             self.set(f"{dataset}-out", "on", "on" if dataset == ORDERS else "off")
-        for name in ("server-1", "server-2", "worker-1", "worker-2"):
-            self.start(name)
-        for name in self.server_ports:
-            wait_until(lambda name=name: self.is_ready(name), f"{name} is ready", self.pace, START_WITHIN_S)
+
+    def remove(self) -> None:
+        """Removes its container."""
+        run_command(["docker", "rm", "-f", "-v", self.container])
 
     def _write_package(self, folder: Path) -> None:
-        code = folder / "src" / MODULE
+        code = folder / "src" / self.module
         code.mkdir(parents=True)
         (folder / "pyproject.toml").write_text(
-            f'[project]\nname = "{PACKAGE}"\nversion = "{VERSION}"\ndescription = "The durability run\'s package."\n'
+            f'[project]\nname = "{self.package}"\nversion = "{VERSION}"\ndescription = "A run\'s package."\n'
             'requires-python = ">=3.14"\ndependencies = ["fcon-sdk"]\n',
             encoding="utf-8",
         )
         (folder / "fcon.toml").write_text("contract = 1\n", encoding="utf-8")
-        filled = CODE % {"urls": dict(self.urls), "slices": self.slices, "compare_every_min": self.compare_every_min}
-        (code / "__init__.py").write_text(filled, encoding="utf-8")
+        (code / "__init__.py").write_text(self.code(), encoding="utf-8")
+
+    def code(self) -> str:
+        """The code of the run's package."""
+        return CODE % {"urls": dict(self.urls), "slices": self.slices, "compare_every_min": self.compare_every_min}
 
     def fcon(self, *words: str, stdin: str = "") -> str:
         """An operator's `fcon` command on the hub's machine: what it printed."""
@@ -275,7 +298,7 @@ class Hub:
 
     def set(self, entry: str, setting: str, value: str) -> None:
         """An operator's value of an entry's setting."""
-        self.fcon("settings", "set", f"{PACKAGE}.{entry}", setting, value)
+        self.fcon("settings", "set", f"{self.package}.{entry}", setting, value)
 
     # -- its processes -----------------------------------------------------------------------------------
 
@@ -284,16 +307,20 @@ class Hub:
         if name in self.server_ports:
             words = ("server", "--host", "127.0.0.1", "--port", str(self.server_ports[name]))
         else:
-            words = ("worker", "--package", str(self.folder / PACKAGE))
+            words = ("worker", "--package", str(self.folder / self.package))
         with (self.folder / f"{name}.log").open("ab") as log:
             self.processes[name] = subprocess.Popen(  # noqa: S603 - the workspace's own fcon
-                fcon_command(*words),
+                self.process_command(words),
                 cwd=self.folder,
                 env=self.environment,
                 stdin=subprocess.DEVNULL,
                 stdout=log,
                 stderr=subprocess.STDOUT,
             )
+
+    def process_command(self, words: Sequence[str]) -> list[str]:
+        """The `fcon` command of a server or a worker as this machine runs it."""
+        return fcon_command(*words)
 
     def kill(self, name: str) -> None:
         """Kills the process of that name, and its packages' with it."""
@@ -346,7 +373,9 @@ class Hub:
         store = Store(OneConnectionEach(self.direct_url, "fcon-durability-run"), SystemClock(), new_id)
         query: LiteralString = "SELECT id FROM fcon.catalog_entry WHERE tenant_id = %(tenant_id)s AND name = %(name)s"
         with store.transaction(Context(DEFAULT_TENANT, "system:durability", "durability")) as tx:
-            flow = required(tx.fetch_one(_Id, query, {"name": f"{PACKAGE}.{dataset}-out"}), f"the flow of {dataset}")
+            flow = required(
+                tx.fetch_one(_Id, query, {"name": f"{self.package}.{dataset}-out"}), f"the flow of {dataset}"
+            )
             run_id = add_run(tx, NewRun(flow.id, "hand", start_key=secrets.token_hex(8)))
             add_task(tx, NewTask("plan", flow.id, VERSION, run_id=run_id))
 

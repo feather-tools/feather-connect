@@ -29,6 +29,11 @@ def _in_force(side: SideSignIn, part: str, settings: Mapping[str, ShownSetting])
     return code_default(side, part)
 
 
+def addresses_shown(side: SideSignIn, settings: Mapping[str, ShownSetting]) -> str:
+    """The fingerprint of the side's token and base addresses in force, made from its settings as shown."""
+    return addresses_fingerprint(*(_in_force(side, part, settings) or "" for part in ("token_url", "base_url")))
+
+
 def _client_id(side: SideSignIn, own: ShownSetting, read: ShownSetting | None) -> ShownSetting:
     """The write side's client id as shown: the read side's where it takes it; its own offering Clear back to the read side's."""
     has_default = code_default(side, "client_id") is not None
@@ -57,7 +62,7 @@ def with_read_client(write: SideSignIn, settings: tuple[ShownSetting, ...], secr
     own, read = stored_names(write), stored_names(replace(write, side="read"))
     by_setting = {each.setting: each for each in settings}
     by_secret = {each.secret: each for each in secrets}
-    addresses = addresses_fingerprint(*(_in_force(write, part, by_setting) or "" for part in ("token_url", "base_url")))
+    addresses = addresses_shown(write, by_setting)
     shown_settings: dict[str, ShownSetting] = {}
     shown_secrets: dict[str, ShownSecret] = {}
     for part in (each for each in CLIENT_PARTS if each in own):

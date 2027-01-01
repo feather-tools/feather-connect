@@ -79,6 +79,7 @@
 <form class="change" method="post" action="{{ line.editing.action }}">
 {{ csrf_field() }}
 <input type="hidden" name="version" value="{{ line.editing.version }}">
+<input type="hidden" name="addresses" value="{{ line.editing.addresses }}">
 <label for="secret-value">New value</label>
 <input id="secret-value" name="value" type="password" autocomplete="new-password">
 <label for="secret-reason">Reason</label>
