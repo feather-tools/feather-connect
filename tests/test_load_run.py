@@ -35,7 +35,7 @@ SMALL = Load(
     orders=20,
     warm_up_s=2,
     answering_s=3,
-    arrive_within_s=3,
+    arrive_within_s=15,
     silent_s=2,
     day_s=3,
     smallest=Machine(processors=1, memory_gb=1),

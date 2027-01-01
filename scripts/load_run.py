@@ -104,10 +104,15 @@ _SENT: LiteralString = """
 _FAILED: LiteralString = "SELECT count(*) FROM fcon.task WHERE state = 'failed'"
 
 
-def check(hub: LoadHub, what: str) -> None:
-    """Raises HubError when a process of the hub has ended, or a piece of its work failed: its speed then says nothing."""
+def check_processes(hub: LoadHub, what: str) -> None:
+    """Raises HubError when a process of the hub has ended: its speed then says nothing."""
     if ended := hub.ended():
         raise HubError(f"{' and '.join(ended)} ended while the run waited for {what}")
+
+
+def check(hub: LoadHub, what: str) -> None:
+    """Raises HubError when a process of the hub has ended, or a piece of its work failed."""
+    check_processes(hub, what)
     if hub.rows(_FAILED) != [(0,)]:
         raise HubError(f"work failed while the run waited for {what}: {hub.work_left()}")
 
@@ -281,6 +286,7 @@ def webhook(load: Load, folder: Path) -> Found:
         say(f"{arrived:,} of {len(measured):,} events arrived; now the destination stops answering")
         shop.hold("write")
         silent = sender.send_for(load.silent_s)
+        check_processes(hub, "the events of a silent destination")  # not its work, which fails here by design
     slowest = max((answering, silent), key=lambda events: share(answer_times(events), 99))
     waits = answer_times(slowest)
     not_taken = sum(each.answered_s is None for each in [*answering, *silent])
