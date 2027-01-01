@@ -21,7 +21,7 @@
 
 ## 5. Build 9 D: a stuck undo tried again or given up (UI route)
 
-- [ ] 5.1 The acceptance scenarios of "A stuck undo is tried again or given up", red first
+- [x] 5.1 The acceptance scenarios of "A stuck undo is tried again or given up", red first
 - [x] 5.2 `moves.reverse_again` and `moves.give_up_reverse`: operators and above, a reason, the version read
 - [x] 5.3 The page's two forms, shown only for a stuck undo, and the warning line
 - [x] 5.4 The API's two routes

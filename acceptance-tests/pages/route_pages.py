@@ -90,6 +90,9 @@ ANSWERS_CAPTION = "Answers"
 ANSWER_COLUMNS = {"record": "Record", "outcome": "Outcome", "reason": "Reason"}
 REFUSED = "refused"
 SKIP, SUPERSEDE, BY = "Skip", "Supersede", "By"
+UNDO_AGAIN, GIVE_UP_UNDO = "Try the undo again", "Give up the undo"
+STUCK_UNDO = "reversing the reverse is stuck: %s"  # the fact "State" of an undo the destination refused for good
+HALF_UNDONE = "the destination may be left half undone"
 LATER = "version %d, "  # how the list "By" begins a later delivery of a version
 RETRYING = "retrying Retrying: try %d of "
 SUPERSEDED_BY = "Superseded by"
@@ -366,6 +369,33 @@ class DeliveryPage(DashboardScreen):
         form, button = self._form_of(SKIP)
         form.get_by_label(REASON_FIELD, exact=True).fill(reason)
         self._follow(button, "buttons %r" % SKIP)
+
+    def undo_again(self, reason):
+        """Presses Try the undo again, its field Reason holding `reason`."""
+        self._press_with_reason(UNDO_AGAIN, reason)
+
+    def give_up_undo(self, reason):
+        """Presses Give up the undo, its field Reason holding `reason` (an empty one gives none)."""
+        self._press_with_reason(GIVE_UP_UNDO, reason)
+
+    def _press_with_reason(self, name, reason):
+        form, button = self._form_of(name)
+        form.get_by_label(REASON_FIELD, exact=True).fill(reason)
+        self._follow(button, "buttons %r" % name)
+
+    def shows_undo_stuck_problem(self, saying):
+        """Why the fact "State" does not show the undo stuck, the destination's words beginning `saying`, if it does not."""
+        shown = self._fact(STATE_FACT)
+        if shown.startswith(STUCK_UNDO % saying):
+            return None
+        return "expected the undo stuck, saying %r; shown %r at %s" % (saying, shown, self.where())
+
+    def shows_given_up_problem(self, reason):
+        """Why the delivery is not shown applied, its undo given up with `reason` and half undone, if it is not."""
+        shown = self._fact(STATE_FACT)
+        if shown.startswith("applied ") and HALF_UNDONE in shown and shown.endswith(reason):
+            return None
+        return "expected it applied, its undo given up saying %r; shown %r at %s" % (reason, shown, self.where())
 
     def supersede(self, version, reason):
         """Chooses the later delivery of that version in Supersede's list "By", says why, and presses Supersede."""

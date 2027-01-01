@@ -75,6 +75,8 @@ CURRENT = "current-%s"
 KILL_AFTER_WRITING = "kill-after-writing"
 KILL_BEFORE_SECOND_BLOCK = "kill-before-second-block"
 TRY_AGAIN_ONCE = "try-again-once"
+REFUSE_UNDO = "refuse-undo"  # every undo refused, a lasting failure: the undo is stuck at once
+UNDO_REFUSED = "the warehouse refused the undo"
 ASKS_TO_TRY_AGAIN = "the warehouse asks to be tried again"
 
 SOURCE_FILE = "source-orders.jsonl"  # the orders a worker's read of the orders returns
@@ -298,7 +300,9 @@ class Warehouse(fc.Destination):
         return outcomes
 
     def reverse(self, ctx, block):
-        """Undoes what the block posted: its keys' postings are removed."""
+        """Undoes what the block posted: its keys' postings are removed, unless a marker says to refuse it."""
+        if _marker("%(refuse_undo)s").exists():
+            raise fc.Fail("%(undo_refused)s: period 2026-10 is closed")
         for change in block.changes:
             self._remove_key(change.key)
         return fc.Outcomes.all_applied(block)
@@ -472,6 +476,7 @@ class DeliveryProject:
             "routes": ", ".join(_route_code(name, self.replaces_slices and name == WAREHOUSE) for name in self.routes),
             "try_again": TRY_AGAIN_ONCE, "asks_again": ASKS_TO_TRY_AGAIN, "source_file": SOURCE_FILE,
             "partition": _SPLIT if self.split else "", "orders_flow": ORDERS_FLOW, "writes": WRITES,
+            "refuse_undo": REFUSE_UNDO, "undo_refused": UNDO_REFUSED,
         }  # fmt: skip
 
     def _module(self, names):
@@ -631,6 +636,15 @@ class DeliveryProject:
     def holds_already(self, key):
         self._put(CURRENT % key)
         self.world.screen.note("the warehouse holds %s already, as it is" % key)
+
+    def refuse_undos(self):
+        """The warehouse refuses every undo, for good, until it takes them again."""
+        self._put(REFUSE_UNDO)
+        self.world.screen.note("the warehouse refuses every undo")
+
+    def take_undos(self):
+        self._take(REFUSE_UNDO)
+        self.world.screen.note("the warehouse takes undos again")
 
     def asks_to_try_again_once(self):
         """The next block the warehouse is given asks to be tried again (a `Retry`), once."""

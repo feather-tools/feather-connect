@@ -10,7 +10,7 @@ import parse
 from behave import given, register_type, then, when
 
 from pages.connection_pages import SECOND_OPERATOR
-from pages.delivery_project import ASKS_TO_TRY_AGAIN
+from pages.delivery_project import ASKS_TO_TRY_AGAIN, UNDO_REFUSED
 from support.world import THE_USER
 
 
@@ -147,6 +147,39 @@ def step_skip(context, version, reason):
 def step_supersede(context, version, later, reason):
     _on_its_page(context, version)
     context.delivery_page.supersede(later, reason)
+
+
+@when("the operator gives up the undo of version {version:d} on its page without a reason")
+def step_give_up_without_reason(context, version):
+    _on_its_page(context, version)
+    context.delivery_page.give_up_undo("")
+
+
+@when('the operator gives up the undo of version {version:d} on its page, saying "{reason:RText}"')
+def step_give_up(context, version, reason):
+    _on_its_page(context, version)
+    context.delivery_page.give_up_undo(reason)
+
+
+@when('the warehouse takes undos again, and the operator tries the undo of version {version:d} again on its page, '
+      'saying "{reason:RText}", and delivers to the warehouse')  # fmt: skip
+def step_undo_again(context, version, reason):
+    context.delivery_project.take_undos()
+    _on_its_page(context, version)
+    context.delivery_page.undo_again(reason)
+    context.deliveries.deliver_to_warehouse()
+
+
+@then("the page of the delivery shows its undo stuck, saying the warehouse refused it")
+def step_shows_undo_stuck(context):
+    _on_its_page(context, 1)
+    _ok(context.delivery_page.shows_undo_stuck_problem(UNDO_REFUSED))
+
+
+@then('the page of the delivery shows it applied, saying "{reason:RText}", and that the warehouse may be left half '
+      "undone")  # fmt: skip
+def step_shows_given_up(context, reason):
+    _ok(context.delivery_page.shows_given_up_problem(reason))
 
 
 @then('the page of the delivery shows it skipped, saying "{reason:RText}"')

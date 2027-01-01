@@ -193,6 +193,9 @@ ignore_names = [
     "no_answer",  # the Routes pages' view fields (#174), likewise
     "no_later",  # the delivery page's note that nothing can supersede it (#209), likewise
     "skip_warning",  # the delivery page's warning beside Skip of one tried again (#209), likewise
+    "undo_again",  # the delivery page's form that tries a stuck undo again (#202 group 2 D), likewise
+    "give_up_undo",  # its form that gives the stuck undo up, likewise
+    "give_up_warning",  # the warning beside it, likewise
     "not_tried",
     "not_shown",
     "pause",
