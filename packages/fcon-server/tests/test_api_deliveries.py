@@ -13,11 +13,11 @@ from uuid import UUID, uuid4
 
 import psycopg
 import pytest
-from delivery_kit import answer, fail, try_again
+from delivery_kit import answer, fail, stick_undo, try_again
 from fastapi.testclient import TestClient
 from server_kit import Ledger, a_catalog, an_order
 
-from fcon_server.delivery import listing, operating, recording
+from fcon_server.delivery import listing, operating
 from fcon_server.store.context import Context
 from fcon_server.store.transaction import Store
 from fcon_server.users.rights import Role
@@ -282,8 +282,7 @@ def stuck_undo(store: Store) -> tuple[Ledger, UUID]:
     delivery_id = erp.seal(an_order(1001))
     erp.apply(delivery_id)
     erp.run(lambda tx: operating.reverse(tx, delivery_id, "posted twice"))
-    attempt = erp.started(delivery_id)
-    erp.run(lambda tx: recording.fail(tx, attempt, "lasting", "period closed"))
+    stick_undo(erp, delivery_id)
     return erp, delivery_id
 
 

@@ -637,6 +637,10 @@ button.outline {
   justify-self: start;
 }
 
+.actions .give-up-warning {
+  flex-basis: 100%; /* its own line under the undo's two forms, however wide the page */
+}
+
 .actions input {
   min-width: 16rem;
 }

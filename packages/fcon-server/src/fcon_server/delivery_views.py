@@ -15,7 +15,6 @@ from typing import get_args
 
 from fcon_server.change_views import ChangeLine, change_line
 from fcon_server.delivery.one_delivery import AnswersPage, Attempt, Later, Other, ShownDelivery, WaitingHolds
-from fcon_server.delivery.operating import is_stuck_reverse
 from fcon_server.delivery.recording import Outcome
 from fcon_server.delivery.sent_changes import LeftOut
 from fcon_server.route_views import (
@@ -264,7 +263,7 @@ def _skip_form(delivery: ShownDelivery) -> ActionForm | None:
 
 def _undo_forms(delivery: ShownDelivery) -> tuple[ActionForm, ActionForm] | None:
     """Try the undo again, and give it up, for an undo that used its tries, each always asking why (#202 group 2 D)."""
-    if not is_stuck_reverse(delivery.state, delivery.reason):
+    if not delivery.is_stuck_undo:
         return None
     path = delivery_path(delivery.id)
     again = ActionForm(

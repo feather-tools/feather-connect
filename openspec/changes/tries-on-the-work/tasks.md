@@ -25,8 +25,8 @@
 - [x] 5.2 `moves.reverse_again` and `moves.give_up_reverse`: operators and above, a reason, the version read
 - [x] 5.3 The page's two forms, shown only for a stuck undo, and the warning line
 - [x] 5.4 The API's two routes, and `fcon deliveries undo-again` and `give-up-undo` (R8.6)
-- [ ] 5.5 The independent verifier against the checklist on #202, at 1280 px; the differences fixed
-- [ ] 5.6 The review video of the two new scenarios, copied to the Demos folder
+- [x] 5.5 The independent verifier against the checklist on #202, at 1280 px; the differences fixed
+- [x] 5.6 The review video of the two new scenarios, copied to the Demos folder
 
 ## 6. Checks
 

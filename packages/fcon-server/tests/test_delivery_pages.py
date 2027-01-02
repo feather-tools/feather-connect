@@ -11,7 +11,7 @@ import psycopg
 import pytest
 from bs4 import BeautifulSoup
 from data_kit import name_of
-from delivery_kit import UNKNOWN, answer, fail, try_again
+from delivery_kit import UNKNOWN, answer, fail, stick_undo, try_again
 from fastapi.testclient import TestClient
 from gate_kit import Shop, approve, deliver, new_route, reject, send, waiting_holds
 from httpx2 import Response
@@ -19,7 +19,7 @@ from pages_kit import Site, a_site, alert_of, fact, form_of, page, press, row, s
 from server_kit import Ledger, a_catalog, an_order
 
 from fcon_server.delivery import ledger as states
-from fcon_server.delivery import listing, operating, recording, sent_changes
+from fcon_server.delivery import listing, operating, sent_changes
 from fcon_server.delivery_views import GIVE_UP_WARNING
 from fcon_server.store.transaction import Transaction
 
@@ -481,16 +481,7 @@ def stuck(site: Site) -> tuple[Ledger, str]:
     delivery_id = erp.seal(an_order(1001))
     erp.apply(delivery_id)
     erp.run(lambda tx: operating.reverse(tx, delivery_id, "posted twice"))
-    attempt = erp.started(delivery_id)
-    erp.run(lambda tx: recording.fail(tx, attempt, "lasting", "period closed"))
-
-    def end(tx: Transaction) -> None:
-        tx.execute(
-            "UPDATE fcon.task SET state = 'failed' WHERE tenant_id = %(tenant_id)s AND delivery_id = %(id)s",
-            {"id": delivery_id},
-        )
-
-    erp.run(end)
+    stick_undo(erp, delivery_id)
     return erp, f"/deliveries/{delivery_id}"
 
 
@@ -529,6 +520,22 @@ def test_a_stuck_undo_given_up_is_applied_saying_the_destination_may_be_half_und
     assert alert_of(refused) == (400, "Giving up an undo needs a reason.")
     assert done.status_code == 303
     assert fact(page(client, stuck[1]), "State") == f"applied {operating.GAVE_UP}left as posted"
+
+
+def test_a_stuck_undo_whose_task_was_retried_by_hand_offers_neither(stuck: tuple[Ledger, str], client: TestClient):
+    erp, path = stuck
+
+    def requeue(tx: Transaction) -> None:
+        tx.execute(
+            "UPDATE fcon.task SET state = 'queued' WHERE tenant_id = %(tenant_id)s AND delivery_id = %(id)s",
+            {"id": UUID(path.rsplit("/", 1)[1])},
+        )
+
+    read = page(client, path)
+    erp.run(requeue)  # Retry on its task's page, after the delivery's page was read
+
+    assert page(client, path).select("main .actions") == []
+    assert press(client, read, "Give up the undo", reason="left as posted").status_code == 409
 
 
 def test_an_undo_still_to_be_tried_offers_neither(site: Site, client: TestClient):

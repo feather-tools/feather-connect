@@ -8,6 +8,7 @@ from uuid import UUID
 
 import psycopg
 import pytest
+from delivery_kit import stick_undo
 from server_kit import Ledger, a_catalog, an_order
 
 from fcon_sdk.changes import ChangeBlock
@@ -480,8 +481,7 @@ def test_a_stuck_reverse_is_tried_again_with_fresh_tries(reversible: Ledger):
     delivery_id = reversible.seal(an_order(1001))
     reversible.apply(delivery_id)
     reversible.run(lambda tx: operating.reverse(tx, delivery_id, "posted twice"))
-    attempt = reversible.started(delivery_id)
-    reversible.run(lambda tx: recording.fail(tx, attempt, "lasting", "no such posting"))
+    stick_undo(reversible, delivery_id, "no such posting")
 
     reversible.run(lambda tx: operating.reverse_again(tx, delivery_id, "fixed"))
 
@@ -492,8 +492,7 @@ def test_a_stuck_reverse_given_up_is_applied_again_saying_the_destination_may_be
     delivery_id = reversible.seal(an_order(1001))
     reversible.apply(delivery_id)
     reversible.run(lambda tx: operating.reverse(tx, delivery_id, "posted twice"))
-    attempt = reversible.started(delivery_id)
-    reversible.run(lambda tx: recording.fail(tx, attempt, "lasting", "no such posting"))
+    stick_undo(reversible, delivery_id, "no such posting")
 
     reversible.run(lambda tx: operating.give_up_reverse(tx, delivery_id, "left as posted"))
 

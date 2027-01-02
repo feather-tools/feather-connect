@@ -400,8 +400,29 @@ GAVE_UP = "the undo was given up, so the destination may be left half undone: " 
 
 
 def is_stuck_reverse(state: str, reason: str | None) -> bool:
-    """Whether a delivery in `state`, saying `reason`, is an undo that used its tries: no try of it is still to come."""
+    """Whether a delivery in `state`, saying `reason`, is an undo that used its tries; see `has_open_task` too."""
     return state == "reversing" and (reason or "").startswith(STUCK)
+
+
+@dataclass(frozen=True)
+class _Open:
+    """Whether a delivery has a task still to run or running."""
+
+    is_open: bool
+
+
+_OPEN_TASK = """
+    SELECT EXISTS (
+        SELECT FROM fcon.task WHERE tenant_id = %(tenant_id)s AND delivery_id = %(delivery_id)s
+            AND state IN ('queued', 'waiting', 'claimed')
+    ) AS is_open
+"""
+
+
+def has_open_task(tx: Transaction, delivery_id: UUID) -> bool:
+    """Whether a task of the delivery is still to run or running: a stuck undo whose task was retried by hand has one."""
+    found = tx.fetch_one(_Open, _OPEN_TASK, {"delivery_id": delivery_id})
+    return found is not None and found.is_open
 
 
 def _stuck(tx: Transaction, delivery_id: UUID) -> Delivery:
@@ -410,7 +431,7 @@ def _stuck(tx: Transaction, delivery_id: UUID) -> Delivery:
     found = tx.fetch_one(_Live, _LIVE, {"delivery_id": delivery.id})
     if found is not None and found.is_live:
         raise OperationRefusedError(f"delivery {delivery.id} is being delivered")
-    if not is_stuck_reverse(delivery.state, delivery.reason):
+    if not is_stuck_reverse(delivery.state, delivery.reason) or has_open_task(tx, delivery.id):
         raise OperationRefusedError(
             f"delivery {delivery.id} is no stuck undo: only an undo that used its tries is moved"
         )
