@@ -183,12 +183,14 @@ class _OpenSince:
     is_stuck: bool
 
 
-# A read whose task waits or is queued (parked for a budget, or taken back to resume) is not stuck, however old.
+# A read whose task waits or is queued (parked for a budget, or taken back to resume), or whose task moved
+# within the same time (claimed again after a budget wait, its lease renewed), is not stuck, however old.
 _OPEN_SINCE = """
     SELECT v.read_started_at,
         v.read_started_at < statement_timestamp() - make_interval(secs => %(stuck_s)s) AND NOT EXISTS (
             SELECT FROM fcon.task AS t
-            WHERE t.tenant_id = %(tenant_id)s AND t.id = v.read_id AND t.state IN ('queued', 'waiting')
+            WHERE t.tenant_id = %(tenant_id)s AND t.id = v.read_id AND (t.state IN ('queued', 'waiting')
+                OR t.updated_at > statement_timestamp() - make_interval(secs => %(stuck_s)s))
         ) AS is_stuck
     FROM fcon.version AS v WHERE v.tenant_id = %(tenant_id)s AND v.id = %(id)s
 """

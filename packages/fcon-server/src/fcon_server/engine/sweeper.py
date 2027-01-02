@@ -221,12 +221,12 @@ def _reclaim(tx: Transaction, lease: _ExpiredLease) -> None:
             CLAIMS_BEFORE_FAILING,
         )
         if reclaimed.delivery_id is not None:
-            _fail_delivery(tx, reclaimed.delivery_id)
+            _fail_delivery(tx, lease.tenant_id, reclaimed.delivery_id)
     if run_id is not None:
         finish_run(tx, run_id)
 
 
-def _fail_delivery(tx: Transaction, delivery_id: UUID) -> None:
+def _fail_delivery(tx: Transaction, tenant_id: str, delivery_id: UUID) -> None:
     """Fails the delivery of a deliver task the reclaim failed, so it holds its slice no more (#202 group 2 B).
 
     One still to go fails, saying what happened and what to do; an undo stays reversing, saying it is
@@ -235,9 +235,9 @@ def _fail_delivery(tx: Transaction, delivery_id: UUID) -> None:
     try:
         fail_unstarted(tx, delivery_id, WORKER_DIED)
     except StateMoveError as err:
-        logger.info("delivery %s left as it is: %s", delivery_id, err)
+        logger.info("tenant %s: delivery %s left as it is: %s", tenant_id, delivery_id, err)
     else:
-        logger.warning("delivery %s failed with its task: %s", delivery_id, WORKER_DIED)
+        logger.warning("tenant %s: delivery %s failed with its task: %s", tenant_id, delivery_id, WORKER_DIED)
 
 
 def catch_missed_wakes(store: Store, sweeper: Context) -> None:
