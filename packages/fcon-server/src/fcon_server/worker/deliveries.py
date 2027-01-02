@@ -262,8 +262,8 @@ def _was_retried(tx: Transaction, claimed: ClaimedTask) -> bool:
     attempt says so instead (`recording.WORKER_DIED`).
     """
     last = tx.fetch_one(_LastAttempt, _LAST_ATTEMPT, {"task_id": claimed.id})
-    if last is not None:
-        return last.outcome == "failed"
+    if last is not None and last.outcome == "failed":
+        return True
     said = tx.fetch_one(_LastSaid, _LAST_SAID, {"delivery_id": claimed.delivery_id})
     return said is not None and said.error_message == recording.WORKER_DIED
 

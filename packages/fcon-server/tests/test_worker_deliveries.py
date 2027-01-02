@@ -364,10 +364,14 @@ class TestTheLedgerSaysFailed:
         self, warehouse: Warehouse, host: Host, force_task: Callable[..., None]
     ):
         delivery_id = warehouse.seal(1)
+        warehouse.switch("busy")
         claimed = warehouse.claimed()
+        deliver(warehouse, claimed, host)  # an earlier attempt, tried again
+        warehouse.switch("busy", on=False)
+        force_task(warehouse.tenant, claimed.id, state="claimed")  # claimed again, then its worker died three times
         with warehouse.store.transaction(warehouse.tenant) as tx:  # its worker died three times: no attempt written
             recording.fail_unstarted(tx, delivery_id, recording.WORKER_DIED)
-        force_task(warehouse.tenant, claimed.id, state="queued")  # an operator's retry of the failed task
+        force_task(warehouse.tenant, claimed.id, state="queued", not_before=datetime.now(UTC))  # an operator's retry
 
         deliver(warehouse, warehouse.claimed(), host)
 

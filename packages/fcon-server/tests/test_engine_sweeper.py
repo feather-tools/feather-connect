@@ -254,7 +254,7 @@ def test_a_deliver_task_at_its_third_claim_waits_while_its_attempt_holds_a_live_
     reclaim_expired_leases(store, tenant)
 
     assert (read_task(store, tenant, task_id).state, delivery_of(store, tenant, task_id).state) == (
-        "queued",
+        "claimed",  # left as it is, its crashes kept, until the attempt's lease runs out
         "waiting",
     )
 

@@ -437,6 +437,9 @@ def end_attempt(
         finish_cancelled(tx, task.claimed)
     elif ending.outcome == TOKEN_REJECTED:
         end_rejected(tx, task, rejection_of(tx, task, handed), ending.reason or "")
+    elif ending.outcome == "passing" and ending.held_by is not None:  # a slice another read holds, met partway
+        waiting = _waiting(tx, task, ending.held_by, said=ending.reason)
+        retry(tx, task.claimed, task.settings, replace(waiting, spends_try=waiting.spends_try and not got_on))
     elif ending.outcome == "passing":
         error = PassingError(ending.reason or "", ending.retry_after, spends_try=ending.spends_try)
         retry(tx, task.claimed, task.settings, error)
@@ -660,20 +663,21 @@ def _opened(
         return None
 
 
-def _waiting(tx: Transaction, task: RunningTask, err: ReadInProgressError) -> PassingError:
+def _waiting(tx: Transaction, task: RunningTask, err: ReadInProgressError, said: str | None = None) -> PassingError:
     """How a read met by another open read of its slice is tried again: spending a try only where the wait may never end.
 
     Waiting for a read of the same way is no failure while that read may still be running. One
     open for `STUCK_AFTER_LIMITS` read time limits is stuck, so each wait for it spends a try, and
     the last fails the read, naming it and what to do (#264, convention 19). A read of the other way
-    may hold the slice for good (#207): waiting for it always spends a try.
+    may hold the slice for good (#207): waiting for it always spends a try. `said` is the wait's
+    message, where the read met the slice partway; the error's own otherwise.
     """
     if isinstance(err, OtherWayInProgressError):
-        return PassingError(str(err), spends_try=True)
+        return PassingError(said or str(err), spends_try=True)
     stuck_s = STUCK_AFTER_LIMITS * task.read_time_limit_s
     found = tx.fetch_one(_OpenSince, _OPEN_SINCE, {"id": err.version_id, "stuck_s": stuck_s})
     if found is None or not found.is_stuck:
-        return PassingError(str(err), spends_try=False)
+        return PassingError(said or str(err), spends_try=False)
     since = found.read_started_at.strftime("%d-%b-%Y %H:%M UTC")
     return PassingError(STUCK_READ % (err.slice_name, since, err.version_id), spends_try=True)
 

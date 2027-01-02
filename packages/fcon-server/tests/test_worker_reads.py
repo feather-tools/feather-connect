@@ -1355,6 +1355,41 @@ def test_a_read_waiting_for_a_read_parked_for_its_budget_spends_no_try_however_l
     assert tries == Tries("queued", 0)
 
 
+def test_a_read_meeting_partway_a_slice_held_by_a_read_open_too_long_spends_a_try(
+    store: Store, tenant: Context, recorded: HostedCode, host: Host, monkeypatch: pytest.MonkeyPatch
+):
+    other = Dataset(id=new_id(), key_field="order_id")
+    start_read(store, tenant, other, slices=[{}])  # another read, of no task, holds the slice it meets
+    with store.transaction(tenant) as tx:
+        held = tx.fetch_one(
+            OpenVersion,
+            "SELECT id FROM fcon.version WHERE tenant_id = %(tenant_id)s AND dataset_id = %(id)s",
+            {"id": other.id},
+        )
+    assert held is not None
+    met = ReadInProgressError("All", held.id)
+    said = f"another read holds a slice of the dataset: {met}"
+
+    def meets_it(*args: object, **kwargs: object) -> ReadEnding:
+        """The session's read, which met the held slice partway."""
+        return ReadEnding("passing", reason=said, spends_try=False, held_by=met)
+
+    monkeypatch.setattr("fcon_server.hosting.session.run_read", meets_it)
+    claimed = claimed_read(store, tenant, recorded.hosted.package)
+
+    run_read(store, tenant, RunningTask(claimed, default_settings(), read_time_limit_s=0.0), host, recorded)
+
+    with store.transaction(tenant) as tx:
+        tries = tx.fetch_one(
+            Tries,
+            "SELECT state, tries_spent FROM fcon.task WHERE tenant_id = %(tenant_id)s AND id = %(id)s",
+            {"id": claimed.id},
+        )
+        [attempt] = tx.fetch_all(Attempt, _ATTEMPTS, {"id": claimed.id})
+    assert tries == Tries("queued", 1)
+    assert attempt.error_message is not None and "cancel it if it is stuck" in attempt.error_message
+
+
 @pytest.mark.parametrize("ended", ["failed", "cancelled"], ids=["seal-failed", "run-cancelled"])
 def test_a_slice_held_by_the_read_of_an_ended_run_is_cleaned_up_and_read(  # its fixtures
     store: Store,

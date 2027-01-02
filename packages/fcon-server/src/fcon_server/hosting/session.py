@@ -227,6 +227,7 @@ class ReadEnding:
     failing_key: str | None = None  # the key of the record that ended the read lasting, when one did
     failed_fetches: tuple[FailedFetch, ...] = ()  # an event seal's fetch batches that raised
     waited: MustWait | None = None  # the wait the supervisor answered, for a read ended waiting for its budget
+    held_by: ReadInProgressError | None = field(default=None, compare=False)  # the open read met partway (#264)
 
 
 LONGEST_REASON = 2_000  # characters of a host's reason that are kept
@@ -817,6 +818,7 @@ def run_read(  # noqa: PLR0913  # what one read task needs: the host, the claim,
                     outcome="passing",
                     reason=f"another read holds a slice of the dataset: {err}",
                     spends_try=isinstance(err, OtherWayInProgressError),  # one that may never end (convention 19)
+                    held_by=err,  # whether a same-way read is stuck is the worker's to say (`worker.reads`)
                 ),
             )
         except _Lasting as err:
