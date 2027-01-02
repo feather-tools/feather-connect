@@ -951,6 +951,60 @@ group 1 D). A delivery that had not started fails with it, so its route and slic
 3. A database that is only slow for long spells: raise `FCON_WORKER_DATABASE_RETRY_FOR` on the
    workers, in minutes (`docs/deploy.md`).
 
+### An event is set aside: "its seal was lost 3 times"
+
+An event's seal was lost when its worker died, was stopped, or its database kept failing while it
+sealed. The slice's next seal takes the events back and then seals them one at a time, so the one at
+fault is found alone; an event whose seal was lost three times is set aside, and the slice's other
+events go on (#258). The set-aside record says "its seal was lost 3 times".
+
+1. Find the seal task in the run's page of the dataset's flow, and its worker's log: a crash, the
+   host's memory limit, or the database errors of [A task fails because the database kept
+   failing](#a-task-fails-because-the-database-kept-failing).
+2. Fix the cause: a record the package can't handle goes to its developer with the event's key.
+3. Sync the record again from the set-aside records, or leave it set aside.
+
+### A delivery failed: "its worker died 3 times while sending it"
+
+A deliver task whose worker died three times with no end recorded fails, and its delivery fails with
+it (#202 group 2 B). The deliveries of its slice behind it wait, as behind any failed delivery.
+
+1. The workers' log for the task says why each died: a crash, the host's memory limit, or the machine
+   stopping.
+2. Check at the destination what it holds of the delivery: a try may have sent part of it.
+3. Then Retry the delivery on its page, or Skip it, saying why, once the destination holds what it
+   should. An undo that failed this way stays reversing, stuck: see [An undo is stuck](#an-undo-is-stuck).
+
+### Events set aside: "this dataset is no longer in the code"
+
+A version installed without the dataset leaves its events with nothing to seal them, so they are set
+aside, saying the dataset is no longer in the code (#202 group 2 C). Install a version that declares
+it again and sync the records from the set-aside records, or leave them.
+
+### A read fails: its slice "has been held since … by open version …"
+
+A read waits, spending no try, while another read of the same slice is open and may still be running.
+A read open longer than twice the read time limit (`FCON_WORKER_READ_TIME_LIMIT`) is stuck: each wait
+for it then spends a try, and the last fails the read, naming the open version and since when (#264).
+
+1. Find the task reading that version: the runs of the dataset's flow show it, running or waiting.
+2. A task that runs but makes no progress: cancel it. A run that ended and left its version open:
+   the sweeper cleans it up; start the flow again.
+3. Then start the flow again: the next run reads from where the last sealed one stopped.
+
+### An undo is stuck
+
+An undo (a reverse) that the destination refuses for good, or that used its tries, stays reversing,
+saying "the reverse is stuck" and why. The deliveries of its slice behind it wait.
+
+1. Fix the cause at the destination (a closed period, a posting it no longer has).
+2. On the delivery's page press **Try the undo again**, saying why: it is tried again with fresh tries.
+3. Or press **Give up the undo**, saying why: the delivery is applied again, and its reason says the
+   destination may be left half undone. Check at the destination what is left, and undo the rest there.
+
+Both are for operators and above, are in the audit log, and are in the API
+(`POST /api/v1/deliveries/<id>/undo-again` and `/give-up-undo`, with `row_version` and `reason`).
+
 ### A read fails "over its time limit"
 
 A read may run for an hour (`FCON_WORKER_READ_TIME_LIMIT`, in seconds, on the workers). Past it the

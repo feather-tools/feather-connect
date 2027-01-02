@@ -2,11 +2,13 @@
 
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from uuid import UUID
 
 import psycopg
 import pytest
+from delivery_kit import stick_undo
 from server_kit import Ledger, a_catalog, an_order
 
 from fcon_sdk.changes import ChangeBlock
@@ -479,22 +481,37 @@ def test_a_stuck_reverse_is_tried_again_with_fresh_tries(reversible: Ledger):
     delivery_id = reversible.seal(an_order(1001))
     reversible.apply(delivery_id)
     reversible.run(lambda tx: operating.reverse(tx, delivery_id, "posted twice"))
-    attempt = reversible.started(delivery_id)
-    reversible.run(lambda tx: recording.fail(tx, attempt, "lasting", "no such posting"))
+    stick_undo(reversible, delivery_id, "no such posting")
 
     reversible.run(lambda tx: operating.reverse_again(tx, delivery_id, "fixed"))
 
     assert (one(reversible, delivery_id).state, one(reversible, delivery_id).reason) == ("reversing", "fixed")
 
 
-def test_a_stuck_reverse_given_up_is_applied_again(reversible: Ledger):
+def test_a_stuck_reverse_given_up_is_applied_again_saying_the_destination_may_be_half_undone(reversible: Ledger):
+    delivery_id = reversible.seal(an_order(1001))
+    reversible.apply(delivery_id)
+    reversible.run(lambda tx: operating.reverse(tx, delivery_id, "posted twice"))
+    stick_undo(reversible, delivery_id, "no such posting")
+
+    reversible.run(lambda tx: operating.give_up_reverse(tx, delivery_id, "left as posted"))
+
+    given_up = one(reversible, delivery_id)
+    assert (given_up.state, given_up.reason, xrefs(reversible)[0][0]) == (
+        "applied",
+        operating.GAVE_UP + "left as posted",
+        "1001#0",
+    )
+
+
+@pytest.mark.parametrize("move", [operating.reverse_again, operating.give_up_reverse], ids=["again", "give-up"])
+def test_an_undo_still_to_be_tried_is_not_moved(reversible: Ledger, move: Callable[..., None]):
     delivery_id = reversible.seal(an_order(1001))
     reversible.apply(delivery_id)
     reversible.run(lambda tx: operating.reverse(tx, delivery_id, "posted twice"))
 
-    reversible.run(lambda tx: operating.give_up_reverse(tx, delivery_id, "left as posted"))
-
-    assert (one(reversible, delivery_id).state, xrefs(reversible)[0][0]) == ("applied", "1001#0")
+    with pytest.raises(OperationRefusedError, match="is no stuck undo"):
+        reversible.run(lambda tx: move(tx, delivery_id, "left as posted"))
 
 
 def test_a_reverse_being_delivered_is_not_moved(reversible: Ledger):

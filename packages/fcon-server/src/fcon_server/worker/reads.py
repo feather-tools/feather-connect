@@ -30,6 +30,7 @@ import logging
 import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from functools import partial
 from typing import cast
 from uuid import UUID
@@ -170,6 +171,35 @@ def complete_slices(tx: Transaction, partition: PartitionDefinition, claimed: Cl
     return comparison_slices(tx, partition.dataset_id, partition.definition)
 
 
+READ_TIME_LIMIT_S = 3600.0  # an operator's setting, FCON_WORKER_READ_TIME_LIMIT (design decision 3)
+STUCK_AFTER_LIMITS = 2  # a read open this many time limits is stuck: its worker would have stopped it (#264)
+
+
+@dataclass(frozen=True)
+class _OpenSince:
+    """When the read holding a slice began, and whether it has held it too long to be running still."""
+
+    read_started_at: datetime
+    is_stuck: bool
+
+
+# A read whose task waits or is queued (parked for a budget, or taken back to resume), or whose task moved
+# within the same time (claimed again after a budget wait, its lease renewed), is not stuck, however old.
+_OPEN_SINCE = """
+    SELECT v.read_started_at,
+        v.read_started_at < statement_timestamp() - make_interval(secs => %(stuck_s)s) AND NOT EXISTS (
+            SELECT FROM fcon.task AS t
+            WHERE t.tenant_id = %(tenant_id)s AND t.id = v.read_id AND (t.state IN ('queued', 'waiting')
+                OR t.updated_at > statement_timestamp() - make_interval(secs => %(stuck_s)s))
+        ) AS is_stuck
+    FROM fcon.version AS v WHERE v.tenant_id = %(tenant_id)s AND v.id = %(id)s
+"""
+STUCK_READ = (
+    'the slice "%s" has been held since %s by open version %s, longer than a read may run: look at the task'
+    " reading it, and cancel it if it is stuck"
+)
+
+
 @dataclass(frozen=True)
 class RunningTask:
     """A claimed task as its thread runs it: its claim, the engine's settings, whether its renewal gave it up.
@@ -177,6 +207,7 @@ class RunningTask:
     `key` is the worker's FCON_ENCRYPTION_KEY, which opens its connection's secrets; None when the
     worker has none. `allow_http` is FCON_SIGN_IN_ALLOW_HTTP, for simulated systems only.
     `send_within`, when its renewal gives it, is the seconds left before the task is given up (#255).
+    `read_time_limit_s` is the worker's FCON_WORKER_READ_TIME_LIMIT: a read open much longer is stuck (#264).
     """
 
     claimed: ClaimedTask
@@ -185,6 +216,7 @@ class RunningTask:
     key: EncryptionKey | None = field(default=None, repr=False)
     allow_http: bool = False
     send_within: Callable[[], float] | None = field(default=None, repr=False, compare=False)
+    read_time_limit_s: float = READ_TIME_LIMIT_S
 
     @property
     def sign_in_kit(self) -> SignInKit:
@@ -407,6 +439,9 @@ def end_attempt(
         finish_cancelled(tx, task.claimed)
     elif ending.outcome == TOKEN_REJECTED:
         end_rejected(tx, task, rejection_of(tx, task, handed), ending.reason or "")
+    elif ending.outcome == "passing" and ending.held_by is not None:  # a slice another read holds, met partway
+        waiting = _waiting(tx, task, ending.held_by, said=ending.reason)
+        retry(tx, task.claimed, task.settings, replace(waiting, spends_try=waiting.spends_try and not got_on))
     elif ending.outcome == "passing":
         error = PassingError(ending.reason or "", ending.retry_after, spends_try=ending.spends_try)
         retry(tx, task.claimed, task.settings, error)
@@ -608,7 +643,7 @@ def _opened(
     """The read to run: the one the task parked for its budget, or a new one; None once the task is tried again later.
 
     Its seals partway ask again for what they were not sure of (`_AskingAgain`). A slice with
-    another read open, or a database that failed, tries the task again later, spending no try; a
+    another read open (`_waiting`), or a database that failed, tries the task again later, spending no try; a
     database that keeps failing fails it once its errors have lasted the limit (`retry_database_error`).
     """
     try:
@@ -621,14 +656,32 @@ def _opened(
         read.asks_again = _AskingAgain(store, context, partition.dataset_name)
         return read
     except ReadInProgressError as err:  # another read of the slice is open
-        spends_try = isinstance(err, OtherWayInProgressError)  # waiting is no failure, but for one that may never end
         with store.transaction(context) as tx:
-            retry(tx, task.claimed, task.settings, PassingError(str(err), spends_try=spends_try))
+            retry(tx, task.claimed, task.settings, _waiting(tx, task, err))
         return None
     except StoreError as err:  # the database failed: tried again up to a limit in time (#202 group 1 D)
         with store.transaction(context) as tx:
             retry_database_error(tx, task.claimed, task.settings, str(err))
         return None
+
+
+def _waiting(tx: Transaction, task: RunningTask, err: ReadInProgressError, said: str | None = None) -> PassingError:
+    """How a read met by another open read of its slice is tried again: spending a try only where the wait may never end.
+
+    Waiting for a read of the same way is no failure while that read may still be running. One
+    open for `STUCK_AFTER_LIMITS` read time limits is stuck, so each wait for it spends a try, and
+    the last fails the read, naming it and what to do (#264, convention 19). A read of the other way
+    may hold the slice for good (#207): waiting for it always spends a try. `said` is the wait's
+    message, where the read met the slice partway; the error's own otherwise.
+    """
+    if isinstance(err, OtherWayInProgressError):
+        return PassingError(said or str(err), spends_try=True)
+    stuck_s = STUCK_AFTER_LIMITS * task.read_time_limit_s
+    found = tx.fetch_one(_OpenSince, _OPEN_SINCE, {"id": err.version_id, "stuck_s": stuck_s})
+    if found is None or not found.is_stuck:
+        return PassingError(said or str(err), spends_try=False)
+    since = found.read_started_at.strftime("%d-%b-%Y %H:%M UTC")
+    return PassingError(STUCK_READ % (err.slice_name, since, err.version_id), spends_try=True)
 
 
 def run_read(store: Store, context: Context, task: RunningTask, host: Host, code: HostedCode) -> None:

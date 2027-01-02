@@ -68,6 +68,7 @@ from fcon_server.engine.errors import LeaseLostError
 from fcon_server.engine.leases import renew
 from fcon_server.engine.runs import lock_run
 from fcon_server.events.claims import (
+    NO_LONGER_IN_CODE,
     Chosen,
     ClaimedEvent,
     Sealed,
@@ -150,7 +151,14 @@ def _claimed(  # noqa: PLR0913  # where it runs, the task, its slice, the seal's
         renew(tx, claimed, task.settings)
         settings = fetch_settings(tx, partition.dataset_id)
         expiry = max(seal, settings.time_limit) + CLAIM_MARGIN
-        release_earlier_claims(tx, _partition_id(claimed.partition_id), claimed.claim_token)
+        lost = release_earlier_claims(tx, _partition_id(claimed.partition_id), claimed.claim_token)
+        if lost:
+            log.warning(
+                "event seal task %s of tenant %s: %d events set aside, their seals lost",
+                claimed.id,
+                claimed.tenant_id,
+                lost,
+            )
         if not is_flow_on(tx, partition.dataset_name):  # switched off since the task was added: its events wait
             return _Claim([], Chosen(), settings)
         limit = budgets.batch_limit(tx, claimed.id)
@@ -290,13 +298,16 @@ def _next_task(tx: Transaction, dataset_name: str, partition_id: UUID, at_least:
     """Adds the slice's next seal task while events of it wait, starting once the first of them may be claimed.
 
     It starts `at_least` from now, at the soonest. Where a deployment took the dataset's webhooks and
-    comparison away meanwhile, the seal stays and no task is added: any events still waiting are set
-    aside, saying so, as nothing will fetch them (convention 19).
+    comparison away meanwhile, or the dataset itself, the seal stays and no task is added: any events
+    still waiting are set aside, saying so, as nothing will fetch them (convention 19).
     """
     try:
         dataset = pushed_dataset(tx, dataset_name)
     except NotPushedError:
         set_aside_no_longer_pushed(tx, partition_id)
+        return
+    if not dataset.is_in_code:  # taken out of the code meanwhile: no seal of it will run again (#202 group 2 C)
+        set_aside_no_longer_pushed(tx, partition_id, NO_LONGER_IN_CODE)
         return
     wait = next_wait(tx, partition_id, fetches=dataset.event_kind == "trigger")
     if wait is None:

@@ -13,11 +13,11 @@ from uuid import UUID, uuid4
 
 import psycopg
 import pytest
-from delivery_kit import answer, fail, try_again
+from delivery_kit import answer, fail, stick_undo, try_again
 from fastapi.testclient import TestClient
 from server_kit import Ledger, a_catalog, an_order
 
-from fcon_server.delivery import listing
+from fcon_server.delivery import listing, operating
 from fcon_server.store.context import Context
 from fcon_server.store.transaction import Store
 from fcon_server.users.rights import Role
@@ -275,7 +275,82 @@ def test_a_reverse_the_destination_cannot_make_is_refused(api: TestClient, make_
     assert (answered.status_code, answered.json()["error"]["code"]) == (409, "move-refused")
 
 
-@pytest.mark.parametrize("move", ["retry", "skip", "supersede", "replay", "reverse"])
+def stuck_undo(store: Store) -> tuple[Ledger, UUID]:
+    """An applied delivery whose undo the destination refused for good: reversing, saying it is stuck."""
+    dataset_id, routes = a_catalog(store, DEFAULT, {"erp": {"destination": {"can_reverse": True}}})
+    erp = Ledger(store, DEFAULT, dataset_id, routes["erp"])
+    delivery_id = erp.seal(an_order(1001))
+    erp.apply(delivery_id)
+    erp.run(lambda tx: operating.reverse(tx, delivery_id, "posted twice"))
+    stick_undo(erp, delivery_id)
+    return erp, delivery_id
+
+
+def test_a_stuck_undo_is_tried_again_saying_why(
+    api: TestClient, make_token: MakeToken, store: Store, database_url: str
+):
+    erp, delivery_id = stuck_undo(store)
+    body = {"row_version": erp.read(delivery_id).row_version, "reason": "period reopened"}
+
+    answered = api.post(
+        f"/api/v1/deliveries/{delivery_id}/undo-again", json=body, headers=as_(make_token(Role.OPERATOR))
+    )
+
+    assert (answered.status_code, answered.json()["state"], answered.json()["reason"]) == (
+        200,
+        "reversing",
+        "period reopened",
+    )
+    assert "period reopened" in [each[2] for each in audited_by(database_url, str(delivery_id))]
+
+
+def test_a_stuck_undo_given_up_is_applied_saying_the_destination_may_be_half_undone(
+    api: TestClient, make_token: MakeToken, store: Store
+):
+    erp, delivery_id = stuck_undo(store)
+    body = {"row_version": erp.read(delivery_id).row_version, "reason": "left as posted"}
+
+    answered = api.post(
+        f"/api/v1/deliveries/{delivery_id}/give-up-undo", json=body, headers=as_(make_token(Role.OPERATOR))
+    )
+
+    assert (answered.status_code, answered.json()["state"], answered.json()["reason"]) == (
+        200,
+        "applied",
+        operating.GAVE_UP + "left as posted",
+    )
+
+
+@pytest.mark.parametrize("move", ["undo-again", "give-up-undo"])
+def test_a_stuck_undo_moved_without_a_reason_or_at_an_old_version_is_refused(
+    api: TestClient, make_token: MakeToken, store: Store, move: str
+):
+    erp, delivery_id = stuck_undo(store)
+    version, token = erp.read(delivery_id).row_version, as_(make_token(Role.OPERATOR))
+    path = f"/api/v1/deliveries/{delivery_id}/{move}"
+
+    unsaid = api.post(path, json={"row_version": version}, headers=token)
+    stale = api.post(path, json={"row_version": version - 1, "reason": "period reopened"}, headers=token)
+
+    assert (unsaid.status_code, stale.status_code, erp.read(delivery_id).state) == (422, 409, "reversing")
+
+
+def test_an_undo_still_to_be_tried_is_not_moved_through_the_api(api: TestClient, make_token: MakeToken, store: Store):
+    dataset_id, routes = a_catalog(store, DEFAULT, {"erp": {"destination": {"can_reverse": True}}})
+    erp = Ledger(store, DEFAULT, dataset_id, routes["erp"])
+    delivery_id = erp.seal(an_order(1001))
+    erp.apply(delivery_id)
+    erp.run(lambda tx: operating.reverse(tx, delivery_id, "posted twice"))
+    body = {"row_version": erp.read(delivery_id).row_version, "reason": "left as posted"}
+
+    answered = api.post(
+        f"/api/v1/deliveries/{delivery_id}/give-up-undo", json=body, headers=as_(make_token(Role.OPERATOR))
+    )
+
+    assert (answered.status_code, answered.json()["error"]["code"]) == (409, "move-refused")
+
+
+@pytest.mark.parametrize("move", ["retry", "skip", "supersede", "replay", "reverse", "undo-again", "give-up-undo"])
 def test_a_viewer_is_refused_every_move_before_its_body(api: TestClient, make_token: MakeToken, erp: Ledger, move: str):
     delivery_id = failed(erp)
 

@@ -18,6 +18,7 @@ from fcon_server.catalog.known_settings import Kind, setting_named
 from fcon_server.data.blocks import read_columns
 from fcon_server.data.masking import destination_id, slice_names
 from fcon_server.delivery.listing import OPEN_NOW, Counts
+from fcon_server.delivery.operating import has_open_task, is_stuck_reverse
 from fcon_server.delivery.retrying import RETRYING, RETRYING_COLUMNS, Retrying, RetryingFacts, retrying
 from fcon_server.delivery.routes import RouteNotInCodeError, dataset_of, route
 from fcon_server.delivery.seen import SeenChange
@@ -113,6 +114,7 @@ class ShownDelivery:
     retrying: Retrying | None
     later: tuple[Later, ...]
     caught_up_by: Other | None
+    is_stuck_undo: bool = False  # an undo that used its tries, with no task of it still to run (`operating`)
 
 
 @dataclass(frozen=True)
@@ -252,6 +254,7 @@ def show_delivery(store: Store, caller: Caller, delivery_id: UUID) -> ShownDeliv
             retrying=retrying(row, _most_tries(tx, row)) if row.is_retrying else None,
             later=_later(tx, row),
             caught_up_by=_caught_up_by(tx, row),
+            is_stuck_undo=is_stuck_reverse(row.state, row.reason) and not has_open_task(tx, row.id),
         )
 
 

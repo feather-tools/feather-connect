@@ -1,6 +1,7 @@
 {#- A delivery's page: where it went, its counts, its attempts and what the destination answered for each
     record, and what was sent of the same records, with nothing to decide (dashboard-pages, #174, #188);
-    Retry, Skip and Supersede where the ledger allows them (#209). -#}
+    Retry, Skip and Supersede where the ledger allows them (#209); trying a stuck undo again or giving it up
+    (#202 group 2 D). -#}
 {% extends "app.html" %}
 {% block content %}
 {% include "_alert.html" %}
@@ -14,7 +15,7 @@
 {% for what, other in view.others %}<div><dt>{{ what }}</dt><dd><a href="{{ other.href }}">{{ other.text }}</a></dd></div>
 {% endfor %}
 </dl>
-{% if view.retry or view.skip or view.supersede or view.no_later %}<div class="actions">
+{% if view.retry or view.skip or view.supersede or view.no_later or view.undo_again %}<div class="actions">
 {% if view.retry %}{% set form = view.retry %}{% include "_action_form.html" %}{% endif %}
 {% if view.skip %}{% set form = view.skip %}{% include "_action_form.html" %}{% endif %}
 {% if view.skip_warning %}<p class="detail skip-warning">{{ view.skip_warning }}</p>{% endif %}
@@ -32,6 +33,9 @@
 </form>
 {% endif %}
 {% if view.no_later %}<p class="detail">{{ view.no_later }}</p>{% endif %}
+{% if view.undo_again %}{% set form = view.undo_again %}{% include "_action_form.html" %}
+{% set form = view.give_up_undo %}{% include "_action_form.html" %}
+<p class="detail give-up-warning">{{ view.give_up_warning }}</p>{% endif %}
 </div>{% endif %}
 <section aria-labelledby="counts">
 <h2 id="counts">Records</h2>

@@ -15,6 +15,7 @@ import pytest
 from server_kit import PushedCatalog, a_pushed_catalog
 
 from fcon_server.engine.sweeper import add_missing_seal_tasks
+from fcon_server.events.claims import NO_LONGER_IN_CODE
 from fcon_server.events.inbox import Event, pushed_dataset, store_events
 from fcon_server.store.context import Context
 from fcon_server.store.transaction import Store
@@ -54,6 +55,35 @@ def test_a_slice_whose_flow_is_on_again_gets_its_seal_task(store: Store, tenant:
     add_missing_seal_tasks(store, tenant)
 
     assert seal_tasks(store, tenant) == [Task("queued", True)]
+
+
+@dataclass(frozen=True)
+class SetAside:
+    state: str
+    reason: str | None
+
+
+def test_the_events_of_a_dataset_no_longer_in_the_code_are_set_aside_saying_so(
+    store: Store, tenant: Context, set_setting: SetSetting, database_url: str
+):
+    catalog = pushed_with_an_event(store, tenant)
+    set_setting(tenant, catalog.flows["orders-copy"], "on", "on")
+    with psycopg.connect(database_url) as connection:  # a version without the dataset was installed
+        connection.execute(
+            "UPDATE fcon.catalog_entry SET is_in_code = false WHERE tenant_id = %s AND name = %s",
+            [tenant.tenant_id, catalog.dataset],
+        )
+
+    add_missing_seal_tasks(store, tenant)
+
+    with store.transaction(tenant) as tx:
+        found = tx.fetch_all(
+            SetAside,
+            "SELECT e.state, r.reason FROM fcon.inbox_event AS e LEFT JOIN fcon.set_aside_record AS r"
+            " ON r.tenant_id = %(tenant_id)s AND r.dataset_id = e.dataset_id AND r.key = e.key"
+            " WHERE e.tenant_id = %(tenant_id)s",
+        )
+    assert (seal_tasks(store, tenant), found) == ([], [SetAside("set_aside", NO_LONGER_IN_CODE)])
 
 
 def test_a_slice_whose_flow_is_still_off_gets_no_seal_task(store: Store, tenant: Context):

@@ -16,6 +16,7 @@ from functools import partial
 from typing import Any, cast
 from uuid import UUID
 
+import psycopg
 import pytest
 from psycopg.types.json import Jsonb
 
@@ -1313,6 +1314,109 @@ def test_a_read_of_a_slice_being_read_already_is_tried_again_later(
             {"id": second.id},
         )
     assert tries == Tries("queued", 0)  # waiting for the other read spends no try
+
+
+def test_a_read_waiting_for_a_read_open_past_its_time_limit_spends_a_try_naming_it(
+    store: Store, tenant: Context, recorded: HostedCode, host: Host
+):
+    first = claimed_read(store, tenant, recorded.hosted.package, with_seal=True)
+    run_read(store, tenant, RunningTask(first, default_settings()), host, recorded)  # its versions open
+    second = claimed_read(store, tenant, recorded.hosted.package)
+
+    # a time limit of nothing: the open read has held the slice longer than a read may run (#264)
+    run_read(store, tenant, RunningTask(second, default_settings(), read_time_limit_s=0.0), host, recorded)
+
+    with store.transaction(tenant) as tx:
+        [attempt] = tx.fetch_all(Attempt, _ATTEMPTS, {"id": second.id})
+        tries = tx.fetch_one(
+            Tries,
+            "SELECT state, tries_spent FROM fcon.task WHERE tenant_id = %(tenant_id)s AND id = %(id)s",
+            {"id": second.id},
+        )
+    assert tries == Tries("queued", 1)
+    assert attempt.error_message is not None and "cancel it if it is stuck" in attempt.error_message
+
+
+def test_a_read_waiting_for_a_read_parked_for_its_budget_spends_no_try_however_long(
+    store: Store, tenant: Context, recorded: HostedCode, host: Host, force_task: Callable[..., None]
+):
+    first = claimed_read(store, tenant, recorded.hosted.package, with_seal=True)
+    run_read(store, tenant, RunningTask(first, default_settings()), host, recorded)  # its versions open
+    force_task(tenant, first.id, state="waiting", waiting_reason="budget")  # parked for its budget, its version kept
+    second = claimed_read(store, tenant, recorded.hosted.package)
+
+    run_read(store, tenant, RunningTask(second, default_settings(), read_time_limit_s=0.0), host, recorded)
+
+    with store.transaction(tenant) as tx:
+        tries = tx.fetch_one(
+            Tries,
+            "SELECT state, tries_spent FROM fcon.task WHERE tenant_id = %(tenant_id)s AND id = %(id)s",
+            {"id": second.id},
+        )
+    assert tries == Tries("queued", 0)
+
+
+def test_a_read_waiting_for_a_read_resumed_after_a_long_budget_wait_spends_no_try(
+    store: Store, tenant: Context, recorded: HostedCode, host: Host, database_url: str
+):
+    first = claimed_read(store, tenant, recorded.hosted.package, with_seal=True)
+    run_read(store, tenant, RunningTask(first, default_settings()), host, recorded)  # its versions open
+    with psycopg.connect(database_url) as connection:  # begun a day ago; its task claimed again just now
+        connection.execute(
+            "UPDATE fcon.version SET read_started_at = read_started_at - interval '1 day'"
+            " WHERE tenant_id = %s AND read_id = %s",
+            [tenant.tenant_id, first.id],
+        )
+        connection.execute(
+            "UPDATE fcon.task SET updated_at = statement_timestamp() WHERE tenant_id = %s AND id = %s",
+            [tenant.tenant_id, first.id],
+        )
+    second = claimed_read(store, tenant, recorded.hosted.package)
+
+    run_read(store, tenant, RunningTask(second, default_settings(), read_time_limit_s=60.0), host, recorded)
+
+    with store.transaction(tenant) as tx:
+        tries = tx.fetch_one(
+            Tries,
+            "SELECT state, tries_spent FROM fcon.task WHERE tenant_id = %(tenant_id)s AND id = %(id)s",
+            {"id": second.id},
+        )
+    assert tries == Tries("queued", 0)
+
+
+def test_a_read_meeting_partway_a_slice_held_by_a_read_open_too_long_spends_a_try(
+    store: Store, tenant: Context, recorded: HostedCode, host: Host, monkeypatch: pytest.MonkeyPatch
+):
+    other = Dataset(id=new_id(), key_field="order_id")
+    start_read(store, tenant, other, slices=[{}])  # another read, of no task, holds the slice it meets
+    with store.transaction(tenant) as tx:
+        held = tx.fetch_one(
+            OpenVersion,
+            "SELECT id FROM fcon.version WHERE tenant_id = %(tenant_id)s AND dataset_id = %(id)s",
+            {"id": other.id},
+        )
+    assert held is not None
+    met = ReadInProgressError("All", held.id)
+    said = f"another read holds a slice of the dataset: {met}"
+
+    def meets_it(*args: object, **kwargs: object) -> ReadEnding:
+        """The session's read, which met the held slice partway."""
+        return ReadEnding("passing", reason=said, spends_try=False, held_by=met)
+
+    monkeypatch.setattr("fcon_server.hosting.session.run_read", meets_it)
+    claimed = claimed_read(store, tenant, recorded.hosted.package)
+
+    run_read(store, tenant, RunningTask(claimed, default_settings(), read_time_limit_s=0.0), host, recorded)
+
+    with store.transaction(tenant) as tx:
+        tries = tx.fetch_one(
+            Tries,
+            "SELECT state, tries_spent FROM fcon.task WHERE tenant_id = %(tenant_id)s AND id = %(id)s",
+            {"id": claimed.id},
+        )
+        [attempt] = tx.fetch_all(Attempt, _ATTEMPTS, {"id": claimed.id})
+    assert tries == Tries("queued", 1)
+    assert attempt.error_message is not None and "cancel it if it is stuck" in attempt.error_message
 
 
 @pytest.mark.parametrize("ended", ["failed", "cancelled"], ids=["seal-failed", "run-cancelled"])

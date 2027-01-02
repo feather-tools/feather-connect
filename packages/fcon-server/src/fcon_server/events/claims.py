@@ -5,7 +5,8 @@ LOCKED`), with the seal task's claim token and an expiry by the database's clock
 that one `read` frame can carry (`fitting`) and letting the rest go; none of a key while an
 earlier-stored event of it waits a try, so a key's events seal in the order stored.
 `release_events` gives a seal's events back when it ends without sealing them, and
-`release_earlier_claims` those an earlier attempt left claimed. `chosen` is the
+`release_earlier_claims` those an earlier attempt left claimed, counting a lost seal on each: an
+event whose seals were lost three times is set aside (#258). `chosen` is the
 plain rule of what goes to the host: for full events, each key's newest event unless it is older
 than the one kept for the key (`fcon.inbox_key`, the owner's choice A, 17-Dec-2026); for trigger
 events, each key once. In the seal's transaction, `still_held` checks the claim, `mark_sealed`
@@ -95,7 +96,11 @@ _CLAIM = """
                     AND (earlier.created_at, earlier.id) < (event.created_at, event.id)
             )
         ORDER BY sync_request_id IS NULL, created_at, id
-        LIMIT %(seal_at)s
+        LIMIT CASE WHEN EXISTS (  -- one at a time while an event whose seal was lost waits, so it is found alone
+            SELECT FROM fcon.inbox_event AS lost
+            WHERE lost.tenant_id = %(tenant_id)s AND lost.partition_id = %(partition_id)s
+                AND lost.state = 'waiting' AND lost.worker_crashes > 0
+        ) THEN 1 ELSE %(seal_at)s END
         FOR UPDATE SKIP LOCKED
     )
     UPDATE fcon.inbox_event AS event
@@ -122,6 +127,7 @@ def claim_events(  # noqa: PLR0913  # the slice, the claim's token and expiry, h
 
     Gives them in the claim's order: by key, then the order stored. `most` is smaller for a seal
     whose fetch a budget limits (call-budgets, design decision 9); the slice's next seal takes the rest.
+    While an event of the slice whose seal was lost waits, one event is claimed at a time (#258).
     Where the dataset's definition in force `fetches`, an event waiting a try holds back none of its key's.
     """
     params = {"partition_id": partition_id, "token": token, "expiry": expiry, "seal_at": min(SEAL_AT, most)}
@@ -291,22 +297,39 @@ def release_events(tx: Transaction, partition_id: UUID, token: UUID | None, keep
 
 # Every claim of the slice's events but the seal's own: only the seal holding the slice's read lock
 # claims, so any other claim is left by an attempt that no longer runs.
+# A seal that ends lets its events go; one left claimed was lost (its worker died, was stopped, or its database
+# kept failing), so taking it back counts a crash on each, and the one at `LOST_SEALS` is set aside.
 _RELEASE_OTHERS = """
     UPDATE fcon.inbox_event
-    SET event_claim_token = NULL, claim_expires_at = NULL,
+    SET event_claim_token = NULL, claim_expires_at = NULL, worker_crashes = worker_crashes + 1,
+        state = CASE WHEN worker_crashes + 1 >= %(most)s THEN 'set_aside' ELSE 'waiting' END,
         updated_at = %(now)s, updated_by = %(engine)s, row_version = row_version + 1
     WHERE tenant_id = %(tenant_id)s AND partition_id = %(partition_id)s AND state = 'waiting'
         AND event_claim_token <> %(token)s
+    RETURNING dataset_id, key, state
 """
+LOST_SEALS = 3  # an event's seals lost before it is set aside (#202 group 2 A)
+SEAL_LOST = (
+    "its seal was lost 3 times: the worker died or was stopped while it ran (a crash, a memory limit, a database"
+    " that kept failing). Look at the worker's log for the seal task, fix the cause, then sync the record again"
+)
 
 
-def release_earlier_claims(tx: Transaction, partition_id: UUID, token: UUID) -> None:
-    """Gives back the slice's events claimed by an attempt before the seal claiming with `token`, which holds its lock.
+def release_earlier_claims(tx: Transaction, partition_id: UUID, token: UUID) -> int:
+    """Takes back the slice's events claimed by an attempt before the seal claiming with `token`, which holds its lock; gives how many were set aside.
 
     An attempt that died leaves its events claimed until their claim expires; were they left so,
-    newer events of their keys would be sealed first, and theirs over them after.
+    newer events of their keys would be sealed first, and theirs over them after. Each counts one
+    lost seal: the slice then seals one event at a time (`claim_events`), and an event whose seal
+    was lost `LOST_SEALS` times is set aside, saying so, so one that kills its worker every time ends
+    (#258, convention 19).
     """
-    tx.execute(_RELEASE_OTHERS, {"partition_id": partition_id, "token": token, "now": tx.now(), "engine": ENGINE})
+    params = {"partition_id": partition_id, "token": token, "most": LOST_SEALS, "now": tx.now(), "engine": ENGINE}
+    taken = tx.fetch_all(_Tried, _RELEASE_OTHERS, params)
+    ended = sorted({(row.dataset_id, row.key) for row in taken if row.state == "set_aside"})
+    for dataset_id, key in ended:
+        set_aside(tx, dataset_id, key, (FETCH_FAILED, SEAL_LOST))
+    return len(ended)
 
 
 @dataclass(frozen=True)
@@ -584,18 +607,24 @@ class _WaitingKey:
     key: str
 
 
-def set_aside_no_longer_pushed(tx: Transaction, partition_id: UUID) -> int:
+NO_LONGER_IN_CODE = (
+    "this dataset is no longer in the code: install a version that declares it and sync the record again, or leave it"
+)
+
+
+def set_aside_no_longer_pushed(tx: Transaction, partition_id: UUID, reason: str = NO_LONGER_PUSHED) -> int:
     """Sets aside the slice's waiting events, the dataset in force no longer taking events by key; gives how many.
 
     Nothing would ever fetch them, so they end with a lasting answer the sync's page and the
     set-aside records show, rather than wait forever (convention 19). A deployment took the
-    dataset's `pushes=` and `compare=` away since they were stored (#207).
+    dataset's `pushes=` and `compare=` away since they were stored (#207), or the dataset itself
+    (`NO_LONGER_IN_CODE`, #202 group 2 C): `reason` says which.
     """
     found = tx.fetch_all(
         _WaitingKey, _SET_ASIDE_WAITING, {"partition_id": partition_id, "now": tx.now(), "engine": ENGINE}
     )
     for each in {(row.dataset_id, row.key) for row in found}:
-        set_aside(tx, each[0], each[1], (FETCH_FAILED, NO_LONGER_PUSHED))
+        set_aside(tx, each[0], each[1], (FETCH_FAILED, reason))
     return len(found)
 
 

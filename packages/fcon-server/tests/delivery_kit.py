@@ -42,6 +42,19 @@ def fail(ledger: Ledger, delivery_id: UUID, message: str = "no answer") -> None:
     ledger.run(lambda tx: recording.fail(tx, attempt, "lasting", message))
 
 
+def stick_undo(ledger: Ledger, delivery_id: UUID, message: str = "period closed") -> None:
+    """Has the reversing delivery's undo refused for good, saying `message`, and its task failed, as a worker leaves both."""
+    fail(ledger, delivery_id, message)
+
+    def end(tx: Transaction) -> None:
+        tx.execute(
+            "UPDATE fcon.task SET state = 'failed' WHERE tenant_id = %(tenant_id)s AND delivery_id = %(id)s",
+            {"id": delivery_id},
+        )
+
+    ledger.run(end)
+
+
 def try_again(ledger: Ledger, delivery_id: UUID, message: str = "timed out") -> None:
     """Tries the delivery once, which fails with an error worth trying again, saying `message`."""
     attempt = ledger.started(delivery_id)

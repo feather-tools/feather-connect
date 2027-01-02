@@ -6,6 +6,7 @@ It reads through `fcon_server.delivery.one_delivery` and retries the delivery's 
 page read. The answers are paged and narrowed as the address asks.
 """
 
+from collections.abc import Callable
 from typing import Annotated
 from uuid import UUID
 
@@ -24,6 +25,7 @@ from fcon_server.run_pages import act, caller_of, environment_of, id_in, store_o
 from fcon_server.run_views import AFTER_FIELD, DELIVERIES_PATH
 from fcon_server.setting_forms import shown
 from fcon_server.store.errors import ChangedBySomeoneElseError
+from fcon_server.store.transaction import Store
 from fcon_server.users.rights import Caller
 
 DELIVERY_PATH = DELIVERIES_PATH + "/{delivery_id}"
@@ -39,6 +41,20 @@ def _asked(request: Request) -> views.AnswersAsked:
         key if is_plain_text(key, LONGEST_KEY) else "",
         query.get(AFTER_FIELD, ""),
     )
+
+
+type _UndoMove = Callable[[Store, Caller, DeliveryRead], None]  # `moves.reverse_again` or `moves.give_up_reverse`
+
+
+def _undo(request: Request, read: DeliveryRead, reason: str, move: _UndoMove) -> Response:
+    """Moves the stuck undo of the delivery read as `move` does, saying why, and answers its page."""
+
+    def work(caller: Caller) -> str:
+        """Moves the undo and gives the delivery's page."""
+        move(store_of(request), caller, read)
+        return delivery_path(read.id)
+
+    return act(request, reason, work, lambda text, status: _delivery_page(request, read.id, text, status), "delivery")
 
 
 def _delivery_page(request: Request, delivery_id: UUID, alert: str | None = None, status_code: int = 200) -> Response:
@@ -119,4 +135,23 @@ def router() -> APIRouter:
             request, reason, work, lambda text, status: _delivery_page(request, read.id, text, status), "delivery"
         )
 
+    _add_undo_routes(routes)
     return routes
+
+
+def _add_undo_routes(routes: APIRouter) -> None:
+    """Adds the forms that try a stuck undo again or give it up (#202 group 2 D)."""
+
+    @routes.post(DELIVERY_PATH + "/undo-again")
+    def undo_again_form(
+        request: Request, delivery_id: str, version: Annotated[int, Form()], reason: Annotated[str, Form()] = ""
+    ) -> Response:
+        """Tries the stuck undo of the delivery again at the version its page read, saying why, and answers its page."""
+        return _undo(request, DeliveryRead(id_in(delivery_id), version), reason, moves.reverse_again)
+
+    @routes.post(DELIVERY_PATH + "/give-up-undo")
+    def give_up_undo_form(
+        request: Request, delivery_id: str, version: Annotated[int, Form()], reason: Annotated[str, Form()] = ""
+    ) -> Response:
+        """Gives up the stuck undo of the delivery at the version its page read, saying why, and answers its page."""
+        return _undo(request, DeliveryRead(id_in(delivery_id), version), reason, moves.give_up_reverse)

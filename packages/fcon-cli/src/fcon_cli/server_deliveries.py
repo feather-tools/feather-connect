@@ -2,7 +2,8 @@
 
 `list <route>` and `set-aside <route>` list a route's deliveries or set-aside records, newest first
 (`--state` narrows them); `show <delivery>` shows one delivery, with what may supersede it.
-`retry`, `skip`, `supersede --by <later>`, `replay` and `reverse` move a delivery;
+`retry`, `skip`, `supersede --by <later>`, `replay` and `reverse` move a delivery, and `undo-again`
+and `give-up-undo` a stuck undo (#202 group 2 D);
 `send-again <route> <record>` and `dismiss <route> <record>` move a set-aside record;
 `xref <route> <key>` shows a record's id at the destination, and `--set <id>` corrects it. Each
 move first reads the row version it acts at, then asks the server to act at it, with `--reason`,
@@ -34,6 +35,8 @@ ACTIONS: dict[str, tuple[tuple[str, ...], bool]] = {
     "supersede": (("delivery",), True),
     "replay": (("delivery",), True),
     "reverse": (("delivery",), True),
+    "undo-again": (("delivery",), True),
+    "give-up-undo": (("delivery",), True),
     "set-aside": (("route",), False),
     "send-again": (("route", "record"), False),
     "dismiss": (("route", "record"), True),
@@ -46,7 +49,8 @@ def add_parser(commands: Any) -> argparse.ArgumentParser:
     deliveries = commands.add_parser(
         "deliveries",
         help="list a route's deliveries or set-aside records, or retry, skip, supersede, replay, reverse, send again "
-        "or dismiss one; show or correct a record's id at the destination (an operator's token)",
+        "or dismiss one, or try a stuck undo again or give it up; show or correct a record's id at the destination "
+        "(an operator's token)",
     )
     deliveries.add_argument("action", choices=tuple(ACTIONS), help="what to see or do")
     deliveries.add_argument(
@@ -54,7 +58,7 @@ def add_parser(commands: Any) -> argparse.ArgumentParser:
         nargs="*",
         metavar="ID",
         help="the route's full name (list, set-aside), the delivery's id (show, retry, skip, supersede, replay, "
-        "reverse), the route and the record's id (send-again, dismiss), or the route and the record's key (xref)",
+        "reverse, undo-again, give-up-undo), the route and the record's id (send-again, dismiss), or the route and the record's key (xref)",
     )
     deliveries.add_argument("--state", help="list only those in this state")
     deliveries.add_argument(
@@ -66,7 +70,8 @@ def add_parser(commands: Any) -> argparse.ArgumentParser:
     )
     deliveries.add_argument(
         "--reason",
-        help="why, for the audit log (always for skip, supersede, replay, reverse, dismiss and xref --set; "
+        help="why, for the audit log (always for skip, supersede, replay, reverse, undo-again, give-up-undo, dismiss "
+        "and xref --set; "
         "else in a protected environment)",
     )
     return cast(argparse.ArgumentParser, deliveries)
@@ -194,7 +199,7 @@ def _show(env: Environment, report: Report, delivery_id: str) -> None:
 
 
 def _move(env: Environment, report: Report, args: argparse.Namespace) -> None:
-    """Retries, skips, supersedes, replays or reverses the delivery at the row version it has now, with the reason."""
+    """Retries, skips, supersedes, replays or reverses the delivery, or moves its stuck undo, at its row version now, with the reason."""
     path = f"/api/v1/deliveries/{quote(args.ids[0], safe='')}"
     body: Json = {"row_version": call(env, "GET", path)["row_version"], "reason": args.reason}
     if args.action == "supersede":
@@ -210,6 +215,8 @@ def _move(env: Environment, report: Report, args: argparse.Namespace) -> None:
         "skip": "is skipped",
         "supersede": f"is superseded by {args.by}",
         "reverse": "is to be reversed",
+        "undo-again": "is to be undone again",
+        "give-up-undo": "is applied again, its undo given up: the destination may be left half undone",
     }
     made = f"; catch-up {answer['catch_up']} made" if answer.get("catch_up") else ""
     report.closing = f"delivery {delivery['id']} {said[args.action]}{made}."

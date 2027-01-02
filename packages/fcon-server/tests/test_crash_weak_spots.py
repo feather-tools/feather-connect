@@ -39,7 +39,6 @@ def killed_after_a(kind: str, hub: CrashHub) -> Callable[[], bool]:
     return lambda: any(each.kind == kind for each in hub.outside.requests()[before:])
 
 
-@known_fault("#202", "a delivery whose worker died three times stays marked as being sent, and holds its slice")
 def test_a_delivery_that_kills_its_worker_three_times_ends_failed(opens: Opens):
     with opens("orders-copy") as hub:
         hub.outside.change({"id": 1})
@@ -198,7 +197,6 @@ def test_another_server_schedules_once_the_one_that_did_is_frozen(empty_database
     must(term == 2, f"no server scheduled for {NOTICED_WITHIN_S:.0f} seconds")
 
 
-@known_fault("#258", "an event whose seal kills its worker each time is tried for ever, and never set aside")
 def test_an_event_that_kills_its_worker_every_time_is_set_aside(opens: Opens):
     with opens("orders-copy") as hub:
         hub.outside.change({"id": 1})

@@ -49,7 +49,7 @@ from fcon_server.worker.installs import Installer, claim_install, run_install
 from fcon_server.worker.load_check import load_check
 from fcon_server.worker.plans import run_plan
 from fcon_server.worker.pool import HostPool
-from fcon_server.worker.reads import RunningTask, package_of, run_read
+from fcon_server.worker.reads import READ_TIME_LIMIT_S, RunningTask, package_of, run_read
 from fcon_server.worker.renewal import Renewal
 from fcon_server.worker.seals import run_seal
 from fcon_server.worker.versions import REFRESH_EVERY_S, RegistryHosting, registry_source
@@ -57,7 +57,6 @@ from fcon_server.worker.versions import REFRESH_EVERY_S, RegistryHosting, regist
 log = logging.getLogger("fcon.worker")
 
 CODE_VERSION = version("fcon-server")  # the product's code a worker runs, shown in the list of workers
-READ_TIME_LIMIT_S = 3600.0  # an operator's setting, FCON_WORKER_READ_TIME_LIMIT (design decision 3)
 # Plan and seal through `statement_timeout`, since no host runs them (engine-tasks, decision 8);
 # worker settings until the operator settings (#34) take them.
 PLAN_TIME_LIMIT_S = 600.0
@@ -223,6 +222,7 @@ def _run_hosted(
             settings.encryption_key,
             settings.sign_in_allow_http,
             renewal.send_within,
+            settings.read_time_limit_s,
         )
         limit_s = None if kind.time_limit_s is None else kind.time_limit_s(settings)
         renewal.start()

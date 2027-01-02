@@ -12,11 +12,11 @@ from uuid import UUID, uuid4
 
 import psycopg
 import pytest
-from delivery_kit import answer, fail, try_again
+from delivery_kit import answer, fail, stick_undo, try_again
 from server_kit import Ledger, a_catalog, an_order
 
 from fcon_cli import server_deliveries
-from fcon_server.delivery import browsing, listing
+from fcon_server.delivery import browsing, listing, operating
 from fcon_server.store.context import Context
 from fcon_server.store.transaction import Store
 from fcon_server.users.rights import Role
@@ -164,6 +164,30 @@ def test_an_applied_delivery_is_to_be_reversed(fcon: Fcon, staging: Callable[[Ro
     assert erp.read(delivery_id).state == "reversing"
 
 
+@pytest.mark.parametrize(
+    ("action", "says", "state"),
+    [
+        ("undo-again", "is to be undone again", "reversing"),
+        ("give-up-undo", "is applied again, its undo given up: the destination may be left half undone", "applied"),
+    ],
+)
+def test_a_stuck_undo_is_tried_again_or_given_up(
+    fcon: Fcon, staging: Callable[[Role], None], store: Store, action: str, says: str, state: str
+):
+    staging(Role.OPERATOR)
+    dataset_id, routes = a_catalog(store, DEFAULT, {"erp": {"destination": {"can_reverse": True}}})
+    erp = Ledger(store, DEFAULT, dataset_id, routes["erp"])
+    delivery_id = erp.seal(an_order(1001))
+    erp.apply(delivery_id)
+    erp.run(lambda tx: operating.reverse(tx, delivery_id, "posted twice"))
+    stick_undo(erp, delivery_id)
+
+    moved = fcon("deliveries", action, str(delivery_id), "--reason", "checked at the ERP", *ENV)
+
+    assert moved == (0, f"delivery {delivery_id} {says}.\n")
+    assert erp.read(delivery_id).state == state
+
+
 def test_a_records_id_at_the_destination_is_shown(fcon: Fcon, staging: Callable[[Role], None], erp: Ledger):
     staging(Role.OPERATOR)
     delivery_id = erp.seal(an_order(1001))
@@ -210,6 +234,7 @@ def test_a_set_aside_record_is_listed_sent_again_and_another_dismissed(
         (("retry", str(uuid4()), "--by", str(uuid4())), "--by is given to supersede"),
         (("replay", str(uuid4())), "replay needs a reason"),
         (("reverse", str(uuid4())), "reverse needs a reason"),
+        (("give-up-undo", str(uuid4())), "give-up-undo needs a reason"),
         (("xref", "a-route"), "xref takes route and key"),
         (("xref", "a-route", "1001", "--set", "W-9"), "xref --set needs a reason"),
         (("skip", str(uuid4()), "--set", "W-9", "--reason", "why"), "--set is given to xref"),

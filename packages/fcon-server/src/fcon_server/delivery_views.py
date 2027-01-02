@@ -46,6 +46,7 @@ from fcon_server.run_views import (
 OUTCOME_FIELD, KEY_FIELD, TASK_FIELD, BY_FIELD = "outcome", "key", "task", "by"
 SKIPPED_FROM = frozenset({"waiting", "held", "failed"})  # the states the ledger skips a delivery from
 NO_LATER = "No later delivery of this slice holds everything, so none can supersede it."
+GIVE_UP_WARNING = "Giving up leaves the delivery applied, and the destination may be left half undone: check it there."
 SKIP_WARNING = (
     "An earlier try may have sent part of it: the destination may hold some of its records. Skipping it sends the"
     " slice as it stands now instead, and its reason says so."
@@ -135,6 +136,9 @@ class DeliveryView:
     skip_warning: str | None
     supersede: SupersedeForm | None
     no_later: str | None
+    undo_again: ActionForm | None
+    give_up_undo: ActionForm | None
+    give_up_warning: str | None
     counts: tuple[CountShown, ...]
     attempts: tuple[AttemptLine, ...]
     outcomes: tuple[Choice, ...]
@@ -257,6 +261,29 @@ def _skip_form(delivery: ShownDelivery) -> ActionForm | None:
     )
 
 
+def _undo_forms(delivery: ShownDelivery) -> tuple[ActionForm, ActionForm] | None:
+    """Try the undo again, and give it up, for an undo that used its tries, each always asking why (#202 group 2 D)."""
+    if not delivery.is_stuck_undo:
+        return None
+    path = delivery_path(delivery.id)
+    again = ActionForm(
+        f"{path}/undo-again",
+        "Try the undo again",
+        version=delivery.row_version,
+        asks_reason=True,
+        reason_id="undo-again-reason",
+    )
+    give_up = ActionForm(
+        f"{path}/give-up-undo",
+        "Give up the undo",
+        version=delivery.row_version,
+        asks_reason=True,
+        is_quiet=True,
+        reason_id="give-up-reason",
+    )
+    return again, give_up
+
+
 def _later_text(later: Later) -> str:
     """A later delivery as Supersede offers it: its version, or "a delivery", and its state."""
     return f"{'a delivery' if later.version is None else f'version {later.version}'}, {later.state}"
@@ -359,6 +386,7 @@ def delivery_view(
     route = Link(delivery.route, route_path(delivery.route) if delivery.is_route_in_code else "")
     heading = f"Delivery of {delivery.slice}"
     following = None if page.next is None else replace(asked, after=page.next)
+    undo = _undo_forms(delivery)
     return DeliveryView(
         shell=shell(
             who,
@@ -381,6 +409,9 @@ def delivery_view(
         skip_warning=SKIP_WARNING if delivery.retrying is not None else None,
         supersede=_supersede_form(delivery),
         no_later=NO_LATER if delivery.state == "failed" and not delivery.later else None,
+        undo_again=None if undo is None else undo[0],
+        give_up_undo=None if undo is None else undo[1],
+        give_up_warning=None if undo is None else GIVE_UP_WARNING,
         counts=_counts(delivery),
         attempts=tuple(_attempt_line(each) for each in delivery.attempts),
         outcomes=choices("any outcome", OUTCOMES, asked.outcome),

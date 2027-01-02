@@ -23,11 +23,13 @@ from typing import LiteralString
 from uuid import UUID
 from zoneinfo import ZoneInfoNotFoundError
 
+from fcon_server.delivery.ledger import StateMoveError
 from fcon_server.delivery.parents import expire_waiting_children
+from fcon_server.delivery.recording import WORKER_DIED, fail_unstarted
 from fcon_server.engine import ENGINE
 from fcon_server.engine.runs import close_day_run, finish_run, lock_run, run_held_open
 from fcon_server.engine.waits import wake_unchanged
-from fcon_server.events.claims import set_aside_no_longer_pushed
+from fcon_server.events.claims import NO_LONGER_IN_CODE, set_aside_no_longer_pushed
 from fcon_server.events.inbox import NotPushedError, ensure_seal_tasks, pushed_dataset
 from fcon_server.registry.installing import finish_install
 from fcon_server.registry.sweeping import remove_stale_file, remove_stale_version
@@ -60,10 +62,11 @@ class _ExpiredLease:
 
 @dataclass(frozen=True)
 class _Reclaimed:
-    """A reclaimed task's new state, and whether its cancel was asked for."""
+    """A reclaimed task's new state, whether its cancel was asked for, and its delivery, for a deliver task."""
 
     state: str
     is_cancel_requested: bool
+    delivery_id: UUID | None = None
 
 
 @dataclass(frozen=True)
@@ -113,8 +116,14 @@ _RECLAIM = """
         updated_at = %(now)s, updated_by = %(engine)s, row_version = row_version + 1
     WHERE tenant_id = %(tenant_id)s AND id = %(id)s AND state = 'claimed' AND claim_token = %(claim_token)s
         AND lease_ends_at < statement_timestamp()
-    RETURNING state, is_cancel_requested
+        AND NOT (claim_count >= %(claims_before_failing)s AND EXISTS (  -- left claimed while its attempt's lease runs
+            SELECT FROM fcon.delivery_attempt AS attempt
+            WHERE attempt.tenant_id = %(tenant_id)s AND attempt.delivery_id = task.delivery_id
+                AND attempt.state = 'running' AND attempt.lease_ends_at > statement_timestamp()
+        ))
+    RETURNING state, is_cancel_requested, delivery_id
 """
+
 
 # A missed wake, rechecking its scan's condition (`across_tenants`) in the task's tenant, so a task
 # woken, or waiting for something else, since the scan is left as it is.
@@ -211,8 +220,24 @@ def _reclaim(tx: Transaction, lease: _ExpiredLease) -> None:
             *named,
             CLAIMS_BEFORE_FAILING,
         )
+        if reclaimed.delivery_id is not None:
+            _fail_delivery(tx, lease.tenant_id, reclaimed.delivery_id)
     if run_id is not None:
         finish_run(tx, run_id)
+
+
+def _fail_delivery(tx: Transaction, tenant_id: str, delivery_id: UUID) -> None:
+    """Fails the delivery of a deliver task the reclaim failed, so it holds its slice no more (#202 group 2 B).
+
+    One still to go fails, saying what happened and what to do; an undo stays reversing, saying it is
+    stuck. One that has ended, or that another sender holds, is left as it is.
+    """
+    try:
+        fail_unstarted(tx, delivery_id, WORKER_DIED)
+    except StateMoveError as err:
+        logger.info("tenant %s: delivery %s left as it is: %s", tenant_id, delivery_id, err)
+    else:
+        logger.warning("tenant %s: delivery %s failed with its task: %s", tenant_id, delivery_id, WORKER_DIED)
 
 
 def catch_missed_wakes(store: Store, sweeper: Context) -> None:
@@ -303,7 +328,7 @@ def add_missing_seal_tasks(store: Store, sweeper: Context) -> None:
     """Adds the seal task of every pushed slice whose events wait with none open, when its flow is on.
 
     A switched-off flow's events wait with no task (issue 42 round 3); once it is on again, this
-    adds their task. Those of a dataset that no longer takes events by key are set aside, saying so. It is also the backstop for a seal task lost while events still wait.
+    adds their task. Those of a dataset that no longer takes events by key, or is no longer in the code, are set aside, saying so. It is also the backstop for a seal task lost while events still wait.
     `sweeper` is the sweep's context, as for the reclaim.
     """
     for found in _scan(store, sweeper, _WaitingSlice, "missing_seal_tasks"):
@@ -314,6 +339,10 @@ def add_missing_seal_tasks(store: Store, sweeper: Context) -> None:
             except NotPushedError:
                 ended = set_aside_no_longer_pushed(tx, found.partition_id)
                 logger.info("%s: %d events set aside: the dataset no longer takes events", row, ended)
+                continue
+            if not dataset.is_in_code:  # no flow of it will run again (#202 group 2 C)
+                ended = set_aside_no_longer_pushed(tx, found.partition_id, NO_LONGER_IN_CODE)
+                logger.info("%s: %d events set aside: the dataset is no longer in the code", row, ended)
                 continue
             ensure_seal_tasks(tx, dataset, [found.partition_id])
         logger.info("%s: events waiting with no seal task; its seal task is added while its flow is on", row)

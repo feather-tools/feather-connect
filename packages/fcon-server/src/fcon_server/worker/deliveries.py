@@ -236,6 +236,19 @@ class _LastAttempt:
     outcome: str
 
 
+@dataclass(frozen=True)
+class _LastSaid:
+    """What a delivery's last attempt said."""
+
+    error_message: str | None
+
+
+_LAST_SAID = """
+    SELECT error_message FROM fcon.delivery_attempt WHERE tenant_id = %(tenant_id)s AND delivery_id = %(delivery_id)s
+    ORDER BY number DESC LIMIT 1
+"""
+
+
 _LAST_ATTEMPT = """
     SELECT outcome FROM fcon.task_attempt WHERE tenant_id = %(tenant_id)s AND task_id = %(task_id)s
     ORDER BY attempt DESC LIMIT 1
@@ -243,9 +256,16 @@ _LAST_ATTEMPT = """
 
 
 def _was_retried(tx: Transaction, claimed: ClaimedTask) -> bool:
-    """Whether the task failed and an operator queued it again (`fcon retry`): its last attempt failed."""
+    """Whether the task failed and an operator queued it again (`fcon retry`): its last attempt failed.
+
+    A task the sweeper failed, its worker dead three times, wrote no attempt; its delivery's last
+    attempt says so instead (`recording.WORKER_DIED`).
+    """
     last = tx.fetch_one(_LastAttempt, _LAST_ATTEMPT, {"task_id": claimed.id})
-    return last is not None and last.outcome == "failed"
+    if last is not None and last.outcome == "failed":
+        return True
+    said = tx.fetch_one(_LastSaid, _LAST_SAID, {"delivery_id": claimed.delivery_id})
+    return said is not None and said.error_message == recording.WORKER_DIED
 
 
 def _start(
