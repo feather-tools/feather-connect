@@ -38,8 +38,10 @@ def test_a_change_that_is_held_for_approval(opens: Opens):
 
         def check() -> None:
             hub.settled("judged", orders=before)
-            [hold] = hub.holds_waiting()
-            decide(hub.store, operator(hub), hold, approve=False, reason="the crash test")
+            holds = hub.holds_waiting()  # two when a crash mid-seal had the slice seal its events one at a time (#258)
+            assert 1 <= len(holds) <= 2, holds
+            for hold in holds:
+                decide(hub.store, operator(hub), hold, approve=False, reason="the crash test")
 
         def begin() -> None:
             hub.outside.change({"id": 1, "price": 10, "note": "as it was"})  # judged against what the route holds: 10
