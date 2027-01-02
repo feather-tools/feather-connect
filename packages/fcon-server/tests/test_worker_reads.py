@@ -1336,6 +1336,25 @@ def test_a_read_waiting_for_a_read_open_past_its_time_limit_spends_a_try_naming_
     assert attempt.error_message is not None and "cancel it if it is stuck" in attempt.error_message
 
 
+def test_a_read_waiting_for_a_read_parked_for_its_budget_spends_no_try_however_long(
+    store: Store, tenant: Context, recorded: HostedCode, host: Host, force_task: Callable[..., None]
+):
+    first = claimed_read(store, tenant, recorded.hosted.package, with_seal=True)
+    run_read(store, tenant, RunningTask(first, default_settings()), host, recorded)  # its versions open
+    force_task(tenant, first.id, state="waiting", waiting_reason="budget")  # parked for its budget, its version kept
+    second = claimed_read(store, tenant, recorded.hosted.package)
+
+    run_read(store, tenant, RunningTask(second, default_settings(), read_time_limit_s=0.0), host, recorded)
+
+    with store.transaction(tenant) as tx:
+        tries = tx.fetch_one(
+            Tries,
+            "SELECT state, tries_spent FROM fcon.task WHERE tenant_id = %(tenant_id)s AND id = %(id)s",
+            {"id": second.id},
+        )
+    assert tries == Tries("queued", 0)
+
+
 @pytest.mark.parametrize("ended", ["failed", "cancelled"], ids=["seal-failed", "run-cancelled"])
 def test_a_slice_held_by_the_read_of_an_ended_run_is_cleaned_up_and_read(  # its fixtures
     store: Store,

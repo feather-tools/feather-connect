@@ -25,7 +25,7 @@ from zoneinfo import ZoneInfoNotFoundError
 
 from fcon_server.delivery.ledger import StateMoveError
 from fcon_server.delivery.parents import expire_waiting_children
-from fcon_server.delivery.recording import fail_unstarted
+from fcon_server.delivery.recording import WORKER_DIED, fail_unstarted
 from fcon_server.engine import ENGINE
 from fcon_server.engine.runs import close_day_run, finish_run, lock_run, run_held_open
 from fcon_server.engine.waits import wake_unchanged
@@ -105,7 +105,11 @@ _RECLAIM = """
     UPDATE fcon.task AS task
     SET state = CASE
             WHEN is_cancel_requested THEN 'cancelled'
-            WHEN claim_count >= %(claims_before_failing)s THEN 'failed'
+            WHEN claim_count >= %(claims_before_failing)s AND NOT EXISTS (  -- a live attempt: failed once it runs out
+                SELECT FROM fcon.delivery_attempt AS attempt
+                WHERE attempt.tenant_id = %(tenant_id)s AND attempt.delivery_id = task.delivery_id
+                    AND attempt.state = 'running' AND attempt.lease_ends_at > statement_timestamp()
+            ) THEN 'failed'
             WHEN kind = 'seal' AND is_hosted AND EXISTS (
                 SELECT FROM fcon.task AS next
                 WHERE next.tenant_id = %(tenant_id)s AND next.partition_id = task.partition_id
@@ -119,11 +123,6 @@ _RECLAIM = """
     RETURNING state, is_cancel_requested, delivery_id
 """
 
-# What a delivery failed with its task says (#202 group 2 B).
-WORKER_DIED = (
-    f"its worker died {CLAIMS_BEFORE_FAILING} times while sending it: look at the workers' log for its task,"
-    " then retry it, or skip it once the destination is checked"
-)
 
 # A missed wake, rechecking its scan's condition (`across_tenants`) in the task's tenant, so a task
 # woken, or waiting for something else, since the scan is left as it is.

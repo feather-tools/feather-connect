@@ -499,6 +499,11 @@ _LAST_NUMBER = """
 """
 
 
+# What a delivery failed with its task, whose worker died three times, says (#202 group 2 B; `engine.sweeper`).
+WORKER_DIED = (
+    "its worker died 3 times while sending it: look at the workers' log for its task,"
+    " then retry it, or skip it once the destination is checked"
+)
 _UNSTARTED = frozenset({"waiting", "applying", "reversing"})  # the states `fail_unstarted` fails a delivery in
 
 

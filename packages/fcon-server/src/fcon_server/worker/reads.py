@@ -183,9 +183,14 @@ class _OpenSince:
     is_stuck: bool
 
 
+# A read whose task waits or is queued (parked for a budget, or taken back to resume) is not stuck, however old.
 _OPEN_SINCE = """
-    SELECT read_started_at, read_started_at < statement_timestamp() - make_interval(secs => %(stuck_s)s) AS is_stuck
-    FROM fcon.version WHERE tenant_id = %(tenant_id)s AND id = %(id)s
+    SELECT v.read_started_at,
+        v.read_started_at < statement_timestamp() - make_interval(secs => %(stuck_s)s) AND NOT EXISTS (
+            SELECT FROM fcon.task AS t
+            WHERE t.tenant_id = %(tenant_id)s AND t.id = v.read_id AND t.state IN ('queued', 'waiting')
+        ) AS is_stuck
+    FROM fcon.version AS v WHERE v.tenant_id = %(tenant_id)s AND v.id = %(id)s
 """
 STUCK_READ = (
     'the slice "%s" has been held since %s by open version %s, longer than a read may run: look at the task'

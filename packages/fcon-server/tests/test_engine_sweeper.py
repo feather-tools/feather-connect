@@ -19,16 +19,18 @@ import psycopg
 import pytest
 from server_kit import a_delivery
 
+from fcon_server.delivery.recording import WORKER_DIED
 from fcon_server.engine.attempts import finish
 from fcon_server.engine.claims import ClaimedTask, claim
 from fcon_server.engine.runs import NewRun, add_run
 from fcon_server.engine.settings import default_settings
-from fcon_server.engine.sweeper import WORKER_DIED, catch_missed_wakes, close_ended_day_runs, reclaim_expired_leases
+from fcon_server.engine.sweeper import catch_missed_wakes, close_ended_day_runs, reclaim_expired_leases
 from fcon_server.engine.tasks import NewTask, TaskKind, add_task
 from fcon_server.engine.waits import wake
 from fcon_server.store.clock import FixedClock
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
+from fcon_server.store.tables import DELIVERY_ATTEMPT
 from fcon_server.store.transaction import ConnectionSource, Store
 
 pytestmark = [pytest.mark.database, pytest.mark.usefixtures("empty_queue")]
@@ -237,6 +239,24 @@ def delivery_id_of(store: Store, tenant: Context, task_id: UUID) -> UUID:
         )
     assert found is not None
     return found.delivery_id
+
+
+def test_a_deliver_task_at_its_third_claim_waits_while_its_attempt_holds_a_live_lease(
+    store: Store, tenant: Context, flow_id: UUID, force_task: ForceTask
+):
+    task_id = add(store, tenant, flow_id)
+    expired(store, tenant, force_task, task_id, claim_count=3)
+    delivery_id = delivery_id_of(store, tenant, task_id)
+    with store.transaction(tenant) as tx:  # its worker renewed the attempt, then died before renewing the task
+        live = {"state": "running", "started_at": tx.now(), "lease_ends_at": datetime.now(UTC) + timedelta(minutes=5)}
+        tx.insert(DELIVERY_ATTEMPT, {"delivery_id": delivery_id, "number": 1, **live})
+
+    reclaim_expired_leases(store, tenant)
+
+    assert (read_task(store, tenant, task_id).state, delivery_of(store, tenant, task_id).state) == (
+        "queued",
+        "waiting",
+    )
 
 
 def test_a_deliver_task_failed_by_the_reclaim_leaves_a_delivery_that_has_ended(

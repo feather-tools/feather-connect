@@ -25,7 +25,7 @@ from fcon_server.connections.tokens import WaitForSignIn
 from fcon_server.data.reading import start_read
 from fcon_server.data.snapshot import SnapshotError
 from fcon_server.data.versions import Dataset
-from fcon_server.delivery import operating, order
+from fcon_server.delivery import operating, order, recording
 from fcon_server.delivery.ledger import StateMoveError
 from fcon_server.delivery.left_behind import ROUTE_LEFT
 from fcon_server.delivery.order import Started
@@ -355,6 +355,19 @@ class TestTheLedgerSaysFailed:
         deliver(warehouse, claimed, host)
         warehouse.switch("refuse", on=False)
         force_task(warehouse.tenant, claimed.id, state="queued")  # an operator's `fcon retry`
+
+        deliver(warehouse, warehouse.claimed(), host)
+
+        assert (warehouse.state(delivery_id), warehouse.task(claimed.id).state) == ("applied", "done")
+
+    def test_a_task_retried_after_the_sweeper_failed_it_sends_its_delivery(
+        self, warehouse: Warehouse, host: Host, force_task: Callable[..., None]
+    ):
+        delivery_id = warehouse.seal(1)
+        claimed = warehouse.claimed()
+        with warehouse.store.transaction(warehouse.tenant) as tx:  # its worker died three times: no attempt written
+            recording.fail_unstarted(tx, delivery_id, recording.WORKER_DIED)
+        force_task(warehouse.tenant, claimed.id, state="queued")  # an operator's retry of the failed task
 
         deliver(warehouse, warehouse.claimed(), host)
 
