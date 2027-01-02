@@ -174,6 +174,9 @@ def step_undo_again(context, version, reason):
 def step_shows_undo_stuck(context):
     _on_its_page(context, 1)
     _ok(context.delivery_page.shows_undo_stuck_problem(UNDO_REFUSED))
+    context.accessibility.check("a stuck undo", context.delivery_page.page)  # its two forms and their warning
+    problems = context.accessibility.problems()
+    assert not problems, "%d accessibility problem(s):\n  %s" % (len(problems), "\n  ".join(problems))
 
 
 @then('the page of the delivery shows it applied, saying "{reason:RText}", and that the warehouse may be left half '

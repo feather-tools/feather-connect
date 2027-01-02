@@ -23,7 +23,8 @@ from fcon_server.engine.settings import default_settings
 from fcon_server.proxies import NotAProxyError, TrustedProxies, trusted_proxies
 from fcon_server.users.rules import normal_name, user_name_problem
 from fcon_server.worker.environment_cache import default_cache
-from fcon_server.worker.supervisor import HOST_LIMITS, READ_TIME_LIMIT_S, TASKS_AT_ONCE, WorkerSettings
+from fcon_server.worker.reads import READ_TIME_LIMIT_S
+from fcon_server.worker.supervisor import HOST_LIMITS, TASKS_AT_ONCE, WorkerSettings
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8080

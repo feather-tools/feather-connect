@@ -24,8 +24,8 @@ What people get: each of these either goes on by itself or stops, saying what is
 - **#264. A read behind a stuck read.** Waiting for another read of the same way spends no try while
   that read may still be running. Once it has held the slice for longer than twice the read time limit,
   each wait spends a try, and the last fails the read, naming the read it waited for and what to do.
-- **D. A stuck undo (#209).** "Try the undo again" and "Give up the undo" go on the delivery's page and
-  the API, for operators and above, always with a reason, audited. Giving up says that the destination
+- **D. A stuck undo (#209).** "Try the undo again" and "Give up the undo" go on the delivery's page, the
+  API and `fcon deliveries`, for operators and above, always with a reason, audited. Giving up says that the destination
   may be left half undone.
 
 ## Capabilities
@@ -41,7 +41,7 @@ None.
 ## Impact
 
 - A migration that only adds: `fcon.inbox_event.worker_crashes`.
-- The delivery's page and the API gain two actions. No new setting.
+- The delivery's page, the API and `fcon deliveries` gain two actions. No new setting.
 - How we know it is broken: each case logs, with its task and tenant, what it set aside or failed and
   why; the set-aside records and the delivery's page say what to do. `docs/runbook.md` gets an entry for
   an event set aside after lost seals, a delivery failed with its task, events of a dataset no longer in
